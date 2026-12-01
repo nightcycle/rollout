@@ -164,8 +164,10 @@ fn the_translation_kind_has_the_shape_the_file_says() {
         Some("/failedOperations")
     );
     let names: Vec<&str> = d.update.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, ["main"]);
-    assert_eq!(d.update[0].1.failed.as_deref(), Some("/failedOperations"));
+    assert_eq!(names, ["name", "description"]);
+    for (_, target) in &d.update {
+        assert_eq!(target.failed.as_deref(), Some("/failedOperations"));
+    }
     assert_eq!(
         d.remove,
         RemoveDef::Set(vec![
@@ -474,15 +476,25 @@ fn creating_a_language_leaves_the_settings_to_their_own_calls() {
     );
 }
 
-fn update(changed: &[(&str, Value)]) -> Value {
+/// The bodies of the calls an update makes, in order. Each carries exactly one element, since
+/// Roblox refuses two for one language in a call.
+fn updates(changed: &[(&str, Value)]) -> Vec<Value> {
     let d = translation();
     let language = source_language("en");
     let (calls, left) = plan_update(&d, &desired(changed), &context(&language)).unwrap();
     assert!(left.is_empty());
-    assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].op, NAMES_WRITE);
-    assert_eq!(calls[0].failed.as_deref(), Some("/failedOperations"));
-    body(&calls[0]).clone()
+    for call in &calls {
+        assert_eq!(call.op, NAMES_WRITE);
+        assert_eq!(call.failed.as_deref(), Some("/failedOperations"));
+        assert_eq!(body(call)["data"].as_array().map(Vec::len), Some(1));
+    }
+    calls.iter().map(|c| body(c).clone()).collect()
+}
+
+fn update(changed: &[(&str, Value)]) -> Value {
+    let mut found = updates(changed);
+    assert_eq!(found.len(), 1);
+    found.remove(0)
 }
 
 fn name(text: &str) -> Value {
@@ -510,15 +522,18 @@ fn a_changed_name_alone_sends_the_name_element_alone() {
 }
 
 #[test]
-fn both_changed_send_two_elements_name_first() {
+fn both_changed_are_two_calls_name_first() {
     assert_eq!(
-        update(&[("description", json!("Un juego")), ("name", json!("Juego"))]),
-        json!({"data": [name("Juego"), description("Un juego")]})
+        updates(&[("description", json!("Un juego")), ("name", json!("Juego"))]),
+        [
+            json!({"data": [name("Juego")]}),
+            json!({"data": [description("Un juego")]})
+        ]
     );
 }
 
 #[test]
-fn creating_a_translation_is_the_same_call() {
+fn creating_a_translation_carries_the_name_and_leaves_the_description_to_an_update() {
     let d = translation();
     let language = source_language("en");
     let (call, left) = plan_create(
@@ -527,24 +542,41 @@ fn creating_a_translation_is_the_same_call() {
         &context(&language),
     )
     .unwrap();
-    assert!(left.is_empty());
+    // A description alone leaves the create with nothing to carry.
+    assert_eq!(left, ["description"]);
     assert_eq!(call.op, NAMES_WRITE);
     assert_eq!(call.failed.as_deref(), Some("/failedOperations"));
-    assert_eq!(body(&call), &json!({"data": [description("Un juego")]}));
-    let (both, _) = plan_create(
+    assert!(create_carries_nothing(
+        &d,
+        &desired(&[("description", json!("Un juego"))])
+    ));
+    assert!(create_carries_nothing(&d, &desired(&[])));
+    let (both, left) = plan_create(
         &d,
         &desired(&[("name", json!("Juego")), ("description", json!("Un juego"))]),
         &context(&language),
     )
     .unwrap();
-    assert_eq!(
-        body(&both),
-        &json!({"data": [name("Juego"), description("Un juego")]})
-    );
+    assert_eq!(left, ["description"]);
+    assert_eq!(body(&both), &json!({"data": [name("Juego")]}));
+    assert!(!create_carries_nothing(
+        &d,
+        &desired(&[("name", json!("Juego")), ("description", json!("Un juego"))])
+    ));
 }
 
 #[test]
-fn removing_a_translation_blanks_both_values() {
+fn a_create_carried_by_fixed_entries_alone_is_always_made() {
+    // A language has no property written into its create: its element is `fixed` alone.
+    assert!(!create_carries_nothing(&language(), &desired(&[])));
+    assert!(!create_carries_nothing(
+        &language(),
+        &desired(&[("automaticTranslation", json!(true))])
+    ));
+}
+
+#[test]
+fn removing_a_translation_blanks_both_values_in_two_calls() {
     let d = translation();
     let RemoveDef::Set(values) = &d.remove else {
         panic!("removal sets values");
@@ -552,11 +584,9 @@ fn removing_a_translation_blanks_both_values() {
     let language = source_language("en");
     let (calls, left) = plan_update(&d, values, &context(&language)).unwrap();
     assert!(left.is_empty());
-    assert_eq!(calls.len(), 1);
-    assert_eq!(
-        body(&calls[0]),
-        &json!({"data": [name(""), description("")]})
-    );
+    assert_eq!(calls.len(), 2);
+    assert_eq!(body(&calls[0]), &json!({"data": [name("")]}));
+    assert_eq!(body(&calls[1]), &json!({"data": [description("")]}));
 }
 
 #[test]

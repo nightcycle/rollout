@@ -726,6 +726,36 @@ fn plan_create<T: Transport, C: Clock>(
             }],
         ));
     }
+    // A create with nothing to carry is not made. With nothing for an update target to write
+    // either, there is nothing to do at all.
+    let carries_nothing = rollout_resources::create_carries_nothing(definition, desired);
+    if carries_nothing
+        && rollout_resources::update_targets(definition, desired).is_ok_and(|(t, _)| t.is_empty())
+    {
+        let names: Vec<&str> = definition
+            .properties
+            .iter()
+            .filter(|(_, p)| {
+                !p.write.is_empty() || !p.flag_writes.is_empty() || !p.write_when.is_empty()
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let list = match names.split_last() {
+            Some((last, [])) => (*last).to_owned(),
+            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+            None => String::new(),
+        };
+        return Ok(skipped_resource(
+            definition,
+            address,
+            id,
+            desired,
+            vec![Skipped {
+                name: "(create)".to_owned(),
+                reason: format!("nothing to write: set {list}"),
+            }],
+        ));
+    }
     let mut changes = Vec::new();
     for (name, value) in desired {
         let is_file_property = definition.property(name).is_some_and(is_file);
@@ -752,7 +782,12 @@ fn plan_create<T: Transport, C: Clock>(
     }
     // A create that would lack a field Roblox requires is not planned: it would be refused.
     // A call that cannot be built for an item whose ID is already known is refused here.
-    let missing = match missing_for_create(client, definition, address, desired, input, id) {
+    let missing = if carries_nothing {
+        Ok(Vec::new())
+    } else {
+        missing_for_create(client, definition, address, desired, input, id)
+    };
+    let missing = match missing {
         Ok(missing) => missing,
         Err(reason) => {
             let skip = Skipped {
@@ -771,7 +806,7 @@ fn plan_create<T: Transport, C: Clock>(
     if !missing.is_empty() {
         return Ok(skipped_resource(definition, address, id, desired, missing));
     }
-    note_missing_credentials(client, definition, &mut changes, true);
+    note_missing_credentials(client, definition, &mut changes, !carries_nothing);
     Ok(ResourcePlan {
         address: address.to_owned(),
         kind: definition.kind.clone(),

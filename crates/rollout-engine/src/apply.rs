@@ -14,10 +14,10 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::{Presence, Reader, Warning, Warnings};
 use rollout_resources::{
     Definition, Difference, FreshValue, Observed, ParamContext, PropertyKind, ReadRef, RemoveDef,
-    Sources, WaitCall, WriteBody, WriteCall, compare, finish_then, fresh_reads,
-    listing_uses_context, missing_required, observe_property, plan_create, plan_order, plan_remove,
-    plan_update_target, reading_uses_context, reads_item, reported_failure, sources_needed,
-    then_reads, update_targets, writing_uses_context, written_together,
+    Sources, WaitCall, WriteBody, WriteCall, compare, create_carries_nothing, finish_then,
+    fresh_reads, listing_uses_context, missing_required, observe_property, plan_create, plan_order,
+    plan_remove, plan_update_target, reading_uses_context, reads_item, reported_failure,
+    sources_needed, then_reads, update_targets, writing_uses_context, written_together,
 };
 use rollout_state::{
     FileBinding, State, StateStore, StoreError, acquire_lock, release_lock, renew_lock,
@@ -430,7 +430,8 @@ struct PendingFile {
 
 /// What one write call came to.
 enum Sent {
-    Made(CallOutcome, Vec<PendingFile>),
+    /// The response, the files the call uploaded, and the identity its `identity` pointer found.
+    Made(CallOutcome, Vec<PendingFile>, Option<String>),
     NotMade(String),
     /// The message, and the HTTP status when the server answered.
     Failed(String, Option<u16>),
@@ -441,6 +442,9 @@ enum Sent {
 struct Work {
     /// The values the resource's writes were asked to make.
     values: Vec<(String, Value)>,
+    /// Every value the project sets for the resource, so a file the call did not carry can still
+    /// be found.
+    desired: Vec<(String, Value)>,
     pending: Vec<PendingFile>,
     /// Calls that succeeded, creating included.
     made: usize,
@@ -631,7 +635,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
     async fn resource(&mut self, rp: &ResourcePlan) -> Result<ResourceResult, EngineError> {
         let mut result = unchanged(rp);
-        let mut work = Work::default();
+        let mut work = Work {
+            desired: rp.desired.clone(),
+            ..Work::default()
+        };
         let input = self.input;
         let Some(definition) = input.definitions.iter().find(|d| d.kind == rp.kind) else {
             fail(
@@ -782,6 +789,28 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             context: &ctx.values,
             fresh: &[],
         };
+        // A create with nothing to carry is not made: the item is addressed by its label, and
+        // what the project sets is written through the update targets.
+        if create_carries_nothing(definition, &desired) {
+            let Some(new_id) = named_id.map(str::to_owned) else {
+                let message =
+                    "the plan named no ID for the new resource, so it could not be recorded"
+                        .to_owned();
+                fail(result, work, message);
+                return Ok(());
+            };
+            self.state.bind(&rp.address, &new_id);
+            self.changed.insert(definition.kind.clone());
+            result.id = Some(new_id.clone());
+            work.created = true;
+            work.made += 1;
+            self.save().await?;
+            if !desired.is_empty() {
+                self.update_calls(definition, &new_id, ctx, &desired, result, work)
+                    .await;
+            }
+            return Ok(());
+        }
         let (call, left) = match plan_create(definition, &desired, &context) {
             Ok(found) => found,
             Err(message) => {
@@ -789,8 +818,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 return Ok(());
             }
         };
-        let (outcome, files) = match self.send(&call).await {
-            Sent::Made(outcome, files) => (outcome, files),
+        let (outcome, files, identity) = match self.send(&call).await {
+            Sent::Made(outcome, files, identity) => (outcome, files, identity),
             Sent::NotMade(reason) => {
                 skip(result, work, RESOURCE_CREATE, reason);
                 return Ok(());
@@ -847,6 +876,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return Ok(());
         }
         note_written(result, &call);
+        self.refresh_identities(definition, &call, (&files, identity), result, work);
         work.pending.extend(files);
 
         let left_values: Vec<(String, Value)> = desired
@@ -991,7 +1021,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 }
             };
             match self.send(&call).await {
-                Sent::Made(outcome, files) => {
+                Sent::Made(outcome, files, identity) => {
                     if let Err(message) = self.follow_up(definition, id, ctx, &call, &outcome).await
                     {
                         fail(result, work, message);
@@ -999,6 +1029,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     }
                     work.made += 1;
                     note_written(result, &call);
+                    self.refresh_identities(definition, &call, (&files, identity), result, work);
                     work.pending.extend(files);
                 }
                 Sent::NotMade(reason) => {
@@ -1310,7 +1341,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     }
                     _ => None,
                 };
-                let files = hashes
+                let files: Vec<PendingFile> = hashes
                     .into_iter()
                     .map(|(property, hash)| PendingFile {
                         property,
@@ -1318,7 +1349,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         identity: identity.clone(),
                     })
                     .collect();
-                Sent::Made(outcome, files)
+                Sent::Made(outcome, files, identity)
             }
             // Nothing was sent: no credential can make this call, which the plan said.
             Err(ClientError::NeedsCredential { reason, .. }) => Sent::NotMade(reason),
@@ -1466,6 +1497,65 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     CallBody::Bytes { content_type, data },
                     vec![(property.clone(), hash)],
                 ))
+            }
+        }
+    }
+
+    /// After a call to a target with an `identity`, bring the stored identity of each file written
+    /// to that target up to date, also when the file was not part of the call: some identities
+    /// move when anything about the item changes (an asset's revision). Only while the local file
+    /// is still the one that was uploaded; if it has changed, the binding is left alone so the
+    /// next plan still sees the file as changed.
+    fn refresh_identities(
+        &mut self,
+        definition: &Definition,
+        call: &WriteCall,
+        (uploaded, identity): (&[PendingFile], Option<String>),
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        if call.identity_pointer.is_none() {
+            return;
+        }
+        let address = result.address.clone();
+        for (name, property) in &definition.properties {
+            if !matches!(property.kind, PropertyKind::File { .. })
+                || !property.write.iter().any(|r| r.target == call.target)
+                || uploaded.iter().any(|f| f.property == *name)
+            {
+                continue;
+            }
+            let Some(binding) = self
+                .state
+                .resource(&address)
+                .and_then(|r| r.files.get(name))
+                .cloned()
+            else {
+                continue;
+            };
+            let Some((_, Value::String(path))) = work.desired.iter().find(|(n, _)| n == name)
+            else {
+                continue;
+            };
+            let unchanged = read_file(self.input.project_dir, path)
+                .is_ok_and(|data| sha256_hex(&data) == binding.sha256);
+            if !unchanged {
+                continue;
+            }
+            let Some(identity) = &identity else {
+                unconfirmed(
+                    result,
+                    name,
+                    "the call gave no identity, so the file's recorded identity was not brought up to date"
+                        .to_owned(),
+                );
+                continue;
+            };
+            if *identity != binding.remote_id {
+                let fresh = FileBinding::new(&binding.sha256, identity, binding.lossy);
+                if self.state.bind_file(&address, name, fresh) {
+                    work.unsaved = true;
+                }
             }
         }
     }

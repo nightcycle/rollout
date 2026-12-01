@@ -27,10 +27,12 @@ read:
 context:
   language: language:/languageCode
 
-# One call carries a change to the name, to the description, or one of each: every change says
-# which it is. Roblox reports a change it refused inside a 200, in failedOperations.
+# One call carries one change for a language: its name or its description, and it says which.
+# Roblox refuses two changes for one language in a call (error 49, duplicate language codes),
+# so a change to both is two calls. It reports a change it refused inside a 200, in
+# failedOperations.
 # The spec does not say whether a language with nothing translated has a row. If it has none,
-# the first translation is a create, which is the same call.
+# the first translation is a create, which is the call that sets the name.
 create:
   op: PATCH gameinternationalization/v1/name-description/games/{gameId}
   params: { gameId: $experience.id }
@@ -38,34 +40,38 @@ create:
   fixed:
     /data/0/languageCode: $id
     /data/0/updateType: Name
-    /data/1/languageCode: $id
-    /data/1/updateType: Description
   failed: /failedOperations
 
 update:
-  main:
+  name:
     op: PATCH gameinternationalization/v1/name-description/games/{gameId}
     params: { gameId: $experience.id }
     body: json
     fixed:
       /data/0/languageCode: $id
       /data/0/updateType: Name
-      /data/1/languageCode: $id
-      /data/1/updateType: Description
+    failed: /failedOperations
+  description:
+    op: PATCH gameinternationalization/v1/name-description/games/{gameId}
+    params: { gameId: $experience.id }
+    body: json
+    fixed:
+      /data/0/languageCode: $id
+      /data/0/updateType: Description
     failed: /failedOperations
 
-# Roblox has no call that deletes a translation, so removing one blanks it. Whether Roblox
-# accepts an empty name is untested.
+# Roblox has no call that deletes a translation, so removing one blanks it, in two calls. Whether
+# Roblox accepts an empty name is untested.
 remove: { set: { name: "", description: "" } }
 
 properties:
   name:
     type: string
     read: item:/name
-    write: [create:/data/0/name, main:/data/0/name]
+    write: [create:/data/0/name, name:/data/0/name]
     default: ""
   description:
     type: string
     read: item:/description
-    write: [create:/data/1/description, main:/data/1/description]
+    write: description:/data/0/description
     default: ""

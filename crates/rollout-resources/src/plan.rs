@@ -1142,6 +1142,30 @@ pub fn plan_create(
     Ok((call, left))
 }
 
+/// Whether the create of an item named by the project has nothing to carry: its body is JSON,
+/// no desired property is written into it, and every element of its lists is left out
+/// ("Items named by the project" in `docs/13`). Such a create is not sent: the item is addressed
+/// by its label all the same. A create carried by `fixed` entries alone is never empty.
+pub fn create_carries_nothing(definition: &Definition, desired: &[(String, Value)]) -> bool {
+    let Some(create) = &definition.create else {
+        return false;
+    };
+    if !definition.id_is_label()
+        || !matches!(create.body, BodyKind::Json)
+        || create.wait.is_some()
+        || create.then.is_some()
+        || !entries_for(definition, desired, "create").is_empty()
+    {
+        return false;
+    }
+    let writers = writer_paths(definition, "create");
+    let fixed_paths: Vec<Vec<String>> = create.fixed.iter().map(|(p, _)| segments(p)).collect();
+    let Ok(shape) = Shape::new(0, &writers, &fixed_paths, &[]) else {
+        return false;
+    };
+    !shape.dropped.is_empty() && fixed_paths.iter().all(|path| !shape.keeps(path))
+}
+
 /// The call that removes a resource, when its definition removes by calling an operation.
 ///
 /// `Ok(None)` for `RemoveDef::None` and `RemoveDef::Set`. The call's `target` is `"remove"`,

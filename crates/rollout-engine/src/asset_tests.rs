@@ -993,3 +993,271 @@ async fn when_no_entry_gives_a_file_the_skip_names_the_url_entry() {
         skip.reason
     );
 }
+
+// ------------------------------------------- a file's identity follows the item's other changes
+
+fn builtin_asset() -> Definition {
+    rollout_resources::builtin_definition("asset")
+        .unwrap()
+        .unwrap()
+}
+
+fn sha(bytes: &[u8]) -> String {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+const LOGO: &[u8] = b"logo bytes";
+
+/// An asset bound with a file uploaded at revision 1, and the same file on disk.
+fn bound_at_revision_one(env: &Env) -> State {
+    env.file("logo.png", LOGO);
+    let mut state = State::new();
+    state.bind("assets.logo", "555");
+    assert!(state.bind_file(
+        "assets.logo",
+        "file",
+        FileBinding::new(&sha(LOGO), "1", false)
+    ));
+    state
+}
+
+fn renamed_project() -> Value {
+    // The built-in asset writes its name and description together.
+    json!({"assets": {"logo": {"name": "New name", "description": "A logo", "file": "logo.png"}}})
+}
+
+fn builtin_read(name: &str, revision: &str) -> Value {
+    json!({
+        "assetId": "555",
+        "displayName": name,
+        "description": "A logo",
+        "revisionId": revision
+    })
+}
+
+/// The asset is at revision 1 until the rename, and at `after` from then on.
+fn route_rename(env: &Env, after: &str, revision_in_response: Value) {
+    env.get_times(READ_555, 200, builtin_read("Old name", "1"), 1);
+    env.get(READ_555, 200, builtin_read("New name", after));
+    env.transport.route_json(
+        Method::Patch,
+        READ_555,
+        200,
+        json!({
+            "operationId": "op-2",
+            "done": true,
+            "error": null,
+            "response": {"assetId": "555", "revisionId": revision_in_response}
+        }),
+    );
+}
+
+fn file_binding(applied: &Applied) -> FileBinding {
+    applied
+        .state
+        .resource("assets.logo")
+        .unwrap()
+        .files
+        .get("file")
+        .unwrap()
+        .clone()
+}
+
+fn sent_form(env: &Env) -> String {
+    let patch = env
+        .requests()
+        .into_iter()
+        .find(|r| r.method == Method::Patch)
+        .unwrap();
+    assert!(
+        patch.url.contains("updateMask=displayName"),
+        "{}",
+        patch.url
+    );
+    env.form(&patch)
+}
+
+#[tokio::test]
+async fn a_rename_moves_the_revision_and_the_stored_identity_follows_it() {
+    let env = Env::new("identity-follows-rename");
+    let state = bound_at_revision_one(&env);
+    route_rename(&env, "2", json!("2"));
+
+    let applied = run_apply(&env, builtin_asset(), renamed_project(), state).await;
+
+    let logo = result(&applied, "assets.logo");
+    assert_eq!(
+        logo.outcome,
+        Outcome::Updated,
+        "{:?} {:?}",
+        logo.error,
+        logo.skipped
+    );
+    assert_eq!(logo.written, ["name", "description"]);
+    assert!(logo.unconfirmed.is_empty(), "{:?}", logo.unconfirmed);
+    // One call, and it carries the name and no file.
+    env.assert_writes(&[(Method::Patch, READ_555)]);
+    let form = sent_form(&env);
+    assert!(form.contains(r#""displayName":"New name""#), "{form}");
+    assert!(form.contains(r#""description":"A logo""#), "{form}");
+    assert!(!form.contains("fileContent"), "{form}");
+    // The identity moved with the revision; the hash is still the file's.
+    let binding = file_binding(&applied);
+    assert_eq!(binding.remote_id, "2");
+    assert_eq!(binding.sha256, sha(LOGO));
+
+    // The next plan finds nothing to do, and so uploads nothing.
+    let again = run_plan(&env, builtin_asset(), renamed_project(), &applied.state).await;
+    let found = again
+        .resources
+        .iter()
+        .find(|r| r.address == "assets.logo")
+        .unwrap();
+    assert_eq!(found.action, Action::None, "{:?}", found.changes);
+    assert!(found.changes.is_empty());
+    assert!(!again.has_changes());
+    env.assert_writes(&[(Method::Patch, READ_555)]);
+}
+
+#[tokio::test]
+async fn a_file_that_changed_since_its_upload_and_is_not_in_the_call_keeps_its_old_identity() {
+    let env = Env::new("identity-file-changed-after-plan");
+    let mut state = bound_at_revision_one(&env);
+    route_rename(&env, "2", json!("2"));
+
+    // The plan sees the file as it was uploaded, so the call carries the name alone. The file is
+    // then edited before apply writes.
+    let planned = run_plan(&env, builtin_asset(), renamed_project(), &state).await;
+    let found = planned
+        .resources
+        .iter()
+        .find(|r| r.address == "assets.logo")
+        .unwrap();
+    assert_eq!(found.changes.len(), 1, "{:?}", found.changes);
+    assert_eq!(found.changes[0].name, "name");
+    env.file("logo.png", b"edited after the plan");
+
+    let sections: Map<String, Value> = renamed_project().as_object().cloned().unwrap();
+    let definitions = [builtin_asset()];
+    let input = ApplyInput {
+        definitions: &definitions,
+        sections: &sections,
+        universe: "100",
+        project_dir: &env.dir,
+        options: ApplyOptions {
+            allow_purchases: false,
+            publish: false,
+            written_by: "test",
+            written_at: "2026-12-01T00:00:00Z",
+            lock_owner: "me",
+            now: 1_000,
+            lock_seconds: 600,
+        },
+    };
+    let store = MemoryStore::new();
+    let mut version = None;
+    let report = crate::apply::apply_plan(
+        &env.client,
+        &input,
+        &planned,
+        &mut state,
+        &mut version,
+        &store,
+    )
+    .await
+    .unwrap();
+    let applied = Applied { report, state };
+    let logo = result(&applied, "assets.logo");
+    assert_eq!(logo.outcome, Outcome::Updated, "{:?}", logo.error);
+    env.assert_writes(&[(Method::Patch, READ_555)]);
+    assert!(!sent_form(&env).contains("fileContent"));
+    // The binding is untouched, so the next plan still sees the file as changed.
+    let binding = file_binding(&applied);
+    assert_eq!(binding.remote_id, "1");
+    assert_eq!(binding.sha256, sha(LOGO));
+
+    let again = run_plan(&env, builtin_asset(), renamed_project(), &applied.state).await;
+    let found = again
+        .resources
+        .iter()
+        .find(|r| r.address == "assets.logo")
+        .unwrap();
+    assert_eq!(found.action, Action::Update);
+    assert_eq!(found.changes.len(), 1, "{:?}", found.changes);
+    assert_eq!(found.changes[0].name, "file");
+    assert_eq!(
+        found.changes[0].note.as_deref(),
+        Some("the local file changed")
+    );
+}
+
+#[tokio::test]
+async fn a_response_with_no_identity_leaves_the_binding_alone_and_says_so() {
+    let env = Env::new("identity-none-in-response");
+    let state = bound_at_revision_one(&env);
+    route_rename(&env, "2", Value::Null);
+
+    let applied = run_apply(&env, builtin_asset(), renamed_project(), state).await;
+
+    let logo = result(&applied, "assets.logo");
+    assert_eq!(logo.outcome, Outcome::Updated, "{:?}", logo.error);
+    env.assert_writes(&[(Method::Patch, READ_555)]);
+    let binding = file_binding(&applied);
+    assert_eq!(binding.remote_id, "1");
+    assert_eq!(binding.sha256, sha(LOGO));
+    assert_eq!(logo.unconfirmed.len(), 1, "{:?}", logo.unconfirmed);
+    assert_eq!(logo.unconfirmed[0].name, "file");
+    assert!(
+        logo.unconfirmed[0].reason.contains("no identity"),
+        "{}",
+        logo.unconfirmed[0].reason
+    );
+}
+
+#[test]
+fn only_the_assets_update_and_the_places_publish_have_an_identity_and_only_the_asset_is_changed() {
+    let mut with_identity: Vec<(String, String)> = Vec::new();
+    for definition in rollout_resources::builtin().unwrap() {
+        let targets = definition
+            .create
+            .iter()
+            .map(|t| ("create", t))
+            .chain(definition.update.iter().map(|(n, t)| (n.as_str(), t)));
+        for (name, target) in targets {
+            if target.identity.is_some() {
+                with_identity.push((definition.kind.clone(), name.to_owned()));
+                // Every property written to such a target.
+                for (property_name, property) in &definition.properties {
+                    if property.write.iter().any(|r| r.target == name) {
+                        let is_file =
+                            matches!(property.kind, rollout_resources::PropertyKind::File { .. });
+                        let expected: &[&str] = match definition.kind.as_str() {
+                            // The name and the description change the revision without a file.
+                            "asset" => &["name", "description", "file"],
+                            // Only the file is written to the publish target, so a call to it
+                            // always carries the file: nothing is refreshed that was not sent.
+                            _ => &["file"],
+                        };
+                        assert!(
+                            expected.contains(&property_name.as_str()),
+                            "{property_name}"
+                        );
+                        assert_eq!(is_file, property_name == "file");
+                    }
+                }
+            }
+        }
+    }
+    with_identity.sort();
+    assert_eq!(
+        with_identity,
+        [
+            ("asset".to_owned(), "main".to_owned()),
+            ("place".to_owned(), "publish".to_owned())
+        ]
+    );
+}

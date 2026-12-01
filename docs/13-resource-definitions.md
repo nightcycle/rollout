@@ -408,7 +408,7 @@ Body kinds:
 - **Create.** Build the `create` body from every desired property that writes to `create`, call it, and read the new ID at `id`. Any desired property that only writes to an update target is then written by that target.
 - **Update.** Group the changed properties by target and make one call per target. The calls run in the order the targets are written under `update`, whether a property chose its target with `write` or `write-when`, so the author of a definition controls the order by where each target is written. With `mask`, list only the fields being written.
 - **Confirm.** After writing, read the resource again and compare. A property that still differs is reported as "written, but the live value did not change".
-- **Files.** After an upload, the identity read back is stored in state beside the local file's hash. *Specified, not built yet:* some identities move when anything about the item changes: an asset gets a new revision for a change to its name alone. So after any call to a target that has `identity`, the file written to that target has its stored identity brought up to date from the response, also when the file was not part of the call, provided the local file is still the one that was uploaded. Otherwise the next plan would take the new revision for a changed file and upload the same bytes again.
+- **Files.** After an upload, the identity read back is stored in state beside the local file's hash. Some identities move when anything about the item changes: an asset gets a new revision for a change to its name alone. So after any call to a target that has `identity`, the file written to that target has its stored identity brought up to date from the response, also when the file was not part of the call, provided the local file is still the one that was uploaded. Otherwise the next plan would take the new revision for a changed file and upload the same bytes again. When such a response carries no identity, the stored one is left alone and the result says so.
 - **Remove.** *Specified, not built yet:* a `remove` call may carry a `caution`, one sentence from Roblox's document on what removing does beyond the obvious (`Roblox's document says this is permanent and cannot be undone.`); the plan prints it under the removal. `remove: none` means the resource is only dropped from state. `remove: { set: {...} }` writes those property values first, through the update targets. Each property named there must be one an update target writes. `remove: { op: ..., params: ..., body: ..., fixed: ... }` is a target like `create`, for a resource Roblox can delete or archive: apply calls it, and drops the resource from state when the call succeeds. Its body is `none` or `json`, no property writes to it, and it takes `fixed` but not `mask`, `id` or `identity`. `remove` joins `create` and `item` as a reserved name.
 
 ### Order
@@ -517,7 +517,7 @@ id: label
 - Nothing has to be recorded for rollout to find the item: the plan reads every item the project names, by its label. Whether it exists is what Roblox says. With a `list`, the list decides, after its filters: an item that is not in it does not exist, whether or not state records it, and a list that cannot be read leaves the question open, with a skip that says so. Without a `list`, the first source under `read` that is not `optional` decides: when it answers 404 the item does not exist, and any other failure leaves it an existing item whose properties could not be read. With a `create` the plan creates a missing item; without one the item is skipped, with the reason that it does not exist on Roblox and rollout cannot create it.
 - State records the item once rollout has created or first updated it, so that removing it from the project is noticed, and so its file bindings have somewhere to live.
 - With a `list`, import names each item by its ID, as it is, and needs no `label` rule. Without a `list`, import reads what the project or state already names, each by its label: one that exists is written into the project and recorded in state; one whose identifying read answers 404 is left as the project has it, with a skip saying it is not on Roblox yet.
-- *Specified, not built yet.* A create with nothing to carry is not made. When every element of the lists in the create's body is left out (see "Lists in a body") and no property is written to it, there is nothing to send; the item is addressed by its label all the same, and the properties the project sets are written through the update targets, as after any create. A translation is made this way when the project sets its description and not its name.
+- A create with nothing to carry is not made. When every element of the lists in the create's body is left out (see "Lists in a body") and no property is written to it, there is nothing to send; the item is addressed by its label all the same, and the properties the project sets are written through the update targets, as after any create. A translation is made this way when the project sets its description and not its name. It does not apply to a create that has a `wait` or a `then`. When the project sets nothing an update target writes either, there is nothing to do, and the plan skips the item saying which properties to set.
 - `create` needs no `id` pointer: the new item's ID is its label. When the kind has a `list` and the create wrote nothing that can be read back, the list is read again to confirm it: an item that is not there is still reported as created, with `unconfirmed: Roblox's list does not have it yet`.
 
 ### A follow-up call
@@ -564,29 +564,23 @@ Some bodies are lists, or hold one: adding a supported language sends a list of 
 
 ```yaml
 update:
-  main:
+  name:
     op: PATCH gameinternationalization/v1/name-description/games/{gameId}
     params: { gameId: $experience.id }
     body: json
     fixed:
       /data/0/languageCode: $id
       /data/0/updateType: Name
-      /data/1/languageCode: $id
-      /data/1/updateType: Description
 properties:
   name:
     type: string
     read: item:/name
-    write: main:/data/0/name
-  description:
-    type: string
-    read: item:/description
-    write: main:/data/1/description
+    write: name:/data/0/name
 ```
 
 - `/data/0/name` puts `name` in the first element of the list `data`, creating the list and the element as needed. Positions below the highest one written, and not written themselves, are an error when the call is built: a body never has a hole in a list.
 - When every pointer of a body begins with a number, the body itself is a list. A body that has a position and a name at the same place is an error, reported when the definition is loaded where it can be seen there.
-- **An element that properties write into is a change, and a change with no value is not sent.** Such an element is part of the body only when this call writes at least one of those properties. Otherwise it is left out together with its `fixed` entries, and the elements after it move up. In the example, a change to the description alone sends one element: the second, with its language and its `updateType`. An element that only `fixed` entries write into is always sent. If every element of a list is left out, the list is sent empty. The rule is decided from the positions as written in the definition, before any element moves, and so is a hole: a position nothing in the definition writes is an error whether or not the elements around it are sent. An element that both a property and a `fixed` entry write into counts as written by a property.
+- **An element that properties write into is a change, and a change with no value is not sent.** Such an element is part of the body only when this call writes at least one of those properties. Otherwise it is left out together with its `fixed` entries, and the elements after it move up. Where a body has two elements, each written by one property, a change to the second property alone sends one element: the second, with its `fixed` entries, in the first position. An element that only `fixed` entries write into is always sent. If every element of a list is left out, the list is sent empty. The rule is decided from the positions as written in the definition, before any element moves, and so is a hole: a position nothing in the definition writes is an error whether or not the elements around it are sent. An element that both a property and a `fixed` entry write into counts as written by a property.
 - A position is a segment of digits with no sign and no leading zero. At most 10,000 positions are allowed in one list.
 - A mask is unaffected: it still names the first segment, and a body that is a list has none.
 - Read pointers already accept a position; this is the same meaning on the write side.

@@ -303,6 +303,17 @@ fn element(update: &str, field: &str, text: &str) -> Value {
     json!({"languageCode": "es", "updateType": update, field: text})
 }
 
+/// No call has two elements for one language code (Roblox refuses it: error 49).
+fn assert_no_duplicate_codes(env: &Env) {
+    for request in env.writes() {
+        if !request.url.contains(NAMES) {
+            continue;
+        }
+        let elements = body_of(&request)["data"].as_array().cloned().unwrap();
+        assert_eq!(elements.len(), 1, "{}: {elements:?}", request.url);
+    }
+}
+
 fn name_element(text: &str) -> Value {
     element("Name", "name", text)
 }
@@ -755,7 +766,7 @@ async fn a_changed_name_alone_sends_only_its_element() {
 }
 
 #[tokio::test]
-async fn both_changed_send_two_elements_name_first() {
+async fn both_changed_are_two_calls_name_first() {
     let env = Env::new("apply-both");
     env.source("en");
     env.names_then(
@@ -765,11 +776,19 @@ async fn both_changed_send_two_elements_name_first() {
     env.route(Method::Patch, NAMES, 200, json!({"failedOperations": []}));
     let project = json!({"translations": {"es": {"description": "Un juego", "name": "Juego"}}});
     let applied = run_apply(&env, project, State::new()).await;
-    env.assert_writes(&[(
-        Method::Patch,
-        NAMES,
-        json!({"data": [name_element("Juego"), description_element("Un juego")]}),
-    )]);
+    env.assert_writes(&[
+        (
+            Method::Patch,
+            NAMES,
+            json!({"data": [name_element("Juego")]}),
+        ),
+        (
+            Method::Patch,
+            NAMES,
+            json!({"data": [description_element("Un juego")]}),
+        ),
+    ]);
+    assert_no_duplicate_codes(&env);
     let es = result(&applied, "translations.es");
     assert_eq!(es.outcome, Outcome::Updated);
     assert_eq!(es.written, ["name", "description"]);
@@ -777,7 +796,7 @@ async fn both_changed_send_two_elements_name_first() {
 }
 
 #[tokio::test]
-async fn a_translation_for_a_language_with_no_row_is_a_create_with_the_same_shapes() {
+async fn a_translation_for_a_language_with_no_row_is_a_create_then_the_description() {
     let env = Env::new("apply-create");
     env.source("en");
     env.names_then(
@@ -790,11 +809,20 @@ async fn a_translation_for_a_language_with_no_row_is_a_create_with_the_same_shap
     env.route(Method::Patch, NAMES, 200, json!({"failedOperations": []}));
     let project = json!({"translations": {"es": {"name": "Juego", "description": "Un juego"}}});
     let applied = run_apply(&env, project, State::new()).await;
-    env.assert_writes(&[(
-        Method::Patch,
-        NAMES,
-        json!({"data": [name_element("Juego"), description_element("Un juego")]}),
-    )]);
+    // The create sets the name, and the description is written after it, in a call of its own.
+    env.assert_writes(&[
+        (
+            Method::Patch,
+            NAMES,
+            json!({"data": [name_element("Juego")]}),
+        ),
+        (
+            Method::Patch,
+            NAMES,
+            json!({"data": [description_element("Un juego")]}),
+        ),
+    ]);
+    assert_no_duplicate_codes(&env);
     let es = result(&applied, "translations.es");
     assert_eq!(es.outcome, Outcome::Created);
     assert_eq!(es.id.as_deref(), Some("es"));
@@ -819,10 +847,86 @@ async fn a_new_translation_with_only_a_description_sends_only_that_element() {
         NAMES,
         json!({"data": [description_element("Un juego")]}),
     )]);
-    assert_eq!(
-        result(&applied, "translations.es").outcome,
-        Outcome::Created
+    assert_no_duplicate_codes(&env);
+    let es = result(&applied, "translations.es");
+    // No create is sent, and the item is still reported as created and bound.
+    assert_eq!(es.outcome, Outcome::Created);
+    assert_eq!(es.id.as_deref(), Some("es"));
+    assert_eq!(es.written, ["description"]);
+    assert_eq!(applied.state.resource("translations.es").unwrap().id, "es");
+}
+
+#[tokio::test]
+async fn a_failure_on_the_description_call_counts_the_name_as_written_and_not_the_description() {
+    let env = Env::new("apply-second-call-fails");
+    env.source("en");
+    env.route(
+        Method::Get,
+        NAMES,
+        200,
+        rows(vec![row("es", "Viejo", "Viejo")]),
     );
+    env.transport.route_json_times(
+        Method::Patch,
+        NAMES,
+        200,
+        json!({"failedOperations": []}),
+        1,
+    );
+    env.route(
+        Method::Patch,
+        NAMES,
+        200,
+        json!({"failedOperations": [{"languageCode": "es", "updateType": "Description"}]}),
+    );
+    let project = json!({"translations": {"es": {"name": "Juego", "description": "Un juego"}}});
+    let applied = run_apply(&env, project, State::new()).await;
+    env.assert_writes(&[
+        (
+            Method::Patch,
+            NAMES,
+            json!({"data": [name_element("Juego")]}),
+        ),
+        (
+            Method::Patch,
+            NAMES,
+            json!({"data": [description_element("Un juego")]}),
+        ),
+    ]);
+    let es = result(&applied, "translations.es");
+    assert_eq!(es.outcome, Outcome::Failed);
+    assert_eq!(es.written, ["name"]);
+    assert!(es.error.as_deref().unwrap().contains("reported a failure"));
+}
+
+#[tokio::test]
+async fn a_translation_with_nothing_set_is_skipped_and_says_what_to_set() {
+    let env = Env::new("plan-empty-translation");
+    env.source("en");
+    env.route(
+        Method::Get,
+        NAMES,
+        200,
+        rows(vec![row("en", "Game", "A game")]),
+    );
+    let project = json!({"translations": {"es": {}}});
+    let found = run_plan(&env, project.clone(), &State::new()).await;
+    let es = resource(&found, "translations.es");
+    assert_eq!(es.action, Action::None);
+    assert_eq!(es.skipped.len(), 1);
+    assert_eq!(
+        es.skipped[0].reason,
+        "nothing to write: set name or description"
+    );
+    let applied = run_apply(&env, project, State::new()).await;
+    env.assert_writes(&[]);
+    let es = result(&applied, "translations.es");
+    assert_eq!(es.outcome, Outcome::Unchanged);
+    assert_eq!(
+        es.skipped[0].reason,
+        "nothing to write: set name or description"
+    );
+    assert!(applied.state.resource("translations.es").is_none());
 }
 
 #[tokio::test]
@@ -893,17 +997,21 @@ async fn a_failed_operation_on_a_create_binds_nothing() {
 }
 
 #[tokio::test]
-async fn removing_a_translation_blanks_both_values() {
+async fn removing_a_translation_blanks_both_values_in_two_calls() {
     let env = Env::new("apply-remove-translation");
     env.source("en");
     env.route(Method::Get, NAMES, 200, rows(vec![row("es", "", "")]));
     env.route(Method::Patch, NAMES, 200, json!({"failedOperations": []}));
     let applied = run_apply(&env, json!({}), bound(&[("translations.es", "es")])).await;
-    env.assert_writes(&[(
-        Method::Patch,
-        NAMES,
-        json!({"data": [name_element(""), description_element("")]}),
-    )]);
+    env.assert_writes(&[
+        (Method::Patch, NAMES, json!({"data": [name_element("")]})),
+        (
+            Method::Patch,
+            NAMES,
+            json!({"data": [description_element("")]}),
+        ),
+    ]);
+    assert_no_duplicate_codes(&env);
     let es = result(&applied, "translations.es");
     assert_eq!(es.outcome, Outcome::Removed);
     assert!(es.unconfirmed.is_empty(), "{:?}", es.unconfirmed);
@@ -945,9 +1053,15 @@ async fn one_apply_adds_the_language_before_its_translation() {
         (
             Method::Patch,
             NAMES,
-            json!({"data": [french("Name", "name", "Jeu"), french("Description", "description", "Un jeu")]}),
+            json!({"data": [french("Name", "name", "Jeu")]}),
+        ),
+        (
+            Method::Patch,
+            NAMES,
+            json!({"data": [french("Description", "description", "Un jeu")]}),
         ),
     ]);
+    assert_no_duplicate_codes(&env);
     let order: Vec<&str> = applied
         .report
         .resources
