@@ -1,5 +1,6 @@
 //! Developer tasks for rollout. Run with `cargo xtask <task>`.
 
+mod contract;
 mod pin;
 mod report;
 mod validation;
@@ -12,13 +13,13 @@ use std::{
 
 use rollout_spec::{Spec, diff};
 
-const USAGE: &str = "Usage: cargo xtask <task>\n\nTasks:\n  spec-diff <old.json> <new.json> [--format markdown|json]\n  spec-report <old.json> <new.json> --old-commit <sha> --new-commit <sha> [--format json]\n  spec-pin <new-openapi.json> --commit <sha> --committed-at <RFC3339> --fetched-at <YYYY-MM-DD> [--spec-dir <dir>]\n\nspec-diff defaults to markdown; spec-report always prints JSON. Differences do not cause a failure exit code.";
+const USAGE: &str = "Usage: cargo xtask <task>\n\nTasks:\n  contract [--spec <openapi.json>] [--patches <dir>] [--format text|json]\n  spec-diff <old.json> <new.json> [--format markdown|json]\n  spec-report <old.json> <new.json> --old-commit <sha> --new-commit <sha> [--format json]\n  spec-pin <new-openapi.json> --commit <sha> --committed-at <RFC3339> --fetched-at <YYYY-MM-DD> [--spec-dir <dir>]\n\nspec-diff defaults to markdown; spec-report always prints JSON. Spec differences do not cause a failure exit code. contract exits 1 for problems and 2 for invalid arguments or input.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     match run(&args) {
-        Ok(report) => match writeln!(io::stdout().lock(), "{report}") {
-            Ok(()) => ExitCode::SUCCESS,
+        Ok(report) => match writeln!(io::stdout().lock(), "{}", report.text) {
+            Ok(()) => ExitCode::from(report.exit_code),
             Err(error) => {
                 let _ = writeln!(io::stderr().lock(), "Could not write report: {error}");
                 ExitCode::from(2)
@@ -31,20 +32,28 @@ fn main() -> ExitCode {
     }
 }
 
-fn run(args: &[String]) -> Result<String, String> {
-    match args.first().map(String::as_str) {
+#[derive(Debug)]
+struct TaskOutput {
+    text: String,
+    exit_code: u8,
+}
+
+fn run(args: &[String]) -> Result<TaskOutput, String> {
+    let text = match args.first().map(String::as_str) {
         None => Ok(USAGE.to_owned()),
         Some("--help" | "-h") if args.len() == 1 => Ok(USAGE.to_owned()),
-        Some("spec-report" | "spec-pin") if matches!(&args[1..], [help] if help == "--help" || help == "-h") => {
+        Some("contract" | "spec-report" | "spec-pin") if matches!(&args[1..], [help] if help == "--help" || help == "-h") => {
             Ok(USAGE.to_owned())
         }
+        Some("contract") => return contract::run(&args[1..]),
         Some("spec-diff") => spec_diff(&args[1..]),
         Some("spec-report") => report::run(&args[1..]),
         Some("spec-pin") => pin::run(&args[1..]),
         Some(task) => Err(format!(
             "Unknown task or invalid arguments: {task}\n\n{USAGE}"
         )),
-    }
+    }?;
+    Ok(TaskOutput { text, exit_code: 0 })
 }
 
 fn spec_diff(args: &[String]) -> Result<String, String> {

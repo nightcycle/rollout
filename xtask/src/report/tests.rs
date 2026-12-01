@@ -1,4 +1,8 @@
-use rollout_spec::Spec;
+use rollout_spec::{Change, Spec};
+
+use crate::contract::tests::{
+    EXPERIENCE, PLACE_LIST, pinned, remove_operation, without_experience_name,
+};
 
 use super::*;
 use crate::tests::{Fixtures, args};
@@ -7,8 +11,9 @@ const OLD: &str = "47ec857d6a0805124d089d3a2f68d970ccbf70d0";
 const NEW: &str = "a1b2c3d456789012345678901234567890123456";
 
 fn spec(paths: Value) -> Spec {
-    Spec::from_value(json!({"servers": [{"url": "https://apis.roblox.com"}], "paths": paths}))
-        .unwrap()
+    let mut spec = pinned();
+    spec.apply_patch(&json!({"paths": paths})).unwrap();
+    spec
 }
 
 fn single(operation: Value) -> Spec {
@@ -19,7 +24,7 @@ fn present(old: &Spec, new: &Spec) -> Value {
     let fixtures = Fixtures::new();
     let old_path = fixtures.write("old.json", old.document().to_string().as_bytes());
     let new_path = fixtures.write("new.json", new.document().to_string().as_bytes());
-    let output = crate::run(&args(&[
+    let output = crate::tests::run(&args(&[
         "spec-report",
         &old_path,
         &new_path,
@@ -64,67 +69,67 @@ fn additive_operation_optional_parameter_and_api_key_gain() {
 }
 
 #[test]
-fn breaking_operation_removed() {
-    assert_class(&single(json!({})), &spec(json!({})), "breaking");
+fn unused_operation_removed() {
+    assert_class(&single(json!({})), &spec(json!({})), "additive");
 }
 
 #[test]
-fn breaking_parameter_removed() {
-    assert_class(&single(parameter(false)), &single(json!({})), "breaking");
+fn unused_parameter_removed() {
+    assert_class(&single(parameter(false)), &single(json!({})), "additive");
 }
 
 #[test]
-fn breaking_parameter_becomes_required() {
+fn unused_parameter_becomes_required() {
     assert_class(
         &single(parameter(false)),
         &single(parameter(true)),
-        "breaking",
+        "additive",
     );
 }
 
 #[test]
-fn breaking_required_parameter_added() {
-    assert_class(&single(json!({})), &single(parameter(true)), "breaking");
+fn unused_required_parameter_added() {
+    assert_class(&single(json!({})), &single(parameter(true)), "additive");
 }
 
 #[test]
-fn breaking_request_field_removed() {
+fn unused_request_field_removed() {
     assert_class(
         &single(json!({"requestBody": content(json!({"name": {"type": "string"}}))})),
         &single(json!({"requestBody": content(json!({}))})),
-        "breaking",
+        "additive",
     );
 }
 
 #[test]
-fn breaking_request_field_retyped() {
+fn unused_request_field_retyped() {
     assert_class(
         &single(json!({"requestBody": content(json!({"name": {"type": "string"}}))})),
         &single(json!({"requestBody": content(json!({"name": {"type": "integer"}}))})),
-        "breaking",
+        "additive",
     );
 }
 
 #[test]
-fn breaking_response_field_removed() {
+fn unused_response_field_removed() {
     assert_class(
         &single(json!({"responses": {"200": content(json!({"name": {"type": "string"}}))}})),
         &single(json!({"responses": {"200": content(json!({}))}})),
-        "breaking",
+        "additive",
     );
 }
 
 #[test]
-fn breaking_response_field_retyped() {
+fn unused_response_field_retyped() {
     assert_class(
         &single(json!({"responses": {"200": content(json!({"name": {"type": "string"}}))}})),
         &single(json!({"responses": {"200": content(json!({"name": {"type": "boolean"}}))}})),
-        "breaking",
+        "additive",
     );
 }
 
 #[test]
-fn breaking_transport_removed_even_when_auth_is_unchanged() {
+fn unused_transport_removed_even_when_auth_is_unchanged() {
     let old = spec(json!({
         "/test": {"get": {}},
         "/test#alternate": {"get": {"servers": [{"url": "https://apis.example.com"}]}}
@@ -134,15 +139,15 @@ fn breaking_transport_removed_even_when_auth_is_unchanged() {
         diff(&old, &new).changed[0].changes.as_slice(),
         [Change::TransportRemoved { .. }]
     ));
-    assert_class(&old, &new, "breaking");
+    assert_class(&old, &new, "additive");
     assert_class(&new, &old, "additive");
 }
 
 #[test]
-fn breaking_each_accepted_auth_scheme_lost_including_when_another_is_gained() {
+fn unused_each_accepted_auth_scheme_lost_including_when_another_is_gained() {
     for scheme in ["roblox-api-key", "roblox-legacy-cookie", "roblox-oauth2"] {
         let old = single(json!({"security": [{scheme: []}]}));
-        assert_class(&old, &single(json!({"security": []})), "breaking");
+        assert_class(&old, &single(json!({"security": []})), "additive");
         let replacement = if scheme == "roblox-api-key" {
             "roblox-oauth2"
         } else {
@@ -151,18 +156,18 @@ fn breaking_each_accepted_auth_scheme_lost_including_when_another_is_gained() {
         assert_class(
             &old,
             &single(json!({"security": [{replacement: []}]})),
-            "breaking",
+            "additive",
         );
     }
 }
 
 #[test]
-fn breaking_deprecated_with_or_without_metadata() {
+fn unused_deprecated_with_or_without_metadata() {
     for after in [
         json!({"deprecated": true}),
         json!({"x-roblox-deprecated": {"deprecatedDate": "2026-12-01", "description": "Use v2"}}),
     ] {
-        assert_class(&single(json!({})), &single(after), "breaking");
+        assert_class(&single(json!({})), &single(after), "additive");
     }
 }
 
@@ -256,7 +261,7 @@ fn labels_body_order_and_marker_for_every_class() {
             "a pull request moving the pin was opened",
         ),
         (
-            single(parameter(true)),
+            without_experience_name(),
             "breaking",
             json!(["spec-desync", "breaking"]),
             "The pin was not moved; a maintainer must review",
@@ -273,8 +278,10 @@ fn labels_body_order_and_marker_for_every_class() {
             format!("Upstream: https://github.com/Roblox/creator-docs/compare/{OLD}...{NEW}")
         );
         let class_offset = body.find(explanation).unwrap();
+        let impact_offset = body.find("## What this means for rollout").unwrap();
         let diff_offset = body.find(&diff(&old, &new).to_markdown()).unwrap();
-        assert!(class_offset < diff_offset);
+        assert!(class_offset < impact_offset);
+        assert!(impact_offset < diff_offset);
         assert_eq!(body.lines().last().unwrap(), marker);
     }
 }
@@ -284,7 +291,7 @@ fn pull_request_policy_and_text_are_generated_by_xtask() {
     let old = single(json!({}));
     for (new, has_pr, has_issue) in [
         (old.clone(), false, false),
-        (single(parameter(true)), false, true),
+        (without_experience_name(), false, true),
         (single(parameter(false)), true, true),
         (single(json!({"summary": "edited"})), true, false),
     ] {
@@ -350,10 +357,10 @@ fn body_limit_is_in_characters_and_retains_a_report_exactly_at_the_limit() {
     let marker = "<!-- marker -->";
     let available = BODY_LIMIT - prefix.chars().count() - marker.chars().count() - 2;
     let report = "界".repeat(available);
-    let body = bounded_body(prefix, &report, marker);
+    let body = bounded_body(prefix, &report, marker).unwrap();
     assert_eq!(body.chars().count(), BODY_LIMIT);
     assert!(!body.contains("truncated"));
-    let body = bounded_body(prefix, &(report + "界"), marker);
+    let body = bounded_body(prefix, &(report + "界"), marker).unwrap();
     assert!(body.chars().count() <= BODY_LIMIT);
     assert!(body.contains("1 lines cut"));
     assert_eq!(body.lines().last(), Some(marker));
@@ -370,7 +377,7 @@ fn report_validates_all_commit_inputs_before_reading_files() {
         "abcdefé",
     ] {
         for (old, new) in [(invalid, NEW), (OLD, invalid)] {
-            let error = crate::run(&args(&[
+            let error = crate::tests::run(&args(&[
                 "spec-report",
                 "absent-old",
                 "absent-new",
@@ -397,7 +404,7 @@ fn report_format_argument_order_and_errors() {
         "spec.json",
         single(json!({})).document().to_string().as_bytes(),
     );
-    let output = crate::run(&args(&[
+    let output = crate::tests::run(&args(&[
         "spec-report",
         &path,
         &path,
@@ -438,7 +445,7 @@ fn report_format_argument_order_and_errors() {
         let mut arguments = vec!["spec-report", "old", "new"];
         arguments.extend(tail);
         assert!(
-            crate::run(&args(&arguments))
+            crate::tests::run(&args(&arguments))
                 .unwrap_err()
                 .contains("Usage:")
         );
@@ -447,7 +454,7 @@ fn report_format_argument_order_and_errors() {
         let bad = fixtures.write("bad.json", invalid.as_bytes());
         for (old, new) in [(&path, &bad), (&bad, &path)] {
             assert!(
-                crate::run(&args(&[
+                crate::tests::run(&args(&[
                     "spec-report",
                     old,
                     new,
@@ -463,7 +470,7 @@ fn report_format_argument_order_and_errors() {
     }
     let absent = fixtures.directory.join("absent.json");
     assert!(
-        crate::run(&args(&[
+        crate::tests::run(&args(&[
             "spec-report",
             &path,
             absent.to_str().unwrap(),
@@ -474,5 +481,150 @@ fn report_format_argument_order_and_errors() {
         ]))
         .unwrap_err()
         .contains("Could not read")
+    );
+}
+
+#[test]
+fn unused_removal_has_no_contract_impact_and_says_so_in_the_body() {
+    let report = present(&single(json!({})), &pinned());
+    assert_eq!(report["class"], "additive");
+    assert_eq!(report["contract"], json!([]));
+    assert_eq!(report["used_operations_changed"], json!([]));
+    assert_eq!(report["stale_overlays"], json!([]));
+    assert!(
+        report["body"]
+            .as_str()
+            .unwrap()
+            .contains("No operation or field rollout uses is affected.")
+    );
+}
+
+#[test]
+fn removing_a_used_field_is_breaking_and_reports_the_same_contract_problem() {
+    let new = without_experience_name();
+    let report = present(&pinned(), &new);
+    let contract = contract::check(new, &rollout_overlay::builtin().unwrap()).unwrap();
+    assert_eq!(report["class"], "breaking");
+    assert_eq!(report["contract"], contract.problems_json());
+    assert_eq!(report["contract"].as_array().unwrap().len(), 1);
+    assert_eq!(report["contract"][0]["definition"], "experience");
+    assert_eq!(report["contract"][0]["location"], "properties.name.read");
+    assert_eq!(report["used_operations_changed"], json!([EXPERIENCE]));
+    let body = report["body"].as_str().unwrap();
+    assert!(body.contains("- experience: properties.name.read: `/displayName`"));
+    assert!(body.contains(&format!("- {EXPERIENCE}: changed and used by rollout")));
+    assert!(!body.contains("No operation or field rollout uses is affected."));
+}
+
+#[test]
+fn nonbreaking_used_operation_change_is_additive_and_uses_canonical_id() {
+    let old = pinned();
+    let mut document = old.document().clone();
+    let op = old.operation("Cloud_GetUniverse").unwrap();
+    document.pointer_mut(&op.transports[0].pointer).unwrap()["parameters"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"name": "newOptional", "in": "query"}));
+    let report = present(&old, &Spec::from_value(document).unwrap());
+    assert_eq!(report["class"], "additive");
+    assert_eq!(report["contract"], json!([]));
+    assert_eq!(report["used_operations_changed"], json!([op.id]));
+    assert!(
+        report["body"]
+            .as_str()
+            .unwrap()
+            .contains(&format!("- {}: changed and used by rollout", op.id))
+    );
+}
+
+#[test]
+fn removed_used_operation_and_overlay_target_are_both_reported() {
+    let old = pinned();
+    let report = present(&old, &remove_operation(&old, PLACE_LIST));
+    assert_eq!(report["class"], "breaking");
+    assert_eq!(report["used_operations_changed"], json!([PLACE_LIST]));
+    let problems = report["contract"].as_array().unwrap();
+    assert_eq!(problems.len(), 2);
+    assert_eq!(problems[0]["definition"], "place-list-items");
+    assert_eq!(problems[0]["kind"], "overlay-apply");
+    assert_eq!(problems[1]["definition"], "place");
+    assert_eq!(problems[1]["location"], "list.op");
+    let body = report["body"].as_str().unwrap();
+    assert!(body.contains("- place-list-items: spec: cannot apply overlay"));
+    assert!(body.contains("- place: list.op: the spec has no operation"));
+}
+
+#[test]
+fn failing_overlay_alone_is_breaking_even_when_no_definition_uses_its_target() {
+    let old = pinned();
+    let report = present(
+        &old,
+        &remove_operation(&old, "GET games/v2/games/{universeId}/media"),
+    );
+    assert_eq!(report["class"], "breaking");
+    assert_eq!(report["used_operations_changed"], json!([]));
+    assert_eq!(report["contract"].as_array().unwrap().len(), 1);
+    assert_eq!(report["contract"][0]["definition"], "public-reads");
+}
+
+#[test]
+fn stale_builtin_overlays_are_listed_in_json_and_body() {
+    let old = pinned();
+    let mut new = old.clone();
+    rollout_overlay::apply_to_spec(&mut new, &rollout_overlay::builtin().unwrap()).unwrap();
+    let report = present(&old, &new);
+    assert_eq!(report["class"], "additive");
+    assert_eq!(report["contract"], json!([]));
+    assert_eq!(
+        report["stale_overlays"],
+        json!(["place-list-items", "public-reads"])
+    );
+    let body = report["body"].as_str().unwrap();
+    assert!(body.contains("- place-list-items: can be deleted"));
+    assert!(body.contains("- public-reads: can be deleted"));
+}
+
+#[test]
+fn truncation_retains_every_contract_used_operation_and_stale_overlay_entry() {
+    let old = pinned();
+    let mut new = without_experience_name();
+    rollout_overlay::apply_to_spec(&mut new, &rollout_overlay::builtin().unwrap()).unwrap();
+    let mut paths = json!({});
+    for index in 0..2_000 {
+        paths[format!("/new-{index:04}")] =
+            json!({"get": {"summary": "A long unrelated addition"}});
+    }
+    new.apply_patch(&json!({"paths": paths})).unwrap();
+    let report = present(&old, &new);
+    assert_eq!(report["class"], "breaking");
+    let body = report["body"].as_str().unwrap();
+    assert!(body.chars().count() <= BODY_LIMIT);
+    assert!(body.contains("Report truncated:"));
+    for problem in report["contract"].as_array().unwrap() {
+        assert!(body.contains(&format!(
+            "- {}: {}: {}",
+            problem["definition"].as_str().unwrap(),
+            problem["location"].as_str().unwrap(),
+            problem["message"].as_str().unwrap()
+        )));
+    }
+    for operation in report["used_operations_changed"].as_array().unwrap() {
+        assert!(body.contains(&format!(
+            "- {}: changed and used by rollout",
+            operation.as_str().unwrap()
+        )));
+    }
+    for overlay in report["stale_overlays"].as_array().unwrap() {
+        assert!(body.contains(&format!("- {}: can be deleted", overlay.as_str().unwrap())));
+    }
+    assert_eq!(body.lines().last(), report["marker"].as_str());
+}
+
+#[test]
+fn an_oversized_fixed_impact_is_rejected_instead_of_truncated_or_exceeding_the_limit() {
+    assert!(
+        bounded_body(&"x".repeat(BODY_LIMIT), "diff", "marker")
+            .unwrap_err()
+            .contains("impact section")
     );
 }

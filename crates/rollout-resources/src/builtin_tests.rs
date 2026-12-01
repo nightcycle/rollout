@@ -1,7 +1,6 @@
 use std::collections::BTreeSet;
 
 use rollout_lenient::Warnings;
-use rollout_spec::Spec;
 use serde_json::{Value, json};
 
 use super::*;
@@ -50,47 +49,69 @@ fn builtin_lists_five_kinds_in_order() {
     assert_eq!(builtin_definition("nope").unwrap(), None);
 }
 
-/// Problems the pinned spec causes and the definitions cannot avoid: the spec's response for
-/// `GET develop/v1/universes/{universeId}/places` types `/data/[]` as a bare object with no
-/// fields, so the item id pointer `/id` cannot be found. Each entry is `(resource kind, problem kind, location)`.
-/// The test below fails when an entry stops applying, so the list cannot go stale.
-const KNOWN_SPEC_GAPS: [(&str, &str, &str); 1] = [("place", "unknown-pointer", "list.id")];
+#[test]
+fn builtin_patches_empty_matches_original_files() {
+    let original: Vec<_> = kinds().into_iter().map(get).collect();
+    assert_eq!(builtin::builtin_with_patches(&[]).unwrap(), original);
+    assert_eq!(
+        builtin::builtin_with_patches(&[]).unwrap(),
+        builtin().unwrap()
+    );
+}
 
 #[test]
-fn every_builtin_passes_the_contract_check() {
-    let spec = Spec::embedded().unwrap();
-    let mut seen = Vec::new();
-    for definition in builtin().unwrap() {
-        let problems = validate(&definition, &spec);
-        let mut unexpected = Vec::new();
-        for p in &problems {
-            let key = (
-                definition.kind.as_str(),
-                p.kind.as_str(),
-                p.location.as_str(),
-            );
-            if KNOWN_SPEC_GAPS.contains(&key) {
-                seen.push((key.0.to_owned(), key.1.to_owned(), key.2.to_owned()));
-            } else {
-                unexpected.push(format!("{} at {}: {}", p.kind, p.location, p.message));
-            }
-        }
-        assert!(
-            unexpected.is_empty(),
-            "{} has contract problems:
-{}",
-            definition.kind,
-            unexpected.join(
-                "
-"
-            )
-        );
-    }
-    let expected: Vec<(String, String, String)> = KNOWN_SPEC_GAPS
-        .iter()
-        .map(|(a, b, c)| ((*a).to_owned(), (*b).to_owned(), (*c).to_owned()))
-        .collect();
-    assert_eq!(seen, expected, "a known spec gap no longer applies");
+fn builtin_patches_change_reads_in_order_and_remove_properties() {
+    let first = json!({"properties": {"name": {"read": "cloud:/description"}}});
+    let second = json!({"properties": {"name": {"read": "public:/name"}, "description": null}});
+    let definitions = builtin::builtin_with_patches(&[("experience", &first)]).unwrap();
+    let name = definitions[0].property("name").unwrap();
+    assert_eq!(
+        name.read,
+        [ReadRef {
+            source: "cloud".into(),
+            pointer: "/description".into()
+        }]
+    );
+    let definitions =
+        builtin::builtin_with_patches(&[("experience", &first), ("experience", &second)]).unwrap();
+    let experience = &definitions[0];
+    assert_eq!(
+        experience.property("name").unwrap().read,
+        [ReadRef {
+            source: "public".into(),
+            pointer: "/name".into()
+        }]
+    );
+    assert!(experience.property("description").is_none());
+    assert_eq!(definitions[1..], builtin().unwrap()[1..]);
+}
+
+#[test]
+fn builtin_patches_reject_unknown_kinds_and_invalid_definitions_with_locations() {
+    let error = builtin::builtin_with_patches(&[("missing-kind", &json!({}))]).unwrap_err();
+    assert!(error.to_string().contains("missing-kind"));
+    let error = builtin::builtin_with_patches(&[(
+        "experience",
+        &json!({"properties": {"name": {"type": "invalid"}}}),
+    )])
+    .unwrap_err();
+    assert!(
+        matches!(&error, DefinitionError::Invalid { location, .. } if location == "properties.name.type"),
+        "{error}"
+    );
+}
+
+#[test]
+fn builtin_patches_parse_only_after_all_patches_are_applied() {
+    let remove_type = json!({"properties": {"name": {"type": null}}});
+    let restore_type = json!({"properties": {"name": {"type": "string"}}});
+    assert!(builtin::builtin_with_patches(&[("experience", &remove_type)]).is_err());
+    let definitions = builtin::builtin_with_patches(&[
+        ("experience", &remove_type),
+        ("experience", &restore_type),
+    ])
+    .unwrap();
+    assert_eq!(definitions, builtin().unwrap());
 }
 
 #[test]

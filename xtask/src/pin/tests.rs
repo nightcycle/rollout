@@ -60,7 +60,7 @@ fn unchanged(fixtures: &Fixtures) {
 #[test]
 fn successful_pin_copies_exact_bytes_and_preserves_all_keys_and_order() {
     let (fixtures, input) = setup();
-    let output = crate::run(&arguments(&fixtures, &input)).unwrap();
+    let output = crate::tests::run(&arguments(&fixtures, &input)).unwrap();
     assert_eq!(output.lines().count(), 1);
     assert!(output.contains(COMMIT));
     assert!(output.contains(HASH));
@@ -95,7 +95,7 @@ fn successful_pin_copies_exact_bytes_and_preserves_all_keys_and_order() {
     assert!(pin_text.contains("\n  \"custom\": {\n    \"z\": [\n      1,"));
     assert_eq!(fs::read_dir(&fixtures.directory).unwrap().count(), 3);
     // The same arguments are idempotent, including the pin's exact formatting.
-    crate::run(&arguments(&fixtures, &input)).unwrap();
+    crate::tests::run(&arguments(&fixtures, &input)).unwrap();
     assert_eq!(
         fs::read_to_string(fixtures.directory.join("pin.json")).unwrap(),
         pin_text
@@ -107,7 +107,7 @@ fn missing_owned_keys_are_appended_and_snapshot_can_be_new_or_its_own_source() {
     let fixtures = Fixtures::new();
     let input = fixtures.write("download.json", INPUT);
     fixtures.write("pin.json", br#"{"license":"keep","source":"keep"}"#);
-    crate::run(&arguments(&fixtures, &input)).unwrap();
+    crate::tests::run(&arguments(&fixtures, &input)).unwrap();
     let pin: Value =
         serde_json::from_slice(&fs::read(fixtures.directory.join("pin.json")).unwrap()).unwrap();
     assert_eq!(
@@ -126,7 +126,7 @@ fn missing_owned_keys_are_appended_and_snapshot_can_be_new_or_its_own_source() {
         ]
     );
     let snapshot = fixtures.directory.join("openapi.json");
-    crate::run(&arguments(&fixtures, snapshot.to_str().unwrap())).unwrap();
+    crate::tests::run(&arguments(&fixtures, snapshot.to_str().unwrap())).unwrap();
     assert_eq!(fs::read(snapshot).unwrap(), INPUT);
 }
 
@@ -145,7 +145,7 @@ fn malformed_empty_and_zero_operation_specs_change_nothing() {
         let (fixtures, _) = setup();
         let input = fixtures.write("download.json", invalid);
         assert!(
-            crate::run(&arguments(&fixtures, &input)).is_err(),
+            crate::tests::run(&arguments(&fixtures, &input)).is_err(),
             "{invalid:?}"
         );
         unchanged(&fixtures);
@@ -157,7 +157,7 @@ fn missing_pin_changes_nothing_and_does_not_create_it() {
     let fixtures = Fixtures::new();
     let input = fixtures.write("download.json", INPUT);
     fixtures.write("openapi.json", b"old");
-    let error = crate::run(&arguments(&fixtures, &input)).unwrap_err();
+    let error = crate::tests::run(&arguments(&fixtures, &input)).unwrap_err();
     assert!(error.contains("Could not read"));
     assert!(error.contains("pin.json"));
     assert_eq!(
@@ -173,7 +173,7 @@ fn unreadable_malformed_and_non_object_pins_change_nothing() {
     for invalid in [b"{".as_slice(), b"[]", b"null", b"\xff"] {
         let (fixtures, input) = setup();
         fixtures.write("pin.json", invalid);
-        assert!(crate::run(&arguments(&fixtures, &input)).is_err());
+        assert!(crate::tests::run(&arguments(&fixtures, &input)).is_err());
         assert_eq!(
             fs::read(fixtures.directory.join("openapi.json")).unwrap(),
             b"previous snapshot bytes"
@@ -187,7 +187,7 @@ fn unreadable_malformed_and_non_object_pins_change_nothing() {
     let input = fixtures.write("download.json", INPUT);
     fs::create_dir(fixtures.directory.join("pin.json")).unwrap();
     assert!(
-        crate::run(&arguments(&fixtures, &input))
+        crate::tests::run(&arguments(&fixtures, &input))
             .unwrap_err()
             .contains("Could not read")
     );
@@ -203,7 +203,7 @@ fn unreadable_source_changes_nothing() {
         fixtures.directory.join("absent.json"),
     ] {
         assert!(
-            crate::run(&arguments(&fixtures, input.to_str().unwrap()))
+            crate::tests::run(&arguments(&fixtures, input.to_str().unwrap()))
                 .unwrap_err()
                 .contains("Could not read")
         );
@@ -230,7 +230,7 @@ fn fetched_date_validation_includes_calendar_rules() {
         let mut arguments = arguments(&fixtures, &input);
         arguments[7] = invalid.to_owned();
         assert!(
-            crate::run(&arguments)
+            crate::tests::run(&arguments)
                 .unwrap_err()
                 .starts_with("--fetched-at must be a valid YYYY-MM-DD date."),
             "{invalid:?}"
@@ -262,7 +262,9 @@ fn committed_timestamp_validation_accepts_offsets_and_rejects_injection() {
         let mut arguments = arguments(&fixtures, &input);
         arguments[5] = invalid.to_owned();
         assert!(
-            crate::run(&arguments).unwrap_err().contains("RFC 3339"),
+            crate::tests::run(&arguments)
+                .unwrap_err()
+                .contains("RFC 3339"),
             "{invalid:?}"
         );
         unchanged(&fixtures);
@@ -291,7 +293,7 @@ fn pin_commit_and_argument_errors_happen_before_writes() {
         let mut arguments = arguments(&fixtures, &input);
         arguments[3] = invalid.to_owned();
         assert!(
-            crate::run(&arguments)
+            crate::tests::run(&arguments)
                 .unwrap_err()
                 .contains("7 to 40 hexadecimal")
         );
@@ -305,7 +307,11 @@ fn pin_commit_and_argument_errors_happen_before_writes() {
         args(&["spec-pin", &input, "--unknown", "abc"]),
         args(&["spec-pin", &input, "--commit", COMMIT, "--commit", COMMIT]),
     ] {
-        assert!(crate::run(&arguments).unwrap_err().contains("Usage:"));
+        assert!(
+            crate::tests::run(&arguments)
+                .unwrap_err()
+                .contains("Usage:")
+        );
     }
     unchanged(&fixtures);
 }

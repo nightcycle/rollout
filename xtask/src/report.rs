@@ -1,9 +1,12 @@
 //! Watcher policy and GitHub presentation; no network access.
 
-use rollout_spec::{Change, SpecDiff, diff};
+use rollout_spec::{SpecDiff, diff};
 use serde_json::{Value, json};
 
-use crate::{read_spec, validation};
+use crate::{
+    contract::{self, Contract},
+    read_spec, validation,
+};
 
 const BODY_LIMIT: usize = 60_000;
 
@@ -40,10 +43,10 @@ impl Class {
                 "Only text-only edits were found; a pull request moving the pin was opened, without an issue."
             }
             Self::Breaking => {
-                "Potentially breaking changes were found. The pin was not moved; a maintainer must review these changes."
+                "The rollout contract check failed. The pin was not moved; a maintainer must review these changes."
             }
             Self::Additive => {
-                "Additive changes were found; a pull request moving the pin was opened for maintainer review."
+                "Structural changes passed the rollout contract check; a pull request moving the pin was opened for maintainer review."
             }
         }
     }
@@ -68,12 +71,33 @@ pub(crate) fn run(args: &[String]) -> Result<String, String> {
             "spec-report only supports --format json.",
         ));
     }
-    let report = diff(&read_spec(old_path)?, &read_spec(new_path)?);
-    serde_json::to_string(&presentation(&report, old_commit, new_commit))
-        .map_err(|error| format!("Could not encode report: {error}"))
+    let old = read_spec(old_path)?;
+    let new = read_spec(new_path)?;
+    let report = diff(&old, &new);
+    let overlays = rollout_overlay::builtin().map_err(|error| error.to_string())?;
+    let contract = contract::check(new.clone(), &overlays)?;
+    let used = contract::used_operations(&contract.definitions, &[&old, &new]);
+    let used_operations_changed: Vec<_> = report
+        .changed
+        .iter()
+        .map(|operation| &operation.id)
+        .chain(report.removed.iter().map(|operation| &operation.id))
+        .filter(|id| used.contains(*id))
+        .cloned()
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    serde_json::to_string(&presentation(
+        &report,
+        &contract,
+        &used_operations_changed,
+        old_commit,
+        new_commit,
+    )?)
+    .map_err(|error| format!("Could not encode report: {error}"))
 }
 
-fn classify(report: &SpecDiff) -> Class {
+fn classify(report: &SpecDiff, contract: &Contract) -> Class {
     if report.is_empty() {
         return if report.text_only == 0 {
             Class::None
@@ -81,53 +105,51 @@ fn classify(report: &SpecDiff) -> Class {
             Class::TextOnly
         };
     }
-    if !report.removed.is_empty()
-        || report
-            .changed
-            .iter()
-            .flat_map(|operation| &operation.changes)
-            .any(breaking)
-    {
-        Class::Breaking
-    } else {
+    if contract.problems.is_empty() {
         Class::Additive
+    } else {
+        Class::Breaking
     }
 }
 
-fn breaking(change: &Change) -> bool {
-    match change {
-        Change::ParameterRemoved { .. }
-        | Change::ParameterRequiredChanged { required: true, .. }
-        | Change::ParameterAdded { required: true, .. }
-        | Change::RequestFieldRemoved { .. }
-        | Change::RequestFieldRetyped { .. }
-        | Change::ResponseFieldRemoved { .. }
-        | Change::ResponseFieldRetyped { .. }
-        | Change::TransportRemoved { .. }
-        | Change::Deprecated { .. } => true,
-        Change::Auth { before, after } => {
-            (before.api_key && !after.api_key)
-                || (before.cookie && !after.cookie)
-                || (before.oauth2 && !after.oauth2)
-        }
-        Change::TransportAdded { .. }
-        | Change::Stability { .. }
-        | Change::Undeprecated
-        | Change::ParameterAdded {
-            required: false, ..
-        }
-        | Change::ParameterRequiredChanged {
-            required: false, ..
-        }
-        | Change::RequestFieldAdded { .. }
-        | Change::ResponseFieldAdded { .. }
-        | Change::Scopes { .. }
-        | Change::RateLimit { .. } => false,
+fn impact_section(class: Class, contract: &Contract, used_operations_changed: &[String]) -> String {
+    let mut lines = vec!["## What this means for rollout".to_owned(), String::new()];
+    if class == Class::Breaking {
+        lines.extend(contract.problems.iter().map(|problem| {
+            format!(
+                "- {}: {}: {}",
+                problem.definition, problem.location, problem.message
+            )
+        }));
     }
+    lines.extend(
+        used_operations_changed
+            .iter()
+            .map(|id| format!("- {id}: changed and used by rollout")),
+    );
+    lines.extend(
+        contract
+            .stale_overlays
+            .iter()
+            .map(|name| format!("- {name}: can be deleted")),
+    );
+    if contract.problems.is_empty()
+        && used_operations_changed.is_empty()
+        && contract.stale_overlays.is_empty()
+    {
+        lines.push("No operation or field rollout uses is affected.".to_owned());
+    }
+    lines.join("\n")
 }
 
-fn presentation(report: &SpecDiff, old_commit: &str, new_commit: &str) -> Value {
-    let class = classify(report);
+fn presentation(
+    report: &SpecDiff,
+    contract: &Contract,
+    used_operations_changed: &[String],
+    old_commit: &str,
+    new_commit: &str,
+) -> Result<Value, String> {
+    let class = classify(report, contract);
     // The CLI validates ASCII commits first. chars() also keeps this helper
     // safe for callers with shorter strings.
     let old_short: String = old_commit.chars().take(7).collect();
@@ -154,8 +176,9 @@ fn presentation(report: &SpecDiff, old_commit: &str, new_commit: &str) -> Value 
     let upstream = format!(
         "Upstream: https://github.com/Roblox/creator-docs/compare/{old_commit}...{new_commit}"
     );
-    let prefix = format!("{upstream}\n\n{}\n\n", class.explanation());
-    let body = bounded_body(&prefix, &report.to_markdown(), &marker);
+    let impact = impact_section(class, contract, used_operations_changed);
+    let prefix = format!("{upstream}\n\n{}\n\n{impact}\n\n", class.explanation());
+    let body = bounded_body(&prefix, &report.to_markdown(), &marker)?;
     // Additional metadata keeps PR naming and prose out of the workflow. The
     // workflow substitutes only the issue URL returned by GitHub in this exact
     // token; text-only PRs have no token. No spec text is used as a template.
@@ -174,21 +197,24 @@ fn presentation(report: &SpecDiff, old_commit: &str, new_commit: &str) -> Value 
         }
         Class::None | Class::Breaking => Value::Null,
     };
-    json!({
+    Ok(json!({
+        "contract": contract.problems_json(),
+        "stale_overlays": contract.stale_overlays,
+        "used_operations_changed": used_operations_changed,
         "class": class.name(),
         "title": title,
         "labels": class.labels(),
         "marker": marker,
         "body": body,
         "pull_request": pull_request
-    })
+    }))
 }
 
-fn bounded_body(prefix: &str, report: &str, marker: &str) -> String {
+fn bounded_body(prefix: &str, report: &str, marker: &str) -> Result<String, String> {
     let suffix = format!("\n\n{marker}");
     let fixed = prefix.chars().count() + suffix.chars().count();
     if fixed + report.chars().count() <= BODY_LIMIT {
-        return format!("{prefix}{report}{suffix}");
+        return Ok(format!("{prefix}{report}{suffix}"));
     }
     let lines: Vec<_> = report.lines().collect();
     let mut kept = lines.len();
@@ -198,8 +224,17 @@ fn bounded_body(prefix: &str, report: &str, marker: &str) -> String {
         let notice = format!(
             "\n\nReport truncated: {cut} lines cut; `cargo xtask spec-diff` gives the full report."
         );
-        if fixed + report_length + notice.chars().count() <= BODY_LIMIT || kept == 0 {
-            return format!("{prefix}{}{notice}{suffix}", lines[..kept].join("\n"));
+        if fixed + report_length + notice.chars().count() <= BODY_LIMIT {
+            return Ok(format!(
+                "{prefix}{}{notice}{suffix}",
+                lines[..kept].join("\n")
+            ));
+        }
+        if kept == 0 {
+            return Err(
+                "The rollout impact section exceeds the issue body limit; it cannot be truncated."
+                    .to_owned(),
+            );
         }
         kept -= 1;
         report_length = report_length.saturating_sub(lines[kept].chars().count());

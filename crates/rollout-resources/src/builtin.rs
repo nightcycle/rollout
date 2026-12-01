@@ -43,9 +43,34 @@ const FILES: [(&str, &str); 5] = [
 
 /// The five built-in definitions: experience, place, pass, product, badge.
 pub fn builtin() -> Result<Vec<Definition>, DefinitionError> {
+    builtin_with_patches(&[])
+}
+
+/// The built-in definitions, each with the given merge patches applied, in order, before parsing.
+/// `patches` pairs a kind with a patch. A patch for a kind that does not exist is an error naming the kind.
+pub fn builtin_with_patches(
+    patches: &[(&str, &serde_json::Value)],
+) -> Result<Vec<Definition>, DefinitionError> {
+    for (kind, _) in patches {
+        if !FILES.iter().any(|(name, _)| name == kind) {
+            return Err(DefinitionError::Invalid {
+                location: format!("resources.{kind}"),
+                message: format!("unknown built-in resource kind `{kind}`"),
+            });
+        }
+    }
     FILES
         .iter()
-        .map(|(_, text)| Definition::from_yaml_str(text))
+        .map(|(kind, text)| {
+            let mut value: serde_json::Value = serde_yaml_ng::from_str(text)
+                .map_err(|error| DefinitionError::Yaml(error.to_string()))?;
+            for (_, patch) in patches.iter().filter(|(name, _)| name == kind) {
+                rollout_spec::merge_patch(&mut value, patch);
+            }
+            let patched = serde_yaml_ng::to_string(&value)
+                .map_err(|error| DefinitionError::Yaml(error.to_string()))?;
+            Definition::from_yaml_str(&patched)
+        })
         .collect()
 }
 

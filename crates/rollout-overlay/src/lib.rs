@@ -220,10 +220,16 @@ fn section_map(
 }
 
 // One file and one entry here is all a new built-in overlay needs.
-const BUILTIN: &[(&str, &str)] = &[(
-    "public-reads.yml",
-    include_str!("../../../overlays/public-reads.yml"),
-)];
+const BUILTIN: &[(&str, &str)] = &[
+    (
+        "place-list-items.yml",
+        include_str!("../../../overlays/place-list-items.yml"),
+    ),
+    (
+        "public-reads.yml",
+        include_str!("../../../overlays/public-reads.yml"),
+    ),
+];
 
 /// The overlays compiled into the binary, in file-name order.
 pub fn builtin() -> Result<Vec<Overlay>, OverlayError> {

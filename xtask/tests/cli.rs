@@ -125,12 +125,11 @@ fn differences_succeed_in_both_formats_and_unreadable_or_invalid_files_exit_two(
 #[test]
 fn spec_report_prints_one_json_object_and_errors_use_stderr_and_exit_two() {
     let fixtures = WatcherFixtures::new().unwrap();
-    std::fs::write(fixtures.0.join("old.json"), r#"{"paths":{}}"#).unwrap();
-    std::fs::write(
-        fixtures.0.join("new.json"),
-        r#"{"servers":[{"url":"https://apis.roblox.com"}],"paths":{"/test":{"get":{}}}}"#,
-    )
-    .unwrap();
+    let mut spec = rollout_spec::Spec::embedded().unwrap();
+    std::fs::write(fixtures.0.join("old.json"), spec.document().to_string()).unwrap();
+    spec.apply_patch(&serde_json::json!({"paths": {"/test": {"get": {}}}}))
+        .unwrap();
+    std::fs::write(fixtures.0.join("new.json"), spec.document().to_string()).unwrap();
     for format in [vec![], vec!["--format", "json"]] {
         let output = fixtures
             .command()
@@ -229,4 +228,141 @@ fn spec_pin_uses_default_directory_and_invalid_input_exits_two_without_writing()
     );
     assert!(!pin_path.exists());
     assert_eq!(std::fs::read(snapshot_path).unwrap(), snapshot);
+}
+
+#[test]
+fn contract_pinned_spec_succeeds_in_both_formats_from_an_unrelated_directory() {
+    let fixtures = WatcherFixtures::new().unwrap();
+    for format in ["text", "json"] {
+        let output = fixtures
+            .command()
+            .args(["contract", "--format", format])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(0));
+        assert!(output.stderr.is_empty());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        if format == "text" {
+            assert_eq!(stdout.trim(), "5 definitions, 0 problems");
+        } else {
+            assert_eq!(
+                serde_json::from_str::<serde_json::Value>(&stdout).unwrap(),
+                serde_json::json!({"definitions": 5, "problems": []})
+            );
+        }
+    }
+}
+
+#[test]
+fn contract_field_removal_exits_one_and_resource_overlay_repairs_it() {
+    let fixtures = WatcherFixtures::new().unwrap();
+    let mut spec = rollout_spec::Spec::embedded().unwrap();
+    spec.apply_patch(&serde_json::json!({"components": {"schemas": {"Universe": {"properties": {"displayName": null}}}}})).unwrap();
+    std::fs::write(fixtures.0.join("new.json"), spec.document().to_string()).unwrap();
+    for format in ["text", "json"] {
+        let output = fixtures
+            .command()
+            .args(["contract", "--spec", "new.json", "--format", format])
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(1));
+        assert!(output.stderr.is_empty());
+        let stdout = String::from_utf8(output.stdout).unwrap();
+        if format == "text" {
+            assert_eq!(stdout.lines().count(), 2);
+            assert!(stdout.starts_with("experience: properties.name.read:"));
+            assert_eq!(stdout.lines().last(), Some("5 definitions, 1 problems"));
+        } else {
+            let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
+            assert_eq!(report["definitions"], 5);
+            assert_eq!(report["problems"].as_array().unwrap().len(), 1);
+            assert_eq!(report["problems"][0]["definition"], "experience");
+            assert_eq!(report["problems"][0]["location"], "properties.name.read");
+        }
+    }
+    std::fs::create_dir(fixtures.0.join("patches")).unwrap();
+    std::fs::write(fixtures.0.join("patches/fix.yml"), "rollout-patch: {reason: test repair}\nresources:\n  experience:\n    properties:\n      name: {read: 'cloud:/description'}\n").unwrap();
+    let output = fixtures
+        .command()
+        .args([
+            "contract",
+            "--spec",
+            "new.json",
+            "--patches",
+            "patches",
+            "--format",
+            "json",
+        ])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(0));
+    assert!(output.stderr.is_empty());
+    assert_eq!(
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
+        serde_json::json!({"definitions": 5, "problems": []})
+    );
+}
+
+#[test]
+fn contract_failed_overlay_exits_one_and_still_reports_the_definition_problem() {
+    let fixtures = WatcherFixtures::new().unwrap();
+    let spec = rollout_spec::Spec::embedded().unwrap();
+    let mut document = spec.document().clone();
+    for transport in &spec
+        .operation("GET develop/v1/universes/{universeId}/places")
+        .unwrap()
+        .transports
+    {
+        let (parent, method) = transport.pointer.rsplit_once('/').unwrap();
+        document
+            .pointer_mut(parent)
+            .unwrap()
+            .as_object_mut()
+            .unwrap()
+            .remove(method);
+    }
+    std::fs::write(fixtures.0.join("removed.json"), document.to_string()).unwrap();
+    let output = fixtures
+        .command()
+        .args(["contract", "--spec", "removed.json", "--format", "json"])
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(1));
+    assert!(output.stderr.is_empty());
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    assert_eq!(report["definitions"], 5);
+    let problems = report["problems"].as_array().unwrap();
+    assert_eq!(problems.len(), 2);
+    assert_eq!(problems[0]["definition"], "place-list-items");
+    assert_eq!(problems[0]["kind"], "overlay-apply");
+    assert_eq!(problems[1]["definition"], "place");
+    assert_eq!(problems[1]["location"], "list.op");
+}
+
+#[test]
+fn contract_bad_arguments_and_unreadable_or_malformed_inputs_exit_two() {
+    let fixtures = WatcherFixtures::new().unwrap();
+    std::fs::write(fixtures.0.join("bad.json"), "{").unwrap();
+    std::fs::create_dir(fixtures.0.join("patches")).unwrap();
+    std::fs::write(fixtures.0.join("patches/bad.yml"), "[").unwrap();
+    for arguments in [
+        vec!["--format", "yaml"],
+        vec!["--spec"],
+        vec!["--unknown", "value"],
+        vec!["--spec", "missing.json"],
+        vec!["--spec", "bad.json"],
+        vec!["--patches", "missing"],
+        vec!["--patches", "bad.json"],
+        vec!["--patches", "patches"],
+    ] {
+        let output = fixtures
+            .command()
+            .arg("contract")
+            .args(&arguments)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(2), "{arguments:?}");
+        assert!(output.stdout.is_empty(), "{arguments:?}");
+        assert!(!output.stderr.is_empty(), "{arguments:?}");
+    }
 }

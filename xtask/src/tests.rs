@@ -7,6 +7,10 @@ use serde_json::{Value, json};
 
 use super::*;
 
+pub(crate) fn run(args: &[String]) -> Result<String, String> {
+    super::run(args).map(|output| output.text)
+}
+
 pub(crate) struct Fixtures {
     pub(crate) directory: PathBuf,
 }
@@ -59,10 +63,12 @@ fn usage_with_no_args_and_help() {
         args(&["spec-report", "-h"]),
         args(&["spec-pin", "--help"]),
         args(&["spec-pin", "-h"]),
+        args(&["contract", "--help"]),
+        args(&["contract", "-h"]),
     ] {
         assert_eq!(run(&arguments).unwrap(), USAGE);
     }
-    for command in ["spec-diff", "spec-report", "spec-pin"] {
+    for command in ["contract", "spec-diff", "spec-report", "spec-pin"] {
         assert!(USAGE.contains(command));
     }
 }

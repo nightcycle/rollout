@@ -11,7 +11,7 @@ mod desired;
 mod helpers;
 mod observe;
 
-pub use builtin::{builtin, builtin_definition};
+pub use builtin::{builtin, builtin_definition, builtin_with_patches};
 pub use contract::{ContractProblem, validate};
 pub use definition::{
     Definition, DefinitionError, EnumValue, FixedLabel, Grade, ImportSource, LabelRule, ListDef,
