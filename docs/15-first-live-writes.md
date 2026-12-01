@@ -38,9 +38,17 @@ Steps 16 to 18 need the `universe.localization:read` scope on the key, which it 
 | 17 | Two thumbnails uploaded, reordered, one replaced, both removed | Thumbnails, then none | The removal | Order, replacement, and whether a thumbnail's ID is an asset ID |
 | 18 | A supported language added; the experience's name and description translated into it, changed, then blanked; the language removed | One language and its translation, then neither | The removal | A request body that is a list, a failure reported inside a success, whether a language with nothing translated has a row, whether Roblox accepts an empty name, and whether removing a language deletes its translations |
 
+Steps 19 to 21 cover the kinds added last. Two of them need something from the owner first:
+
+| # | What is run | What it changes in the sandbox | How it is undone | What it proves |
+|---|---|---|---|---|
+| 19 | A custom analytics dashboard: created with a small document, renamed, pinned, its document changed, then removed | One dashboard, then deleted. Deletion is soft, and the spec gives no way to restore one | The removal | A fresh etag quoted in each write, the publish, and which fields this API leaves out when they are unset |
+| 20 | A user granted the translator role, then revoked. **The owner names the user**: a second account, since the spec does not say whether an owner can be their own translator | One translator, then none | The removal | A numeric label sent as a number, and the list confirming a create that returns nothing |
+| 21 | A plugin's description changed and changed back. **Only if the owner names a plugin** the test account owns; rollout does not create one | The description, twice | The second apply | The cookie-only update, and reading a plugin from the batch read by its ID |
+
 ## What is left behind
 
-One pass and one product off sale, one disabled badge, one archived image, a new place version with unchanged content, and possibly a new icon. Everything else is removed or put back.
+One pass and one product off sale, one disabled badge, one archived image, a new place version with unchanged content, one deleted dashboard, and possibly a new icon. Everything else is removed or put back.
 
 ## What is not done
 

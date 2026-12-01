@@ -249,6 +249,15 @@ Offline, by Codex, changing nothing: each of the 54 write targets in the sixteen
 
 It found no missing parameter, no wrong encoding, no mask naming a field the schema lacks, no response pointer missing from its schema, and no write to a field marked read-only. Eleven operations have no response schema, so their responses could not be checked. The two localization kinds were added while it ran and were not covered.
 
+### Live read of the dashboard list on 2026-12-01
+
+Read-only, with the API key: one GET of the sandbox's custom dashboards. It answered 200 with a `capabilities` map and nothing else: no `dashboards` field and no `nextPageToken`.
+
+| Finding | Consequence |
+|---|---|
+| With no dashboards, the list leaves the `dashboards` field out altogether. | rollout already reads a missing list as no items. It suggests that this API leaves out any field at its default, so an unpinned dashboard's `isPinned` or an empty description may read as unknown. Which fields is not known until a dashboard exists; nothing in the definition is marked `omitted-when-unset` yet. |
+| The API key has the scope the list needs. | Dashboards can be checked live as soon as writes are allowed. |
+
 ## Tests
 
 ### Unit tests
