@@ -598,6 +598,24 @@ update:
 - With `wait`, `failed` on the target is read from the final progress response, after `wait.failed`.
 - It is allowed on `create`, on update targets, on a `remove` call, on `order`, and on a `then` call.
 
+### What Roblox requires
+
+*Specified, not built yet.*
+
+Roblox's document marks some request fields as required. A definition does not repeat that: it is read from the spec, with the project's patches applied, and used in three places.
+
+- **When a definition is checked.** A required field that nothing in a target can ever write, no property and no `fixed` entry, is a problem (`missing-required`, at the target). Such a call could never be right.
+- **When a create is planned.** If the body the create would send lacks a required field, the plan shows the resource as skipped and nothing is sent. The reason names the field and the property that would supply it: `Roblox requires name, which the project does not set`.
+- **When any call is about to be sent.** The body as built is checked at every object in it: the body itself, the elements of a list, a JSON document in a form, and the value of a `json` property. A call that lacks a required field is not sent, and the resource fails with the reason. This is the net under the other two: it also catches an element of a `json` value that the project wrote incompletely.
+
+The rules behind all three:
+
+- A field is there when the body has it, whatever its value.
+- The top level of what a `mask` describes is exempt: a masked update names the fields it changes, and Roblox's document marks fields as required there that only matter when the item is created.
+- A form's required fields are checked as a body's are.
+- An operation with no request schema is not checked.
+- When the document is wrong about a field, a patch that takes it out of `required` lifts the check.
+
 ### More contract rules
 
 - every write target's `op` and `params` exist in the spec;
@@ -619,6 +637,7 @@ update:
 - every `$read` names a source of the kind and a pointer in its response schema, and appears only where it is allowed;
 - a position in a write pointer applies to a field the request schema types as a list, and what follows it is checked against the list's elements;
 - a target's `failed` pointer is in its response schema;
+- every field the request schema requires can be written by the target, by a property or a `fixed` entry, apart from the top level of what a `mask` describes;
 - nothing but `write-when` writes to a `body: none` target, apart from the one property of a target that takes `$value`;
 - a `remove` target's `op`, `params` and `fixed` pointers exist in the spec, as for any target;
 - a `fixed` value written with `type: integer` goes to a field the request schema types as an integer, and a plain ID goes to one it types as a string;
