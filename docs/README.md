@@ -20,6 +20,7 @@ This folder is the plan for building rollout. Nothing in it is implemented yet.
 | [12-build-agents.md](12-build-agents.md) | Which coding agent builds what, and how work passes between them. |
 | [13-resource-definitions.md](13-resource-definitions.md) | The exact format of the files under `resources/`. |
 | [14-remaining-resources.md](14-remaining-resources.md) | A survey, from the pinned spec, of every resource rollout does not cover yet: its operations, its fields, whether the definition format fits it, and the format extensions that would. Research for M8; its judgements are marked as inferences. |
+| [15-first-live-writes.md](15-first-live-writes.md) | Exactly what will be run against the sandbox experience once the owner allows writes: each step, what it changes, how it is undone, and what is left behind. |
 | [STATUS.md](STATUS.md) | What is done, in progress and next. Updated at every handoff. |
 
 ## How to read the labels

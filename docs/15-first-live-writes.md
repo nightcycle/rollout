@@ -1,0 +1,53 @@
+# The first live writes
+
+Nothing rollout writes has been run against Roblox. Every write is built and passes its tests against a simulated Roblox, and every written field exists in Roblox's published document, but that is not the same as working. This page says exactly what the director will do in the sandbox experience once the project owner allows it, so the owner can see what they are agreeing to.
+
+## What is being asked
+
+Permission to write to **one experience**: the sandbox named by `ROLLOUT_TEST_UNIVERSE_ID` in `.env`, and its place. Nothing else is touched.
+
+- **No Robux is spent.** The only steps that could cost Robux are creating a badge and uploading an asset. Both are sent with an expected cost of 0, so Roblox refuses them if they would cost anything.
+- **Every step is one `rollout` command**, run through the real binary, so what is tested is what a user would run.
+- **After every step** `rollout plan` must report no changes, and the result is recorded in `docs/09-verification.md`. A step that fails stops the run until the cause is understood.
+
+## The steps, in order
+
+| # | What is run | What it changes in the sandbox | How it is undone | What it proves |
+|---|---|---|---|---|
+| 1 | A scratch project with `state: datastore`, then `rollout state push` | Creates a data store named `rollout` with a `state` entry and a `lock` entry | The entries are deleted afterwards | Conditional writes, the lock, history and rollback of state kept in Roblox, which has never run |
+| 2 | `rollout apply` changing one experience setting written with the API key (the `vr` device flag), then changing it back | The flag, twice | The second apply | The Cloud v2 update, its field mask, and that a write is confirmed by reading back |
+| 3 | The same with a social link's title and address, then with only the title changed | The link | Applying the original values | Whether Roblox clears a sibling field under a mask, which the document does not say |
+| 4 | The same with one setting written with the cookie (genre) | The genre, twice | The second apply | The legacy update, the cookie's CSRF handshake on a write, and the names the legacy endpoint expects |
+| 5 | A place setting through the key (maximum players) and one through the cookie (allow copying), each changed and changed back | Those two settings, twice each | The second apply | Both place updates |
+| 6 | `rollout apply --publish` with the place file that import downloaded, unchanged | A new version of the place with the same content | Not undone; the content is identical | Publishing, and that the version it returns is the one read back afterwards |
+| 7 | A pass: created with a name, price and icon; its price changed; then removed from the project | One pass, left off sale. Roblox cannot delete a pass | Not undone | Create, the multipart form, the icon upload and its identity, update, and removal |
+| 8 | A developer product, the same | One product, left off sale | Not undone | The same for products |
+| 9 | A badge, with `--allow-purchases` and an expected cost of 0 | One badge, left disabled. If the free daily quota is used up, Roblox refuses and nothing is created | Not undone | Badge create, the two different icon fields, update, and the purchase guard |
+| 10 | A notification string: created, changed, removed | One string, then archived | The removal | Body fields filled from an ID, and removal by a call |
+| 11 | An event: created, changed, removed | One event, then deleted for good | The removal | The event writes, including the list fields |
+| 12 | A matchmaking player attribute and a scoring configuration: created, changed, removed | One of each, then deleted | The removal | Whether an update that names only some nested fields keeps the others, which the document does not say |
+| 13 | An asset: one small image uploaded with an expected cost of 0, renamed, archived | One image in the test account's inventory, left archived. Roblox cannot delete an asset | Not undone | Waiting for an upload, the JSON document in the form, a new version, archive and restore |
+| 14 | A config: one entry written to the in-experience repository and published, then removed | One published config revision, then another without the entry | The second publish | The draft, the follow-up publish and its hash |
+| 15 | `rollout check`, with one of each kind now present | Nothing: it only reads | | Which fields each kind's read leaves out when unset, so they can be marked |
+
+Steps 16 and 17 need the `universe.localization:read` scope on the key, which it lacks today:
+
+| # | What is run | What it changes in the sandbox | How it is undone | What it proves |
+|---|---|---|---|---|
+| 16 | The experience's icon uploaded | The sandbox's icon | Not undone | Reading a value first and using it to address a write |
+| 17 | Two thumbnails uploaded, reordered, one replaced, both removed | Thumbnails, then none | The removal | Order, replacement, and whether a thumbnail's ID is an asset ID |
+
+## What is left behind
+
+One pass and one product off sale, one disabled badge, one archived image, a new place version with unchanged content, and possibly a new icon. Everything else is removed or put back.
+
+## What is not done
+
+- Nothing is written to any experience but the sandbox.
+- No price above 0 is ever sent, so nothing is bought.
+- A secret is not created: rollout cannot encrypt a secret's value yet.
+- Nothing is pushed to GitHub. That is a separate question for the owner.
+
+## Afterwards
+
+Each property that came through a full round trip has its mark in the definitions changed to `verified`, the README table is regenerated, and whatever the live API contradicted is fixed, with a patch file where the published document was wrong. If state in a data store works, the warning on `state: datastore` is removed and the default is reconsidered.
