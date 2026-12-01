@@ -6,7 +6,7 @@ use rollout_lenient::{Lookup, Presence, Reader, Variant, Warning, Warnings};
 use serde_json::Value;
 
 use crate::definition::{Definition, PropertyDef, PropertyKind, ReadRef};
-use crate::desired::canonical_number;
+use crate::desired::{canonical_json, canonical_number};
 use crate::helpers::{ContextValues, resolve_pointer};
 
 /// What each source returned. A source that failed is recorded as failed, with a reason.
@@ -271,6 +271,7 @@ fn warn_missing(reference: &ReadRef, ctx: &mut Ctx<'_>) {
 fn read_typed(kind: &PropertyKind, reader: &mut Reader<'_, '_>, pointer: &str) -> Lookup<Value> {
     match kind {
         PropertyKind::String => reader.string(pointer).map(Value::String),
+        PropertyKind::Json => reader.value(pointer).map(canonical_json),
         PropertyKind::File { .. } => reader.id(pointer).map(Value::String),
         PropertyKind::Integer => reader.integer(pointer).map(Value::from),
         PropertyKind::Number => match reader.number(pointer) {

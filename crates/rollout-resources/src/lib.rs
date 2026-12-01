@@ -37,6 +37,8 @@ mod builtin_tests;
 #[cfg(test)]
 mod context_tests;
 #[cfg(test)]
+mod json_tests;
+#[cfg(test)]
 mod tests;
 
 #[cfg(test)]

@@ -16,6 +16,24 @@ pub(crate) fn canonical_number(f: f64) -> Option<Value> {
     Number::from_f64(f).map(Value::Number)
 }
 
+/// Preserve a whole value's structure and spelling, canonicalizing only its numbers.
+pub(crate) fn canonical_json(value: &Value) -> Value {
+    match value {
+        Value::Number(n) => n
+            .as_f64()
+            .and_then(canonical_number)
+            .unwrap_or_else(|| value.clone()),
+        Value::Array(items) => Value::Array(items.iter().map(canonical_json).collect()),
+        Value::Object(members) => Value::Object(
+            members
+                .iter()
+                .map(|(key, value)| (key.clone(), canonical_json(value)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
 fn found(value: &Value) -> String {
     let text = value.to_string();
     if text.chars().count() > 60 {
@@ -46,7 +64,8 @@ fn whole(value: &Value) -> Option<i64> {
 
 /// Check a value from `rollout.yml` against the property's type and put it in canonical form.
 ///
-/// `null` is accepted for any type and means "unset". `Err` is a message for the user.
+/// `null` means "unset" for existing types; a `json` desired value must be non-null.
+/// Nested nulls in `json` are preserved. `Err` is a message for the user.
 pub fn normalize_desired(
     name: &str,
     property: &PropertyDef,
@@ -54,6 +73,9 @@ pub fn normalize_desired(
 ) -> Result<Value, String> {
     let _ = name;
     if value.is_null() {
+        if matches!(property.kind, PropertyKind::Json) {
+            return Err("expected a non-null JSON value; found null".to_owned());
+        }
         return Ok(Value::Null);
     }
     match &property.kind {
@@ -75,6 +97,7 @@ pub fn normalize_desired(
             Value::Bool(_) => Ok(value.clone()),
             other => Err(format!("expected true or false; found {}", found(other))),
         },
+        PropertyKind::Json => Ok(canonical_json(value)),
         PropertyKind::Enum { values } => {
             let names: Vec<&str> = values.iter().map(|v| v.name.as_str()).collect();
             let Value::String(text) = value else {
@@ -143,7 +166,7 @@ pub enum Difference {
     Unknown,
 }
 
-/// Equality by value: `5` and `5.0` are the same.
+/// Equality by value: numbers by value, objects by key, and arrays in order.
 pub(crate) fn value_eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => match (x.as_i64(), y.as_i64()) {
@@ -155,6 +178,11 @@ pub(crate) fn value_eq(a: &Value, b: &Value) -> bool {
         },
         (Value::Array(x), Value::Array(y)) => {
             x.len() == y.len() && x.iter().zip(y).all(|(p, q)| value_eq(p, q))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(key, value)| y.get(key).is_some_and(|other| value_eq(value, other)))
         }
         _ => a == b,
     }

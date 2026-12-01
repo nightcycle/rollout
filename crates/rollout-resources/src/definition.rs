@@ -3,7 +3,7 @@
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::desired::normalize_desired;
+use crate::desired::{canonical_json, normalize_desired};
 use crate::writes::{
     RemoveDef, TargetDef, Targets, WriteRef, parse_create, parse_remove, parse_update, parse_write,
     parse_write_ref, parse_write_when,
@@ -127,6 +127,8 @@ pub enum PropertyKind {
     Integer,
     Number,
     Boolean,
+    /// A whole JSON value, with no schema for its contents.
+    Json,
     Enum {
         values: Vec<EnumValue>,
     },
@@ -759,6 +761,7 @@ fn parse_property(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Pro
         "integer" => PropertyKind::Integer,
         "number" => PropertyKind::Number,
         "boolean" => PropertyKind::Boolean,
+        "json" => PropertyKind::Json,
         "enum" => {
             let values_loc = o.at("values");
             let Some(values) = o.raw("values") else {
@@ -790,7 +793,7 @@ fn parse_property(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Pro
             return invalid(
                 type_loc,
                 format!(
-                    "unknown type \"{other}\"; expected string, integer, number, boolean, enum, flags or file"
+                    "unknown type \"{other}\"; expected string, integer, number, boolean, enum, flags, file or json"
                 ),
             );
         }
@@ -882,10 +885,11 @@ fn parse_property(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Pro
     };
     if let Some(default) = default {
         let default_loc = join(loc, "default");
-        if default.is_null() {
+        if matches!(property.kind, PropertyKind::Json) {
+            property.default = Some(canonical_json(&default));
+        } else if default.is_null() {
             return invalid(default_loc, "a default must not be null");
-        }
-        if !matches!(property.kind, PropertyKind::File { .. }) {
+        } else if !matches!(property.kind, PropertyKind::File { .. }) {
             match normalize_desired("default", &property, &default) {
                 Ok(canonical) => property.default = Some(canonical),
                 Err(message) => return invalid(default_loc, message),

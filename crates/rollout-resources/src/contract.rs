@@ -13,7 +13,7 @@ pub struct ContractProblem {
     /// `unknown-operation`, `unknown-parameter`, `unknown-pointer`, `unknown-source`,
     /// `bad-expression`, `duplicate-enum-value`, `flag-not-boolean`, `unknown-target`,
     /// `unknown-write-pointer`, `bad-raw-target`, `bad-write`, `bad-context` or
-    /// `unknown-context`.
+    /// `unknown-context` or `bad-label`.
     pub kind: String,
     /// Where in the definition, such as `properties.icon.import[1].op`.
     pub location: String,
@@ -170,6 +170,15 @@ impl Checker<'_> {
             }
             if let Some(from) = &label.from {
                 self.check_ref(from, "label.from", false);
+                if definition.properties.iter().any(|(_, property)| {
+                    matches!(property.kind, PropertyKind::Json) && property.read.contains(from)
+                }) {
+                    self.problem(
+                        "bad-label",
+                        "label.from",
+                        "a json property cannot be a label source".to_owned(),
+                    );
+                }
             }
         }
         self.check_targets();
@@ -437,6 +446,14 @@ impl Checker<'_> {
     fn check_property_writes(&mut self, name: &str, property: &crate::definition::PropertyDef) {
         let loc = format!("properties.{name}");
         let is_file = matches!(property.kind, PropertyKind::File { .. });
+        let is_json = matches!(property.kind, PropertyKind::Json);
+        if is_json && !property.write_when.is_empty() {
+            self.problem(
+                "bad-write",
+                &loc,
+                "a json property cannot select a target with `write-when`".to_owned(),
+            );
+        }
         let many = property.write.len() > 1;
         for (i, reference) in property.write.iter().enumerate() {
             let here = if many {
@@ -444,7 +461,19 @@ impl Checker<'_> {
             } else {
                 format!("{loc}.write")
             };
-            self.check_write(reference, &here, property.undocumented, is_file);
+            if is_json
+                && self
+                    .target_def(&reference.target)
+                    .is_some_and(|target| target.body != BodyKind::Json)
+            {
+                self.problem(
+                    "bad-write",
+                    &here,
+                    "a json property can only be written into a json body".to_owned(),
+                );
+            } else {
+                self.check_write(reference, &here, property.undocumented, is_file);
+            }
         }
         for (member, reference) in &property.flag_writes {
             let here = format!("{loc}.members.{member}.write");

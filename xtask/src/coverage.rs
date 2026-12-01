@@ -121,6 +121,7 @@ fn type_name(kind: &PropertyKind) -> &'static str {
         PropertyKind::Integer => "integer",
         PropertyKind::Number => "number",
         PropertyKind::Boolean => "boolean",
+        PropertyKind::Json => "json",
         PropertyKind::Enum { .. } => "enum",
         PropertyKind::Flags { .. } => "flags",
         PropertyKind::File { .. } => "file",

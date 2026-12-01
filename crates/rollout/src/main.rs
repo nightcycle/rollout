@@ -3,7 +3,7 @@
 use std::process::ExitCode;
 use std::time::Duration;
 
-use rollout_http::{ReqwestTransport, SystemClock};
+use rollout_http::{Redirects, ReqwestTransport, SystemClock};
 
 #[tokio::main]
 async fn main() -> ExitCode {
@@ -11,13 +11,21 @@ async fn main() -> ExitCode {
     let _ = dotenvy::dotenv();
 
     let user_agent = format!("rollout/{}", env!("CARGO_PKG_VERSION"));
-    let transport = match ReqwestTransport::new(&user_agent, Duration::from_secs(60)) {
-        Ok(transport) => transport,
-        Err(error) => {
-            eprintln!("error: cannot build the HTTP client: {error}");
-            return ExitCode::from(1);
-        }
+    // `doctor` promises at most two requests. Following a redirect would make a third on the
+    // wire, so its transport follows none.
+    let redirects = if std::env::args().nth(1).as_deref() == Some("doctor") {
+        Redirects::None
+    } else {
+        Redirects::SameHost
     };
+    let transport =
+        match ReqwestTransport::with_redirects(&user_agent, Duration::from_secs(60), redirects) {
+            Ok(transport) => transport,
+            Err(error) => {
+                eprintln!("error: cannot build the HTTP client: {error}");
+                return ExitCode::from(1);
+            }
+        };
 
     let stdin = std::io::stdin();
     let code = rollout::run_with_input(

@@ -73,6 +73,7 @@ properties:
 | `read` | unless every property reads from `item` | One or more named sources of live values. A kind Roblox can only list, with no call that reads one item, leaves `read` out and reads every property from `item`. |
 | `properties` | yes | The properties, in the order they are written to `rollout.yml`. |
 | `create`, `update`, `remove` | no | How the resource is written. See "Writes". |
+| `order` | no | How the order of the kind's items is written. See "Order". |
 
 Unknown keys anywhere in a definition are an error, so a typo is caught. So are a `default` that does not fit its property's type, a `default` on a `file` property, and an empty list where one or more entries are needed.
 
@@ -161,6 +162,7 @@ properties:
 | `items` | Pointer to the array of items in the response. A missing array means no items. |
 | `id` | Pointer, within one item, to its Roblox ID. |
 | `page` | Optional. `param` is the request parameter that carries the cursor; `next` is the pointer to the next cursor in the response. Listing stops when `next` is absent or empty. |
+| `where` | Optional. A map from pointer to value. Only items whose field at each pointer equals the value, compared as text, are items of this kind. Use it when one list mixes kinds, as the experience's media list mixes images and videos. Specified, not built yet. |
 
 ## Parameter values
 
@@ -191,6 +193,7 @@ A property name may contain dots. `socialLinks.discord.title` appears in `rollou
 | `undocumented` | all | `true` when the spec's response schema omits the field but the live API returns it. Skips the contract check for this pointer. |
 | `verified` | all | `documented`, `probed` or `verified`. Defaults to `documented`. See [09-verification.md](09-verification.md). |
 | `write` | all | Where the value is written. See "Writes". |
+| `recreate` | any written to `create` | `true` when Roblox cannot change this property of an existing item. A change to it replaces the item: the new one is created, then the old one is removed. See "Replacing an item". |
 
 ### Types
 
@@ -203,6 +206,36 @@ A property name may contain dots. `socialLinks.discord.title` appears in `rollou
 | `enum` | one of the names | `values`: a list of `{ name, wire, number }`. `name` is the spelling in `rollout.yml`. `wire` is the API's spelling and defaults to `name`. `number` is optional, for endpoints that use numbers. |
 | `flags` | a sorted list of names | `members`: name to `source:pointer` of a boolean. The value lists the members that are true. If any member is unknown, the property is unknown. |
 | `file` | a path relative to the project | `extension`, and `import`: download sources tried in order. See "Files". |
+| `json` | any value: a list, a map, or the two nested | None. See "Whole values". |
+
+### Whole values
+
+Some fields are a list of objects, or a map, that Roblox reads and writes as one piece: an event's categories, an alert's filters. A `json` property carries such a field whole.
+
+```yaml
+properties:
+  categories:
+    type: json
+    read: main:/categories
+    write: [create:/categories, main:/categories]
+    default: []
+```
+
+```yaml
+# rollout.yml
+events:
+  launch:
+    categories:
+      - { category: contentUpdate, rank: 1 }
+      - { category: newFeature, rank: 2 }
+```
+
+- A value that is a map does not yet work from `rollout.yml`: the project reader splits a map into dotted property names before it knows the property is a whole value. Lists work. This is being fixed in the engine.
+- The value in `rollout.yml` is whatever the field holds, written as YAML. rollout does not look inside it: it does not know the names or types of what is in there, and the spelling is the API's own.
+- Two values are equal when they hold the same thing: maps with the same keys and equal values whatever the order of the keys, lists with equal elements in the same order, numbers by value (`1` equals `1.0`), and text, booleans and null exactly.
+- It is read whole from its pointer and written whole to its pointer. A change to one element sends the entire value. A `json` property can be written only into a `json` body.
+- A null, or a missing field on a property marked `omitted-when-unset`, is "not set", and reads as the `default` when there is one. An empty list or map is a value, not "not set".
+- Use it for a field Roblox treats as one value. Do not use it to avoid defining properties: a property with a type is checked, described and compared field by field, and this is not.
 
 ### What a read produces
 
@@ -356,6 +389,43 @@ Body kinds:
 - **Files.** After an upload, the identity read back is stored in state beside the local file's hash.
 - **Remove.** `remove: none` means the resource is only dropped from state. `remove: { set: {...} }` writes those property values first, through the update targets. Each property named there must be one an update target writes. `remove: { op: ..., params: ..., body: ..., fixed: ... }` is a target like `create`, for a resource Roblox can delete or archive: apply calls it, and drops the resource from state when the call succeeds. Its body is `none` or `json`, no property writes to it, and it takes `fixed` but not `mask`, `id` or `identity`. `remove` joins `create` and `item` as a reserved name.
 
+### Order
+
+*Specified, not built yet.*
+
+In some kinds the order of the items is itself a setting: an experience's thumbnails are shown in order. Such a kind says how the order is written:
+
+```yaml
+order:
+  op: POST gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/images/order
+  params: { gameId: $experience.id, languageCode: $context.language }
+  body: json
+  ids: /thumbnailIds
+  type: integer
+```
+
+| Key | Meaning |
+|---|---|
+| `op`, `params`, `fixed` | As for any target. The body is always `json`. |
+| `ids` | Pointer in the body to the array of item IDs, in order. |
+| `type` | `integer` to send each ID as a number; otherwise each is sent as text. |
+
+- The order in the project is the order in which the labels are written under the kind's section in `rollout.yml`. The live order is the order in which `list` returns the items. Import writes the labels in live order.
+- The plan compares the two over the items the project manages. When they differ, or when an item of the kind is being created, replaced or removed, the plan has one more entry, for the section itself: `~ thumbnails (order)`, with the old and the new sequence of labels.
+- Apply writes the order once, after every create, update, replacement and removal of the kind: every managed item's ID in project order, then the IDs of any live items the project does not manage, in their live order, so the list sent is complete. It then lists the kind again to confirm.
+- A kind with `order` must have a `list`.
+
+### Replacing an item
+
+*Specified, not built yet.*
+
+Roblox has no call that changes a thumbnail's image: a new image is a new thumbnail with a new ID. A property marked `recreate: true` says so.
+
+- A change to such a property makes the plan's action for the resource **replace**, shown as `-/+ thumbnails.hero (replace)`, with the property's old and new value. Other changes to the same resource are folded into the new item.
+- Apply creates the new item from every value the project sets for it, records its ID under the label in state at once, and only then removes the old item, by whatever `remove` says. If the creation fails, the old item is untouched. If the removal fails, the resource is reported as failed, the label already stands for the new item, and the message gives the old item's ID so it can be removed by hand.
+- A purchase guard on `create` applies to a replacement as it does to a creation.
+- `recreate: true` needs a `create`, and the property must be written to it.
+
 ### More contract rules
 
 - every write target's `op` and `params` exist in the spec;
@@ -365,6 +435,10 @@ Body kinds:
 - `mask` names a parameter the operation accepts;
 - a `read-only` property has no `write`;
 - a `file` property is not written into a `json` body, and a property that is not a file is not written to a form field the spec types as binary;
+- a `json` property is written only into a `json` body, and is not a `flags` member, a label source or a `write-when` selector;
+- an `order` target's `op`, `params` and `fixed` exist in the spec as for any target, its `ids` pointer is an array in the request schema, and its `type` agrees with what the schema says the array holds; a kind with `order` has a `list`;
+- every pointer in `list.where` is a field of an item in the list's response schema;
+- a property marked `recreate` is written to `create`, and its kind has one;
 - nothing but `write-when` writes to a `body: none` target, apart from the one property of a target that takes `$value`;
 - a `remove` target's `op`, `params` and `fixed` pointers exist in the spec, as for any target;
 - a `fixed` value written with `type: integer` goes to a field the request schema types as an integer, and a plain ID goes to one it types as a string;

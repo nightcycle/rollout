@@ -204,15 +204,15 @@ fn print_resource(resource: &ResourcePlan, definitions: &[Definition], out: &mut
     }
     let definition = definitions.iter().find(|d| d.kind == resource.kind);
     for change in &resource.changes {
-        let is_file = definition
+        let kind = definition
             .and_then(|d| d.property(&change.name))
-            .is_some_and(|p| matches!(p.kind, PropertyKind::File { .. }));
-        let to = show_value(&change.to, is_file);
+            .map(|p| &p.kind);
+        let to = show_property_value(&change.to, kind);
         let mut line = match &change.from {
             Some(from) => format!(
                 "    {}: {} \u{2192} {to}",
                 change.name,
-                show_value(from, is_file)
+                show_property_value(from, kind)
             ),
             None => format!("    {}: {to}", change.name),
         };
@@ -224,6 +224,19 @@ fn print_resource(resource: &ResourcePlan, definitions: &[Definition], out: &mut
     for skipped in &resource.skipped {
         let _ = writeln!(out, "    ? {}: skipped ({})", skipped.name, skipped.reason);
     }
+}
+
+/// Whole JSON values retain JSON spelling and fit within 80 characters, including the ellipsis.
+fn show_property_value(value: &Value, kind: Option<&PropertyKind>) -> String {
+    if matches!(kind, Some(PropertyKind::Json)) {
+        let text = value.to_string();
+        if text.chars().count() > 80 {
+            let short: String = text.chars().take(79).collect();
+            return format!("{short}\u{2026}");
+        }
+        return text;
+    }
+    show_value(value, matches!(kind, Some(PropertyKind::File { .. })))
 }
 
 /// How a value is shown. Strings are bare when they are plain words or, for a
@@ -256,4 +269,83 @@ fn is_path(text: &str) -> bool {
 /// nothing in it that needs quoting.
 fn is_plain_word(text: &str) -> bool {
     is_path(text) && serde_json::from_str::<Value>(text).is_err()
+}
+
+#[cfg(test)]
+mod json_tests {
+    use rollout_engine::PropertyChange;
+
+    use super::*;
+
+    #[test]
+    fn json_values_keep_compact_json_spelling() {
+        for (value, expected) in [
+            (
+                json!([{"category": "a", "rank": 1}]),
+                r#"[{"category":"a","rank":1}]"#,
+            ),
+            (json!(["a", "b"]), r#"["a","b"]"#),
+            (json!("plain"), r#""plain""#),
+            (json!({"text": "two\nlines"}), r#"{"text":"two\nlines"}"#),
+            (json!(false), "false"),
+        ] {
+            assert_eq!(
+                show_property_value(&value, Some(&PropertyKind::Json)),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn long_json_values_are_cut_to_eighty_characters_including_the_ellipsis() {
+        for character in ['a', '\u{732b}'] {
+            let text = character.to_string().repeat(78);
+            let at_limit = json!(text);
+            assert_eq!(
+                show_property_value(&at_limit, Some(&PropertyKind::Json)),
+                at_limit.to_string()
+            );
+            let over_limit = json!(character.to_string().repeat(79));
+            let rendered = show_property_value(&over_limit, Some(&PropertyKind::Json));
+            assert_eq!(rendered.chars().count(), 80);
+            assert_eq!(rendered, format!("\"{text}\u{2026}"));
+            assert!(!rendered.contains('\n'));
+        }
+    }
+
+    #[test]
+    fn changed_json_property_prints_both_whole_values() {
+        let definition = Definition::from_yaml_str(
+            "kind: event\nsingleton: true\nread:\n  main: { op: GET x/ID }\nproperties:\n  categories: { type: json, read: 'main:/categories' }\n",
+        ).unwrap();
+        let plan = Plan {
+            universe: "100".to_owned(),
+            resources: vec![ResourcePlan {
+                address: "events.launch".to_owned(),
+                kind: "event".to_owned(),
+                id: Some("7".to_owned()),
+                action: Action::Update,
+                changes: vec![PropertyChange {
+                    name: "categories".to_owned(),
+                    from: Some(json!([{"category": "a", "rank": 1}])),
+                    to: json!([{"category": "b", "rank": 1}]),
+                    note: None,
+                }],
+                skipped: vec![],
+                desired: vec![],
+            }],
+            warnings: Default::default(),
+        };
+        let mut output = Vec::new();
+        print_text(&plan, "production", &[definition], &mut output);
+        assert_eq!(
+            String::from_utf8(output).unwrap(),
+            concat!(
+                "rollout plan: production (universe 100)\n\n",
+                "~ events.launch\n",
+                "    categories: [{\"category\":\"a\",\"rank\":1}] \u{2192} [{\"category\":\"b\",\"rank\":1}]\n\n",
+                "Plan: 1 to update.\n"
+            )
+        );
+    }
 }
