@@ -210,7 +210,7 @@ The label is your choice. `rollout import` derives a label from `item` at `/name
 
 `rollout import` can discover items of this kind.
 rollout can create one.
-Removing one from the project calls Roblox to remove it (`DELETE {imageId}`), then drops it from state.
+Removing one from the project calls Roblox to remove it (`DELETE apis/images/{imageId}`), then drops it from state.
 The order of items matters: rollout writes them in project order.
 It needs the experience's source language; with an API key this needs the `example.language:read` scope.
 
@@ -463,7 +463,7 @@ fn language_without_scope_comments_and_calls_with_action_segments_are_not_guesse
         .replace("DELETE apis/images/{imageId}", "POST apis/images/archive");
     let text = section_text(&source);
     assert!(text.contains("It needs the experience's source language.\n"));
-    assert!(text.contains("calls Roblox to remove it (`POST archive`)"));
+    assert!(text.contains("calls Roblox to remove it (`POST apis/images/archive`)"));
     assert!(!text.contains("scope"));
 }
 
@@ -682,6 +682,14 @@ fn builtins_generate_in_order_every_example_parses_and_repository_page_is_curren
         .map(|text| text.split_once("```\n").unwrap().0)
         .collect();
     assert_eq!(examples.len(), definitions.len());
+    for definition in &definitions {
+        if let RemoveDef::Call(target) = &definition.remove {
+            assert!(page.contains(&format!(
+                "Removing one from the project calls Roblox to remove it ({}), then drops it from state.",
+                code(&target.op)
+            )), "{}", definition.kind);
+        }
+    }
     for (definition, yaml) in definitions.iter().zip(examples) {
         assert_example(definition, yaml);
     }

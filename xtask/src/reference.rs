@@ -239,10 +239,9 @@ fn lifecycle(definition: &Definition, comments: &Comments) -> Result<String, Str
         RemoveDef::Set(values) => format!("Removing one from the project sets {}, then drops it from state.",
             values.iter().map(|(name, value)| format!("{} to {}", code(name), code(&yaml_value(value)))).collect::<Vec<_>>().join(", ")),
         RemoveDef::Call(target) => {
-            let (method, path) = target.op.split_once(' ')
+            target.op.split_once(' ')
                 .ok_or_else(|| format!("Removal operation has no method and path: {}", target.op))?;
-            let last = path.trim_end_matches('/').rsplit('/').next().unwrap_or(path);
-            format!("Removing one from the project calls Roblox to remove it (`{method} {last}`), then drops it from state.")
+            format!("Removing one from the project calls Roblox to remove it ({}), then drops it from state.", code(&target.op))
         }
     });
     lines.push(

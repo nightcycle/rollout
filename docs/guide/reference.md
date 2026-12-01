@@ -248,7 +248,7 @@ The label is your choice. `rollout import` derives a label from `item` at `/id`,
 
 `rollout import` can discover items of this kind.
 rollout cannot create one.
-Removing one from the project calls Roblox to remove it (`DELETE {secretId}`), then drops it from state.
+Removing one from the project calls Roblox to remove it (`DELETE apis/cloud/v2/universes/{universeId}/secrets/{secretId}`), then drops it from state.
 rollout does not manage the order of items.
 
 ```yaml
@@ -269,7 +269,7 @@ The label is your choice. `rollout import` derives a label from `main` at `/name
 
 `rollout import` can discover items of this kind.
 rollout can create one.
-Removing one from the project calls Roblox to remove it (`POST archive-notification`), then drops it from state.
+Removing one from the project calls Roblox to remove it (`POST apis/notifications/v1/developer-configuration/archive-notification`), then drops it from state.
 rollout does not manage the order of items.
 
 ```yaml
@@ -292,7 +292,7 @@ The label is your choice. `rollout import` derives a label from `main` at `/titl
 
 `rollout import` can discover items of this kind.
 rollout can create one.
-Removing one from the project calls Roblox to remove it (`DELETE {eventId}`), then drops it from state.
+Removing one from the project calls Roblox to remove it (`DELETE apis/virtual-events/v3/game-events/{eventId}`), then drops it from state.
 rollout does not manage the order of items.
 
 ```yaml
@@ -337,7 +337,7 @@ The label is your choice. `rollout import` derives a label from `item` at `/name
 
 `rollout import` can discover items of this kind.
 rollout can create one.
-Removing one from the project calls Roblox to remove it (`DELETE {attributeId}`), then drops it from state.
+Removing one from the project calls Roblox to remove it (`DELETE apis/matchmaking-api/v1/matchmaking/player-attribute/{attributeId}`), then drops it from state.
 rollout does not manage the order of items.
 
 ```yaml
@@ -380,7 +380,7 @@ The label is your choice. `rollout import` derives a label from `item` at `/name
 
 `rollout import` can discover items of this kind.
 rollout can create one.
-Removing one from the project calls Roblox to remove it (`DELETE {attributeId}`), then drops it from state.
+Removing one from the project calls Roblox to remove it (`DELETE apis/matchmaking-api/v1/matchmaking/server-attribute/{attributeId}`), then drops it from state.
 rollout does not manage the order of items.
 
 ```yaml
@@ -417,7 +417,7 @@ The label is your choice. `rollout import` derives a label from `scoring` at `/s
 
 `rollout import` can discover items of this kind.
 rollout can create one.
-Removing one from the project calls Roblox to remove it (`DELETE {scoringConfigurationId}`), then drops it from state.
+Removing one from the project calls Roblox to remove it (`DELETE apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}`), then drops it from state.
 rollout does not manage the order of items.
 
 ```yaml
@@ -459,7 +459,7 @@ The label is your choice. `rollout import` derives a label from `item` at `/name
 
 `rollout import` can discover items of this kind.
 rollout can create one.
-Removing one from the project calls Roblox to remove it (`DELETE {alertId}`), then drops it from state.
+Removing one from the project calls Roblox to remove it (`DELETE apis/analytics-alert-control-plane/v1/resource/{resourceType}/id/{resourceId}/alerts/{alertId}`), then drops it from state.
 rollout does not manage the order of items.
 
 ```yaml
@@ -512,7 +512,7 @@ The label is your choice. `rollout import` derives a label from `item` at `/patt
 
 `rollout import` can discover items of this kind.
 rollout cannot create one.
-Removing one from the project calls Roblox to remove it (`DELETE {id}`), then drops it from state.
+Removing one from the project calls Roblox to remove it (`DELETE apis/log-attribute-http-service/v1/universe-regexes/{id}`), then drops it from state.
 rollout does not manage the order of items.
 
 ```yaml
@@ -544,7 +544,7 @@ The label is your choice. `rollout import` derives a label from `item` at `/medi
 
 `rollout import` can discover items of this kind.
 rollout can create one.
-Removing one from the project calls Roblox to remove it (`DELETE {imageId}`), then drops it from state.
+Removing one from the project calls Roblox to remove it (`DELETE gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/images/{imageId}`), then drops it from state.
 The order of items matters: rollout writes them in project order.
 It needs the experience's source language; with an API key this needs the `universe.localization:read` scope.
 
@@ -631,7 +631,7 @@ The label **is** the item's name on Roblox, exactly as written in the project.
 
 `rollout import` can discover items of this kind.
 rollout can create one.
-Removing one from the project calls Roblox to remove it (`PATCH {gameId}`), then drops it from state.
+Removing one from the project calls Roblox to remove it (`PATCH gameinternationalization/v1/supported-languages/games/{gameId}`), then drops it from state.
 rollout does not manage the order of items.
 It needs the experience's source language; with an API key this needs the `universe.localization:read` scope.
 
