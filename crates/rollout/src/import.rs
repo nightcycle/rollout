@@ -306,7 +306,7 @@ fn now_rfc3339() -> String {
 }
 
 /// Seconds since the Unix epoch as an RFC 3339 UTC timestamp.
-fn rfc3339_utc(seconds: u64) -> String {
+pub(crate) fn rfc3339_utc(seconds: u64) -> String {
     let days = i64::try_from(seconds / 86_400).unwrap_or(0);
     let rest = seconds % 86_400;
     // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).

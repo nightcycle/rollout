@@ -1,0 +1,645 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+
+use clap::Parser;
+use rollout_http::HttpRequest;
+use rollout_http::testing::{FakeClock, FakeTransport};
+use rollout_state::{FileBinding, FileStore, LockRecord, State, StateStore};
+use serde_json::{Value, json};
+
+use super::{Cli, Command, run_with_patches, state};
+
+const BASE: &str = "\
+environments:
+  production:
+    universe: 100
+    branches: [no-such-branch-xyz]
+  staging:
+    universe: 200
+    branches: [no-such-branch-abc]
+";
+
+/// 2026-12-01T10:00:00Z in Unix seconds.
+const DEC_2026: u64 = 1_796_119_200;
+/// 2100-01-01T00:00:00Z in Unix seconds.
+const FAR_FUTURE: u64 = 4_102_444_800;
+
+struct Outcome {
+    code: i32,
+    out: String,
+    err: String,
+    transport: FakeTransport,
+}
+
+impl Outcome {
+    fn requests(&self) -> Vec<HttpRequest> {
+        self.transport.requests()
+    }
+}
+
+/// A fresh project directory under the target directory, removed on drop.
+struct Project(PathBuf);
+
+impl Project {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/w-cli/test-scratch")
+            .join(format!(
+                "state-{}-{stamp}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn with_yml(text: &str) -> Self {
+        let project = Self::new();
+        project.write("rollout.yml", text);
+        project
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.0.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn state_dir(&self, environment: &str) -> PathBuf {
+        self.0.join(".rollout").join("state").join(environment)
+    }
+
+    fn store(&self, environment: &str) -> FileStore {
+        FileStore::new(self.state_dir(environment))
+    }
+
+    fn write_three_revisions(&self, environment: &str) -> Vec<String> {
+        let store = self.store(environment);
+        let rt = runtime();
+        let mut state = State::new();
+        state.serial = 4;
+
+        state.bind("passes.vip", "111");
+        state.stamp("rollout 0.1.0", "2026-11-29T09:15:00Z");
+        let v5 = rt.block_on(store.write(&state, None)).unwrap();
+
+        state.bind("passes.vip", "222");
+        state.stamp("rollout 0.1.0", "2026-11-30T18:22:10Z");
+        let v6 = rt.block_on(store.write(&state, Some(&v5))).unwrap();
+
+        state.bind("passes.vip", "333");
+        state.stamp("rollout 0.1.0", "2026-12-01T10:00:00Z");
+        let v7 = rt.block_on(store.write(&state, Some(&v6))).unwrap();
+
+        vec![v5, v6, v7]
+    }
+
+    fn state(&self, subcommand: &str, args: &[&str]) -> Outcome {
+        let dir = self.0.to_str().unwrap();
+        let mut argv = vec!["rollout", "state", subcommand, "--project", dir];
+        argv.extend_from_slice(args);
+        run_cli(&argv)
+    }
+
+    fn state_at(&self, subcommand: &str, args: &[&str], now: u64) -> Outcome {
+        let dir = self.0.to_str().unwrap();
+        let mut argv = vec!["rollout", "state", subcommand, "--project", dir];
+        argv.extend_from_slice(args);
+        let cli = Cli::try_parse_from(argv).unwrap();
+        let Some(Command::State(state_args)) = cli.command else {
+            panic!("expected state subcommand");
+        };
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = runtime().block_on(state::run_at(state_args, now, &mut out, &mut err));
+        Outcome {
+            code,
+            out: String::from_utf8_lossy(&out).into_owned(),
+            err: String::from_utf8_lossy(&err).into_owned(),
+            transport: FakeTransport::new(),
+        }
+    }
+
+    fn plan(&self, args: &[&str]) -> Outcome {
+        let dir = self.0.to_str().unwrap();
+        let mut argv = vec!["rollout", "plan", "--project", dir];
+        argv.extend_from_slice(args);
+        run_cli(&argv)
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/w-cli/test-scratch");
+        if self.0.starts_with(base) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn no_credentials(_: &str) -> Option<String> {
+    None
+}
+
+fn run_cli(argv: &[&str]) -> Outcome {
+    let transport = FakeTransport::new();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = runtime().block_on(run_with_patches(
+        argv.iter().copied().map(str::to_owned),
+        &no_credentials,
+        transport.clone(),
+        FakeClock::new(),
+        &mut out,
+        &mut err,
+        None,
+    ));
+    Outcome {
+        code,
+        out: String::from_utf8_lossy(&out).into_owned(),
+        err: String::from_utf8_lossy(&err).into_owned(),
+        transport,
+    }
+}
+
+fn directory_listing(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let name = path.strip_prefix(dir).unwrap().display().to_string();
+                found.push((name, std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn sample_state() -> State {
+    let mut state = State::new();
+    state.serial = 6;
+    state.bind("places.start", "508693446");
+    state.bind_file(
+        "places.start",
+        "file",
+        FileBinding::new("9f2c11deadbeef0123456789abcdef", "57", true),
+    );
+    state.bind("passes.vip", "123456");
+    state.bind_file(
+        "passes.vip",
+        "icon",
+        FileBinding::new("41ab8c00112233445566778899aabb", "987654", false),
+    );
+    state.bind("experience", "2345678901");
+    state.stamp("rollout 0.1.0", "2026-12-01T10:00:00Z");
+    state
+}
+
+// -------------------------------------------------------------- show
+
+#[test]
+fn show_with_no_state_prints_message_and_exits_zero() {
+    let project = Project::with_yml(BASE);
+    let result = project.state("show", &["--env", "production"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, "no state for production yet\n");
+    assert!(result.requests().is_empty());
+    assert!(!project.0.join(".rollout").exists());
+
+    let json_result = project.state("show", &["--env", "production", "--json"]);
+    assert_eq!(json_result.code, 0, "{}", json_result.err);
+    assert_eq!(json_result.out, "null\n");
+    assert!(json_result.requests().is_empty());
+    assert!(!project.0.join(".rollout").exists());
+}
+
+#[test]
+fn show_prints_exact_text_for_resources_and_file_bindings() {
+    let project = Project::with_yml(BASE);
+    let stored = sample_state();
+    let store = project.store("production");
+    runtime().block_on(store.write(&stored, None)).unwrap();
+    let before = directory_listing(&project.state_dir("production"));
+
+    let result = project.state("show", &["--env", "production"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "\
+state for production: serial 7, written 2026-12-01T10:00:00Z by rollout 0.1.0
+
+experience  ->  2345678901
+passes.vip  ->  123456
+    icon: 41ab8c\u{2026}  ->  987654
+places.start  ->  508693446
+    file: 9f2c11\u{2026}  ->  57  (thumbnail copy)
+"
+    );
+    assert!(result.requests().is_empty());
+    assert_eq!(directory_listing(&project.state_dir("production")), before);
+}
+
+#[test]
+fn show_json_parses_and_equals_stored_state() {
+    let project = Project::with_yml(BASE);
+    let stored = sample_state();
+    let store = project.store("production");
+    runtime().block_on(store.write(&stored, None)).unwrap();
+    let before = directory_listing(&project.state_dir("production"));
+
+    let result = project.state("show", &["--env", "production", "--json"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, stored.to_json_string());
+    let (parsed, warnings) = State::from_json_str(&result.out).unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(parsed, stored);
+    assert!(result.requests().is_empty());
+    assert_eq!(directory_listing(&project.state_dir("production")), before);
+}
+
+#[test]
+fn show_revision_reads_past_version_and_rejects_unknown_version() {
+    let project = Project::with_yml(BASE);
+    let versions = project.write_three_revisions("production");
+    let before = directory_listing(&project.state_dir("production"));
+
+    let past = project.state("show", &["--env", "production", "--revision", &versions[0]]);
+    assert_eq!(past.code, 0, "{}", past.err);
+    assert_eq!(
+        past.out,
+        "\
+state for production: serial 5, written 2026-11-29T09:15:00Z by rollout 0.1.0
+
+passes.vip  ->  111
+"
+    );
+    assert!(past.requests().is_empty());
+
+    let past_json = project.state(
+        "show",
+        &["--env", "production", "--revision", &versions[1], "--json"],
+    );
+    assert_eq!(past_json.code, 0, "{}", past_json.err);
+    let (parsed, warnings) = State::from_json_str(&past_json.out).unwrap();
+    assert!(warnings.is_empty());
+    assert_eq!(parsed.serial, 6);
+    assert_eq!(parsed.resource("passes.vip").unwrap().id, "222");
+    assert!(past_json.requests().is_empty());
+
+    let unknown = project.state("show", &["--env", "production", "--revision", "0000000099"]);
+    assert_eq!(unknown.code, 1);
+    assert!(unknown.out.is_empty());
+    assert!(
+        unknown
+            .err
+            .lines()
+            .any(|line| line.starts_with("error: ") && line.contains("0000000099")),
+        "{}",
+        unknown.err
+    );
+    assert!(unknown.requests().is_empty());
+    assert_eq!(directory_listing(&project.state_dir("production")), before);
+}
+
+// ----------------------------------------------------------- history
+
+#[test]
+fn history_with_no_history_prints_message_and_exits_zero() {
+    let project = Project::with_yml(BASE);
+    let result = project.state("history", &["--env", "production"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, "no history for production\n");
+    assert!(result.requests().is_empty());
+    assert!(!project.0.join(".rollout").exists());
+
+    let json_result = project.state("history", &["--env", "production", "--json"]);
+    assert_eq!(json_result.code, 0, "{}", json_result.err);
+    let value: Value = serde_json::from_str(&json_result.out).unwrap();
+    assert_eq!(value, json!([]));
+    assert!(json_result.requests().is_empty());
+    assert!(!project.0.join(".rollout").exists());
+}
+
+#[test]
+fn history_lists_three_versions_newest_first_with_exact_lines() {
+    let project = Project::with_yml(BASE);
+    project.write_three_revisions("production");
+    let before = directory_listing(&project.state_dir("production"));
+
+    let result = project.state("history", &["--env", "production"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "\
+0000000007  serial 7  2026-12-01T10:00:00Z  rollout 0.1.0
+0000000006  serial 6  2026-11-30T18:22:10Z  rollout 0.1.0
+0000000005  serial 5  2026-11-29T09:15:00Z  rollout 0.1.0
+"
+    );
+    assert!(result.requests().is_empty());
+    assert_eq!(directory_listing(&project.state_dir("production")), before);
+}
+
+#[test]
+fn history_json_prints_array_with_expected_fields() {
+    let project = Project::with_yml(BASE);
+    project.write_three_revisions("production");
+    let before = directory_listing(&project.state_dir("production"));
+
+    let result = project.state("history", &["--env", "production", "--json"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(
+        value,
+        json!([
+            {
+                "version": "0000000007",
+                "serial": 7,
+                "writtenAt": "2026-12-01T10:00:00Z",
+                "writtenBy": "rollout 0.1.0"
+            },
+            {
+                "version": "0000000006",
+                "serial": 6,
+                "writtenAt": "2026-11-30T18:22:10Z",
+                "writtenBy": "rollout 0.1.0"
+            },
+            {
+                "version": "0000000005",
+                "serial": 5,
+                "writtenAt": "2026-11-29T09:15:00Z",
+                "writtenBy": "rollout 0.1.0"
+            }
+        ])
+    );
+    assert!(result.requests().is_empty());
+    assert_eq!(directory_listing(&project.state_dir("production")), before);
+}
+
+// ------------------------------------------------------------ unlock
+
+#[test]
+fn unlock_with_no_lock_prints_message_and_exits_zero() {
+    let project = Project::with_yml(BASE);
+    let result = project.state("unlock", &["--env", "production"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, "no lock on production\n");
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn unlock_removes_expired_lock() {
+    let project = Project::with_yml(BASE);
+    let store = project.store("production");
+    let rt = runtime();
+
+    // Boundary check: expires_at == now is treated as expired.
+    let at_boundary = LockRecord {
+        owner: "alice@dev".to_owned(),
+        acquired_at: DEC_2026 - 300,
+        expires_at: DEC_2026,
+        note: None,
+    };
+    assert!(rt.block_on(store.create_lock(&at_boundary)).unwrap());
+    let result = project.state_at("unlock", &["--env", "production"], DEC_2026);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains("removed expired lock on production"),
+        "{}",
+        result.out
+    );
+    assert!(result.out.contains("alice@dev"), "{}", result.out);
+    assert!(
+        result.out.contains("2026-12-01T10:00:00Z"),
+        "{}",
+        result.out
+    );
+    assert_eq!(rt.block_on(store.read_lock()).unwrap(), None);
+
+    // Also verify through the full CLI entry point with a long-expired lock.
+    let old = LockRecord {
+        owner: "old-run".to_owned(),
+        acquired_at: 0,
+        expires_at: 86_400,
+        note: Some("apply".to_owned()),
+    };
+    assert!(rt.block_on(store.create_lock(&old)).unwrap());
+    let cli_result = project.state("unlock", &["--env", "production"]);
+    assert_eq!(cli_result.code, 0, "{}", cli_result.err);
+    assert!(
+        cli_result.out.contains("1970-01-02T00:00:00Z"),
+        "{}",
+        cli_result.out
+    );
+    assert!(cli_result.requests().is_empty());
+    assert_eq!(rt.block_on(store.read_lock()).unwrap(), None);
+}
+
+#[test]
+fn unlock_refuses_live_lock_without_force_and_leaves_it() {
+    let project = Project::with_yml(BASE);
+    let store = project.store("production");
+    let rt = runtime();
+
+    let lock = LockRecord {
+        owner: "ci-runner".to_owned(),
+        acquired_at: DEC_2026 - 300,
+        expires_at: DEC_2026,
+        note: None,
+    };
+    assert!(rt.block_on(store.create_lock(&lock)).unwrap());
+
+    let result = project.state_at("unlock", &["--env", "production"], DEC_2026 - 1);
+    assert_eq!(result.code, 1);
+    assert!(result.out.is_empty());
+    assert!(
+        result
+            .err
+            .lines()
+            .any(|line| line.starts_with("error: ") && line.contains("ci-runner")),
+        "{}",
+        result.err
+    );
+    assert!(
+        result.err.contains("2026-12-01T10:00:00Z"),
+        "{}",
+        result.err
+    );
+    assert!(result.err.contains("--force"), "{}", result.err);
+    assert_eq!(rt.block_on(store.read_lock()).unwrap(), Some(lock));
+
+    // Also verify through the full CLI entry point with a far-future lock.
+    rt.block_on(store.delete_lock()).unwrap();
+    let future_lock = LockRecord {
+        owner: "live-ci".to_owned(),
+        acquired_at: DEC_2026,
+        expires_at: FAR_FUTURE,
+        note: None,
+    };
+    assert!(rt.block_on(store.create_lock(&future_lock)).unwrap());
+    let cli_result = project.state("unlock", &["--env", "production"]);
+    assert_eq!(cli_result.code, 1);
+    assert!(cli_result.out.is_empty());
+    assert!(
+        cli_result.err.contains("2100-01-01T00:00:00Z"),
+        "{}",
+        cli_result.err
+    );
+    assert!(cli_result.err.contains("--force"), "{}", cli_result.err);
+    assert!(cli_result.requests().is_empty());
+    assert_eq!(rt.block_on(store.read_lock()).unwrap(), Some(future_lock));
+}
+
+#[test]
+fn unlock_force_removes_live_lock() {
+    let project = Project::with_yml(BASE);
+    let store = project.store("production");
+    let rt = runtime();
+
+    let lock = LockRecord {
+        owner: "ci-runner".to_owned(),
+        acquired_at: DEC_2026 - 300,
+        expires_at: DEC_2026,
+        note: None,
+    };
+    assert!(rt.block_on(store.create_lock(&lock)).unwrap());
+
+    let result = project.state_at("unlock", &["--env", "production", "--force"], DEC_2026 - 60);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains("removed lock on production"),
+        "{}",
+        result.out
+    );
+    assert!(result.out.contains("ci-runner"), "{}", result.out);
+    assert!(
+        result.out.contains("2026-12-01T10:00:00Z"),
+        "{}",
+        result.out
+    );
+    assert_eq!(rt.block_on(store.read_lock()).unwrap(), None);
+
+    // Also verify through the full CLI entry point with a far-future lock.
+    let future_lock = LockRecord {
+        owner: "live-ci".to_owned(),
+        acquired_at: DEC_2026,
+        expires_at: FAR_FUTURE,
+        note: None,
+    };
+    assert!(rt.block_on(store.create_lock(&future_lock)).unwrap());
+    let cli_result = project.state("unlock", &["--env", "production", "--force"]);
+    assert_eq!(cli_result.code, 0, "{}", cli_result.err);
+    assert!(
+        cli_result.out.contains("2100-01-01T00:00:00Z"),
+        "{}",
+        cli_result.out
+    );
+    assert!(cli_result.requests().is_empty());
+    assert_eq!(rt.block_on(store.read_lock()).unwrap(), None);
+}
+
+// ------------------------------------------------------ errors & cli
+
+#[test]
+fn missing_project_file_matches_plan_error() {
+    let project = Project::new();
+    let expected = project.plan(&["--env", "production"]);
+    assert_eq!(expected.code, 1);
+
+    for subcommand in ["show", "history", "unlock"] {
+        let result = project.state(subcommand, &["--env", "production"]);
+        assert_eq!(result.code, 1, "{subcommand}");
+        assert!(result.out.is_empty(), "{subcommand}");
+        assert_eq!(result.err, expected.err, "{subcommand}");
+        assert!(result.requests().is_empty(), "{subcommand}");
+    }
+}
+
+#[test]
+fn unknown_environment_matches_plan_error() {
+    let project = Project::with_yml(BASE);
+    let expected = project.plan(&["--env", "nope"]);
+    assert_eq!(expected.code, 1);
+
+    for subcommand in ["show", "history", "unlock"] {
+        let result = project.state(subcommand, &["--env", "nope"]);
+        assert_eq!(result.code, 1, "{subcommand}");
+        assert!(result.out.is_empty(), "{subcommand}");
+        assert_eq!(result.err, expected.err, "{subcommand}");
+        assert!(result.requests().is_empty(), "{subcommand}");
+    }
+}
+
+#[test]
+fn env_flag_is_required() {
+    let project = Project::with_yml(BASE);
+    for subcommand in ["show", "history", "unlock"] {
+        let result = project.state(subcommand, &[]);
+        assert_eq!(result.code, 2, "{subcommand}: {}", result.err);
+        assert!(result.out.is_empty(), "{subcommand}");
+        assert!(result.err.contains("--env"), "{subcommand}: {}", result.err);
+        assert!(result.requests().is_empty(), "{subcommand}");
+    }
+}
+
+#[test]
+fn state_commands_make_no_requests_and_ignore_broken_overlays() {
+    let project = Project::with_yml(BASE);
+    project.write("patches/broken.yml", "[");
+    let store = project.store("production");
+    let rt = runtime();
+    rt.block_on(store.write(&sample_state(), None)).unwrap();
+    let expired = LockRecord {
+        owner: "stale".to_owned(),
+        acquired_at: 0,
+        expires_at: 1,
+        note: None,
+    };
+    assert!(rt.block_on(store.create_lock(&expired)).unwrap());
+
+    for subcommand in ["show", "history", "unlock"] {
+        let result = project.state(subcommand, &["--env", "production"]);
+        assert_eq!(result.code, 0, "{subcommand}: {}", result.err);
+        assert!(result.requests().is_empty(), "{subcommand}");
+    }
+}
+
+#[test]
+fn corrupt_state_prints_store_error_display_text() {
+    let project = Project::with_yml(BASE);
+    project.write(".rollout/state/production/state.json", "{not json");
+
+    let result = project.state("show", &["--env", "production"]);
+    assert_eq!(result.code, 1);
+    assert!(result.out.is_empty());
+    assert!(
+        result
+            .err
+            .lines()
+            .any(|line| line.starts_with("error: corrupt state storage:")),
+        "{}",
+        result.err
+    );
+    assert!(result.requests().is_empty());
+}

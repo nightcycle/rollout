@@ -135,7 +135,7 @@ pub(crate) fn read_project(dir: &Path) -> Result<Option<Project>, String> {
         .map_err(|error| format!("{}: {error}", path.display()))
 }
 
-fn load_project(dir: &Path) -> Result<Project, String> {
+pub(crate) fn load_project(dir: &Path) -> Result<Project, String> {
     read_project(dir)?.ok_or_else(|| {
         format!(
             "no rollout.yml in {}; run `rollout import` to make one from an existing experience, or create the file",
@@ -166,7 +166,7 @@ pub(crate) fn definitions(
 
 /// Where an environment's state lives. The one place to change when the data
 /// store backend arrives: for now it is a local file store.
-fn open_state(dir: &Path, environment: &str, err: &mut dyn Write) -> FileStore {
+pub(crate) fn open_state(dir: &Path, environment: &str, err: &mut dyn Write) -> FileStore {
     let path = dir.join(".rollout").join("state").join(environment);
     let _ = writeln!(err, "state: local ({})", path.display());
     FileStore::new(path)

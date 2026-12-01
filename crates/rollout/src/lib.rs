@@ -11,6 +11,7 @@ mod doctor;
 mod import;
 mod patch;
 mod plan;
+mod state;
 
 use std::io::Write;
 
@@ -48,6 +49,8 @@ enum Command {
     Plan(plan::PlanArgs),
     /// Check what the project needs and whether its credentials work. Writes nothing.
     Doctor(doctor::DoctorArgs),
+    /// Inspect or unlock the stored state for an environment.
+    State(state::StateArgs),
 }
 
 /// The text printed by `--version`.
@@ -152,6 +155,9 @@ async fn run_with_patches<T: Transport, C: Clock>(
             )
             .await;
         }
+        Some(Command::State(args)) if !version => {
+            return state::run(args, out, err).await;
+        }
         other => other,
     };
     let loaded = match rollout_overlay::load_spec(patches) {
@@ -179,7 +185,7 @@ async fn run_with_patches<T: Transport, C: Clock>(
             .await
         }
         Some(Command::Patch(args)) => patch::run(args, &loaded, out),
-        Some(Command::Plan(_) | Command::Import(_) | Command::Doctor(_)) => 2,
+        Some(Command::Plan(_) | Command::Import(_) | Command::Doctor(_) | Command::State(_)) => 2,
         None => {
             let _ = write!(err, "{}", Cli::command().render_help());
             2
@@ -192,3 +198,6 @@ mod tests;
 
 #[cfg(test)]
 mod plan_tests;
+
+#[cfg(test)]
+mod state_tests;
