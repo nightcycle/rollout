@@ -1060,13 +1060,25 @@ async fn plan_named<T: Transport, C: Clock>(
         let mut plan = existing.plan;
         // With the list unreadable, nothing says whether the item exists, even when no property
         // of it was compared.
-        if let Some(reason) = list_failure
-            && plan.skipped.is_empty()
-        {
-            plan.skipped.push(Skipped {
-                name: "(list)".to_owned(),
-                reason: format!("could not tell whether {id} exists: {reason}"),
-            });
+        if let Some(reason) = list_failure {
+            let why = format!("could not tell whether {id} exists: {reason}");
+            if !plan.changes.is_empty() {
+                // A change settled by the project alone, such as a file with no upload on record,
+                // needs no live read, but it is still a write to an item that may not be there.
+                // Nothing is written until the list can be read.
+                for change in std::mem::take(&mut plan.changes) {
+                    plan.skipped.push(Skipped {
+                        name: change.name,
+                        reason: why.clone(),
+                    });
+                }
+                plan.action = Action::None;
+            } else if plan.skipped.is_empty() {
+                plan.skipped.push(Skipped {
+                    name: "(list)".to_owned(),
+                    reason: why,
+                });
+            }
         }
         return Ok(plan);
     }

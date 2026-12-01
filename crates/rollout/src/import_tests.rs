@@ -978,6 +978,84 @@ fn plan_after_import_reports_no_changes() {
     );
 }
 
+/// The scenario, with Roblox listing an icon for English (none of its own) and one for Spanish.
+fn scenario_with_spanish_icon() -> Router {
+    let router = scenario("100", "VIP");
+    router
+        .json_first(
+            "asset-delivery-api/v1/assetId/555",
+            json!({"location": "https://c0.rbxcdn.com/icon-es"}),
+        )
+        .json_first(
+            "game-icon/games/100",
+            json!({"data": [
+                {"languageCode": "en", "imageId": null, "imageUrl": null},
+                {"languageCode": "es", "imageId": "555", "imageUrl": "https://t0.rbxcdn.com/icon-es"}
+            ]}),
+        );
+    router.route("c0.rbxcdn.com/icon-es", 200, b"ES-PNG".to_vec());
+    router
+}
+
+#[test]
+fn import_reports_the_icons_of_the_other_languages_and_a_plan_after_it_is_clean() {
+    let dir = Dir::new();
+    let router = scenario_with_spanish_icon();
+    let result = dir.import(&["--env", "production", "--universe", "100"], &router);
+    ok(&result);
+    assert!(
+        result.out.contains(
+            "icons: 1 (es)
+"
+        ),
+        "{}",
+        result.out
+    );
+    assert!(
+        result
+            .out
+            .contains("  icons.es.image -> assets/icons/es/image.png"),
+        "{}",
+        result.out
+    );
+    let project = project_of(&dir);
+    assert_eq!(
+        project.sections.get("icons"),
+        Some(&json!({"es": {"image": "assets/icons/es/image.png"}}))
+    );
+    assert_eq!(
+        std::fs::read(dir.path("assets/icons/es/image.png")).unwrap(),
+        b"ES-PNG"
+    );
+    let state = dir.state("production").unwrap();
+    assert_eq!(state.resource("icons.es").unwrap().id, "es");
+    let binding = &state.resource("icons.es").unwrap().files["image"];
+    assert_eq!(binding.remote_id, "555");
+    assert!(!binding.lossy);
+    // Nothing is bound or written for the source language.
+    assert!(state.resource("icons.en").is_none());
+    assert!(project.sections["icons"].get("en").is_none());
+
+    let planned = dir.run(
+        "plan",
+        &["--env", "production", "--detailed-exitcode"],
+        &scenario_with_spanish_icon(),
+    );
+    assert_eq!(
+        planned.code, 0,
+        "stdout: {}
+stderr: {}",
+        planned.out, planned.err
+    );
+    assert_eq!(
+        planned.out,
+        "rollout plan: production (universe 100)
+
+Plan: no changes.
+"
+    );
+}
+
 #[test]
 fn the_import_flags_are_part_of_the_help() {
     let dir = Dir::new();

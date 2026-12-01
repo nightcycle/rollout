@@ -882,6 +882,46 @@ fn a_translator_to_add_is_planned_as_a_create_at_its_address_and_nothing_is_writ
 }
 
 #[test]
+fn an_icon_to_add_is_planned_as_a_create_at_its_language_and_nothing_is_written() {
+    let project = Project::with_yml(&project_text(
+        "icons:
+  fr:
+    image: assets/icon-fr.png
+",
+    ));
+    project.write("assets/icon-fr.png", "not really a png");
+    let transport = FakeTransport::new();
+    // The source language, then the list of icons, which leaves it out.
+    transport.push_json(200, json!({"languageCode": "en"}));
+    transport.push_json(
+        200,
+        json!({"data": [
+            {"languageCode": "en", "imageId": "100", "imageUrl": "https://t0.rbxcdn.com/a"},
+            {"languageCode": "es", "imageId": "555", "imageUrl": "https://t0.rbxcdn.com/b"}
+        ]}),
+    );
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 2, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)
+
++ icons.fr (create)
+    image: assets/icon-fr.png  (not uploaded by rollout yet)
+
+Plan: 1 to create.
+"
+    );
+    let requests = result.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.method == rollout_http::Method::Get)
+    );
+}
+
+#[test]
 fn a_plugin_bound_by_hand_is_read_by_its_id_and_its_change_is_planned() {
     let project = Project::with_yml(&project_text(
         "plugins:\n  editor:\n    name: Editor 2\n    commentsEnabled: false\n",

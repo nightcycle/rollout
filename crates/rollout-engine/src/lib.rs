@@ -18,6 +18,8 @@ mod context_tests;
 #[cfg(test)]
 mod dashboard_tests;
 #[cfg(test)]
+mod icon_tests;
+#[cfg(test)]
 mod json_map_tests;
 #[cfg(test)]
 mod l10n_tests;
