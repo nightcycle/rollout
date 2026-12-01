@@ -742,6 +742,14 @@ fn describe_names_builtin_overlay_for_ids_and_alias_style_lookup() {
 fn patch_check_lists_builtin_origin_reason_and_active_status() {
     let result = run_plain(&["patch", "check"]);
     assert_eq!(result.code, 0, "{}", result.err);
+    for name in ["legacy-settings-text", "localization-reads-cookie"] {
+        assert!(
+            result
+                .out()
+                .contains(&format!("{name} (built-in): active - "))
+        );
+    }
+    assert_eq!(result.out().lines().count(), 5);
     // Built-in overlays are listed in file-name order.
     let first = rollout_overlay::builtin().unwrap()[0].name.clone();
     assert!(
@@ -765,6 +773,41 @@ public-reads (built-in): active - "
     );
     assert!(!result.out().contains("stale"));
     assert!(result.requests().is_empty());
+}
+
+#[test]
+fn localization_reads_accept_cookie_only_and_prefer_key_when_both_are_set() {
+    for id in [
+        "GET gameinternationalization/v1/name-description/games/{gameId}",
+        "GET gameinternationalization/v1/source-language/games/{gameId}",
+    ] {
+        for key_available in [false, true] {
+            let transport = FakeTransport::new();
+            transport.push_json(200, json!({}));
+            let result =
+                exec_with(
+                    &["api", "call", id, "-p", "gameId=5"],
+                    transport,
+                    &|name| match name {
+                        "ROLLOUT_API_KEY" if key_available => Some(KEY.to_owned()),
+                        "ROBLOSECURITY" => Some(COOKIE.to_owned()),
+                        _ => None,
+                    },
+                );
+            assert_eq!(result.code, 0, "{id}: {}", result.err);
+            let requests = result.requests();
+            assert_eq!(requests.len(), 1);
+            assert_eq!(
+                header(&requests[0], "x-api-key"),
+                key_available.then_some(KEY)
+            );
+            let expected_cookie = format!(".ROBLOSECURITY={COOKIE}");
+            assert_eq!(
+                header(&requests[0], "cookie"),
+                (!key_available).then_some(expected_cookie.as_str())
+            );
+        }
+    }
 }
 
 #[test]

@@ -222,6 +222,14 @@ fn section_map(
 // One file and one entry here is all a new built-in overlay needs.
 const BUILTIN: &[(&str, &str)] = &[
     (
+        "legacy-settings-text.yml",
+        include_str!("../../../overlays/legacy-settings-text.yml"),
+    ),
+    (
+        "localization-reads-cookie.yml",
+        include_str!("../../../overlays/localization-reads-cookie.yml"),
+    ),
+    (
         "log-rule-list-status.yml",
         include_str!("../../../overlays/log-rule-list-status.yml"),
     ),

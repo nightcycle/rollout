@@ -610,7 +610,13 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
     let names: Vec<&str> = overlays.iter().map(|o| o.name.as_str()).collect();
     assert_eq!(
         names,
-        ["log-rule-list-status", "place-list-items", "public-reads"]
+        [
+            "legacy-settings-text",
+            "localization-reads-cookie",
+            "log-rule-list-status",
+            "place-list-items",
+            "public-reads",
+        ]
     );
     for overlay in &overlays {
         assert_eq!(overlay.origin, Origin::Builtin);
@@ -628,9 +634,119 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
             .find(|report| report.name == name)
             .map(|report| report.changed_operations.len())
     };
+    // It changes a model two responses share, and no operation's own entry.
+    assert_eq!(changed("legacy-settings-text"), Some(0));
+    assert_eq!(changed("localization-reads-cookie"), Some(2));
     assert_eq!(changed("log-rule-list-status"), Some(1));
     assert_eq!(changed("place-list-items"), Some(1));
     assert_eq!(changed("public-reads"), Some(6));
+}
+
+#[test]
+fn localization_reads_add_cookie_and_preserve_key_oauth_and_scopes() {
+    let before = Spec::embedded().unwrap();
+    let loaded = load_spec(None).unwrap();
+    for id in [
+        "GET gameinternationalization/v1/name-description/games/{gameId}",
+        "GET gameinternationalization/v1/source-language/games/{gameId}",
+    ] {
+        let operation = loaded.spec.operation(id).unwrap();
+        assert_eq!(operation.transports.len(), 1, "{id}");
+        for transport in &operation.transports {
+            assert!(transport.auth.api_key, "{id}");
+            assert!(transport.auth.cookie, "{id}");
+            assert!(transport.auth.oauth2, "{id}");
+            assert_eq!(transport.scopes, ["universe.localization:read"]);
+            let mut expected = before.pointer(&transport.pointer).unwrap().clone();
+            assert_eq!(
+                expected["security"],
+                json!([
+                    {"roblox-api-key": []},
+                    {"roblox-oauth2": ["universe.localization:read"]},
+                ])
+            );
+            expected["security"]
+                .as_array_mut()
+                .unwrap()
+                .push(json!({"roblox-legacy-cookie": []}));
+            assert_eq!(loaded.spec.pointer(&transport.pointer), Some(&expected));
+        }
+    }
+}
+
+#[test]
+fn legacy_settings_text_changes_only_the_shared_response_model_and_no_write() {
+    const READ: &str = "GET develop/v1/universes/{universeId}/configuration";
+    const WRITE: &str = "PATCH develop/v2/universes/{universeId}/configuration";
+    const MODEL: &str = "/components/schemas/Roblox.Api.Develop.Models.UniverseSettingsResponse";
+    const FIELDS: [&str; 7] = [
+        "genre",
+        "universeAvatarType",
+        "universeAnimationType",
+        "universeCollisionType",
+        "universeJointPositioningType",
+        "universeScaleType",
+        "universeBodyType",
+    ];
+    let before = Spec::embedded().unwrap();
+    let overlay = builtin()
+        .unwrap()
+        .into_iter()
+        .find(|overlay| overlay.name == "legacy-settings-text")
+        .unwrap();
+    let mut after = before.clone();
+    let reports = apply_to_spec(&mut after, std::slice::from_ref(&overlay)).unwrap();
+    assert!(reports[0].changed);
+    assert!(reports[0].added_operations.is_empty());
+    assert!(!reports[0].is_stale());
+
+    // The model's seven fields are text, with nothing left of the integer typing, and each keeps
+    // its description.
+    let original = before.document().pointer(MODEL).unwrap();
+    let patched = after.document().pointer(MODEL).unwrap();
+    for field in FIELDS {
+        let was = &original["properties"][field];
+        let is = &patched["properties"][field];
+        assert_eq!(was["type"], "integer", "{field}");
+        assert_eq!(is["type"], "string", "{field}");
+        assert!(is.get("enum").is_none(), "{field}");
+        assert!(is.get("format").is_none(), "{field}");
+        assert_eq!(is.get("description"), was.get("description"), "{field}");
+    }
+
+    // The read sees them as text, and nothing else about it changed.
+    for transport in &before.operation(READ).unwrap().transports {
+        let mut expected = rollout_spec::response_fields(&before, transport);
+        for field in FIELDS {
+            assert!(
+                expected
+                    .insert(format!("/{field}"), "string".to_owned())
+                    .is_some()
+            );
+        }
+        assert_eq!(rollout_spec::response_fields(&after, transport), expected);
+    }
+
+    // Putting those seven fields back restores the whole document: no operation, and no other
+    // model, was touched.
+    let mut restored = after.document().clone();
+    for field in FIELDS {
+        restored.pointer_mut(MODEL).unwrap()["properties"][field] =
+            original["properties"][field].clone();
+    }
+    assert_eq!(&restored, before.document());
+
+    // Where the settings are written, the document stands as it was.
+    for transport in &before.operation(WRITE).unwrap().transports {
+        let original = before.pointer(&transport.pointer).unwrap();
+        let patched = after.pointer(&transport.pointer).unwrap();
+        assert_eq!(patched["requestBody"], original["requestBody"]);
+        assert_eq!(
+            rollout_spec::request_fields(&after, transport),
+            rollout_spec::request_fields(&before, transport)
+        );
+    }
+    assert!(apply_to_spec(&mut after, &[overlay]).unwrap()[0].is_stale());
 }
 
 #[test]

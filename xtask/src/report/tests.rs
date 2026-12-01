@@ -577,9 +577,17 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
     assert_eq!(report["contract"], json!([]));
     assert_eq!(
         report["stale_overlays"],
-        json!(["log-rule-list-status", "place-list-items", "public-reads"])
+        json!([
+            "legacy-settings-text",
+            "localization-reads-cookie",
+            "log-rule-list-status",
+            "place-list-items",
+            "public-reads",
+        ])
     );
     let body = report["body"].as_str().unwrap();
+    assert!(body.contains("- legacy-settings-text: can be deleted"));
+    assert!(body.contains("- localization-reads-cookie: can be deleted"));
     assert!(body.contains("- place-list-items: can be deleted"));
     assert!(body.contains("- public-reads: can be deleted"));
 }
