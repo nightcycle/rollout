@@ -240,6 +240,7 @@ impl Transport for RoutedTransport {
 struct FakeClockState {
     now: Duration,
     sleeps: Vec<Duration>,
+    wall: u64,
 }
 
 /// Time moves only when `sleep` or `advance` is called. Records every `sleep`.
@@ -265,9 +266,20 @@ impl FakeClock {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.now = state.now.saturating_add(duration);
     }
+
+    /// Set the wall clock, in Unix seconds, without moving the monotonic clock. It starts at zero.
+    pub fn set_wall(&self, secs: u64) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.wall = secs;
+    }
 }
 
 impl Clock for FakeClock {
+    fn wall_secs(&self) -> u64 {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.wall
+    }
+
     fn now(&self) -> Duration {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.now

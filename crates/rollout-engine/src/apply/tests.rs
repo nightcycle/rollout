@@ -358,6 +358,7 @@ impl Harness {
                 lock_owner: "me",
                 now: NOW,
                 lock_seconds: 600,
+                wall_clock: None,
             },
         };
         apply(
@@ -395,6 +396,7 @@ impl Harness {
                 lock_owner: "me",
                 now: NOW,
                 lock_seconds: 600,
+                wall_clock: None,
             },
         };
         apply(
@@ -574,9 +576,9 @@ async fn update_of_two_json_properties_is_one_patch_with_a_mask() {
     assert_eq!(r.written, ["visibility", "desktop"]);
     assert!(r.unconfirmed.is_empty() && r.skipped.is_empty() && r.error.is_none());
     assert_eq!(r.id.as_deref(), Some("100"));
-    // Nothing in state changed, so nothing is saved.
-    assert_eq!(report.state_saves, 0);
-    assert_eq!(h.store.log(), ["create_lock", "remove_lock"]);
+    // Nothing in state changed, but the one save before the first write moves its version.
+    assert_eq!(report.state_saves, 1);
+    assert_eq!(h.store.log(), ["create_lock", "write", "remove_lock"]);
     assert!(report.succeeded());
 
     h.assert_writes(&[(Method::Patch, EXP)]);
@@ -597,12 +599,12 @@ async fn update_of_two_json_properties_is_one_patch_with_a_mask() {
     assert_eq!(gets, 2);
 
     h.assert_unlocked().await;
-    assert_eq!(h.version, None);
-    assert_eq!(h.state.serial, 0);
+    assert_eq!(h.version.as_deref(), Some("1"));
+    assert_eq!(h.state.serial, 1);
 
     let json = report.to_json();
     assert_eq!(json["succeeded"], json!(true));
-    assert_eq!(json["stateSaves"], json!(0));
+    assert_eq!(json["stateSaves"], json!(1));
     assert_eq!(json["resources"][0]["outcome"], json!("updated"));
     assert_eq!(
         json["resources"][0]["written"],
@@ -874,6 +876,7 @@ async fn apply_still_skips_a_create_of_a_kind_that_has_none_when_the_plan_asks_f
                 lock_owner: "me",
                 now: NOW,
                 lock_seconds: 600,
+                wall_clock: None,
             },
         };
         let report = apply_plan(
@@ -1031,7 +1034,7 @@ async fn a_failed_update_is_reported_and_the_next_resource_is_still_applied() {
     assert_eq!(b.outcome, Outcome::Updated, "{b:?}");
     assert_eq!(b.written, ["name"]);
     assert!(!report.succeeded());
-    assert_eq!(report.state_saves, 0);
+    assert_eq!(report.state_saves, 1);
     h.assert_writes(&[
         (Method::Patch, &pass_url("555")),
         (Method::Patch, &pass_url("556")),
@@ -1081,7 +1084,7 @@ async fn when_the_second_call_fails_the_first_calls_properties_stay_written() {
         (Method::Patch, EXP),
         (Method::Patch, "v2/universes/100/configuration"),
     ]);
-    assert_eq!(report.state_saves, 0);
+    assert_eq!(report.state_saves, 1);
     h.assert_unlocked().await;
     assert_clean(&report);
 }
@@ -1157,7 +1160,7 @@ async fn a_raw_upload_sends_the_files_bytes_and_binds_the_identity_from_the_resp
     );
     // The identity came with the response, so nothing was read back.
     assert_eq!(h.transport.requests().len(), 1);
-    assert_eq!(report.state_saves, 1);
+    assert_eq!(report.state_saves, 2);
     assert_clean(&report);
 }
 
@@ -1230,9 +1233,10 @@ async fn removing_with_set_writes_the_values_then_unbinds() {
     h.assert_writes(&[(Method::Patch, &pass_url("555"))]);
     assert!(form_text(&h.writes()[0]).contains("name=\"isForSale\"\r\n\r\nfalse"));
     assert!(h.state.resource("passes.old").is_none());
-    assert_eq!(report.state_saves, 1);
+    assert_eq!(report.state_saves, 2);
     let saved = h.store.writes();
-    assert!(saved[0].1.resource("passes.old").is_none());
+    assert!(saved[0].1.resource("passes.old").is_some());
+    assert!(saved[1].1.resource("passes.old").is_none());
     h.assert_unlocked().await;
     assert_clean(&report);
 }
@@ -1258,7 +1262,7 @@ async fn a_failed_removal_write_keeps_the_resource_bound() {
         .unwrap();
     assert_eq!(report.resources[0].outcome, Outcome::Failed);
     assert!(h.state.resource("passes.old").is_some());
-    assert_eq!(report.state_saves, 0);
+    assert_eq!(report.state_saves, 1);
     h.assert_writes(&[(Method::Patch, &pass_url("555"))]);
     assert_clean(&report);
 }
@@ -1685,6 +1689,7 @@ async fn apply_plan_carries_out_the_plan_it_is_given_without_reading_again() {
             lock_owner: "me",
             now: NOW,
             lock_seconds: 600,
+            wall_clock: None,
         },
     };
     let report = apply_plan(
@@ -1752,7 +1757,7 @@ async fn an_upload_on_a_singleton_is_recorded_so_the_next_plan_has_no_changes() 
     let r = &first.resources[0];
     assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
     assert!(r.unconfirmed.is_empty(), "{r:?}");
-    assert_eq!(first.state_saves, 1);
+    assert_eq!(first.state_saves, 2);
     let bound = h.state.resource("world").unwrap();
     assert_eq!(bound.id, "100");
     let file = bound.files.get("file").unwrap();
@@ -1943,9 +1948,11 @@ async fn removing_by_a_call_makes_the_call_then_unbinds() {
     h.assert_writes(&[(Method::Delete, ONE_SECRET)]);
     assert!(h.writes()[0].body.is_none());
     assert!(h.state.resource("secrets.stripe").is_none());
-    assert_eq!(report.state_saves, 1);
-    // The call comes before the save that forgets the resource.
-    assert_eq!(h.store.writes()[0].0, 1);
+    assert_eq!(report.state_saves, 2);
+    // The first save, before the call, still has the resource; the one that forgets it comes
+    // after the call.
+    assert_eq!(h.store.writes()[0].0, 0);
+    assert_eq!(h.store.writes()[1].0, 1);
     h.assert_unlocked().await;
     assert_clean(&report);
 }
@@ -1965,7 +1972,7 @@ async fn a_failed_removal_call_keeps_the_resource_bound() {
     assert_eq!(r.outcome, Outcome::Failed, "{r:?}");
     assert!(r.error.as_deref().unwrap().contains("HTTP 500"), "{r:?}");
     assert!(h.state.resource("secrets.stripe").is_some());
-    assert_eq!(report.state_saves, 0);
+    assert_eq!(report.state_saves, 1);
     assert!(!report.succeeded());
     h.assert_unlocked().await;
     assert_clean(&report);

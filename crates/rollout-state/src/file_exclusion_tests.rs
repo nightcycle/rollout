@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll, Waker};
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, Instant};
 
 use crate::{
     FileStore, LockRecord, State, StateStore, StoreError, acquire_lock, release_lock, renew_lock,
@@ -174,23 +174,129 @@ fn two_conditional_saves_from_the_same_version_one_wins() {
 }
 
 #[test]
-fn a_store_that_is_excluded_waits_and_goes_on_when_the_other_is_done() {
-    // With the default patience the second store is not refused: it takes its turn.
+fn the_lock_file_is_left_in_place_and_does_not_block_the_next_store() {
     let temp = TempDir::new("takes-turns");
     let a = FileStore::new(temp.path());
-    let b = FileStore::new(temp.path());
+    let b = impatient(temp.path());
     run(acquire_lock(&a, "A", 1000, 600, None)).unwrap();
     assert!(run(release_lock(&a, "A")).unwrap());
     run(acquire_lock(&b, "B", 1000, 600, None)).unwrap();
-    assert!(
-        !temp.path().join(".guard").exists(),
-        "the guard was left behind"
-    );
+    // The lock file is never deleted, and an older version's guard file is never made.
+    assert!(temp.path().join("state.lock").exists());
+    assert!(!temp.path().join(".guard").exists());
 }
 
 #[test]
-fn a_guard_held_by_a_live_run_is_respected_and_an_abandoned_one_is_not() {
-    let temp = TempDir::new("abandoned");
+fn a_lock_file_left_by_a_dead_holder_does_not_block() {
+    let temp = TempDir::new("dead-holder");
+    std::fs::create_dir_all(temp.path()).unwrap();
+    // A dead process leaves its file, with the lock released by the system.
+    std::fs::write(temp.path().join("state.lock"), "left behind").unwrap();
+    // So does a version that used a guard file, however old.
+    std::fs::write(temp.path().join(".guard"), "old").unwrap();
+    run(acquire_lock(&impatient(temp.path()), "A", 1000, 600, None)).unwrap();
+    let held = run(FileStore::new(temp.path()).read_lock())
+        .unwrap()
+        .unwrap();
+    assert_eq!(held.owner, "A");
+}
+
+#[test]
+fn a_lock_held_by_another_handle_is_respected_until_it_is_let_go() {
+    let temp = TempDir::new("held");
+    std::fs::create_dir_all(temp.path()).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(temp.path().join("state.lock"))
+        .unwrap();
+    file.lock().unwrap();
+    let refused = run(acquire_lock(&impatient(temp.path()), "A", 1000, 600, None));
+    match refused {
+        Err(StoreError::Io(message)) => {
+            assert!(message.contains("state.lock"), "{message}");
+            assert!(message.contains("another rollout process"), "{message}");
+        }
+        other => panic!("expected the store to be refused, found {other:?}"),
+    }
+    assert!(
+        run(FileStore::new(temp.path()).read_lock())
+            .unwrap()
+            .is_none()
+    );
+    drop(file);
+    run(acquire_lock(&impatient(temp.path()), "A", 1000, 600, None)).unwrap();
+}
+
+#[test]
+fn a_failed_change_does_not_leave_the_directory_locked() {
+    let temp = TempDir::new("failed-change");
+    // A lock file that cannot be read as a lock: the comparison fails, with the lock held.
+    std::fs::create_dir_all(temp.path()).unwrap();
+    std::fs::write(temp.path().join("lock.json"), "not json").unwrap();
+    let store = impatient(temp.path());
+    let expected = LockRecord {
+        owner: "A".to_owned(),
+        acquired_at: 0,
+        expires_at: 1,
+        note: None,
+    };
+    assert!(run(store.remove_lock(&expected)).is_err());
+    assert!(run(impatient(temp.path()).delete_lock()).is_ok());
+}
+
+#[test]
+fn threads_with_separate_stores_are_never_inside_a_change_together() {
+    let temp = TempDir::new("threads");
+    run(acquire_lock(
+        &FileStore::new(temp.path()),
+        "start",
+        1000,
+        600,
+        None,
+    ))
+    .unwrap();
+    let inside = Arc::new(AtomicU64::new(0));
+    let overlaps = Arc::new(AtomicU64::new(0));
+    let entered = Arc::new(AtomicU64::new(0));
+    let threads: Vec<_> = (0..4)
+        .map(|n| {
+            let dir = temp.path().to_path_buf();
+            let (inside, overlaps, entered) = (inside.clone(), overlaps.clone(), entered.clone());
+            std::thread::spawn(move || {
+                let store = FileStore::new(&dir).with_hook(move || {
+                    if inside.fetch_add(1, Ordering::SeqCst) != 0 {
+                        overlaps.fetch_add(1, Ordering::SeqCst);
+                    }
+                    entered.fetch_add(1, Ordering::SeqCst);
+                    std::thread::sleep(Duration::from_millis(1));
+                    inside.fetch_sub(1, Ordering::SeqCst);
+                });
+                for i in 0..10 {
+                    if let Ok(Some(current)) = run(store.read_lock()) {
+                        let next = LockRecord {
+                            owner: format!("t{n}-{i}"),
+                            acquired_at: current.acquired_at,
+                            expires_at: current.expires_at,
+                            note: None,
+                        };
+                        let _ = run(store.replace_lock(&next, &current));
+                    }
+                }
+            })
+        })
+        .collect();
+    for thread in threads {
+        thread.join().unwrap();
+    }
+    assert!(entered.load(Ordering::SeqCst) > 0);
+    assert_eq!(overlaps.load(Ordering::SeqCst), 0);
+}
+
+#[test]
+fn a_second_store_waits_for_the_first_and_then_succeeds() {
+    let temp = TempDir::new("waits");
     run(acquire_lock(
         &FileStore::new(temp.path()),
         "A",
@@ -199,54 +305,82 @@ fn a_guard_held_by_a_live_run_is_respected_and_an_abandoned_one_is_not() {
         None,
     ))
     .unwrap();
-    let lock: LockRecord = run(FileStore::new(temp.path()).read_lock())
-        .unwrap()
-        .unwrap();
-    let guard = temp.path().join(".guard");
-    std::fs::write(&guard, "someone else").unwrap();
+    let dir = temp.path().to_path_buf();
+    let hook_ended = Arc::new(Mutex::new(None::<Instant>));
+    let waiter = Arc::new(Mutex::new(None::<std::thread::JoinHandle<Instant>>));
+    let (ended, spawned) = (hook_ended.clone(), waiter.clone());
+    let a = FileStore::new(temp.path()).with_hook(move || {
+        // While A is part-way, B starts, and has to wait for A.
+        let dir = dir.clone();
+        let handle = std::thread::spawn(move || {
+            run(FileStore::new(&dir).delete_lock()).unwrap();
+            Instant::now()
+        });
+        *spawned.lock().unwrap() = Some(handle);
+        std::thread::sleep(Duration::from_millis(5));
+        *ended.lock().unwrap() = Some(Instant::now());
+    });
+    let held = run(a.read_lock()).unwrap().unwrap();
+    assert!(run(a.remove_lock(&held)).unwrap());
+    let handle = waiter.lock().unwrap().take().unwrap();
+    let b_done = handle.join().unwrap();
+    let a_done = hook_ended.lock().unwrap().unwrap();
+    assert!(b_done >= a_done, "B went on while A was part-way");
+}
 
-    // A guard that was made just now belongs to a run that is part-way: an impatient store is
-    // refused, and the lock is untouched.
-    let refused = run(impatient(temp.path()).remove_lock(&lock));
-    assert!(matches!(refused, Err(StoreError::Io(_))), "{refused:?}");
-    assert!(
-        run(FileStore::new(temp.path()).read_lock())
-            .unwrap()
-            .is_some()
-    );
-    assert!(guard.exists(), "a live run's guard was removed");
-
-    // A guard far older than any critical section is a run that died. It is taken over.
-    let file = std::fs::OpenOptions::new()
-        .write(true)
-        .open(&guard)
-        .unwrap();
-    file.set_modified(SystemTime::now() - Duration::from_secs(3600))
-        .unwrap();
-    drop(file);
-    let removed = run(impatient(temp.path()).remove_lock(&lock));
-    assert!(removed.unwrap());
-    assert!(
-        run(FileStore::new(temp.path()).read_lock())
-            .unwrap()
-            .is_none()
-    );
-    assert!(!guard.exists(), "the guard was left behind");
+/// Run by `a_killed_holder_does_not_block_the_next_run`, in a child process of its own, which
+/// holds the lock until it is killed. Alone, with no directory named, it does nothing.
+#[test]
+fn child_holding_the_lock() {
+    use std::io::Write as _;
+    let Some(dir) = std::env::var_os("ROLLOUT_STATE_TEST_CHILD_DIR") else {
+        return;
+    };
+    let store = FileStore::new(PathBuf::from(dir)).with_hook(|| {
+        println!("READY");
+        let _ = std::io::stdout().flush();
+        std::thread::sleep(Duration::from_secs(120));
+    });
+    let _ = run(store.write(&State::new(), None));
 }
 
 #[test]
-fn a_failed_change_does_not_leave_the_guard_behind() {
-    let temp = TempDir::new("failed-change");
-    // A lock file that cannot be read as a lock: the comparison fails, with the guard held.
-    std::fs::create_dir_all(temp.path()).unwrap();
-    std::fs::write(temp.path().join("lock.json"), "not json").unwrap();
-    let store = FileStore::new(temp.path());
-    let expected = LockRecord {
-        owner: "A".to_owned(),
-        acquired_at: 0,
-        expires_at: 1,
-        note: None,
+fn a_killed_holder_does_not_block_the_next_run() {
+    use std::io::BufRead as _;
+    let temp = TempDir::new("killed-holder");
+    let Ok(exe) = std::env::current_exe() else {
+        return;
     };
-    assert!(run(store.remove_lock(&expected)).is_err());
-    assert!(!temp.path().join(".guard").exists());
+    let mut child = std::process::Command::new(exe)
+        .args([
+            "--exact",
+            "file_exclusion_tests::child_holding_the_lock",
+            "--nocapture",
+            "--test-threads=1",
+        ])
+        .env("ROLLOUT_STATE_TEST_CHILD_DIR", temp.path())
+        .stdout(std::process::Stdio::piped())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut ready = false;
+    let mut line = String::new();
+    while out.read_line(&mut line).unwrap() > 0 {
+        if line.contains("READY") {
+            ready = true;
+            break;
+        }
+        line.clear();
+    }
+    assert!(ready, "the child never took the lock");
+    // While the child lives, the lock is its own.
+    assert!(matches!(
+        run(acquire_lock(&impatient(temp.path()), "A", 1000, 600, None)),
+        Err(StoreError::Io(_))
+    ));
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // Killed, it holds nothing, and its file is left behind.
+    run(acquire_lock(&impatient(temp.path()), "A", 1000, 600, None)).unwrap();
 }

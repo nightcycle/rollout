@@ -261,6 +261,7 @@ async fn run_apply_with(
             lock_owner: "me",
             now: 1_000,
             lock_seconds: 600,
+            wall_clock: None,
         },
     };
     let store = MemoryStore::new();

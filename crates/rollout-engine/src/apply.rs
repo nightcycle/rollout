@@ -76,6 +76,11 @@ pub struct ApplyOptions<'a> {
     pub lock_owner: &'a str,
     pub now: u64,
     pub lock_seconds: u64,
+    /// The wall clock, in whole Unix seconds, read afresh each time it is called. The lease is
+    /// measured on it as well as on the client's monotonic clock, and ends when either says it is
+    /// over: a monotonic clock stops while the machine sleeps, and the wall clock does not. `None`
+    /// measures the lease on the monotonic clock alone.
+    pub wall_clock: Option<&'a dyn Fn() -> u64>,
 }
 
 /// What `apply` needs.
@@ -314,10 +319,14 @@ pub async fn apply<T: Transport, C: Clock, S: StateStore>(
 /// apply renews it before the next resource, write or wait. If the lock has been taken by someone
 /// else, apply stops before its next write and does not release it.
 ///
-/// The lease is measured on the client's clock ([`Client::clock_now`]), which is monotonic and is
-/// the clock the sender holds every request to, from the moment this function starts, and the
-/// wall clock is not read again: `options.now` must be the wall clock, cut to the second, read
-/// immediately before the call. A change of the wall clock during the run cannot move the lease.
+/// The lease is measured on two clocks, and it has ended when either says so. One is the client's
+/// ([`Client::clock_now`]), which is monotonic and is the clock the sender holds every request to,
+/// counted from the moment this function starts: `options.now` must be the wall clock, cut to the
+/// second, read immediately before the call. The other is the wall clock
+/// (`options.wall_clock`), read at each check and compared with the lock's `expires_at`: a
+/// monotonic clock stops while the machine sleeps, and the wall clock then shows the time that
+/// passed. A wall clock set forward ends the lease early, which is safe; one set back cannot
+/// extend it, because the monotonic clock still counts.
 pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
     client: &Client<T, C>,
     input: &ApplyInput<'_>,
@@ -377,6 +386,7 @@ pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
         state,
         version,
         saves: 0,
+        moved: false,
         warnings: planned.warnings.clone(),
         // The context values the plan read stand for the whole run.
         caches: planned
@@ -392,6 +402,7 @@ pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
             options.now,
             options.now.saturating_add(options.lock_seconds),
         ),
+        expires_at: options.now.saturating_add(options.lock_seconds),
         lock_lost: false,
         out_of_time: false,
         unsaved_creates: Vec::new(),
@@ -540,6 +551,9 @@ struct Work {
     blocked: bool,
     /// State changed since the last save.
     unsaved: bool,
+    /// The item is being removed by setting values, so a read of its kind's list that no longer
+    /// has it is the evidence that it is gone.
+    removal: bool,
     /// What the plan read for each changed property before anything was written; `None` when the
     /// property was not set on Roblox.
     before: Vec<(String, Option<Value>)>,
@@ -564,6 +578,8 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     state: &'a mut State,
     version: &'a mut Option<String>,
     saves: u32,
+    /// A save has been made in this run, so the stored version is no longer the plan's.
+    moved: bool,
     warnings: Warnings,
     /// Each kind's context values: the ones the plan read, or else read before the first write
     /// ("Context values" in `docs/13`).
@@ -578,6 +594,8 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     /// The latest moment, on the client's clock, that a request may still be dispatched: the end
     /// of the lease as the lock record stands, less what rounding to whole seconds could hide.
     lease_end: Duration,
+    /// The lock's expiry as the lock record stands, in Unix seconds: the lease on the wall clock.
+    expires_at: u64,
     /// The lock is lost: the lease ran out by the clock, or a renewal found the lock gone or
     /// someone else's, or came back after the lease it asked for had ended. Nothing more is
     /// written, to Roblox or to state.
@@ -614,30 +632,32 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
         let options = &self.input.options;
         let now = self.client.clock_now();
-        if now >= self.lease_end {
+        let end = self.deadline(now);
+        if now >= end {
             self.lock_lost = true;
             return false;
         }
-        let remaining = self.lease_end.saturating_sub(now);
+        let remaining = end.saturating_sub(now);
         if remaining.saturating_mul(2) >= Duration::from_secs(options.lock_seconds) {
             return true;
         }
         // The lock record is in whole Unix seconds: the wall clock the run began at, and the whole
-        // seconds that have passed on the client's clock since.
-        let wall = options
+        // seconds that have passed on the client's clock since, or the wall clock as it reads
+        // now when that is later. A wall clock set back cannot take the lock's expiry back.
+        let counted = options
             .now
             .saturating_add(now.saturating_sub(self.locked_at).as_secs());
+        let wall = self.wall_now().map_or(counted, |wall| wall.max(counted));
+        let expires_at = wall.saturating_add(options.lock_seconds);
         match renew_lock(self.store, options.lock_owner, wall, options.lock_seconds).await {
             Ok(true) => {
-                let end = lease_end(
-                    self.locked_at,
-                    options.now,
-                    wall.saturating_add(options.lock_seconds),
-                );
+                let end = lease_end(now, wall, expires_at);
+                self.expires_at = expires_at;
                 // The renewal counts from the time it was asked for, and it may have taken
-                // longer than the lease it asked for: judged by the clock as it is now, that
+                // longer than the lease it asked for: judged by the clocks as they are now, that
                 // lease may be over, and another run may already hold the lock.
-                if self.client.clock_now() >= end {
+                let after = self.client.clock_now();
+                if after >= end.min(self.wall_deadline(after)) {
                     self.lock_lost = true;
                     return false;
                 }
@@ -651,20 +671,50 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
     }
 
+    /// The wall clock, in Unix seconds, when the run has one.
+    fn wall_now(&self) -> Option<u64> {
+        self.input.options.wall_clock.map(|wall| wall())
+    }
+
+    /// The end of the lease on the client's clock, judged on both clocks: the monotonic end, or the
+    /// moment the wall clock will reach the lock's expiry less the second rounding can hide,
+    /// counted from `now`, whichever is earlier.
+    fn deadline(&self, now: Duration) -> Duration {
+        self.lease_end.min(self.wall_deadline(now))
+    }
+
+    /// When the wall clock will have reached the lock's expiry, less the rounding second, counted
+    /// on the client's clock from `now`. Unbounded when the run has no wall clock.
+    fn wall_deadline(&self, now: Duration) -> Duration {
+        match self.wall_now() {
+            Some(wall) => now.saturating_add(Duration::from_secs(
+                self.expires_at
+                    .saturating_sub(WALL_ROUNDING.as_secs())
+                    .saturating_sub(wall),
+            )),
+            None => Duration::MAX,
+        }
+    }
+
     /// The time on the client's clock by which a request sent after the last `keep_lock` may still
-    /// be dispatched: the end of the lease. `None`, with the lock counted as lost, when the lease
-    /// is over.
+    /// be dispatched: the end of the lease on both clocks. `None`, with the lock counted as lost,
+    /// when the lease is over.
     ///
     /// It is a fixed time on the clock the sender checks, so the time that passes before the
     /// request is sent does not move it. Every write carries it, so the sender, which retries and
     /// waits on its own, does not dispatch a request after the lease ran out ("Locks" in
     /// `docs/06`).
     fn dispatch_by(&mut self) -> Option<Duration> {
-        if self.lock_lost || self.client.clock_now() >= self.lease_end {
+        if self.lock_lost {
+            return None;
+        }
+        let now = self.client.clock_now();
+        let end = self.deadline(now);
+        if now >= end {
             self.lock_lost = true;
             return None;
         }
-        Some(self.lease_end)
+        Some(end)
     }
 
     /// A call came back with `SendError::TooLate`: say what that means. The sender refuses an
@@ -672,7 +722,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// so it may still be good. True when it has in fact ended (the lock is then lost, and
     /// nothing is saved); false when it holds, and the run only stops sending writes.
     fn too_late(&mut self) -> bool {
-        if self.client.clock_now() >= self.lease_end {
+        let now = self.client.clock_now();
+        if now >= self.deadline(now) {
             self.lock_lost = true;
         }
         self.out_of_time = true;
@@ -915,6 +966,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             Ok(new_version) => {
                 *self.version = Some(new_version);
                 self.saves += 1;
+                self.moved = true;
                 self.unsaved_creates.clear();
                 self.pending_dirty = false;
                 Ok(())
@@ -1064,6 +1116,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
             Action::Remove => match (&definition.remove, rp.id.as_deref()) {
                 (RemoveDef::Set(values), Some(id)) => {
+                    work.removal = true;
                     // The values that remove the item are the project's values for the calls
                     // that write them: what one is sent with is found among them.
                     let known = Known {
@@ -1830,6 +1883,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             Ok(prepared) => prepared,
             Err(message) => return Sent::Failed(message, None, Fate::NotSent),
         };
+        // The first write of a run is preceded by a save with the serial raised, so that every
+        // other plan made from the version before it is refused, however far this run gets. A
+        // run that sends no write saves nothing.
+        if !self.moved
+            && let Err(error) = self.save().await
+        {
+            return Sent::Failed(error.to_string(), None, Fate::NotSent);
+        }
         // Every write is held to the lease down to the request: see `dispatch_by`.
         let Some(by) = self.dispatch_by() else {
             return Sent::Failed(LOCK_LOST.to_owned(), None, Fate::NotSent);
@@ -2272,6 +2333,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             let listed = list_items(self.client, definition, &context, ctx, &mut self.warnings)
                 .await
                 .map_err(|e| e.to_string());
+            // A removal made by setting values, whose list was read and no longer has the item,
+            // is confirmed: the item is gone, and there is nothing left to compare. A list that
+            // could not be read confirms nothing.
+            if work.removal
+                && listed
+                    .as_ref()
+                    .is_ok_and(|items| !items.iter().any(|item| item.id == id))
+            {
+                return;
+            }
             ItemRead::from_list(&listed, id)
         } else {
             ItemRead::NotNeeded
@@ -2329,7 +2400,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         {
                             format!(
                                 "Roblox stored {}, not what was written; put that in rollout.yml to settle it",
-                                show_value(&stored)
+                                show_value(&stored, false)
                             )
                         }
                         _ => UNCONFIRMED_REASON.to_owned(),
@@ -2492,22 +2563,34 @@ fn sha256_hex(data: &[u8]) -> String {
 #[cfg(test)]
 mod tests;
 
-/// A value as the plan prints it: a plain word bare, a list as its items, anything else as JSON.
-fn show_value(value: &Value) -> String {
-    fn is_path(text: &str) -> bool {
-        !text.is_empty()
-            && text
-                .chars()
-                .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
-    }
+/// How a value is shown, in a plan and in what apply reports. Strings are bare when they are
+/// plain words or, for a file property (`is_file`), any path; everything else is compact JSON.
+/// Lists show their items the same way, separated by `, `.
+pub fn show_value(value: &Value, is_file: bool) -> String {
     match value {
-        Value::String(text) if is_path(text) && serde_json::from_str::<Value>(text).is_err() => {
-            text.clone()
-        }
+        Value::String(text) if is_file && is_path(text) => text.clone(),
+        Value::String(text) if is_plain_word(text) => text.clone(),
         Value::Array(items) => format!(
             "[{}]",
-            items.iter().map(show_value).collect::<Vec<_>>().join(", ")
+            items
+                .iter()
+                .map(|item| show_value(item, false))
+                .collect::<Vec<_>>()
+                .join(", ")
         ),
         other => serde_json::to_string(other).unwrap_or_default(),
     }
+}
+
+fn is_path(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
+}
+
+/// A string that cannot be mistaken for a number, boolean or null, and has nothing in it that
+/// needs quoting.
+fn is_plain_word(text: &str) -> bool {
+    is_path(text) && serde_json::from_str::<Value>(text).is_err()
 }

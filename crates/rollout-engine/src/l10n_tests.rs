@@ -264,6 +264,7 @@ async fn run_apply(env: &Env, project: Value, state: State) -> Applied {
             lock_owner: "me",
             now: 1_000,
             lock_seconds: 600,
+            wall_clock: None,
         },
     };
     let store = MemoryStore::new();
@@ -1642,4 +1643,56 @@ async fn a_language_created_with_a_setting_does_not_list_the_languages_again() {
     assert!(fr.unconfirmed.is_empty(), "{:?}", fr.unconfirmed);
     // Only the plan listed the supported languages: the setting was read back from its own list.
     assert_eq!(env.gets_at("supported-languages/games/100"), 1);
+}
+
+// A removal that leaves the item gone from its list is a removal (seen live, step 18).
+
+#[tokio::test]
+async fn a_removed_translation_that_roblox_drops_from_its_list_is_removed() {
+    let env = Env::new("remove-translation-dropped");
+    env.source("en");
+    // The removal's plan reads no list; the one read after the writes finds no row.
+    env.route(Method::Get, NAMES, 200, rows(vec![]));
+    env.route(Method::Patch, NAMES, 200, json!({"failedOperations": []}));
+    let applied = run_apply(&env, json!({}), bound(&[("translations.es", "es")])).await;
+    assert_eq!(env.writes().len(), 2);
+    let es = result(&applied, "translations.es");
+    assert_eq!(es.outcome, Outcome::Removed, "{es:?}");
+    assert!(es.unconfirmed.is_empty(), "{:?}", es.unconfirmed);
+    assert!(
+        applied.report.warnings.is_empty(),
+        "{:?}",
+        applied.report.warnings
+    );
+    assert!(applied.state.resource("translations.es").is_none());
+    // Nothing is offered a second time.
+    let again = run_plan(&env, json!({}), &applied.state).await;
+    assert!(!again.has_changes(), "{again:?}");
+}
+
+#[tokio::test]
+async fn a_removed_translation_whose_list_cannot_be_read_afterwards_is_not_removed() {
+    let env = Env::new("remove-translation-list-fails");
+    env.source("en");
+    env.route(Method::Get, NAMES, 500, json!({}));
+    env.route(Method::Patch, NAMES, 200, json!({"failedOperations": []}));
+    let applied = run_apply(&env, json!({}), bound(&[("translations.es", "es")])).await;
+    let es = result(&applied, "translations.es");
+    assert_ne!(es.outcome, Outcome::Removed, "{es:?}");
+    assert!(!es.unconfirmed.is_empty(), "{es:?}");
+    assert!(applied.state.resource("translations.es").is_some());
+}
+
+#[tokio::test]
+async fn an_update_whose_item_vanishes_is_still_unconfirmed_not_removed() {
+    let env = Env::new("update-translation-vanishes");
+    env.source("en");
+    env.names_then(rows(vec![row("es", "Hola", "Un juego")]), rows(vec![]));
+    env.route(Method::Patch, NAMES, 200, json!({"failedOperations": []}));
+    let project = json!({"translations": {"es": {"name": "Nuevo", "description": "Un juego"}}});
+    let applied = run_apply(&env, project, bound(&[("translations.es", "es")])).await;
+    let es = result(&applied, "translations.es");
+    assert_eq!(es.outcome, Outcome::Updated, "{es:?}");
+    assert!(!es.unconfirmed.is_empty(), "{es:?}");
+    assert!(applied.state.resource("translations.es").is_some());
 }

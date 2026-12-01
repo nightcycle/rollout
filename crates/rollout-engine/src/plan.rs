@@ -7,7 +7,7 @@ use std::path::Path;
 
 use rollout_client::{CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
-use rollout_lenient::Warnings;
+use rollout_lenient::{Presence, Reader, Warnings};
 use rollout_resources::{
     ContextValues, Definition, Difference, Observed, ParamContext, PropertyDef, PropertyKind,
     Sources, compare, listing_uses_context, missing_required, normalize_desired, observe_property,
@@ -481,6 +481,9 @@ async fn plan_existing<T: Transport, C: Clock>(
     // it travels with a change, with its live value. What it lists in turn is read too. A file is
     // not read: its live value is an identity, which is never something to send.
     let mut listed: Vec<&str> = Vec::new();
+    // Of those, the ones that are listed because a `whole` target carries them: the item not
+    // having one is no failure to read it.
+    let mut whole_listed: Vec<&str> = Vec::new();
     let mut next = 0;
     let mut roots: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
     while let Some(root) = roots.get(next).copied() {
@@ -496,6 +499,22 @@ async fn plan_existing<T: Transport, C: Clock>(
                 continue;
             }
             listed.push(name);
+            roots.push(name);
+        }
+        // What shares a `whole` target with it goes in the call too, with its live value.
+        for name in crate::companions::whole_companions(definition, root) {
+            let Some((name, property)) = definition.properties.iter().find(|(n, _)| *n == name)
+            else {
+                continue;
+            };
+            if desired.iter().any(|(d, _)| d == name)
+                || listed.contains(&name.as_str())
+                || is_file(property)
+            {
+                continue;
+            }
+            listed.push(name);
+            whole_listed.push(name);
             roots.push(name);
         }
     }
@@ -624,14 +643,32 @@ async fn plan_existing<T: Transport, C: Clock>(
         if live.iter().any(|(n, _)| n == name) {
             continue;
         }
-        match definition
-            .property(name)
-            .map(|property| observe_property(name, property, &sources, address, warnings))
-        {
-            Some(Observed::Known(value)) if !value.is_null() => {
-                live.push((name.to_owned(), value));
+        let Some(property) = definition.property(name) else {
+            unreadable.push(name.to_owned());
+            continue;
+        };
+        // What a `whole` target carries is read quietly: an item that has no such field is
+        // normal, and only a value that cannot be read is worth a warning.
+        let carried = whole_listed.contains(&name);
+        let mut scratch = Warnings::new();
+        let observed = observe_property(
+            name,
+            property,
+            &sources,
+            address,
+            if carried { &mut scratch } else { warnings },
+        );
+        match observed {
+            Observed::Known(value) if !value.is_null() => live.push((name.to_owned(), value)),
+            // The item has no such value: the call leaves it out (or sends its default).
+            Observed::Absent | Observed::Known(_) if carried => {}
+            Observed::Unknown if carried && not_in_response(property, &sources) => {}
+            _ => {
+                if carried {
+                    warnings.extend(scratch);
+                }
+                unreadable.push(name.to_owned());
             }
-            _ => unreadable.push(name.to_owned()),
         }
     }
     let replacing = changes
@@ -719,6 +756,25 @@ async fn plan_existing<T: Transport, C: Clock>(
         },
         gone,
     })
+}
+
+/// Whether every place the property is read from is a field the response does not have, or has as
+/// null: the item does not have the property, which is not the same as being unable to read it.
+fn not_in_response(property: &rollout_resources::PropertyDef, sources: &Sources) -> bool {
+    !property.read.is_empty()
+        && property.read.iter().all(|reference| {
+            let Some(root) = sources.get(&reference.source) else {
+                return false;
+            };
+            let Ok(pointer) = sources.resolve(&reference.pointer) else {
+                return false;
+            };
+            let mut scratch = Warnings::new();
+            matches!(
+                Reader::new(root, String::new(), &mut scratch).presence(&pointer),
+                Presence::Missing | Presence::Null
+            )
+        })
 }
 
 fn key_text(value: &Value) -> String {
@@ -1443,6 +1499,10 @@ fn plan_order_entry<T: Transport, C: Clock>(
     planned: &[ResourcePlan],
     input: &PlanInput<'_>,
 ) -> Option<OrderPlan> {
+    // With no item left to put in order there is nothing to order, and no order call to make.
+    if labels.is_empty() {
+        return None;
+    }
     let mut entry = OrderPlan {
         section: section_key.to_owned(),
         kind: definition.kind.clone(),

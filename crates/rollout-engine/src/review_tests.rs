@@ -52,6 +52,7 @@ fn options() -> ApplyOptions<'static> {
         lock_owner: "review",
         now: 1000,
         lock_seconds: 600,
+        wall_clock: None,
     }
 }
 
@@ -1339,6 +1340,11 @@ struct ClockStore {
     /// The next state read moves the clock on by this many seconds and gives the lock to another
     /// owner.
     steal_on_read: AtomicU64,
+    /// The next state read sets the wall clock to this Unix second (not zero), without moving the
+    /// client's monotonic clock.
+    wall_on_read: AtomicU64,
+    /// The expiry (Unix seconds) of the last renewal of the lock.
+    renewed_to: AtomicU64,
     /// This state write (counting from 1) never returns.
     hang_on_write: usize,
     reached: tokio::sync::Notify,
@@ -1355,6 +1361,8 @@ impl ClockStore {
             clock,
             writes: AtomicUsize::new(0),
             steal_on_read: AtomicU64::new(0),
+            wall_on_read: AtomicU64::new(0),
+            renewed_to: AtomicU64::new(0),
             hang_on_write: 0,
             reached: tokio::sync::Notify::new(),
         }
@@ -1363,6 +1371,10 @@ impl ClockStore {
 
 impl StateStore for ClockStore {
     async fn read(&self) -> Result<Option<Versioned<State>>, StoreError> {
+        let wall = self.wall_on_read.swap(0, Ordering::SeqCst);
+        if wall != 0 {
+            self.clock.set_wall(wall);
+        }
         let steal = self.steal_on_read.swap(0, Ordering::SeqCst);
         if steal != 0 {
             self.clock.advance(Duration::from_secs(steal));
@@ -1394,6 +1406,7 @@ impl StateStore for ClockStore {
         lock: &LockRecord,
         expected: &LockRecord,
     ) -> Result<bool, StoreError> {
+        self.renewed_to.store(lock.expires_at, Ordering::SeqCst);
         self.inner.replace_lock(lock, expected).await
     }
 
@@ -3414,4 +3427,456 @@ async fn an_event_time_that_is_not_a_time_is_refused_before_any_request() {
         other => panic!("expected the project to be refused, found {other:?}"),
     }
     assert!(env.transport.requests().is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------
+// The sixth round.
+// ---------------------------------------------------------------------------------------------
+
+/// The input of a run whose lease is also measured on the wall clock of `clock`.
+fn input_on_wall<'a>(
+    env: &'a Env,
+    defs: &'a [Definition],
+    project: &'a Value,
+    wall: &'a dyn Fn() -> u64,
+) -> ApplyInput<'a> {
+    let mut input = input(env, defs, project);
+    input.options.wall_clock = Some(wall);
+    input
+}
+
+/// A run over a pass to create, on a clock whose wall time starts at the run's `now`, with the
+/// plan made and nothing yet sent. `adjust` sets what the store does on its first state read.
+async fn run_on_wall(name: &str, adjust: impl Fn(&ClockStore)) -> (Env, ApplyReport, ClockStore) {
+    let env = Env::new(name);
+    let defs = [definition("pass")];
+    let project = json!({"passes":{"vip":{"name":"VIP"}}});
+    env.route(Method::Post, PASS_CREATE, 200, json!({"gamePassId":11}));
+    env.route(
+        Method::Get,
+        "game-passes/11/creator",
+        200,
+        json!({"name":"VIP"}),
+    );
+    let mut state = State::new();
+    let planned = env.plan(&defs, project.clone(), &state).await;
+    let clock = FakeClock::new();
+    clock.set_wall(1000);
+    let client = timing_client(env.transport.clone(), clock.clone());
+    let store = ClockStore::on(clock.clone());
+    adjust(&store);
+    let wall = {
+        let clock = clock.clone();
+        move || clock.wall_secs()
+    };
+    let report = apply_plan(
+        &client,
+        &input_on_wall(&env, &defs, &project, &wall),
+        &planned,
+        &mut state,
+        &mut None,
+        &store,
+    )
+    .await
+    .unwrap();
+    (env, report, store)
+}
+
+#[tokio::test]
+async fn a_run_suspended_past_its_lease_writes_nothing() {
+    // The wall clock reaches 2000 while the monotonic clock stands still: the lease (to 1600) is
+    // long over, as the machine was asleep.
+    let (env, report, store) = run_on_wall("lease-wall-suspended", |store| {
+        store.wall_on_read.store(2000, Ordering::SeqCst);
+    })
+    .await;
+    assert!(env.writes().is_empty(), "{:?}", env.writes());
+    assert_eq!(report.resources[0].outcome, Outcome::Failed);
+    assert!(
+        report.resources[0]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("lock was lost")),
+        "{report:?}"
+    );
+    assert!(!report.succeeded());
+    // The lock was not this run's to release any more, so it is left as it is.
+    assert_eq!(store.read_lock().await.unwrap().unwrap().owner, "review");
+    env.assert_writes_are_among(&[]);
+}
+
+#[tokio::test]
+async fn a_lease_the_monotonic_clock_ended_ends_with_the_wall_clock_standing_still() {
+    let (env, report, _store) = run_on_wall("lease-wall-still", |store| {
+        store.steal_on_read.store(1000, Ordering::SeqCst);
+    })
+    .await;
+    assert!(env.writes().is_empty(), "{:?}", env.writes());
+    assert_eq!(report.resources[0].outcome, Outcome::Failed);
+}
+
+#[tokio::test]
+async fn a_wall_clock_set_back_does_not_extend_the_lease() {
+    // The monotonic clock says the lease is over; the wall clock was set back to 500 meanwhile.
+    let (env, report, _store) = run_on_wall("lease-wall-back", |store| {
+        store.steal_on_read.store(1000, Ordering::SeqCst);
+        store.wall_on_read.store(500, Ordering::SeqCst);
+    })
+    .await;
+    assert!(env.writes().is_empty(), "{:?}", env.writes());
+    assert_eq!(report.resources[0].outcome, Outcome::Failed);
+}
+
+#[tokio::test]
+async fn a_renewal_after_a_wall_clock_jump_inside_the_lease_still_works() {
+    // The wall clock jumps to 1400, inside the lease (to 1600): less than half of it is left by
+    // that clock, so the lock is renewed from the wall time, and the run goes on.
+    let (env, report, store) = run_on_wall("lease-wall-renew", |store| {
+        store.wall_on_read.store(1400, Ordering::SeqCst);
+    })
+    .await;
+    assert_eq!(report.resources[0].outcome, Outcome::Created, "{report:?}");
+    assert_eq!(env.writes().len(), 1);
+    assert_eq!(store.renewed_to.load(Ordering::SeqCst), 2000);
+}
+
+// Finding 4 (fifth review): a run that writes anything moves the state's version first.
+
+/// A memory store that notes, at each state save, how many requests that are not GETs had been
+/// sent by then.
+struct SaveLog {
+    inner: MemoryStore,
+    transport: RoutedTransport,
+    at: std::sync::Mutex<Vec<usize>>,
+}
+
+impl SaveLog {
+    fn new(env: &Env) -> Self {
+        Self {
+            inner: MemoryStore::new(),
+            transport: env.transport.clone(),
+            at: std::sync::Mutex::new(Vec::new()),
+        }
+    }
+}
+
+impl StateStore for SaveLog {
+    async fn read(&self) -> Result<Option<Versioned<State>>, StoreError> {
+        self.inner.read().await
+    }
+
+    async fn write(&self, state: &State, expected: Option<&str>) -> Result<String, StoreError> {
+        let sent = self
+            .transport
+            .requests()
+            .iter()
+            .filter(|r| r.method != Method::Get)
+            .count();
+        self.at.lock().unwrap().push(sent);
+        self.inner.write(state, expected).await
+    }
+
+    async fn read_lock(&self) -> Result<Option<LockRecord>, StoreError> {
+        self.inner.read_lock().await
+    }
+
+    async fn create_lock(&self, lock: &LockRecord) -> Result<bool, StoreError> {
+        self.inner.create_lock(lock).await
+    }
+
+    async fn replace_lock(
+        &self,
+        lock: &LockRecord,
+        expected: &LockRecord,
+    ) -> Result<bool, StoreError> {
+        self.inner.replace_lock(lock, expected).await
+    }
+
+    async fn remove_lock(&self, expected: &LockRecord) -> Result<bool, StoreError> {
+        self.inner.remove_lock(expected).await
+    }
+
+    async fn delete_lock(&self) -> Result<(), StoreError> {
+        self.inner.delete_lock().await
+    }
+
+    async fn history(&self) -> Result<Vec<Revision>, StoreError> {
+        self.inner.history().await
+    }
+
+    async fn read_version(&self, version: &str) -> Result<Option<State>, StoreError> {
+        self.inner.read_version(version).await
+    }
+}
+
+fn settings_live(env: &Env) {
+    env.route(
+        Method::Get,
+        "cloud/v2/universes/100",
+        200,
+        json!({"visibility":"PRIVATE","voiceChatEnabled":false}),
+    );
+    env.route(Method::Patch, "cloud/v2/universes/100", 200, json!({}));
+}
+
+#[tokio::test]
+async fn a_settings_only_apply_leaves_another_jobs_older_plan_stale() {
+    let env = Env::new("stale-settings-plan");
+    let defs = [definition("experience")];
+    settings_live(&env);
+    let a = json!({"experience":{"visibility":"public","voiceChat":false}});
+    let b = json!({"experience":{"visibility":"private","voiceChat":true}});
+    let (mut state_a, mut state_b) = (State::new(), State::new());
+    let plan_a = env.plan(&defs, a.clone(), &state_a).await;
+    let plan_b = env.plan(&defs, b.clone(), &state_b).await;
+    let store = MemoryStore::new();
+    let done = apply_plan(
+        &env.client,
+        &input(&env, &defs, &a),
+        &plan_a,
+        &mut state_a,
+        &mut None,
+        &store,
+    )
+    .await
+    .unwrap();
+    assert!(done.succeeded(), "{done:?}");
+    assert_eq!(env.writes().len(), 1);
+    let error = apply_plan(
+        &env.client,
+        &input(&env, &defs, &b),
+        &plan_b,
+        &mut state_b,
+        &mut None,
+        &store,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&error, EngineError::State { message } if message == STALE_PLAN_MESSAGE),
+        "{error}"
+    );
+    // B sent nothing: only A's write went out.
+    assert_eq!(env.writes().len(), 1);
+}
+
+#[tokio::test]
+async fn a_settings_only_apply_saves_once_before_its_first_write() {
+    let env = Env::new("settings-save-first");
+    let defs = [definition("experience")];
+    settings_live(&env);
+    let project = json!({"experience":{"visibility":"public","voiceChat":false}});
+    let mut state = State::new();
+    let planned = env.plan(&defs, project.clone(), &state).await;
+    let store = SaveLog::new(&env);
+    let report = apply_plan(
+        &env.client,
+        &input(&env, &defs, &project),
+        &planned,
+        &mut state,
+        &mut None,
+        &store,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.state_saves, 1, "{report:?}");
+    assert_eq!(*store.at.lock().unwrap(), vec![0]);
+    assert_eq!(env.writes().len(), 1);
+    assert_eq!(store.read().await.unwrap().unwrap().value.serial, 1);
+}
+
+#[tokio::test]
+async fn an_apply_with_nothing_to_write_saves_nothing() {
+    let env = Env::new("nothing-saves-nothing");
+    let defs = [definition("experience")];
+    settings_live(&env);
+    let project = json!({"experience":{"visibility":"private","voiceChat":false}});
+    let mut state = State::new();
+    let planned = env.plan(&defs, project.clone(), &state).await;
+    let store = SaveLog::new(&env);
+    let report = apply_plan(
+        &env.client,
+        &input(&env, &defs, &project),
+        &planned,
+        &mut state,
+        &mut None,
+        &store,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.state_saves, 0);
+    assert!(store.at.lock().unwrap().is_empty());
+    assert!(env.writes().is_empty());
+    assert!(store.read().await.unwrap().is_none());
+}
+
+// ---------------------------------------------------------------------------------------------
+// A target marked `whole` sends everything the item has (the eighth fix).
+// ---------------------------------------------------------------------------------------------
+
+const SCORING_ONE: &str = "matchmaking/scoring-configuration/SC1";
+const SCORING_LIST: &str = "matchmaking/scoring-configurations/100";
+const PLAYER_LIST: &str = "matchmaking/player-attributes/100";
+const PLAYER_ONE: &str = "matchmaking/player-attribute/PA1";
+
+fn scoring_live(weights: Value) -> Value {
+    json!({"scoringConfiguration": {
+        "id": "SC1",
+        "name": "rolloutTest",
+        "signalWeights": weights,
+        "customSignals": {}
+    }})
+}
+
+fn scoring_env(name: &str, weights: Value) -> Env {
+    let env = Env::new(name);
+    env.route(
+        Method::Get,
+        SCORING_LIST,
+        200,
+        json!({"scoringConfigurations": [{"id": "SC1"}]}),
+    );
+    env.route(Method::Get, SCORING_ONE, 200, scoring_live(weights));
+    env.route(Method::Patch, SCORING_ONE, 200, json!({}));
+    env
+}
+
+#[tokio::test]
+async fn a_whole_target_sends_the_live_weights_and_the_empty_custom_signals() {
+    let env = scoring_env(
+        "whole-scoring",
+        json!({"Occupancy": {"weight": 2}, "Latency": {"weight": 3}}),
+    );
+    let defs = [definition("scoringConfiguration")];
+    let state = bound("scoringConfigurations.rolloutTest", "SC1");
+    let project = json!({"scoringConfigurations": {"rolloutTest": {
+        "name": "rolloutTest",
+        "weights": {"occupancy": 2, "latency": 5}
+    }}});
+    let planned = env.plan(&defs, project.clone(), &state).await;
+    let found = &planned.resources[0];
+    assert_eq!(found.action, Action::Update, "{found:?}");
+    assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+    assert_eq!(found.changes.len(), 1);
+    assert_eq!(found.changes[0].name, "weights.latency");
+    // The write carries the unchanged ones and the empty map the update refuses to go without.
+    let along = sent_along(&defs[0], found);
+    assert_eq!(along.len(), 1);
+    assert!(along[0].1.contains(&"customSignalWeights".to_owned()));
+    assert!(along[0].1.contains(&"weights.occupancy".to_owned()));
+    let report = env.apply(&defs, project, &mut state.clone()).await;
+    assert!(report.resources[0].skipped.is_empty(), "{report:?}");
+    let writes = env.writes();
+    assert_eq!(writes.len(), 1, "{report:?}");
+    assert_eq!(
+        body(&writes[0]),
+        json!({
+            "scoringConfigurationId": "SC1",
+            "name": "rolloutTest",
+            "matchmakingSignalWeights": {"Occupancy": 2, "Latency": 5},
+            "customSignalWeights": {}
+        })
+    );
+}
+
+#[tokio::test]
+async fn a_whole_target_sends_a_live_weight_the_project_does_not_set() {
+    let env = scoring_env(
+        "whole-scoring-live-age",
+        json!({"Occupancy": {"weight": 2}, "Latency": {"weight": 3}, "Age": {"weight": 4}}),
+    );
+    let defs = [definition("scoringConfiguration")];
+    let state = bound("scoringConfigurations.rolloutTest", "SC1");
+    let project = json!({"scoringConfigurations": {"rolloutTest": {
+        "name": "rolloutTest",
+        "weights": {"occupancy": 2, "latency": 5}
+    }}});
+    let planned = env.plan(&defs, project.clone(), &state).await;
+    let along = sent_along(&defs[0], &planned.resources[0]);
+    assert!(
+        along
+            .iter()
+            .any(|(_, names)| names.contains(&"weights.age".to_owned())),
+        "{along:?}"
+    );
+    let _ = env.apply(&defs, project, &mut state.clone()).await;
+    let writes = env.writes();
+    assert_eq!(
+        body(&writes[0])["matchmakingSignalWeights"],
+        json!({"Occupancy": 2, "Latency": 5, "Age": 4})
+    );
+}
+
+#[tokio::test]
+async fn a_whole_target_whose_companion_could_not_be_read_is_skipped_and_sends_nothing() {
+    let env = scoring_env(
+        "whole-scoring-unread",
+        json!({"Occupancy": {"weight": 2}, "Latency": {"weight": 3}, "Age": {"weight": "heavy"}}),
+    );
+    let defs = [definition("scoringConfiguration")];
+    let state = bound("scoringConfigurations.rolloutTest", "SC1");
+    let project = json!({"scoringConfigurations": {"rolloutTest": {
+        "name": "rolloutTest",
+        "weights": {"occupancy": 2, "latency": 5}
+    }}});
+    let planned = env.plan(&defs, project.clone(), &state).await;
+    let found = &planned.resources[0];
+    assert!(found.changes.is_empty(), "{found:?}");
+    assert!(
+        found.skipped.iter().any(|s| s
+            .reason
+            .contains("written with it, and its live value could not be read")),
+        "{:?}",
+        found.skipped
+    );
+    let _ = env.apply(&defs, project, &mut state.clone()).await;
+    assert!(env.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_whole_player_attribute_update_sends_the_whole_value_and_location_and_no_other_alternative()
+ {
+    let env = Env::new("whole-player-attribute");
+    env.route(
+        Method::Get,
+        PLAYER_LIST,
+        200,
+        json!({"playerAttributeSchema": [{
+            "id": "PA1",
+            "name": "rolloutTest",
+            "dataType": "Number",
+            "defaultValue": {"numericValue": 1, "type": "Number"},
+            "attributeValueLocation": {
+                "locationCase": "DataStoreLocation",
+                "dataStoreLocation": {
+                    "dataStoreName": "d", "scope": "s", "keyTemplate": "k", "valuePath": "v"
+                }
+            }
+        }]}),
+    );
+    env.route(Method::Patch, PLAYER_ONE, 200, json!({}));
+    let defs = [definition("playerAttribute")];
+    let state = bound("playerAttributes.rolloutTest", "PA1");
+    let project =
+        json!({"playerAttributes": {"rolloutTest": {"defaultValue": {"numericValue": 5}}}});
+    let planned = env.plan(&defs, project.clone(), &state).await;
+    let found = &planned.resources[0];
+    assert!(found.skipped.is_empty(), "{:?}", found.skipped);
+    assert_eq!(found.changes[0].name, "defaultValue.numericValue");
+    let _ = env.apply(&defs, project, &mut state.clone()).await;
+    let writes = env.writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(
+        body(&writes[0]),
+        json!({
+            "attributeId": "PA1",
+            "defaultValue": {"numericValue": 5, "type": "Number"},
+            "attributeValueLocation": {
+                "locationCase": "DataStoreLocation",
+                "dataStoreLocation": {
+                    "dataStoreName": "d", "scope": "s", "keyTemplate": "k", "valuePath": "v"
+                }
+            }
+        })
+    );
 }

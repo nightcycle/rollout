@@ -8,6 +8,16 @@ pub trait Clock: Send + Sync {
 
     /// Sleep for the given duration.
     fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send;
+
+    /// The wall clock, in whole Unix seconds (cut down). Unlike [`Clock::now`] it keeps counting
+    /// while the machine sleeps, and it can be set forward or back. Zero when the system clock is
+    /// before the epoch.
+    fn wall_secs(&self) -> u64 {
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_secs())
+            .unwrap_or(0)
+    }
 }
 
 /// Real clock backed by `std::time::Instant` and `tokio::time::sleep`.

@@ -734,8 +734,12 @@ fn scoring_label_and_observe() {
     let s = sources("scoring", scoring_body());
     assert_eq!(suggest_label(&d, &s, &BTreeSet::new()), "casualPlay");
     let out = observed(&d, &s);
-    // The name and nine weights; the write-only template is not observed.
-    assert_eq!(out.len(), 10);
+    // The name, nine weights and the custom weights; the write-only template is not observed.
+    assert_eq!(out.len(), 11);
+    assert_eq!(
+        out[10],
+        ("customSignalWeights".to_owned(), Observed::Known(json!({})))
+    );
     assert_eq!(
         out[0],
         ("name".to_owned(), Observed::Known(json!("Casual Play")))
@@ -860,6 +864,7 @@ fn matchmaking_updates_require_and_can_send_every_writable_field_together() {
                 ("weights.deviceType", json!(0)),
                 ("weights.playHistory", json!(0)),
                 ("weights.textChat", json!(0)),
+                ("customSignalWeights", json!({})),
             ]),
         ),
     ];

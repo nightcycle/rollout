@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-24 kinds, 178 properties: 105 documented, 24 probed, 49 verified, 19 in doubt.
+24 kinds, 179 properties: 106 documented, 24 probed, 49 verified, 20 in doubt.
 
 #### `experience`
 
@@ -234,6 +234,7 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 | `weights.deviceType` | number | ✅ | ✅ | ✅ | documented |
 | `weights.playHistory` | number | ✅ | ✅ | ✅ | documented |
 | `weights.textChat` | number | ✅ | ✅ | ✅ | documented |
+| `customSignalWeights` | json | ✅ | ✅ | ✅ | documented, in doubt |
 | `template` | enum | ❌ | ❌ | ✅ (at creation) | documented |
 
 #### `analyticsAlerts`
@@ -394,21 +395,22 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 **In doubt.**
 
 - `experience.icon`: Roblox's document says this upload refuses the source language (error 26, You can't update translations for source language), and it has no other upload for the source language.
-- `playerAttributes.defaultValue.boolValue`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
-- `playerAttributes.defaultValue.numericValue`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
-- `playerAttributes.defaultValue.stringValue`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
-- `playerAttributes.defaultValue.type`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
-- `playerAttributes.valueLocation.locationCase`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
-- `playerAttributes.valueLocation.dataStoreName`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
-- `playerAttributes.valueLocation.scope`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
-- `playerAttributes.valueLocation.keyTemplate`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
-- `playerAttributes.valueLocation.valuePath`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
+- `playerAttributes.defaultValue.boolValue`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
+- `playerAttributes.defaultValue.numericValue`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
+- `playerAttributes.defaultValue.stringValue`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
+- `playerAttributes.defaultValue.type`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
+- `playerAttributes.valueLocation.locationCase`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
+- `playerAttributes.valueLocation.dataStoreName`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
+- `playerAttributes.valueLocation.scope`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
+- `playerAttributes.valueLocation.keyTemplate`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
+- `playerAttributes.valueLocation.valuePath`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
 - `serverAttributes.defaultValue.sourceCase`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
 - `serverAttributes.defaultValue.constant.boolValue`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
 - `serverAttributes.defaultValue.constant.numericValue`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
 - `serverAttributes.defaultValue.constant.stringValue`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
 - `serverAttributes.defaultValue.constant.type`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
 - `serverAttributes.defaultValue.playerAttributeReference`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
+- `scoringConfigurations.customSignalWeights`: Seen live only as an empty map. Whether a map with entries reads back in the form it is written is not known.
 - `thumbnails.image`: Roblox's document says the upload, the order and the delete of a thumbnail each refuse the source language (errors 26 and 23, You can't update translations for source language). Its upload for the source language is another call, which rollout does not use yet.
 - `thumbnails.altText`: Roblox's document says this call refuses the source language (error 26, You can't update translations for source language).
 - `assets.file`: Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.

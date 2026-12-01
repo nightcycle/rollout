@@ -659,6 +659,7 @@ async fn run_apply(env: &Env, definition: Definition, project: Value, state: Sta
             lock_owner: "me",
             now: 1_000,
             lock_seconds: 600,
+            wall_clock: None,
         },
     };
     let store = SpyStore::new(&env.transport);
@@ -1133,7 +1134,7 @@ async fn only_the_order_is_written_when_only_the_order_differs() {
             .all(|r| r.outcome == Outcome::Unchanged)
     );
     assert_eq!(applied.report.orders[0].outcome, OrderOutcome::Written);
-    assert_eq!(applied.store.writes().len(), 0);
+    assert_eq!(applied.store.writes().len(), 1);
 }
 
 // ------------------------------------------------------------ import
@@ -1182,4 +1183,39 @@ async fn import_writes_the_labels_of_an_ordered_kind_in_live_order() {
         ]
     );
     assert!(env.writes().is_empty());
+}
+
+// ------------------------------------------------------------ nothing to order
+
+#[tokio::test]
+async fn removing_the_only_item_plans_the_removal_and_no_order_entry() {
+    for (name, project) in [
+        ("plan-remove-only-empty", json!({})),
+        ("plan-remove-only-section", json!({"thumbnails": {}})),
+    ] {
+        let env = Env::new(name);
+        env.list(vec![image(30, "Old")]);
+        let mut state = State::new();
+        env.bind(&mut state, "old", "30", "old.png", b"old bytes");
+        let found = run_plan(&env, &[thumbnails()], project, &state).await;
+        assert_eq!(resource(&found, "thumbnails.old").action, Action::Remove);
+        assert!(found.orders.is_empty(), "{name}: {:?}", found.orders);
+        assert!(found.has_changes());
+    }
+}
+
+#[tokio::test]
+async fn applying_the_removal_of_the_only_item_sends_no_order_request() {
+    let env = Env::new("apply-remove-only");
+    env.write_routes();
+    env.transport
+        .route_json(Method::Delete, DELETE, 200, json!({}));
+    env.list_times(vec![image(30, "Old")], 1);
+    env.list(vec![]);
+    let mut state = State::new();
+    env.bind(&mut state, "old", "30", "old.png", b"old bytes");
+    let applied = run_apply(&env, thumbnails(), json!({}), state).await;
+    assert_eq!(result(&applied, "thumbnails.old").outcome, Outcome::Removed);
+    env.assert_writes(&[(Method::Delete, "images/30")]);
+    assert!(applied.report.orders.is_empty());
 }

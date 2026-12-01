@@ -72,7 +72,7 @@ Local state works today and is the default. Leave out `state`, or select it expl
 state: local
 ```
 
-Commit `.rollout/state/<env>/state.json` and its `history/` folder so a fresh checkout has the bindings. Keep the temporary `lock.json` out of version control. If you used init, adjust the `.rollout/` rule it added to `.gitignore` so these state files can be tracked.
+Commit `.rollout/state/<env>/state.json` and its `history/` folder so a fresh checkout has the bindings. Keep the temporary `lock.json` and the empty `state.lock` out of version control. If you used init, adjust the `.rollout/` rule it added to `.gitignore` so these state files can be tracked.
 
 Every apply that changes bindings or file records produces state changes to commit. The job must commit and push them back, including changes saved before a partial failure, and the next deploy must start with that latest state. An apply with no changes, or only ordinary property updates, need not change state.
 
@@ -190,7 +190,7 @@ error: another apply holds the lock on staging (owner other-run, expires 2027-01
 Some changes may have been made before this error. Run rollout plan to see where things stand.
 ```
 
-The lock lasts ten minutes, and apply renews it as it runs: when less than half of it remains, before each resource and before each wait for an operation. A renewal replaces the lock in one step, so there is never a moment with no lock for another run to take. A run that finds its lock gone or taken by someone else stops before its next write, leaves that lock alone, and reports that another run may be writing. Keep CI concurrency control as well, including for long jobs; the example does not cancel a running deploy when a newer push arrives.
+The lock lasts ten minutes, and apply renews it as it runs: when less than half of it remains, before each resource and before each wait for an operation. A renewal replaces the lock in one step, so there is never a moment with no lock for another run to take. The lease is counted on the monotonic clock and on the wall clock, and it ends when either says so, so a run whose machine was suspended past the lease does not wake up and write. A run that finds its lock gone or taken by someone else stops before its next write, leaves that lock alone, and reports that another run may be writing. Keep CI concurrency control as well, including for long jobs; the example does not cancel a running deploy when a newer push arrives.
 
 A killed run can leave its lock behind. Once you know the run has stopped:
 

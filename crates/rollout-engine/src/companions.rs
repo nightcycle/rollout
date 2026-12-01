@@ -36,10 +36,42 @@ fn is_file(definition: &Definition, name: &str) -> bool {
         .is_some_and(|p| matches!(p.kind, PropertyKind::File { .. }))
 }
 
+/// The properties that write to an update target marked `whole` that `name` writes to too, other
+/// than `name`, in definition order. Such a target replaces everything the item has, so the call
+/// carries all of them.
+pub(crate) fn whole_companions(definition: &Definition, name: &str) -> Vec<String> {
+    let Some(property) = definition.property(name) else {
+        return Vec::new();
+    };
+    let mine = property.write_targets();
+    let whole: Vec<&str> = definition
+        .update
+        .iter()
+        .filter(|(target_name, target)| target.whole && mine.contains(&target_name.as_str()))
+        .map(|(target_name, _)| target_name.as_str())
+        .collect();
+    definition
+        .properties
+        .iter()
+        .filter(|(other, property)| {
+            other != name
+                && property
+                    .write_targets()
+                    .iter()
+                    .any(|target| whole.contains(target))
+        })
+        .map(|(other, _)| other.clone())
+        .collect()
+}
+
 /// `name` with `value`, and every property that must be sent with it, in the order found. The
 /// first entry is `name`. A value comes from the project; a property under `sent-with` may take
 /// the live value when the project does not set it, except a file: what Roblox reports for a file
 /// is an identity, never something to upload, so a file comes only from the project.
+///
+/// A property that shares a `whole` update target with another is sent whatever the project says
+/// of it: with the project's value, else its live value, else (when Roblox has none) its default,
+/// else left out, since the item does not have it. Under a `mask` the project must set it.
 pub(crate) fn together(
     definition: &Definition,
     name: &str,
@@ -50,11 +82,55 @@ pub(crate) fn together(
     let mut next = 0;
     while let Some((current, _)) = group.get(next).cloned() {
         next += 1;
+        let whole = whole_companions(definition, &current);
         for companion in written_together(definition, &current) {
             if group.iter().any(|(n, _)| *n == companion) {
                 continue;
             }
             let unread = known.unread.contains(&companion);
+            if whole.contains(&companion) {
+                let set = known.desired.iter().find(|(n, _)| *n == companion);
+                if is_file(definition, &companion) {
+                    match set {
+                        Some((n, v)) if !unread => group.push((n.clone(), v.clone())),
+                        _ if unread => {
+                            return Err(Refused {
+                                reason: format!(
+                                    "`{companion}` is written with it, and its live value could not be read"
+                                ),
+                            });
+                        }
+                        _ => {
+                            return Err(Refused {
+                                reason: format!(
+                                    "{companion} must be sent with it, and it is a file: the project must set {companion}"
+                                ),
+                            });
+                        }
+                    }
+                    continue;
+                }
+                if unread {
+                    return Err(Refused {
+                        reason: format!(
+                            "`{companion}` is written with it, and its live value could not be read"
+                        ),
+                    });
+                }
+                let found = set
+                    .or_else(|| known.live.iter().find(|(n, _)| *n == companion))
+                    .map(|(_, v)| v.clone())
+                    .or_else(|| {
+                        definition
+                            .property(&companion)
+                            .and_then(|p| p.default.clone())
+                    });
+                // With no value anywhere the item does not have it: leaving it out keeps it so.
+                if let Some(v) = found {
+                    group.push((companion, v));
+                }
+                continue;
+            }
             match known.desired.iter().find(|(n, _)| *n == companion) {
                 Some((n, v)) if !unread => group.push((n.clone(), v.clone())),
                 _ if unread => {

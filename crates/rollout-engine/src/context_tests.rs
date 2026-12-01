@@ -522,6 +522,7 @@ async fn run_apply(
             lock_owner: "me",
             now: 1_000,
             lock_seconds: 600,
+            wall_clock: None,
         },
     };
     let mut state = State::new();

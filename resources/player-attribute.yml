@@ -56,24 +56,24 @@ properties:
     type: boolean
     read: item:/defaultValue/boolValue
     write: [create:/defaultValue/boolValue, main:/defaultValue/boolValue]
-    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
+    doubt: "An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both."
   defaultValue.numericValue:
     verified: verified
     type: number
     read: item:/defaultValue/numericValue
     write: [create:/defaultValue/numericValue, main:/defaultValue/numericValue]
-    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
+    doubt: "An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both."
   defaultValue.stringValue:
     type: string
     read: item:/defaultValue/stringValue
     write: [create:/defaultValue/stringValue, main:/defaultValue/stringValue]
-    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
+    doubt: "An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both."
   defaultValue.type:
     verified: verified
     type: enum
     read: item:/defaultValue/type
     write: [create:/defaultValue/type, main:/defaultValue/type]
-    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
+    doubt: "An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both."
     values:
       - { name: Invalid }
       - { name: Bool }
@@ -84,7 +84,7 @@ properties:
     type: enum
     read: item:/attributeValueLocation/locationCase
     write: [create:/attributeValueLocation/locationCase, main:/attributeValueLocation/locationCase]
-    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
+    doubt: "An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both."
     values:
       - { name: Invalid }
       - { name: DataStoreLocation }
@@ -93,22 +93,22 @@ properties:
     type: string
     read: item:/attributeValueLocation/dataStoreLocation/dataStoreName
     write: [create:/attributeValueLocation/dataStoreLocation/dataStoreName, main:/attributeValueLocation/dataStoreLocation/dataStoreName]
-    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
+    doubt: "An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both."
   valueLocation.scope:
     verified: verified
     type: string
     read: item:/attributeValueLocation/dataStoreLocation/scope
     write: [create:/attributeValueLocation/dataStoreLocation/scope, main:/attributeValueLocation/dataStoreLocation/scope]
-    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
+    doubt: "An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both."
   valueLocation.keyTemplate:
     verified: verified
     type: string
     read: item:/attributeValueLocation/dataStoreLocation/keyTemplate
     write: [create:/attributeValueLocation/dataStoreLocation/keyTemplate, main:/attributeValueLocation/dataStoreLocation/keyTemplate]
-    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
+    doubt: "An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both."
   valueLocation.valuePath:
     verified: verified
     type: string
     read: item:/attributeValueLocation/dataStoreLocation/valuePath
     write: [create:/attributeValueLocation/dataStoreLocation/valuePath, main:/attributeValueLocation/dataStoreLocation/valuePath]
-    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
+    doubt: "An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both."

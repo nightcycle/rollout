@@ -15,8 +15,11 @@ A project uses a local folder by default, one per environment:
 .rollout/state/production/
 ├── state.json         the current state
 ├── history/           one file per revision
-└── lock.json          present while a state change holds the lock
+├── lock.json          present while a state change holds the lock
+└── state.lock         an empty file the system locks while state is being changed
 ```
+
+`state.lock` is never deleted, and it is safe to leave it out of version control. The system releases its lock when a process ends, even a killed one, so it never needs clearing. If another rollout process is changing the same folder, a command waits up to ten seconds and then stops, naming the file. A filesystem without file locking (some network shares) is refused with a message that suggests `state: datastore`. A `.guard` file left by an older rollout is no longer used and can be deleted.
 
 To keep state in the experience instead, add this top-level setting to `rollout.yml`, beside `environments` and `auth`:
 
@@ -239,7 +242,7 @@ Forgot assets.logo (was 123456) in state for production. Nothing on Roblox was c
 
 ## `rollout state unlock`
 
-While an apply runs, it holds a lock for that environment, so two applies cannot write state at once. The lock expires after ten minutes, and the apply renews it while it runs. A renewal replaces the lock in one step, without leaving a gap for another run to take it. Once it holds the lock, apply reads the stored state again: if someone else has applied since your plan was made, it sends nothing and stops with `state changed after this plan was made (someone else applied). Nothing was sent. Run rollout apply again.` Two runs started from the same state can therefore never both create the same item. If an apply was killed, the lock can stay behind, and the next apply stops with:
+While an apply runs, it holds a lock for that environment, so two applies cannot write state at once. The lock expires after ten minutes, and the apply renews it while it runs. A renewal replaces the lock in one step, without leaving a gap for another run to take it. Once it holds the lock, apply reads the stored state again: if someone else has applied since your plan was made, it sends nothing and stops with `state changed after this plan was made (someone else applied). Nothing was sent. Run rollout apply again.` An apply that is going to write anything saves the state once before its first write, so every other plan made from the older state is refused in the same way, even when the apply only changed settings. Two runs started from the same state can therefore never both create the same item. If an apply was killed, the lock can stay behind, and the next apply stops with:
 
 ```
 error: another apply holds the lock on production (owner rollout-4242-1796119200, expires 2026-12-01T10:10:00Z). If that run is dead, run rollout state unlock --env production.

@@ -254,6 +254,7 @@ async fn run_apply(env: &Env, definition: &Definition, project: Value, state: St
             lock_owner: "me",
             now: 1_000,
             lock_seconds: 600,
+            wall_clock: None,
         },
     };
     let store = MemoryStore::new();
@@ -1300,5 +1301,46 @@ async fn import_does_not_read_an_asset_the_project_names_and_state_does_not_bind
         [
             "Roblox cannot list these; rollout knows only the ones in its state. Adopt one with rollout state bind."
         ]
+    );
+}
+
+#[tokio::test]
+async fn a_project_that_sets_only_the_entries_sends_the_live_rules_with_them() {
+    let env = Env::new("whole-config-entries-only");
+    env.route(
+        Method::Get,
+        PUBLISHED,
+        200,
+        json!({
+            "entries": {"a": 1},
+            "conditionalRules": {"rules": {"r": {"x": 1}}, "rulesOrder": ["r"]},
+            "metadata": {"configVersion": 3},
+        }),
+    );
+    env.route(Method::Put, OVERWRITE, 200, json!({"draftHash": "h"}));
+    env.route(Method::Post, PUBLISH, 200, json!({"configVersion": 4}));
+    let project = json!({"configs": {"Main": {"entries": {"a": 2}}}});
+    let planned = run_plan(
+        &env,
+        &builtin_config(),
+        project.clone(),
+        &bound("Main", "Main"),
+    )
+    .await;
+    let main = resource(&planned, "configs.Main");
+    assert_eq!(main.action, Action::Update, "{main:?}");
+    assert!(main.skipped.is_empty(), "{:?}", main.skipped);
+    let _ = run_apply(&env, &builtin_config(), project, bound("Main", "Main")).await;
+    let put = env
+        .writes()
+        .into_iter()
+        .find(|r| r.method == Method::Put)
+        .unwrap();
+    assert_eq!(
+        body_of(&put),
+        &json!({
+            "entries": {"a": 2},
+            "conditionalRules": {"rules": {"r": {"x": 1}}, "rulesOrder": ["r"]}
+        })
     );
 }

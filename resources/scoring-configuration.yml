@@ -83,6 +83,14 @@ properties:
     type: number
     read: scoring:/scoringConfiguration/signalWeights/TextChat/weight
     write: [create:/matchmakingSignalWeights/TextChat, main:/matchmakingSignalWeights/TextChat]
+  # The update refuses a request without this field (seen live on 2026-12-01: "CustomSignalWeights
+  # cannot be null"). Seen only as an empty map; the read calls it customSignals.
+  customSignalWeights:
+    type: json
+    read: scoring:/scoringConfiguration/customSignals
+    default: {}
+    write: main:/customSignalWeights
+    doubt: "Seen live only as an empty map. Whether a map with entries reads back in the form it is written is not known."
   # Only on create: it is never read back, so a later run cannot compare it.
   template:
     type: enum

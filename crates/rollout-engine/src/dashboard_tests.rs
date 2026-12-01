@@ -211,6 +211,7 @@ async fn run_apply(env: &Env, project: Value, state: State) -> Applied {
             lock_owner: "me",
             now: 1_000,
             lock_seconds: 600,
+            wall_clock: None,
         },
     };
     let store = MemoryStore::new();

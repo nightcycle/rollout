@@ -133,7 +133,7 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
         (
             "playerAttribute",
             9,
-            "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.",
+            "An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.",
         ),
         (
             "serverAttribute",
@@ -153,12 +153,13 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
         }
         assert_eq!(updates, count);
     }
-    // Four unresolved original doubts and fifteen untried attribute updates.
+    // Four unresolved original doubts, fifteen untried attribute updates, and the scoring
+    // configuration's custom weights, seen only empty.
     let count: usize = builtin()
         .unwrap()
         .iter()
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    assert_eq!(count, 19);
+    assert_eq!(count, 20);
 }

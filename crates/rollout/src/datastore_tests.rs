@@ -402,6 +402,8 @@ fn datastore_apply_saves_a_removed_binding_under_the_lock() {
     // Apply reads the state again once it holds the lock, to see that it is still the one the
     // plan was made from.
     t.expect(Method::Get, "/state");
+    // The first save, before the first write, moves the version.
+    t.expect(Method::Patch, "/state");
     t.json(
         Method::Patch,
         "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/555",
@@ -421,8 +423,8 @@ fn datastore_apply_saves_a_removed_binding_under_the_lock() {
     announced(&result);
     let state = t.state().unwrap();
     assert!(state.resources.is_empty());
-    assert_eq!(state.serial, 8);
-    assert_eq!(t.0.lock().unwrap().history.len(), 2);
+    assert_eq!(state.serial, 9);
+    assert_eq!(t.0.lock().unwrap().history.len(), 3);
     assert!(!project.0.join(".rollout").exists());
 }
 

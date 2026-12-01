@@ -510,37 +510,7 @@ fn show_property_value(value: &Value, kind: Option<&PropertyKind>) -> String {
     show_value(value, matches!(kind, Some(PropertyKind::File { .. })))
 }
 
-/// How a value is shown. Strings are bare when they are plain words or, for a
-/// file property, any path; everything else is compact JSON. Lists show their
-/// items the same way, separated by `, `.
-pub(crate) fn show_value(value: &Value, is_file: bool) -> String {
-    match value {
-        Value::String(text) if is_file && is_path(text) => text.clone(),
-        Value::String(text) if is_plain_word(text) => text.clone(),
-        Value::Array(items) => format!(
-            "[{}]",
-            items
-                .iter()
-                .map(|item| show_value(item, false))
-                .collect::<Vec<_>>()
-                .join(", ")
-        ),
-        other => serde_json::to_string(other).unwrap_or_default(),
-    }
-}
-
-fn is_path(text: &str) -> bool {
-    !text.is_empty()
-        && text
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
-}
-
-/// A string that cannot be mistaken for a number, boolean or null, and has
-/// nothing in it that needs quoting.
-fn is_plain_word(text: &str) -> bool {
-    is_path(text) && serde_json::from_str::<Value>(text).is_err()
-}
+pub(crate) use rollout_engine::show_value;
 
 #[cfg(test)]
 mod json_tests {
@@ -844,7 +814,7 @@ mod doubt_tests {
 
     use super::*;
 
-    const PLAYER: &str = "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.";
+    const PLAYER: &str = "An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.";
     const ALT: &str = "Roblox's document says this call refuses the source language (error 26, You can't update translations for source language).";
 
     fn definitions() -> Vec<Definition> {

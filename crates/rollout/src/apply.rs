@@ -178,6 +178,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     }
 
     // Wall time starts after confirmation, so waiting at the prompt does not age the lock.
+    let wall_clock = now;
     let now = now();
     let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
     let written_at = rfc3339_utc(now);
@@ -195,6 +196,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             lock_owner: &lock_owner,
             now,
             lock_seconds: 600,
+            wall_clock: Some(wall_clock),
         },
     };
     let result = rollout_engine::apply_plan(
