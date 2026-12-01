@@ -1,0 +1,895 @@
+use crate::truncate_chars;
+use crate::warnings::{Warning, Warnings};
+use serde_json::{Map, Value};
+
+/// The result of reading one property.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Lookup<T> {
+    /// The value was there and usable.
+    Known(T),
+    /// The value is legitimately not there: missing key, index out of range, or JSON null.
+    Absent,
+    /// Something was there but could not be used. A warning was recorded.
+    Unknown,
+}
+
+impl<T> Lookup<T> {
+    pub fn known(self) -> Option<T> {
+        match self {
+            Lookup::Known(value) => Some(value),
+            _ => None,
+        }
+    }
+
+    pub fn is_known(&self) -> bool {
+        matches!(self, Lookup::Known(_))
+    }
+
+    pub fn is_absent(&self) -> bool {
+        matches!(self, Lookup::Absent)
+    }
+
+    pub fn is_unknown(&self) -> bool {
+        matches!(self, Lookup::Unknown)
+    }
+
+    pub fn map<U>(self, f: impl FnOnce(T) -> U) -> Lookup<U> {
+        match self {
+            Lookup::Known(value) => Lookup::Known(f(value)),
+            Lookup::Absent => Lookup::Absent,
+            Lookup::Unknown => Lookup::Unknown,
+        }
+    }
+}
+
+/// One allowed value of an enumeration: its name and, optionally, its number.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Variant<'a> {
+    pub name: &'a str,
+    pub number: Option<i64>,
+}
+
+enum Walk<'v> {
+    Found(&'v Value),
+    Absent,
+    /// A scalar was met where an object or array was needed to continue.
+    Wrong {
+        at: String,
+        found: String,
+    },
+    BadPointer,
+}
+
+fn describe(value: &Value) -> String {
+    match value {
+        Value::Null => "null".to_string(),
+        Value::Bool(b) => format!("boolean {b}"),
+        Value::Number(n) => format!("number {}", clip(&n.to_string())),
+        Value::String(s) => format!("string \"{}\"", clip(s)),
+        Value::Array(_) => "array".to_string(),
+        Value::Object(_) => "object".to_string(),
+    }
+}
+
+fn clip(text: &str) -> String {
+    let short = truncate_chars(text, 60);
+    if short.len() < text.len() {
+        format!("{short}...")
+    } else {
+        short
+    }
+}
+
+fn array_index(token: &str) -> Option<usize> {
+    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if token.len() > 1 && token.starts_with('0') {
+        return None;
+    }
+    token.parse().ok()
+}
+
+/// Resolve `pointer` under `root`. `base` is prepended to pointers named in warnings.
+fn walk<'v>(root: &'v Value, pointer: &str, base: &str) -> Walk<'v> {
+    let rest = if pointer.is_empty() {
+        ""
+    } else if let Some(rest) = pointer.strip_prefix('/') {
+        rest
+    } else {
+        return Walk::BadPointer;
+    };
+    let mut current = root;
+    let mut prefix = String::new();
+    if !pointer.is_empty() {
+        for raw in rest.split('/') {
+            let token = raw.replace("~1", "/").replace("~0", "~");
+            let next = match current {
+                Value::Null => return Walk::Absent,
+                Value::Object(map) => map.get(&token),
+                Value::Array(items) => array_index(&token).and_then(|i| items.get(i)),
+                scalar => {
+                    return Walk::Wrong {
+                        at: format!("{base}{prefix}"),
+                        found: describe(scalar),
+                    };
+                }
+            };
+            match next {
+                Some(value) => current = value,
+                None => return Walk::Absent,
+            }
+            prefix.push('/');
+            prefix.push_str(raw);
+        }
+    }
+    if current.is_null() {
+        Walk::Absent
+    } else {
+        Walk::Found(current)
+    }
+}
+
+/// An integer-valued number or numeric string, as i128.
+fn whole_number(value: &Value, allow_string: bool) -> Option<i128> {
+    fn from_f64(f: f64) -> Option<i128> {
+        // 2^64 is far above any i64/u64 we accept; the callers narrow further.
+        if f.is_finite() && f.fract() == 0.0 && f.abs() < 1.8446744073709552e19 {
+            Some(f as i128)
+        } else {
+            None
+        }
+    }
+    match value {
+        Value::Number(n) => {
+            if let Some(i) = n.as_i64() {
+                Some(i128::from(i))
+            } else if let Some(u) = n.as_u64() {
+                Some(i128::from(u))
+            } else {
+                n.as_f64().and_then(from_f64)
+            }
+        }
+        Value::String(s) if allow_string => {
+            let t = s.trim();
+            match t.parse::<i128>() {
+                Ok(i) => Some(i),
+                Err(_) => t.parse::<f64>().ok().and_then(from_f64),
+            }
+        }
+        _ => None,
+    }
+}
+
+/// Reads properties out of one JSON value, recording warnings as it goes.
+pub struct Reader<'v, 'w> {
+    root: &'v Value,
+    context: String,
+    warnings: &'w mut Warnings,
+    fallbacks: Vec<String>,
+    warned_fallbacks: Vec<String>,
+}
+
+impl<'v, 'w> Reader<'v, 'w> {
+    pub fn new(root: &'v Value, context: impl Into<String>, warnings: &'w mut Warnings) -> Self {
+        Self {
+            root,
+            context: context.into(),
+            warnings,
+            fallbacks: Vec::new(),
+            warned_fallbacks: Vec::new(),
+        }
+    }
+
+    /// Where to look when a pointer is absent at the real root, e.g. `["/data", "/result"]`.
+    pub fn with_fallback_roots(mut self, pointers: &[&str]) -> Self {
+        self.fallbacks = pointers.iter().map(|p| (*p).to_string()).collect();
+        self
+    }
+
+    fn warn(&mut self, pointer: &str, expected: &str, found: String) {
+        self.warnings.push(Warning {
+            context: self.context.clone(),
+            pointer: pointer.to_string(),
+            expected: expected.to_string(),
+            found,
+        });
+    }
+
+    /// Resolve a pointer, trying fallback roots. `Ok(None)` is absent; `Err(())` is unknown (warned).
+    fn locate(&mut self, pointer: &str) -> Result<Option<&'v Value>, ()> {
+        let root = self.root;
+        match walk(root, pointer, "") {
+            Walk::Found(v) => return Ok(Some(v)),
+            Walk::Wrong { at, found } => {
+                self.warn(&at, "object or array", found);
+                return Err(());
+            }
+            Walk::BadPointer => {
+                self.warn(
+                    pointer,
+                    "a pointer starting with /",
+                    "invalid pointer".into(),
+                );
+                return Err(());
+            }
+            Walk::Absent => {}
+        }
+        for index in 0..self.fallbacks.len() {
+            let Some(fallback) = self.fallbacks.get(index).cloned() else {
+                continue;
+            };
+            let Walk::Found(inner) = walk(root, &fallback, "") else {
+                continue;
+            };
+            match walk(inner, pointer, &fallback) {
+                Walk::Found(v) => {
+                    if !self.warned_fallbacks.contains(&fallback) {
+                        self.warn(
+                            &fallback,
+                            "the value at the top level",
+                            format!("the value under {fallback}"),
+                        );
+                        self.warned_fallbacks.push(fallback);
+                    }
+                    return Ok(Some(v));
+                }
+                Walk::Wrong { at, found } => {
+                    self.warn(&at, "object or array", found);
+                    return Err(());
+                }
+                Walk::BadPointer | Walk::Absent => {}
+            }
+        }
+        Ok(None)
+    }
+
+    fn convert<T>(
+        &mut self,
+        pointer: &str,
+        expected: &str,
+        f: impl FnOnce(&'v Value) -> Option<T>,
+    ) -> Lookup<T> {
+        match self.locate(pointer) {
+            Err(()) => Lookup::Unknown,
+            Ok(None) => Lookup::Absent,
+            Ok(Some(value)) => match f(value) {
+                Some(t) => Lookup::Known(t),
+                None => {
+                    self.warn(pointer, expected, describe(value));
+                    Lookup::Unknown
+                }
+            },
+        }
+    }
+
+    pub fn value(&mut self, pointer: &str) -> Lookup<&'v Value> {
+        self.convert(pointer, "a value", Some)
+    }
+
+    pub fn string(&mut self, pointer: &str) -> Lookup<String> {
+        self.convert(pointer, "string", |v| match v {
+            Value::String(s) => Some(s.clone()),
+            Value::Number(n) => Some(n.to_string()),
+            Value::Bool(b) => Some(b.to_string()),
+            _ => None,
+        })
+    }
+
+    pub fn integer(&mut self, pointer: &str) -> Lookup<i64> {
+        self.convert(pointer, "integer", |v| {
+            whole_number(v, true).and_then(|i| i64::try_from(i).ok())
+        })
+    }
+
+    pub fn unsigned(&mut self, pointer: &str) -> Lookup<u64> {
+        self.convert(pointer, "unsigned integer", |v| {
+            whole_number(v, true).and_then(|i| u64::try_from(i).ok())
+        })
+    }
+
+    pub fn number(&mut self, pointer: &str) -> Lookup<f64> {
+        self.convert(pointer, "number", |v| match v {
+            Value::Number(n) => n.as_f64(),
+            Value::String(s) => s.trim().parse::<f64>().ok().filter(|f| f.is_finite()),
+            _ => None,
+        })
+    }
+
+    pub fn boolean(&mut self, pointer: &str) -> Lookup<bool> {
+        self.convert(pointer, "boolean", |v| match v {
+            Value::Bool(b) => Some(*b),
+            Value::String(s) => {
+                let t = s.trim();
+                if t.eq_ignore_ascii_case("true") {
+                    Some(true)
+                } else if t.eq_ignore_ascii_case("false") {
+                    Some(false)
+                } else {
+                    None
+                }
+            }
+            Value::Number(n) => match n.as_f64() {
+                Some(0.0) => Some(false),
+                Some(1.0) => Some(true),
+                _ => None,
+            },
+            _ => None,
+        })
+    }
+
+    pub fn id(&mut self, pointer: &str) -> Lookup<String> {
+        self.convert(pointer, "id (integer or non-empty string)", |v| match v {
+            Value::Number(_) => whole_number(v, false).map(|i| i.to_string()),
+            Value::String(s) if !s.trim().is_empty() => Some(s.clone()),
+            _ => None,
+        })
+    }
+
+    pub fn enumeration(&mut self, pointer: &str, variants: &[Variant<'_>]) -> Lookup<String> {
+        let names: Vec<&str> = variants.iter().map(|v| v.name).collect();
+        let expected = format!("one of {}", names.join(", "));
+        self.convert(pointer, &expected, |v| {
+            if let Value::String(s) = v {
+                let t = s.trim();
+                if let Some(found) = variants.iter().find(|x| x.name.eq_ignore_ascii_case(t)) {
+                    return Some(found.name.to_string());
+                }
+            }
+            let number = whole_number(v, true).and_then(|i| i64::try_from(i).ok())?;
+            variants
+                .iter()
+                .find(|x| x.number == Some(number))
+                .map(|x| x.name.to_string())
+        })
+    }
+
+    pub fn array(&mut self, pointer: &str) -> Lookup<&'v Vec<Value>> {
+        self.convert(pointer, "array", |v| v.as_array())
+    }
+
+    pub fn object(&mut self, pointer: &str) -> Lookup<&'v Map<String, Value>> {
+        self.convert(pointer, "object", |v| v.as_object())
+    }
+
+    /// Turn `Absent` into `Unknown` and record a warning with found = "missing".
+    pub fn require<T>(&mut self, pointer: &str, expected: &str, lookup: Lookup<T>) -> Lookup<T> {
+        match lookup {
+            Lookup::Absent => {
+                self.warn(pointer, expected, "missing".to_string());
+                Lookup::Unknown
+            }
+            other => other,
+        }
+    }
+
+    /// Try each pointer in order; the first `Known` wins. Otherwise `Unknown` if any was
+    /// unknown, else `Absent`.
+    pub fn first_known<T>(
+        &mut self,
+        pointers: &[&str],
+        mut read: impl FnMut(&mut Self, &str) -> Lookup<T>,
+    ) -> Lookup<T> {
+        let mut any_unknown = false;
+        for pointer in pointers {
+            match read(self, pointer) {
+                Lookup::Known(t) => return Lookup::Known(t),
+                Lookup::Unknown => any_unknown = true,
+                Lookup::Absent => {}
+            }
+        }
+        if any_unknown {
+            Lookup::Unknown
+        } else {
+            Lookup::Absent
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    /// Run `f` against a reader over `v`; return the result and the warnings.
+    fn run<'v, T>(v: &'v Value, f: impl FnOnce(&mut Reader<'v, '_>) -> T) -> (T, Vec<Warning>) {
+        let mut ws = Warnings::new();
+        let out = {
+            let mut r = Reader::new(v, "ctx", &mut ws);
+            f(&mut r)
+        };
+        (out, ws.iter().cloned().collect())
+    }
+
+    fn one_warning(ws: &[Warning], pointer: &str, expected: &str, found: &str) {
+        assert_eq!(ws.len(), 1, "{ws:?}");
+        assert_eq!(ws[0].context, "ctx");
+        assert_eq!(ws[0].pointer, pointer);
+        assert_eq!(ws[0].expected, expected);
+        assert_eq!(ws[0].found, found);
+    }
+
+    #[test]
+    fn lookup_helpers() {
+        let k: Lookup<i32> = Lookup::Known(3);
+        assert!(k.is_known() && !k.is_absent() && !k.is_unknown());
+        assert_eq!(k.clone().map(|x| x + 1), Lookup::Known(4));
+        assert_eq!(k.known(), Some(3));
+        let a: Lookup<i32> = Lookup::Absent;
+        assert!(a.is_absent());
+        assert_eq!(a.clone().map(|x| x + 1), Lookup::Absent);
+        assert_eq!(a.known(), None);
+        let u: Lookup<i32> = Lookup::Unknown;
+        assert!(u.is_unknown());
+        assert_eq!(u.clone().map(|x| x + 1), Lookup::Unknown);
+        assert_eq!(u.known(), None);
+    }
+
+    // ---- value ----
+    #[test]
+    fn value_accepts_anything_non_null() {
+        let v = json!({"a": [1], "b": "x", "c": null});
+        let (r, ws) = run(&v, |r| (r.value("/a"), r.value("/b"), r.value("/c")));
+        assert_eq!(r.0, Lookup::Known(&json!([1])));
+        assert_eq!(r.1, Lookup::Known(&json!("x")));
+        assert_eq!(r.2, Lookup::Absent);
+        assert!(ws.is_empty());
+    }
+
+    // ---- string ----
+    #[test]
+    fn string_accepts() {
+        let v = json!({"s": "hi", "n": 42, "f": 1.5, "b": true});
+        let (r, ws) = run(&v, |r| {
+            (
+                r.string("/s"),
+                r.string("/n"),
+                r.string("/f"),
+                r.string("/b"),
+            )
+        });
+        assert_eq!(r.0, Lookup::Known("hi".into()));
+        assert_eq!(r.1, Lookup::Known("42".into()));
+        assert_eq!(r.2, Lookup::Known("1.5".into()));
+        assert_eq!(r.3, Lookup::Known("true".into()));
+        assert!(ws.is_empty());
+    }
+
+    #[test]
+    fn string_rejects() {
+        let v = json!({"o": {}, "a": []});
+        let (r, ws) = run(&v, |r| (r.string("/o"), r.string("/a")));
+        assert!(r.0.is_unknown() && r.1.is_unknown());
+        assert_eq!(ws.len(), 2);
+        assert_eq!(ws[0].pointer, "/o");
+        assert_eq!(ws[0].expected, "string");
+        assert_eq!(ws[0].found, "object");
+        assert_eq!(ws[1].found, "array");
+    }
+
+    // ---- integer ----
+    #[test]
+    fn integer_accepts() {
+        let v = json!({"i": -5, "f": 7.0, "s": " 12 ", "sf": "3.0", "big": 9223372036854775807i64});
+        let (r, ws) = run(&v, |r| {
+            (
+                r.integer("/i"),
+                r.integer("/f"),
+                r.integer("/s"),
+                r.integer("/sf"),
+                r.integer("/big"),
+            )
+        });
+        assert_eq!(r.0, Lookup::Known(-5));
+        assert_eq!(r.1, Lookup::Known(7));
+        assert_eq!(r.2, Lookup::Known(12));
+        assert_eq!(r.3, Lookup::Known(3));
+        assert_eq!(r.4, Lookup::Known(i64::MAX));
+        assert!(ws.is_empty());
+    }
+
+    #[test]
+    fn integer_rejects() {
+        let v =
+            json!({"f": 3.5, "s": "abc", "b": true, "huge": 18446744073709551615u64, "e": 1e30});
+        let (r, ws) = run(&v, |r| {
+            (
+                r.integer("/f"),
+                r.integer("/s"),
+                r.integer("/b"),
+                r.integer("/huge"),
+                r.integer("/e"),
+            )
+        });
+        assert!(r.0.is_unknown() && r.1.is_unknown() && r.2.is_unknown());
+        assert!(r.3.is_unknown() && r.4.is_unknown());
+        assert_eq!(ws.len(), 5);
+        assert_eq!(ws[0].found, "number 3.5");
+        assert_eq!(ws[0].expected, "integer");
+        assert_eq!(ws[1].found, "string \"abc\"");
+        assert_eq!(ws[2].found, "boolean true");
+    }
+
+    // ---- unsigned ----
+    #[test]
+    fn unsigned_accepts_and_rejects() {
+        let v = json!({"a": 5, "b": "7", "c": 2.0, "max": 18446744073709551615u64, "neg": -1, "sneg": "-3", "x": null, "t": []});
+        let (r, ws) = run(&v, |r| {
+            (
+                r.unsigned("/a"),
+                r.unsigned("/b"),
+                r.unsigned("/c"),
+                r.unsigned("/max"),
+                r.unsigned("/neg"),
+                r.unsigned("/sneg"),
+                r.unsigned("/t"),
+            )
+        });
+        assert_eq!(r.0, Lookup::Known(5));
+        assert_eq!(r.1, Lookup::Known(7));
+        assert_eq!(r.2, Lookup::Known(2));
+        assert_eq!(r.3, Lookup::Known(u64::MAX));
+        assert!(r.4.is_unknown() && r.5.is_unknown() && r.6.is_unknown());
+        assert_eq!(ws.len(), 3);
+        assert_eq!(ws[0].pointer, "/neg");
+        assert_eq!(ws[0].expected, "unsigned integer");
+        assert_eq!(ws[0].found, "number -1");
+        assert_eq!(ws[1].found, "string \"-3\"");
+    }
+
+    // ---- number ----
+    #[test]
+    fn number_accepts_and_rejects() {
+        let v =
+            json!({"a": 1, "b": 2.5, "c": " 3.25 ", "d": "nan", "e": "inf", "f": "x", "g": false});
+        let (r, ws) = run(&v, |r| {
+            (
+                r.number("/a"),
+                r.number("/b"),
+                r.number("/c"),
+                r.number("/d"),
+                r.number("/e"),
+                r.number("/f"),
+                r.number("/g"),
+            )
+        });
+        assert_eq!(r.0, Lookup::Known(1.0));
+        assert_eq!(r.1, Lookup::Known(2.5));
+        assert_eq!(r.2, Lookup::Known(3.25));
+        assert!(r.3.is_unknown() && r.4.is_unknown() && r.5.is_unknown() && r.6.is_unknown());
+        assert_eq!(ws.len(), 4);
+        assert_eq!(ws[0].expected, "number");
+        assert_eq!(ws[0].found, "string \"nan\"");
+        assert_eq!(ws[3].found, "boolean false");
+    }
+
+    // ---- boolean ----
+    #[test]
+    fn boolean_accepts_and_rejects() {
+        let v = json!({"t": true, "f": false, "st": "TRUE", "sf": "False", "n1": 1, "n0": 0,
+                       "n2": 2, "s": "yes", "o": {}});
+        let (r, ws) = run(&v, |r| {
+            (
+                r.boolean("/t"),
+                r.boolean("/f"),
+                r.boolean("/st"),
+                r.boolean("/sf"),
+                r.boolean("/n1"),
+                r.boolean("/n0"),
+                r.boolean("/n2"),
+                r.boolean("/s"),
+                r.boolean("/o"),
+            )
+        });
+        assert_eq!(r.0, Lookup::Known(true));
+        assert_eq!(r.1, Lookup::Known(false));
+        assert_eq!(r.2, Lookup::Known(true));
+        assert_eq!(r.3, Lookup::Known(false));
+        assert_eq!(r.4, Lookup::Known(true));
+        assert_eq!(r.5, Lookup::Known(false));
+        assert!(r.6.is_unknown() && r.7.is_unknown() && r.8.is_unknown());
+        assert_eq!(ws.len(), 3);
+        assert_eq!(ws[0].found, "number 2");
+        assert_eq!(ws[0].expected, "boolean");
+        assert_eq!(ws[1].found, "string \"yes\"");
+        assert_eq!(ws[2].found, "object");
+    }
+
+    // ---- id ----
+    #[test]
+    fn id_accepts_and_rejects() {
+        let v =
+            json!({"i": 123, "s": "abc-1", "f": 4.0, "e": "", "fl": 1.5, "b": true, "ws": "  "});
+        let (r, ws) = run(&v, |r| {
+            (
+                r.id("/i"),
+                r.id("/s"),
+                r.id("/f"),
+                r.id("/e"),
+                r.id("/fl"),
+                r.id("/b"),
+                r.id("/ws"),
+            )
+        });
+        assert_eq!(r.0, Lookup::Known("123".into()));
+        assert_eq!(r.1, Lookup::Known("abc-1".into()));
+        assert_eq!(r.2, Lookup::Known("4".into()));
+        assert!(r.3.is_unknown() && r.4.is_unknown() && r.5.is_unknown() && r.6.is_unknown());
+        assert_eq!(ws.len(), 4);
+        assert_eq!(ws[0].pointer, "/e");
+        assert_eq!(ws[0].found, "string \"\"");
+        assert_eq!(ws[1].found, "number 1.5");
+    }
+
+    // ---- enumeration ----
+    const VARIANTS: [Variant<'static>; 2] = [
+        Variant {
+            name: "Public",
+            number: Some(0),
+        },
+        Variant {
+            name: "Private",
+            number: Some(1),
+        },
+    ];
+
+    #[test]
+    fn enumeration_accepts() {
+        let v = json!({"a": "public", "b": "Private", "c": 1, "d": "0", "e": 1.0});
+        let (r, ws) = run(&v, |r| {
+            ["/a", "/b", "/c", "/d", "/e"].map(|p| r.enumeration(p, &VARIANTS))
+        });
+        assert_eq!(r[0], Lookup::Known("Public".into()));
+        assert_eq!(r[1], Lookup::Known("Private".into()));
+        assert_eq!(r[2], Lookup::Known("Private".into()));
+        assert_eq!(r[3], Lookup::Known("Public".into()));
+        assert_eq!(r[4], Lookup::Known("Private".into()));
+        assert!(ws.is_empty());
+    }
+
+    #[test]
+    fn enumeration_rejects() {
+        let v = json!({"a": "Secret", "b": 7, "c": [], "d": "x1"});
+        let (r, ws) = run(&v, |r| {
+            ["/a", "/b", "/c", "/d"].map(|p| r.enumeration(p, &VARIANTS))
+        });
+        assert!(r.iter().all(Lookup::is_unknown));
+        assert_eq!(ws.len(), 4);
+        assert_eq!(ws[0].expected, "one of Public, Private");
+        assert_eq!(ws[0].found, "string \"Secret\"");
+        assert_eq!(ws[1].found, "number 7");
+        assert_eq!(ws[2].found, "array");
+    }
+
+    // ---- array / object ----
+    #[test]
+    fn array_and_object() {
+        let v = json!({"a": [1, 2], "o": {"k": 1}, "s": "x"});
+        let (r, ws) = run(&v, |r| {
+            (
+                r.array("/a"),
+                r.object("/o"),
+                r.array("/o"),
+                r.object("/s"),
+                r.object("/a"),
+            )
+        });
+        assert_eq!(r.0.known().map(|a| a.len()), Some(2));
+        assert_eq!(r.1.known().map(|o| o.len()), Some(1));
+        assert!(r.2.is_unknown() && r.3.is_unknown() && r.4.is_unknown());
+        assert_eq!(ws.len(), 3);
+        assert_eq!(ws[0].expected, "array");
+        assert_eq!(ws[0].found, "object");
+        assert_eq!(ws[1].expected, "object");
+        assert_eq!(ws[1].found, "string \"x\"");
+        assert_eq!(ws[2].found, "array");
+    }
+
+    #[test]
+    fn found_is_truncated_to_sixty_characters() {
+        let long = "é".repeat(200);
+        let v = json!({ "s": long });
+        let (_, ws) = run(&v, |r| r.integer("/s"));
+        assert_eq!(ws.len(), 1);
+        assert_eq!(ws[0].found, format!("string \"{}...\"", "é".repeat(60)));
+    }
+
+    // ---- path walking ----
+    #[test]
+    fn missing_key_is_absent_without_warning() {
+        let v = json!({"a": {}});
+        let (r, ws) = run(&v, |r| (r.string("/nope"), r.string("/a/b/c")));
+        assert!(r.0.is_absent() && r.1.is_absent());
+        assert!(ws.is_empty());
+    }
+
+    #[test]
+    fn null_midway_and_at_end_is_absent() {
+        let v = json!({"a": null, "b": {"c": null}});
+        let (r, ws) = run(&v, |r| (r.string("/a/x"), r.string("/b/c"), r.string("/a")));
+        assert!(r.0.is_absent() && r.1.is_absent() && r.2.is_absent());
+        assert!(ws.is_empty());
+    }
+
+    #[test]
+    fn index_out_of_range_is_absent() {
+        let v = json!({"a": [10, 20]});
+        let (r, ws) = run(&v, |r| {
+            (
+                r.integer("/a/1"),
+                r.integer("/a/2"),
+                r.integer("/a/-"),
+                r.integer("/a/01"),
+                r.integer("/a/x"),
+            )
+        });
+        assert_eq!(r.0, Lookup::Known(20));
+        assert!(r.1.is_absent() && r.2.is_absent() && r.3.is_absent() && r.4.is_absent());
+        assert!(ws.is_empty());
+    }
+
+    #[test]
+    fn wrong_kind_midway_is_unknown_with_warning_at_offender() {
+        let v = json!({"a": {"b": "text"}});
+        let (r, ws) = run(&v, |r| r.string("/a/b/c"));
+        assert!(r.is_unknown());
+        one_warning(&ws, "/a/b", "object or array", "string \"text\"");
+    }
+
+    #[test]
+    fn wrong_kind_at_root() {
+        let v = json!(5);
+        let (r, ws) = run(&v, |r| r.string("/a"));
+        assert!(r.is_unknown());
+        one_warning(&ws, "", "object or array", "number 5");
+    }
+
+    #[test]
+    fn root_pointer() {
+        let v = json!("hello");
+        let (r, ws) = run(&v, |r| r.string(""));
+        assert_eq!(r, Lookup::Known("hello".into()));
+        assert!(ws.is_empty());
+        let n = Value::Null;
+        let (r, _) = run(&n, |r| r.value(""));
+        assert!(r.is_absent());
+    }
+
+    #[test]
+    fn pointer_escapes() {
+        let v = json!({"a/b": 1, "m~n": 2, "~1": 3, "": 4});
+        let (r, ws) = run(&v, |r| {
+            (
+                r.integer("/a~1b"),
+                r.integer("/m~0n"),
+                r.integer("/~01"),
+                r.integer("/"),
+            )
+        });
+        assert_eq!(r.0, Lookup::Known(1));
+        assert_eq!(r.1, Lookup::Known(2));
+        assert_eq!(r.2, Lookup::Known(3));
+        assert_eq!(r.3, Lookup::Known(4));
+        assert!(ws.is_empty());
+    }
+
+    #[test]
+    fn invalid_pointer_warns() {
+        let v = json!({"a": 1});
+        let (r, ws) = run(&v, |r| r.integer("a"));
+        assert!(r.is_unknown());
+        assert_eq!(ws.len(), 1);
+        assert_eq!(ws[0].pointer, "a");
+    }
+
+    // ---- require / first_known ----
+    #[test]
+    fn require_turns_absent_into_unknown() {
+        let v = json!({"a": 1});
+        let (r, ws) = run(&v, |r| {
+            let l = r.boolean("/missing");
+            let missing = r.require("/missing", "boolean", l);
+            let l = r.integer("/a");
+            let known = r.require("/a", "integer", l);
+            (missing, known)
+        });
+        assert!(r.0.is_unknown());
+        assert_eq!(r.1, Lookup::Known(1));
+        one_warning(&ws, "/missing", "boolean", "missing");
+    }
+
+    #[test]
+    fn require_passes_unknown_through_without_second_warning() {
+        let v = json!({"a": "x"});
+        let (r, ws) = run(&v, |r| {
+            let l = r.integer("/a");
+            r.require("/a", "integer", l)
+        });
+        assert!(r.is_unknown());
+        assert_eq!(ws.len(), 1);
+    }
+
+    #[test]
+    fn first_known_first_wins() {
+        let v = json!({"a": true, "b": false});
+        let (r, ws) = run(&v, |r| r.first_known(&["/a", "/b"], |r, p| r.boolean(p)));
+        assert_eq!(r, Lookup::Known(true));
+        assert!(ws.is_empty());
+    }
+
+    #[test]
+    fn first_known_later_wins_even_after_unknown() {
+        let v = json!({"a": "maybe", "c": false});
+        let (r, ws) = run(&v, |r| {
+            r.first_known(&["/a", "/b", "/c"], |r, p| r.boolean(p))
+        });
+        assert_eq!(r, Lookup::Known(false));
+        assert_eq!(ws.len(), 1);
+    }
+
+    #[test]
+    fn first_known_none_known() {
+        let v = json!({"a": "maybe"});
+        let (r, _) = run(&v, |r| r.first_known(&["/a", "/b"], |r, p| r.boolean(p)));
+        assert!(r.is_unknown());
+        let (r, ws) = run(&v, |r| r.first_known(&["/b", "/c"], |r, p| r.boolean(p)));
+        assert!(r.is_absent());
+        assert!(ws.is_empty());
+        let (r, _) = run(&v, |r| r.first_known::<bool>(&[], |r, p| r.boolean(p)));
+        assert!(r.is_absent());
+    }
+
+    // ---- envelopes ----
+    #[test]
+    fn envelope_at_root_has_no_warning() {
+        let v = json!({"id": 1, "data": {"id": 2}});
+        let mut ws = Warnings::new();
+        let mut r = Reader::new(&v, "ctx", &mut ws).with_fallback_roots(&["/data"]);
+        assert_eq!(r.integer("/id"), Lookup::Known(1));
+        assert!(ws.is_empty());
+    }
+
+    #[test]
+    fn envelope_under_fallback_warns_once() {
+        let v = json!({"data": {"id": 2, "name": "n", "deep": {"x": 1}}});
+        let mut ws = Warnings::new();
+        {
+            let mut r = Reader::new(&v, "ctx", &mut ws).with_fallback_roots(&["/data"]);
+            for _ in 0..5 {
+                assert_eq!(r.integer("/id"), Lookup::Known(2));
+            }
+            assert_eq!(r.string("/name"), Lookup::Known("n".into()));
+            assert_eq!(r.integer("/deep/x"), Lookup::Known(1));
+            assert!(r.integer("/other").is_absent());
+        }
+        let ws: Vec<_> = ws.iter().cloned().collect();
+        one_warning(
+            &ws,
+            "/data",
+            "the value at the top level",
+            "the value under /data",
+        );
+    }
+
+    #[test]
+    fn envelope_second_fallback_and_per_root_warning() {
+        let v = json!({"result": {"a": 1}, "data": {"b": 2}});
+        let mut ws = Warnings::new();
+        {
+            let mut r = Reader::new(&v, "ctx", &mut ws).with_fallback_roots(&["/data", "/result"]);
+            assert_eq!(r.integer("/a"), Lookup::Known(1));
+            assert_eq!(r.integer("/b"), Lookup::Known(2));
+            assert_eq!(r.integer("/a"), Lookup::Known(1));
+        }
+        assert_eq!(ws.len(), 2);
+    }
+
+    #[test]
+    fn envelope_found_nowhere_is_absent() {
+        let v = json!({"data": {"x": 1}});
+        let mut ws = Warnings::new();
+        let mut r = Reader::new(&v, "ctx", &mut ws).with_fallback_roots(&["/data", "/result"]);
+        assert!(r.integer("/id").is_absent());
+        assert!(ws.is_empty());
+    }
+}
