@@ -13,10 +13,11 @@ use rollout_client::{
 use rollout_http::{Clock, Transport};
 use rollout_lenient::{Presence, Reader, Warning, Warnings};
 use rollout_resources::{
-    Definition, Difference, Observed, ParamContext, PropertyKind, RemoveDef, Sources, WaitCall,
-    WriteBody, WriteCall, compare, listing_uses_context, observe_property, plan_create, plan_order,
-    plan_remove, plan_update, read_failure, reading_uses_context, reads_item, sources_needed,
-    writing_uses_context, written_together,
+    Definition, Difference, FreshValue, Observed, ParamContext, PropertyKind, ReadRef, RemoveDef,
+    Sources, WaitCall, WriteBody, WriteCall, compare, finish_then, fresh_reads,
+    listing_uses_context, observe_property, plan_create, plan_order, plan_remove,
+    plan_update_target, read_failure, reading_uses_context, reads_item, sources_needed, then_reads,
+    update_targets, writing_uses_context, written_together,
 };
 use rollout_state::{
     FileBinding, State, StateStore, StoreError, acquire_lock, release_lock, renew_lock,
@@ -26,7 +27,8 @@ use sha2::{Digest, Sha256};
 
 use crate::plan::{Action, OrderPlan, Plan, PlanInput, ResourcePlan, Skipped, plan};
 use crate::reader::{
-    ContextCache, ContextRead, EngineError, ItemRead, ReadContext, list_items, read_sources,
+    ContextCache, ContextRead, EngineError, ItemRead, ReadContext, list_items, read_fresh,
+    read_sources,
 };
 
 const PURCHASE_REASON: &str = "creating this can cost Robux; pass --allow-purchases";
@@ -675,6 +677,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 match rp.id.as_deref() {
                     Some(_) if work.values.is_empty() => {}
                     Some(id) => {
+                        // An item named by the project is bound the first time it is written, so
+                        // that taking it out of the project is noticed later.
+                        if definition.id_is_label() && self.state.resource(&rp.address).is_none() {
+                            self.state.bind(&rp.address, id);
+                            work.unsaved = true;
+                        }
                         let values = work.values.clone();
                         self.update_calls(definition, id, ctx, &values, &mut result, &mut work)
                             .await;
@@ -757,12 +765,19 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .collect()
         };
         work.values = desired.clone();
+        // An item named by the project has its ID before it exists: its label.
+        let named_id = if definition.id_is_label() {
+            rp.id.as_deref()
+        } else {
+            None
+        };
         let context = ParamContext {
-            id: None,
+            id: named_id,
             experience_id: Some(self.input.universe),
             parent_id: parent_id(definition, self.input.universe),
             value: None,
             context: &ctx.values,
+            fresh: &[],
         };
         let (call, left) = match plan_create(definition, &desired, &context) {
             Ok(found) => found,
@@ -782,22 +797,32 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 return Ok(());
             }
         };
-        let new_id = match (&call.id_pointer, &outcome.json) {
-            (Some(pointer), Some(body)) => Reader::new(body, call.op.clone(), &mut self.warnings)
-                .id(pointer)
-                .known(),
-            _ => None,
+        let new_id = if definition.id_is_label() {
+            named_id.map(str::to_owned)
+        } else {
+            match (&call.id_pointer, &outcome.json) {
+                (Some(pointer), Some(body)) => {
+                    Reader::new(body, call.op.clone(), &mut self.warnings)
+                        .id(pointer)
+                        .known()
+                }
+                _ => None,
+            }
         };
         let Some(new_id) = new_id else {
-            fail(
-                result,
-                work,
+            let message = if definition.id_is_label() {
+                format!(
+                    "{}: the create call succeeded, but the plan named no ID for the new resource, so it could not be recorded",
+                    call.op
+                )
+            } else {
                 format!(
                     "{}: the create call succeeded, but its response has no usable ID at `{}`, so the new resource could not be recorded",
                     call.op,
                     call.id_pointer.as_deref().unwrap_or("(none)")
-                ),
-            );
+                )
+            };
+            fail(result, work, message);
             return Ok(());
         };
 
@@ -807,9 +832,19 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         result.id = Some(new_id.clone());
         work.created = true;
         work.made += 1;
+        self.save().await?;
+
+        // The follow-up call, if the target has one. The resource is recorded already; when the
+        // follow-up does not complete, the properties are not counted as written.
+        if let Err(message) = self
+            .follow_up(definition, &new_id, ctx, &call, &outcome)
+            .await
+        {
+            fail(result, work, message);
+            return Ok(());
+        }
         note_written(result, &call);
         work.pending.extend(files);
-        self.save().await?;
 
         let left_values: Vec<(String, Value)> = desired
             .into_iter()
@@ -892,28 +927,75 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         result: &mut ResourceResult,
         work: &mut Work,
     ) {
-        let context = ParamContext {
-            id: Some(id),
-            experience_id: Some(self.input.universe),
-            parent_id: parent_id(definition, self.input.universe),
-            value: None,
-            context: &ctx.values,
-        };
-        let (calls, left) = match plan_update(definition, values, &context) {
+        let (targets, left) = match update_targets(definition, values) {
             Ok(found) => found,
             Err(message) => {
                 fail(result, work, message);
                 return;
             }
         };
+        // Build every call once with stand-in fresh values, so a call that cannot be built stops
+        // the resource before anything is written. The real values are read call by call below.
+        let mut stand_ins: Vec<FreshValue> = Vec::new();
+        for name in &targets {
+            for read in fresh_reads(definition, name) {
+                if !stand_ins
+                    .iter()
+                    .any(|f| f.source == read.source && f.pointer == read.pointer)
+                {
+                    stand_ins.push(FreshValue {
+                        source: read.source,
+                        pointer: read.pointer,
+                        value: Ok(Value::String("0".to_owned())),
+                    });
+                }
+            }
+        }
+        let probe = ParamContext {
+            id: Some(id),
+            experience_id: Some(self.input.universe),
+            parent_id: parent_id(definition, self.input.universe),
+            value: None,
+            context: &ctx.values,
+            fresh: &stand_ins,
+        };
+        for name in &targets {
+            if let Err(message) = plan_update_target(definition, values, name, &probe) {
+                fail(result, work, message);
+                return;
+            }
+        }
         for name in left {
             skip(result, work, &name, CANNOT_WRITE_REASON.to_owned());
         }
-        for call in &calls {
-            match self.send(call).await {
-                Sent::Made(_, files) => {
+        for name in &targets {
+            // What the call quotes from the item is read now, not taken from the plan.
+            let reads = fresh_reads(definition, name);
+            let fresh = self.fresh(definition, id, ctx, &reads).await;
+            let context = ParamContext {
+                id: Some(id),
+                experience_id: Some(self.input.universe),
+                parent_id: parent_id(definition, self.input.universe),
+                value: None,
+                context: &ctx.values,
+                fresh: &fresh,
+            };
+            let call = match plan_update_target(definition, values, name, &context) {
+                Ok(call) => call,
+                Err(message) => {
+                    fail(result, work, message);
+                    return;
+                }
+            };
+            match self.send(&call).await {
+                Sent::Made(outcome, files) => {
+                    if let Err(message) = self.follow_up(definition, id, ctx, &call, &outcome).await
+                    {
+                        fail(result, work, message);
+                        return;
+                    }
                     work.made += 1;
-                    note_written(result, call);
+                    note_written(result, &call);
                     work.pending.extend(files);
                 }
                 Sent::NotMade(reason) => {
@@ -930,6 +1012,67 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
     }
 
+    /// Read what a call's `$read` values name, afresh, for the item `id`.
+    async fn fresh(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        ctx: &ContextRead,
+        reads: &[ReadRef],
+    ) -> Vec<FreshValue> {
+        if reads.is_empty() {
+            return Vec::new();
+        }
+        let read_context = ReadContext {
+            experience_id: self.input.universe,
+            parent_id: parent_id(definition, self.input.universe),
+        };
+        read_fresh(
+            self.client,
+            definition,
+            id,
+            &read_context,
+            ctx,
+            reads,
+            &mut self.warnings,
+        )
+        .await
+    }
+
+    /// Make the call a write's target says to make straight after it, if it has one. `outcome` is
+    /// the response of the write, after its `wait`. `Err` is the whole message for the resource: the
+    /// first call was made, and the follow-up was not completed.
+    async fn follow_up(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        ctx: &ContextRead,
+        call: &WriteCall,
+        outcome: &CallOutcome,
+    ) -> Result<(), String> {
+        let Some(then) = &call.then else {
+            return Ok(());
+        };
+        let reads = then_reads(then);
+        let fresh = self.fresh(definition, id, ctx, &reads).await;
+        let nothing = Value::Null;
+        let response = outcome.json.as_ref().unwrap_or(&nothing);
+        let reason = match finish_then(then, response, &fresh) {
+            Ok(follow_up) => match self.send(&follow_up).await {
+                Sent::Made(..) => return Ok(()),
+                Sent::NotMade(reason) => reason,
+                Sent::Failed(message, _) => message,
+            },
+            Err(reason) => reason,
+        };
+        Err(format!(
+            "{} succeeded, but its follow-up {} did not: {}. The change may be half done.",
+            call.op,
+            then.op,
+            reason.trim_end_matches('.')
+        ))
+    }
+
     /// Remove a resource by calling the operation its definition names for that.
     async fn remove_call(
         &mut self,
@@ -939,12 +1082,15 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         result: &mut ResourceResult,
         work: &mut Work,
     ) {
+        let reads = fresh_reads(definition, "remove");
+        let fresh = self.fresh(definition, id, ctx, &reads).await;
         let context = ParamContext {
             id: Some(id),
             experience_id: Some(self.input.universe),
             parent_id: parent_id(definition, self.input.universe),
             value: None,
             context: &ctx.values,
+            fresh: &fresh,
         };
         let call = match plan_remove(definition, &context) {
             Ok(Some(call)) => call,
@@ -1035,6 +1181,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             parent_id: parent_id(definition, input.universe),
             value: None,
             context: &ctx.values,
+            fresh: &[],
         };
         let call = match plan_order(definition, &ids, &context) {
             Ok(Some(call)) => call,

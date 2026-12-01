@@ -27,6 +27,7 @@ fn context(language: &ContextValues) -> ParamContext<'_> {
         parent_id: None,
         value: None,
         context: language,
+        fresh: &[],
     }
 }
 

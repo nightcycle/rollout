@@ -151,7 +151,7 @@ properties:
 ```
 
 - A selection step may appear in a property's `read`, a `flags` member's read, a label rule, `list.items` and an `import` entry's `location`. It may not appear in a `write` or a `fixed` pointer, or in a context value's own read.
-- When no element matches, the field is missing, as any other missing field is. An icon that was never uploaded for a language has no element, which is why the example says `omitted-when-unset`.
+- When no element matches, the field is missing, as any other missing field is; a selection on a non-null value that is not an array is unknown, with a warning naming that value's pointer and saying an array was expected. An icon that was never uploaded for a language has no element, which is why the example says `omitted-when-unset`.
 - A segment that begins with `[` is always a selection step. A member whose real name begins with `[` cannot be named.
 - Everything else about pointers is RFC 6901.
 
@@ -247,7 +247,7 @@ Reading a property gives one of three results, as in `rollout-lenient`:
 - **Absent**: nothing set. The field is in the response and is null, or it is missing and the property says `omitted-when-unset`. If the property has a `default`, the result is known with that value.
 - **Unknown**: something was there and could not be used, the source failed, or the response has no such field. A warning says why.
 
-A missing field is not taken to mean "not set", because a field Roblox renamed looks exactly the same. If it were read as unset, the plan would offer to write the property on every run and could never confirm it. So it is unknown: the property is skipped, with a warning that names the field, until a patch points the read at the new field or marks it `omitted-when-unset`. When a property has several read alternatives, it is unknown only if none of them gave a value, none was a null, and at least one was missing. A null anywhere on the way counts as a null: if `priceInformation` is null, the price under it is not set. A project can mark a property itself, without a release: `rollout patch new <name> --property <kind>.<property> --omitted-when-unset`.
+A missing field is not taken to mean "not set", because a field Roblox renamed looks exactly the same. If it were read as unset, the plan would offer to write the property on every run and could never confirm it. So it is unknown: the property is skipped, with a warning that names the field, until a patch points the read at the new field or marks it `omitted-when-unset`. A value from any read alternative wins without warnings; otherwise an unusable value or a non-null parent with the wrong shape makes the property unknown regardless of `omitted-when-unset` or `default`, with a warning naming the offending pointer and the expected and found types, while a missing field makes it unknown only when no alternative was null and the property does not say `omitted-when-unset`. A null anywhere on the way counts as a null: if `priceInformation` is null, the price under it is not set. A project can mark a property itself, without a release: `rollout patch new <name> --property <kind>.<property> --omitted-when-unset`.
 
 ## Grades
 
@@ -494,8 +494,6 @@ Some resources cannot be enumerated for an experience: an asset belongs to its c
 
 ### Items named by the project
 
-*Specified, not built yet.*
-
 Some items have no ID that Roblox hands out. A config repository is known by its name, a supported language by its code: the developer, or Roblox's own fixed list, names them. Such a kind says so:
 
 ```yaml
@@ -505,15 +503,13 @@ parent: experience
 id: label
 ```
 
-- An item's Roblox ID is its label, exactly as written under the section in `rollout.yml`. `$id` is that text.
-- Nothing has to be recorded for rollout to find the item: the plan reads every item the project names, by its label. Whether it exists is what the read says. A read that answers 404 means it does not exist: with a `create` the plan creates it; without one the item is skipped, with the reason that it does not exist on Roblox and rollout cannot create it.
-- State still records the item once rollout has read or written it, so that removing it from the project is noticed, and so its file bindings have somewhere to live.
+- An item's Roblox ID is its label, exactly as written under the section in `rollout.yml`. `$id` is that text, in `create` too.
+- Nothing has to be recorded for rollout to find the item: the plan reads every item the project names, by its label. Whether it exists is what the read says. The first source under `read` that is not `optional` decides: when it answers 404 the item does not exist, and any other failure leaves it an existing item whose properties could not be read. With a `create` the plan creates a missing item; without one the item is skipped, with the reason that it does not exist on Roblox and rollout cannot create it.
+- State records the item once rollout has created or first updated it, so that removing it from the project is noticed, and so its file bindings have somewhere to live.
 - With a `list`, import names each item by its ID, as it is, and needs no `label` rule. Without a `list`, import finds only what the project or state already names.
 - `create` needs no `id` pointer: the new item's ID is its label.
 
 ### A follow-up call
-
-*Specified, not built yet.*
 
 Some writes take two calls: a config change is written to a draft, and the draft is then published, quoting the hash the first call returned. A target may name one call to make straight after it:
 
@@ -545,13 +541,11 @@ update:
 
 ### A fresh value in a write
 
-*Specified, not built yet.*
-
 Some writes must quote something the item says about itself at that moment, so that two writers cannot overwrite each other: an entity tag, a draft hash. `$read.<source>:/pointer`, in a target's `params` or `fixed`, is the value at that pointer in the named source of the item, read just before the call is made, not the copy the plan read earlier.
 
 - The source is one of the kind's own, and is called once more for the write.
 - If it cannot be read, or the field is not there, the call is not made and the resource is reported as failed, with the reason.
-- It is allowed on update targets, on `remove` and in a `then` call; not on `create`, where there is no item yet.
+- It is allowed on update targets, on `remove` and in a `then` call; not on `create` or its follow-up, where there is no item yet. It cannot read from `item`: the list's copy cannot be read again.
 
 ### More contract rules
 

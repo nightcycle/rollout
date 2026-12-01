@@ -6,10 +6,10 @@ use std::collections::BTreeSet;
 
 use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
-use rollout_lenient::{Lookup, Reader, Warning, Warnings};
+use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use rollout_resources::{
-    ContextValues, Definition, ParamContext, SourceDef, Sources, context_sources,
-    list_item_matches, resolve_context, resolve_params, resolve_pointer,
+    ContextValues, Definition, FreshValue, ParamContext, ReadRef, SourceDef, Sources,
+    context_sources, list_item_matches, resolve_context, resolve_params, resolve_pointer,
 };
 use serde_json::{Map, Value};
 
@@ -300,7 +300,8 @@ pub async fn list_items<T: Transport, C: Clock>(
     Err(list_error(format!("more than {MAX_PAGES} pages; stopped")))
 }
 
-/// Call one named source and record what it returns, or why it failed, in `sources`.
+/// Call one named source and record what it returns, or why it failed, in `sources`. Returns the
+/// HTTP status when Roblox answered with a failure, so a caller can tell a 404 from the rest.
 async fn call_source<T: Transport, C: Clock>(
     client: &Client<T, C>,
     definition: &Definition,
@@ -308,16 +309,16 @@ async fn call_source<T: Transport, C: Clock>(
     param_context: &ParamContext<'_>,
     sources: &mut Sources,
     warnings: &mut Warnings,
-) {
+) -> Option<u16> {
     let Some(source): Option<&SourceDef> = definition.source(name) else {
         sources.insert_failure(name, &format!("the definition has no source `{name}`"));
-        return;
+        return None;
     };
     let params = match resolve_params(&source.params, param_context) {
         Ok(params) => params,
         Err(reason) => {
             sources.insert_failure(name, &reason);
-            return;
+            return None;
         }
     };
     match client
@@ -335,8 +336,15 @@ async fn call_source<T: Transport, C: Clock>(
                 Some(json) => sources.insert(name, json),
                 None => sources.insert_failure(name, "the response was not JSON"),
             }
+            None
         }
-        Err(error) => sources.insert_failure(name, &failure_reason(&error)),
+        Err(error) => {
+            sources.insert_failure(name, &failure_reason(&error));
+            match error {
+                ClientError::Http { status, .. } => Some(status),
+                _ => None,
+            }
+        }
     }
 }
 
@@ -359,6 +367,25 @@ pub async fn read_sources<T: Transport, C: Clock>(
     names: &[String],
     warnings: &mut Warnings,
 ) -> Sources {
+    read_sources_status(client, definition, id, context, ctx, item, names, warnings)
+        .await
+        .0
+}
+
+/// As `read_sources`, and also the HTTP status of every source whose call Roblox answered with a
+/// failure.
+#[allow(clippy::too_many_arguments)]
+pub async fn read_sources_status<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    id: &str,
+    context: &ReadContext<'_>,
+    ctx: &ContextRead,
+    item: Option<&Value>,
+    names: &[String],
+    warnings: &mut Warnings,
+) -> (Sources, Vec<(String, u16)>) {
+    let mut statuses = Vec::new();
     let mut sources = Sources::new();
     sources.set_context(ctx.values.clone());
     if let Some(item) = item {
@@ -370,6 +397,7 @@ pub async fn read_sources<T: Transport, C: Clock>(
         parent_id: context.parent_id,
         value: None,
         context: &ctx.values,
+        fresh: &[],
     };
     for name in names {
         if name == "item" {
@@ -379,7 +407,7 @@ pub async fn read_sources<T: Transport, C: Clock>(
         if context_sources(definition).contains(name) && sources.copy_entry(&ctx.sources, name) {
             continue;
         }
-        call_source(
+        if let Some(status) = call_source(
             client,
             definition,
             name,
@@ -387,9 +415,82 @@ pub async fn read_sources<T: Transport, C: Clock>(
             &mut sources,
             warnings,
         )
-        .await;
+        .await
+        {
+            statuses.push((name.clone(), status));
+        }
     }
-    sources
+    (sources, statuses)
+}
+
+/// Read what a write's `$read` values name, afresh: each source is called once more for the item
+/// (the response the plan read is not reused), and each value is taken from its response. A
+/// source that fails, or a field that is missing or null, gives the reason in place of a value.
+///
+/// `ctx` holds the kind's context values; the sources it was read from are called again too.
+pub async fn read_fresh<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    id: &str,
+    context: &ReadContext<'_>,
+    ctx: &ContextRead,
+    reads: &[ReadRef],
+    warnings: &mut Warnings,
+) -> Vec<FreshValue> {
+    if reads.is_empty() {
+        return Vec::new();
+    }
+    let mut names: Vec<String> = Vec::new();
+    for read in reads {
+        if !names.contains(&read.source) {
+            names.push(read.source.clone());
+        }
+    }
+    let again = ContextRead {
+        values: ctx.values.clone(),
+        sources: Sources::new(),
+    };
+    let sources = read_sources(
+        client, definition, id, context, &again, None, &names, warnings,
+    )
+    .await;
+    reads
+        .iter()
+        .map(|read| FreshValue {
+            source: read.source.clone(),
+            pointer: read.pointer.clone(),
+            value: fresh_from(&sources, read),
+        })
+        .collect()
+}
+
+fn fresh_from(sources: &Sources, read: &ReadRef) -> Result<Value, String> {
+    if let Some(reason) = sources.failure(&read.source) {
+        return Err(reason.to_owned());
+    }
+    let Some(root) = sources.get(&read.source) else {
+        return Err(format!("source `{}` was not read", read.source));
+    };
+    let mut scratch = Warnings::new();
+    let mut reader = Reader::new(root, format!("read {}", read.source), &mut scratch);
+    match reader.value(&read.pointer) {
+        Lookup::Known(value) if !value.is_null() => Ok(value.clone()),
+        Lookup::Known(_) => Err(format!("the field `{}` is null", read.pointer)),
+        Lookup::Absent => {
+            if reader.presence(&read.pointer) == Presence::Null {
+                Err(format!("the field `{}` is null", read.pointer))
+            } else {
+                Err(format!(
+                    "the field `{}` is not in the response",
+                    read.pointer
+                ))
+            }
+        }
+        Lookup::Unknown => Err(format!(
+            "the response could not be read at `{}`",
+            read.pointer
+        )),
+    }
 }
 
 #[cfg(test)]

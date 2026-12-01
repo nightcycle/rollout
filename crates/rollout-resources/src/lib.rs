@@ -22,16 +22,20 @@ pub use definition::{
 };
 pub use desired::{Difference, compare, normalize_desired};
 pub use helpers::{
-    ContextValues, ParamContext, context_sources, importing_uses_context, labelling_uses_context,
-    listing_uses_context, read_failure, reading_uses_context, reads_item, resolve_context,
-    resolve_params, resolve_pointer, sources_needed, suggest_label, to_label, writing_uses_context,
+    ContextValues, FreshValue, ParamContext, context_sources, importing_uses_context,
+    labelling_uses_context, listing_uses_context, read_failure, reading_uses_context, reads_item,
+    resolve_context, resolve_params, resolve_pointer, sources_needed, suggest_label, to_label,
+    writing_uses_context,
 };
 pub use observe::{Observed, Sources, observe, observe_property};
 pub use plan::{
-    FilePart, WaitCall, WriteBody, WriteCall, plan_create, plan_order, plan_remove, plan_update,
-    wire_value, written_together,
+    FilePart, ThenCall, ThenField, WaitCall, WriteBody, WriteCall, finish_then, fresh_reads,
+    plan_create, plan_order, plan_remove, plan_update, plan_update_target, then_reads,
+    update_targets, wire_value, written_together,
 };
-pub use writes::{BodyKind, FixedValue, OrderDef, RemoveDef, TargetDef, WaitDef, WriteRef};
+pub use writes::{
+    BodyKind, FixedValue, OrderDef, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef,
+};
 
 #[cfg(test)]
 mod asset_tests;
@@ -48,6 +52,8 @@ mod order_tests;
 #[cfg(test)]
 mod tests;
 
+#[cfg(test)]
+mod config_tests;
 #[cfg(test)]
 mod write_tests;
 

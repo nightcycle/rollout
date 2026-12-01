@@ -34,6 +34,9 @@ pub struct Definition {
     pub remove: RemoveDef,
     /// How the order of the kind's items is written, when that order is a setting.
     pub order: Option<OrderDef>,
+    /// The top-level `id` key as written. `label` means an item's Roblox ID is its label. Any
+    /// other value is kept so the contract check can say what is wrong with it.
+    pub id: Option<String>,
 }
 
 impl Definition {
@@ -42,6 +45,11 @@ impl Definition {
         let value: Value =
             serde_yaml_ng::from_str(text).map_err(|e| DefinitionError::Yaml(e.to_string()))?;
         parse_definition(&value)
+    }
+
+    /// Whether an item's Roblox ID is the name it has in the project (`id: label`).
+    pub fn id_is_label(&self) -> bool {
+        self.id.as_deref() == Some("label")
     }
 
     pub fn property(&self, name: &str) -> Option<&PropertyDef> {
@@ -97,6 +105,19 @@ pub enum ParamValue {
     Value,
     /// `$context.<name>`
     Context(String),
+    /// `$response:/pointer`, in a follow-up call only: a value from the response of the call it
+    /// follows.
+    Response(String),
+    /// `$read.<source>:/pointer`, in a write: a value read from one of the item's own sources
+    /// just before the call is made.
+    Read(ReadRef),
+}
+
+/// Which of the expressions that are not allowed everywhere a place accepts.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct Expressions {
+    pub(crate) response: bool,
+    pub(crate) read: bool,
 }
 
 /// `main:/name`. `source` is `item` or a name under `read`.
@@ -447,6 +468,15 @@ pub(crate) fn read_ref_value(value: &Value, loc: &str, select: bool) -> Parsed<R
 }
 
 pub(crate) fn parse_params(value: Option<&Value>, loc: &str) -> Parsed<Vec<(String, ParamValue)>> {
+    parse_params_with(value, loc, Expressions::default())
+}
+
+/// As `parse_params`, for a place that also accepts `$response` or `$read`.
+pub(crate) fn parse_params_with(
+    value: Option<&Value>,
+    loc: &str,
+    allow: Expressions,
+) -> Parsed<Vec<(String, ParamValue)>> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
@@ -458,22 +488,38 @@ pub(crate) fn parse_params(value: Option<&Value>, loc: &str) -> Parsed<Vec<(Stri
     };
     let mut out = Vec::new();
     for (name, value) in map {
-        out.push((name.clone(), parse_param_value(value, &join(loc, name))?));
+        out.push((
+            name.clone(),
+            parse_param_value_with(value, &join(loc, name), allow)?,
+        ));
     }
     Ok(out)
 }
 
 /// One parameter value: `$id` and the other expressions, or a constant.
-pub(crate) fn parse_param_value(value: &Value, loc: &str) -> Parsed<ParamValue> {
+/// Where `$response` or `$read` is not accepted (`allow`), it is an unknown expression like any
+/// other.
+pub(crate) fn parse_param_value_with(
+    value: &Value,
+    loc: &str,
+    allow: Expressions,
+) -> Parsed<ParamValue> {
     Ok(match value {
         Value::String(s) if s.starts_with('$') => match s.as_str() {
             "$id" => ParamValue::Id,
             "$experience.id" => ParamValue::ExperienceId,
             "$parent.id" => ParamValue::ParentId,
             "$value" => ParamValue::Value,
-            other => match other.strip_prefix("$context.") {
-                Some(name) if valid_context_name(name) => ParamValue::Context(name.to_owned()),
-                _ => {
+            other => {
+                if let Some(name) = other.strip_prefix("$context.")
+                    && valid_context_name(name)
+                {
+                    ParamValue::Context(name.to_owned())
+                } else if allow.response && other.starts_with("$response") {
+                    parse_response(other, loc)?
+                } else if allow.read && other.starts_with("$read") {
+                    parse_read(other, loc)?
+                } else {
                     return invalid(
                         loc,
                         format!(
@@ -481,10 +527,58 @@ pub(crate) fn parse_param_value(value: &Value, loc: &str) -> Parsed<ParamValue> 
                         ),
                     );
                 }
-            },
+            }
         },
         other => ParamValue::Literal(other.clone()),
     })
+}
+
+/// `$response:/pointer`.
+fn parse_response(text: &str, loc: &str) -> Parsed<ParamValue> {
+    let Some(pointer) = text.strip_prefix("$response:") else {
+        return invalid(
+            loc,
+            format!("`{text}` is not an expression; write $response:/pointer"),
+        );
+    };
+    if pointer.is_empty() || !pointer.starts_with('/') {
+        return invalid(
+            loc,
+            format!(
+                "`$response:` must name a field of the response, such as $response:/draftHash, found `{text}`"
+            ),
+        );
+    }
+    if let Some(message) = pointer_problem(pointer, false) {
+        return invalid(loc, message);
+    }
+    Ok(ParamValue::Response(pointer.to_owned()))
+}
+
+/// `$read.<source>:/pointer`.
+fn parse_read(text: &str, loc: &str) -> Parsed<ParamValue> {
+    let Some(rest) = text.strip_prefix("$read.") else {
+        return invalid(
+            loc,
+            format!("`{text}` is not an expression; write $read.<source>:/pointer"),
+        );
+    };
+    let reference = match parse_read_ref(rest, loc, false) {
+        Ok(reference) => reference,
+        Err(_) => {
+            return invalid(
+                loc,
+                format!("expected $read.<source>:/pointer, found `{text}`"),
+            );
+        }
+    };
+    if reference.pointer.is_empty() {
+        return invalid(
+            loc,
+            format!("`{text}` must name a field of the source, such as $read.draft:/draftHash"),
+        );
+    }
+    Ok(ParamValue::Read(reference))
 }
 
 fn parse_definition(value: &Value) -> Parsed<Definition> {
@@ -502,6 +596,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let update_value = o.raw("update");
     let remove_value = o.raw("remove");
     let order_value = o.raw("order");
+    let id_value = o.raw("id");
     o.finish()?;
 
     if singleton {
@@ -520,7 +615,8 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         if section.is_none() {
             return invalid("section", "required unless `singleton` is true");
         }
-        if list_value.is_some() && label_value.is_none() {
+        let names_by_label = matches!(id_value, Some(Value::String(s)) if s == "label");
+        if list_value.is_some() && label_value.is_none() && !names_by_label {
             return invalid("label", "required for a kind with a `list`");
         }
     }
@@ -562,6 +658,11 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         Some(v) => parse_remove(v, &properties)?,
     };
     let order = order_value.map(parse_order).transpose()?;
+    // Any value is kept, so the contract check can say what is wrong with it.
+    let id = id_value.map(|v| match v {
+        Value::String(s) => s.clone(),
+        other => describe(other),
+    });
 
     Ok(Definition {
         kind,
@@ -577,6 +678,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         update,
         remove,
         order,
+        id,
     })
 }
 

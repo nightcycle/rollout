@@ -13,6 +13,15 @@ use crate::observe::Sources;
 /// A context value as read: its name, and its text or the reason it could not be read.
 pub type ContextValues = Vec<(String, Result<String, String>)>;
 
+/// A value read afresh for `$read.<source>:/pointer`: where it was read, and the value or the
+/// reason it could not be read.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FreshValue {
+    pub source: String,
+    pub pointer: String,
+    pub value: Result<Value, String>,
+}
+
 /// What the parameter expressions can be resolved against.
 #[derive(Debug, Clone, Copy, Default)]
 pub struct ParamContext<'a> {
@@ -22,6 +31,8 @@ pub struct ParamContext<'a> {
     pub value: Option<&'a Value>,
     /// The definition's context values, for `$context.<name>`.
     pub context: &'a [(String, Result<String, String>)],
+    /// Values read afresh for `$read.<source>:/pointer`.
+    pub fresh: &'a [FreshValue],
 }
 
 /// Turn parameter definitions into request values. `Err` names the expression that could not
@@ -42,10 +53,37 @@ pub fn resolve_params(
                 .cloned()
                 .ok_or_else(|| format!("$value has no value (parameter `{name}`)"))?,
             ParamValue::Context(wanted) => Value::String(context_text(context.context, wanted)?),
+            ParamValue::Read(reference) => fresh_value(context.fresh, reference)
+                .map_err(|e| format!("{e} (parameter `{name}`)"))?,
+            ParamValue::Response(pointer) => {
+                return Err(format!(
+                    "$response:{pointer} is only available in a follow-up call (parameter `{name}`)"
+                ));
+            }
         };
         out.insert(name.clone(), resolved);
     }
     Ok(out)
+}
+
+/// The value read afresh for a `$read`, or the error that says why there is none. A null counts as
+/// there being none.
+pub(crate) fn fresh_value(fresh: &[FreshValue], reference: &ReadRef) -> Result<Value, String> {
+    let name = format!("$read.{}:{}", reference.source, reference.pointer);
+    match fresh
+        .iter()
+        .find(|f| f.source == reference.source && f.pointer == reference.pointer)
+    {
+        Some(FreshValue {
+            value: Ok(Value::Null),
+            ..
+        }) => Err(format!("`{name}` is null")),
+        Some(FreshValue { value: Ok(v), .. }) => Ok(v.clone()),
+        Some(FreshValue {
+            value: Err(why), ..
+        }) => Err(format!("`{name}` could not be read: {why}")),
+        None => Err(format!("`{name}` was not read")),
+    }
 }
 
 /// The text of one context value, or the error that says why there is none.
@@ -121,16 +159,34 @@ fn pointer_uses_context(pointer: &str) -> bool {
     pointer.contains("$context.")
 }
 
-fn target_uses_context(target: &crate::writes::TargetDef) -> bool {
+fn target_uses_context(definition: &Definition, target: &crate::writes::TargetDef) -> bool {
+    let fixed_uses = |fixed: &[(String, crate::writes::FixedValue)]| {
+        fixed
+            .iter()
+            .any(|(_, f)| matches!(f.value, ParamValue::Context(_)))
+    };
+    // A `$read` calls one of the kind's sources again, and that source may need context.
+    let reads_use_context = |value: &ParamValue| {
+        matches!(value, ParamValue::Read(r)
+            if definition.source(&r.source).is_some_and(|s| params_use_context(&s.params)))
+    };
     params_use_context(&target.params)
         || target
             .wait
             .as_ref()
             .is_some_and(|w| params_use_context(&w.params))
+        || fixed_uses(&target.fixed)
+        || target.params.iter().any(|(_, v)| reads_use_context(v))
         || target
             .fixed
             .iter()
-            .any(|(_, f)| matches!(f.value, ParamValue::Context(_)))
+            .any(|(_, f)| reads_use_context(&f.value))
+        || target.then.as_ref().is_some_and(|t| {
+            params_use_context(&t.params)
+                || fixed_uses(&t.fixed)
+                || t.params.iter().any(|(_, v)| reads_use_context(v))
+                || t.fixed.iter().any(|(_, f)| reads_use_context(&f.value))
+        })
 }
 
 /// True when the kind's `list` uses a context value, in its parameters or its `items` pointer.
@@ -202,17 +258,22 @@ pub fn writing_uses_context(
     creating: bool,
     removing: bool,
 ) -> bool {
-    if creating && definition.create.as_ref().is_some_and(target_uses_context) {
+    if creating
+        && definition
+            .create
+            .as_ref()
+            .is_some_and(|t| target_uses_context(definition, t))
+    {
         return true;
     }
     if removing
         && let crate::writes::RemoveDef::Call(target) = &definition.remove
-        && target_uses_context(target)
+        && target_uses_context(definition, target)
     {
         return true;
     }
     definition.update.iter().any(|(target_name, target)| {
-        target_uses_context(target)
+        target_uses_context(definition, target)
             && definition
                 .properties
                 .iter()

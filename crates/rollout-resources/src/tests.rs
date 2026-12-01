@@ -517,6 +517,7 @@ fn resolve_params_each_expression() {
         parent_id: Some("3"),
         value: Some(&value),
         context: &[],
+        fresh: &[],
     };
     let params = vec![
         ("a".to_owned(), ParamValue::Id),
@@ -803,6 +804,110 @@ fn observe_alternatives_a_missing_field_does_not_hide_an_unusable_one() {
     let warning = only_warning(&w);
     assert_eq!(warning.pointer, "/old");
     assert_eq!(warning.expected, "string");
+}
+
+#[test]
+fn observe_wrong_shape_is_unknown_despite_omitted_when_unset_or_default() {
+    for (pointer, parent, expected, found) in [
+        ("/parent/value", json!("text"), "object", "string \"text\""),
+        ("/parent/value", json!(7), "object", "number 7"),
+        ("/parent/value", json!(false), "object", "boolean false"),
+        ("/parent/value", json!([]), "object", "array"),
+        ("/parent/0", json!({}), "array", "object"),
+        ("/parent/[name=wanted]/value", json!({}), "array", "object"),
+        (
+            "/parent/[name=wanted]/value",
+            json!("text"),
+            "array",
+            "string \"text\"",
+        ),
+        ("/parent/[name=wanted]/value", json!(7), "array", "number 7"),
+    ] {
+        for omitted in [false, true] {
+            for default in ["", ", default: fallback"] {
+                let yaml = format!(
+                    "  p: {{ type: string, read: 'main:{pointer}', omitted-when-unset: {omitted}{default} }}\n"
+                );
+                let (observed, warnings) = observe_one(&yaml, json!({"parent": parent}));
+                assert_eq!(observed, Observed::Unknown, "{yaml}");
+                let warning = only_warning(&warnings);
+                assert_eq!(warning.pointer, "/parent");
+                assert_eq!(warning.expected, expected);
+                assert_eq!(warning.found, found);
+            }
+        }
+    }
+}
+
+#[test]
+fn observe_alternatives_a_value_wins_over_wrong_shape_without_warnings() {
+    for read in [
+        "['main:/parent/[name=wanted]/value', 'main:/other']",
+        "['main:/other', 'main:/parent/[name=wanted]/value']",
+    ] {
+        let yaml = format!(
+            "  p: {{ type: string, read: {read}, omitted-when-unset: true, default: fallback }}\n"
+        );
+        let (observed, warnings) = observe_one(&yaml, json!({"parent": {}, "other": "usable"}));
+        assert_eq!(observed, Observed::Known(json!("usable")));
+        assert!(warnings.is_empty(), "{warnings:?}");
+    }
+}
+
+#[test]
+fn observe_alternatives_wrong_shape_and_null_are_unknown_in_either_order() {
+    for read in [
+        "['main:/parent/[name=wanted]/value', 'main:/other']",
+        "['main:/other', 'main:/parent/[name=wanted]/value']",
+    ] {
+        let yaml = format!(
+            "  p: {{ type: string, read: {read}, omitted-when-unset: true, default: fallback }}\n"
+        );
+        let (observed, warnings) = observe_one(&yaml, json!({"parent": {}, "other": null}));
+        assert_eq!(observed, Observed::Unknown);
+        let warning = only_warning(&warnings);
+        assert_eq!(warning.pointer, "/parent");
+        assert_eq!(warning.expected, "array");
+        assert_eq!(warning.found, "object");
+    }
+}
+
+#[test]
+fn successful_alternatives_do_not_suppress_another_propertys_source_warning() {
+    let definition = Definition::from_yaml_str(
+        r#"
+kind: k
+singleton: true
+read: { failed: { op: GET a }, main: { op: GET b } }
+properties:
+  recovered: { type: string, read: ['failed:/value', 'main:/value'] }
+  unknown: { type: string, read: 'failed:/value' }
+  recoveredAgain: { type: string, read: ['failed:/value', 'main:/value'] }
+  unknownAgain: { type: string, read: 'failed:/value' }
+"#,
+    )
+    .unwrap();
+    let mut sources = Sources::new();
+    sources.insert_failure("failed", "offline test failure");
+    sources.insert("main", json!({"value": "usable"}));
+    let mut warnings = Warnings::new();
+    let recovered = definition.property("recovered").unwrap();
+    assert_eq!(
+        observe_property("recovered", recovered, &sources, "ctx", &mut warnings),
+        Observed::Known(json!("usable"))
+    );
+    assert!(warnings.is_empty());
+    let observed = observe(&definition, &sources, "ctx", &mut warnings);
+    assert_eq!(
+        observed,
+        vec![
+            ("recovered".into(), Observed::Known(json!("usable"))),
+            ("unknown".into(), Observed::Unknown),
+            ("recoveredAgain".into(), Observed::Known(json!("usable"))),
+            ("unknownAgain".into(), Observed::Unknown),
+        ]
+    );
+    assert_eq!(only_warning(&warnings).pointer, "failed:");
 }
 
 #[test]

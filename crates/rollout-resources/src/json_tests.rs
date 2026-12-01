@@ -315,6 +315,7 @@ fn json_create_and_update_set_the_whole_value_alongside_a_scalar() {
         parent_id: None,
         value: None,
         context: &[],
+        fresh: &[],
     };
     for pointer in ["/categories", "/event/details/categories"] {
         let mut definition = event();

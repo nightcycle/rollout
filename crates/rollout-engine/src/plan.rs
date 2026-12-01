@@ -20,7 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::project::leaves_for;
 use crate::reader::{
     ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items,
-    read_sources,
+    read_sources_status,
 };
 
 /// What `plan` needs.
@@ -335,6 +335,25 @@ fn unknown_reason(property: &PropertyDef, sources: &Sources) -> String {
     read_failure(property, sources).unwrap_or_else(|| "the live value could not be read".to_owned())
 }
 
+/// An item read as it is on Roblox, and whether the read that identifies it said it is not there.
+struct Existing {
+    plan: ResourcePlan,
+    /// The identifying source answered 404.
+    gone: bool,
+}
+
+/// The source whose answer says whether an item named by the project exists: the first source
+/// under `read` that is not `optional`. A source marked `optional` is allowed to fail, so its
+/// failure says nothing about the item. `None` when every source is optional, or the kind has only
+/// its list (see `plan`, which then looks for the label in the list).
+fn identifying_source(definition: &Definition) -> Option<&str> {
+    definition
+        .read
+        .iter()
+        .find(|(_, source)| !source.optional)
+        .map(|(name, _)| name.as_str())
+}
+
 #[allow(clippy::too_many_arguments)]
 async fn plan_existing<T: Transport, C: Clock>(
     client: &Client<T, C>,
@@ -347,7 +366,8 @@ async fn plan_existing<T: Transport, C: Clock>(
     cache: &mut ContextCache,
     input: &PlanInput<'_>,
     warnings: &mut Warnings,
-) -> Result<ResourcePlan, EngineError> {
+    identify: Option<&str>,
+) -> Result<Existing, EngineError> {
     // Hash files first, so a missing file stops the plan before any call.
     let mut files: BTreeMap<&str, FileCheck> = BTreeMap::new();
     for (name, value) in desired {
@@ -375,7 +395,18 @@ async fn plan_existing<T: Transport, C: Clock>(
         .map(|(n, _)| n.as_str())
         .filter(|n| !matches!(files.get(n), Some(FileCheck::Settled(_))))
         .collect();
-    let names = sources_needed(definition, Some(&needed_properties));
+    let mut names = sources_needed(definition, Some(&needed_properties));
+    if let Some(source) = identify
+        && !names.iter().any(|n| n == source)
+    {
+        // Keep the order of `read`.
+        names = definition
+            .read
+            .iter()
+            .map(|(n, _)| n.clone())
+            .filter(|n| n == source || names.contains(n))
+            .collect();
+    }
     let context = ReadContext {
         experience_id: input.universe,
         parent_id: parent_id(definition, input),
@@ -390,7 +421,7 @@ async fn plan_existing<T: Transport, C: Clock>(
             .await
             .clone()
     };
-    let mut sources = read_sources(
+    let (mut sources, statuses) = read_sources_status(
         client,
         definition,
         id,
@@ -402,6 +433,13 @@ async fn plan_existing<T: Transport, C: Clock>(
     )
     .await;
     item.note_failure(&mut sources);
+    // Only a 404 from the identifying source says the item is not there. Any other failure says
+    // nothing about whether it exists.
+    let gone = identify.is_some_and(|source| {
+        statuses
+            .iter()
+            .any(|(name, status)| name == source && *status == 404)
+    });
 
     let mut changes = Vec::new();
     let mut skipped = Vec::new();
@@ -461,14 +499,17 @@ async fn plan_existing<T: Transport, C: Clock>(
     } else {
         Action::Update
     };
-    Ok(ResourcePlan {
-        address: address.to_owned(),
-        kind: definition.kind.clone(),
-        id: Some(id.to_owned()),
-        action,
-        changes,
-        skipped,
-        desired: desired.clone(),
+    Ok(Existing {
+        plan: ResourcePlan {
+            address: address.to_owned(),
+            kind: definition.kind.clone(),
+            id: Some(id.to_owned()),
+            action,
+            changes,
+            skipped,
+            desired: desired.clone(),
+        },
+        gone,
     })
 }
 
@@ -561,12 +602,15 @@ fn parent_id<'a>(definition: &Definition, input: &PlanInput<'a>) -> Option<&'a s
     }
 }
 
+/// Plan the creation of an item. `id` is its ID when that is known before it exists: the label of
+/// an item named by the project.
 fn plan_create<T: Transport, C: Clock>(
     client: &Client<T, C>,
     definition: &Definition,
     address: &str,
     desired: &Desired,
     input: &PlanInput<'_>,
+    id: Option<&str>,
 ) -> Result<ResourcePlan, EngineError> {
     let mut changes = Vec::new();
     for (name, value) in desired {
@@ -596,7 +640,7 @@ fn plan_create<T: Transport, C: Clock>(
     Ok(ResourcePlan {
         address: address.to_owned(),
         kind: definition.kind.clone(),
-        id: None,
+        id: id.map(str::to_owned),
         action: Action::Create,
         changes,
         skipped: Vec::new(),
@@ -690,8 +734,10 @@ pub async fn plan<T: Transport, C: Clock>(
                         &mut cache,
                         input,
                         &mut warnings,
+                        None,
                     )
-                    .await?,
+                    .await?
+                    .plan,
                 );
             }
             continue;
@@ -701,9 +747,25 @@ pub async fn plan<T: Transport, C: Clock>(
         // its resources needs it.
         let first = resources.len();
         let mut listed: Option<Result<Vec<LiveItem>, String>> = None;
-        for (_, address, desired) in parsed {
+        for (label, address, desired) in parsed {
             match input.state.resource(address) {
-                None => resources.push(plan_create(client, definition, address, desired, input)?),
+                None if definition.id_is_label() => {
+                    resources.push(
+                        plan_named(
+                            client,
+                            definition,
+                            (label, address, desired),
+                            input,
+                            &mut cache,
+                            &mut warnings,
+                            &mut listed,
+                        )
+                        .await?,
+                    );
+                }
+                None => resources.push(plan_create(
+                    client, definition, address, desired, input, None,
+                )?),
                 Some(bound) => {
                     let names: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
                     let item = if reads_item(definition, Some(&names)) {
@@ -732,8 +794,10 @@ pub async fn plan<T: Transport, C: Clock>(
                             &mut cache,
                             input,
                             &mut warnings,
+                            None,
                         )
-                        .await?,
+                        .await?
+                        .plan,
                     );
                 }
             }
@@ -784,6 +848,59 @@ pub async fn plan<T: Transport, C: Clock>(
         resources,
         orders,
         warnings,
+    })
+}
+
+/// Plan an item named by the project that state does not bind yet. Its ID is its label, so the
+/// plan reads it by that and lets the answer say whether it exists ("Items named by the project"
+/// in `docs/13`).
+async fn plan_named<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    (label, address, desired): (&String, &String, &Desired),
+    input: &PlanInput<'_>,
+    cache: &mut ContextCache,
+    warnings: &mut Warnings,
+    listed: &mut Option<Result<Vec<LiveItem>, String>>,
+) -> Result<ResourcePlan, EngineError> {
+    let id = label.as_str();
+    let identify = identifying_source(definition);
+    // With no source to identify it, the kind's list does: the label is there or it is not.
+    let by_list = identify.is_none() && definition.list.is_some();
+    let names: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
+    let mut absent_from_list = false;
+    let item = if by_list || reads_item(definition, Some(&names)) {
+        let listing = list_once(client, definition, input, cache, warnings, listed).await;
+        absent_from_list =
+            by_list && matches!(listing, Ok(items) if !items.iter().any(|i| i.id == id));
+        ItemRead::from_list(listing, id)
+    } else {
+        ItemRead::NotNeeded
+    };
+    let existing = plan_existing(
+        client, definition, address, id, desired, None, &item, cache, input, warnings, identify,
+    )
+    .await?;
+    if !(existing.gone || absent_from_list) {
+        return Ok(existing.plan);
+    }
+    if definition.create.is_some() {
+        return plan_create(client, definition, address, desired, input, Some(id));
+    }
+    Ok(ResourcePlan {
+        address: address.clone(),
+        kind: definition.kind.clone(),
+        id: None,
+        action: Action::None,
+        changes: Vec::new(),
+        skipped: vec![Skipped {
+            name: "(create)".to_owned(),
+            reason: format!(
+                "{id} does not exist on Roblox, and rollout cannot create a {}",
+                definition.kind
+            ),
+        }],
+        desired: desired.clone(),
     })
 }
 

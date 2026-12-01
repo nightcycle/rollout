@@ -1018,6 +1018,7 @@ fn the_builtin_source_language_is_written_in_the_query() {
         parent_id: None,
         value: None,
         context: &[],
+        fresh: &[],
     };
     let (calls, left) = plan_update(
         &experience,
@@ -1049,6 +1050,7 @@ fn the_builtin_icon_upload_is_addressed_by_the_source_language() {
         parent_id: None,
         value: None,
         context: &values,
+        fresh: &[],
     };
     let (calls, left) = plan_update(
         &experience,

@@ -330,6 +330,29 @@ pub fn write_operations_used(definitions: &[Definition], spec: &Spec) -> Vec<Ope
                 format!("{kind} (update {target_name})"),
             );
         }
+        // A follow-up call is a write too, and needs its own credential.
+        let follow_ups = definition
+            .create
+            .iter()
+            .map(|t| ("create".to_owned(), t))
+            .chain(
+                definition
+                    .update
+                    .iter()
+                    .map(|(name, t)| (format!("update {name}"), t)),
+            );
+        for (label, target) in follow_ups {
+            if let Some(then) = &target.then {
+                record_operation(
+                    &mut entries,
+                    &mut index_by_id,
+                    spec,
+                    &then.op,
+                    false,
+                    format!("{kind} ({label}, then)"),
+                );
+            }
+        }
     }
 
     finish_operations(entries)

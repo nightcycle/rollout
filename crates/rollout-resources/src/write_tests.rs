@@ -105,6 +105,7 @@ fn ctx() -> ParamContext<'static> {
         parent_id: None,
         value: None,
         context: &[],
+        fresh: &[],
     }
 }
 
@@ -1195,6 +1196,7 @@ fn full_ctx<'a>(id: &'a str) -> ParamContext<'a> {
         parent_id: Some("9"),
         value: None,
         context: &[],
+        fresh: &[],
     }
 }
 

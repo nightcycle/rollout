@@ -12,6 +12,8 @@ pub mod reader;
 #[cfg(test)]
 mod asset_tests;
 #[cfg(test)]
+mod config_tests;
+#[cfg(test)]
 mod context_tests;
 #[cfg(test)]
 mod json_map_tests;
@@ -43,5 +45,5 @@ pub use project::{
 };
 pub use reader::{
     ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items,
-    read_context, read_context_full, read_sources,
+    read_context, read_context_full, read_fresh, read_sources, read_sources_status,
 };

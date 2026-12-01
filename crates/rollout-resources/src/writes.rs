@@ -3,8 +3,8 @@
 use serde_json::Value;
 
 use crate::definition::{
-    Obj, ParamValue, Parsed, PropertyDef, describe, invalid, join, parse_param_value, parse_params,
-    parse_read_ref, pointer_problem,
+    Expressions, Obj, ParamValue, Parsed, PropertyDef, describe, invalid, join,
+    parse_param_value_with, parse_params_with, parse_read_ref, pointer_problem,
 };
 use crate::desired::normalize_desired;
 
@@ -35,6 +35,20 @@ pub struct TargetDef {
     /// How to wait for the operation this call starts ("Waiting for an operation" in `docs/13`).
     /// Only `create` and update targets have one.
     pub wait: Option<Box<WaitDef>>,
+    /// A call made straight after this one ("A follow-up call" in `docs/13`). Only `create` and
+    /// update targets have one.
+    pub then: Option<Box<ThenDef>>,
+}
+
+/// The call made straight after a write. No property writes into it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThenDef {
+    pub op: String,
+    pub params: Vec<(String, ParamValue)>,
+    /// `json` or `none`; the contract check rejects any other.
+    pub body: BodyKind,
+    /// Body fields: pointer to value, in file order.
+    pub fixed: Vec<(String, FixedValue)>,
 }
 
 /// How to wait for an operation that a write call started.
@@ -143,6 +157,22 @@ fn check_write_pointer(pointer: &str, body: BodyKind, loc: &str) -> Parsed<()> {
     }
 }
 
+/// No expression beyond the usual ones.
+const PLAIN: Expressions = Expressions {
+    response: false,
+    read: false,
+};
+/// The calls a definition writes with: `$read` too.
+const WRITE: Expressions = Expressions {
+    response: false,
+    read: true,
+};
+/// A follow-up call: `$read` and `$response`.
+const THEN: Expressions = Expressions {
+    response: true,
+    read: true,
+};
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum TargetRole {
     Create,
@@ -151,7 +181,7 @@ enum TargetRole {
 }
 
 /// One entry of `fixed`: a value as a parameter is, or `{ value: ..., type: integer }`.
-fn parse_fixed_value(value: &Value, loc: &str) -> Parsed<FixedValue> {
+fn parse_fixed_value(value: &Value, loc: &str, allow: Expressions) -> Parsed<FixedValue> {
     let (inner, integer): (&Value, Option<String>) = if matches!(value, Value::Object(_)) {
         let mut o = Obj::new(value, loc)?;
         let value_loc = o.at("value");
@@ -180,7 +210,7 @@ fn parse_fixed_value(value: &Value, loc: &str) -> Parsed<FixedValue> {
         (value, None)
     };
     let here = integer.clone().unwrap_or_else(|| loc.to_owned());
-    let parsed = parse_param_value(inner, &here)?;
+    let parsed = parse_param_value_with(inner, &here, allow)?;
     if parsed == ParamValue::Value {
         return invalid(here, "`$value` is only allowed in a file `import`");
     }
@@ -195,6 +225,7 @@ fn parse_fixed(
     value: Option<&Value>,
     loc: &str,
     body: BodyKind,
+    allow: Expressions,
 ) -> Parsed<Vec<(String, FixedValue)>> {
     let mut fixed = Vec::new();
     let Some(value) = value else {
@@ -212,7 +243,7 @@ fn parse_fixed(
             return invalid(here, message);
         }
         check_write_pointer(pointer, body, &here)?;
-        fixed.push((pointer.clone(), parse_fixed_value(value, &here)?));
+        fixed.push((pointer.clone(), parse_fixed_value(value, &here, allow)?));
     }
     Ok(fixed)
 }
@@ -221,7 +252,7 @@ fn parse_fixed(
 pub(crate) fn parse_order(value: &Value) -> Parsed<OrderDef> {
     let mut o = Obj::new(value, "order")?;
     let op = o.required_string("op")?;
-    let params = parse_params(o.raw("params"), &o.at("params"))?;
+    let params = parse_params_with(o.raw("params"), &o.at("params"), PLAIN)?;
     let body_loc = o.at("body");
     if let Some(body) = o.raw("body")
         && body.as_str() != Some("json")
@@ -256,7 +287,7 @@ pub(crate) fn parse_order(value: &Value) -> Parsed<OrderDef> {
     let fixed_loc = o.at("fixed");
     let fixed_value = o.raw("fixed");
     o.finish()?;
-    let fixed = parse_fixed(fixed_value, &fixed_loc, BodyKind::Json)?;
+    let fixed = parse_fixed(fixed_value, &fixed_loc, BodyKind::Json, PLAIN)?;
     Ok(OrderDef {
         op,
         params,
@@ -270,7 +301,9 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     let is_create = role == TargetRole::Create;
     let mut o = Obj::new(value, loc)?;
     let op = o.required_string("op")?;
-    let params = parse_params(o.raw("params"), &o.at("params"))?;
+    // `$read` parses everywhere in a target, so the contract check can say where it is not
+    // allowed (on `create`).
+    let params = parse_params_with(o.raw("params"), &o.at("params"), WRITE)?;
     let anonymous_loc = o.at("anonymous");
     if o.raw("anonymous").is_some() {
         return invalid(anonymous_loc, "a write target is never anonymous");
@@ -281,7 +314,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         return invalid(body_loc, "a `remove` call has `body: none` or `body: json`");
     }
     if role == TargetRole::Remove {
-        for key in ["mask", "id", "identity", "costs-robux", "wait"] {
+        for key in ["mask", "id", "identity", "costs-robux", "wait", "then"] {
             if o.raw(key).is_some() {
                 return invalid(o.at(key), format!("`{key}` is not allowed on `remove`"));
             }
@@ -306,10 +339,15 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     let fixed_value = o.raw("fixed");
     let wait_loc = o.at("wait");
     let wait_value = o.raw("wait");
+    let then_loc = o.at("then");
+    let then_value = o.raw("then");
     o.finish()?;
-    let fixed = parse_fixed(fixed_value, &fixed_loc, body)?;
+    let fixed = parse_fixed(fixed_value, &fixed_loc, body, WRITE)?;
     let wait = wait_value
         .map(|v| parse_wait(v, &wait_loc).map(Box::new))
+        .transpose()?;
+    let then = then_value
+        .map(|v| parse_then(v, &then_loc).map(Box::new))
         .transpose()?;
     Ok(TargetDef {
         op,
@@ -321,6 +359,26 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         costs_robux,
         fixed,
         wait,
+        then,
+    })
+}
+
+/// The `then` key of `create` or an update target.
+fn parse_then(value: &Value, loc: &str) -> Parsed<ThenDef> {
+    let mut o = Obj::new(value, loc)?;
+    let op = o.required_string("op")?;
+    let params = parse_params_with(o.raw("params"), &o.at("params"), THEN)?;
+    let body_loc = o.at("body");
+    let body = body_kind(o.raw("body"), &body_loc)?;
+    let fixed_loc = o.at("fixed");
+    let fixed_value = o.raw("fixed");
+    o.finish()?;
+    let fixed = parse_fixed(fixed_value, &fixed_loc, body, THEN)?;
+    Ok(ThenDef {
+        op,
+        params,
+        body,
+        fixed,
     })
 }
 
@@ -328,7 +386,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
 fn parse_wait(value: &Value, loc: &str) -> Parsed<WaitDef> {
     let mut o = Obj::new(value, loc)?;
     let op = o.required_string("op")?;
-    let params = parse_params(o.raw("params"), &o.at("params"))?;
+    let params = parse_params_with(o.raw("params"), &o.at("params"), PLAIN)?;
     let operation_loc = o.at("operation");
     let operation = non_empty_pointer(o.pointer("operation")?, operation_loc)?;
     let param = o.required_string("param")?;

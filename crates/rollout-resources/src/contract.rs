@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{Definition, ParamValue, PropertyKind, ReadRef};
-use crate::writes::{BodyKind, FixedValue, RemoveDef, TargetDef, WaitDef, WriteRef};
+use crate::writes::{BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef};
 
 /// One thing wrong between a definition and the spec.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,7 +13,7 @@ pub struct ContractProblem {
     /// `unknown-operation`, `unknown-parameter`, `unknown-pointer`, `unknown-source`,
     /// `bad-expression`, `duplicate-enum-value`, `flag-not-boolean`, `unknown-target`,
     /// `unknown-write-pointer`, `bad-raw-target`, `bad-write`, `bad-context`,
-    /// `unknown-context`, `bad-label`, `bad-order` or `bad-wait`.
+    /// `unknown-context`, `bad-label`, `bad-order`, `bad-wait`, `bad-id` or `bad-then`.
     pub kind: String,
     /// Where in the definition, such as `properties.icon.import[1].op`.
     pub location: String,
@@ -121,6 +121,14 @@ pub fn validate(definition: &Definition, spec: &Spec) -> Vec<ContractProblem> {
             .filter_map(|t| t.wait.as_ref())
             .map(|w| w.op.as_str()),
     );
+    ops.extend(
+        definition
+            .create
+            .iter()
+            .chain(definition.update.iter().map(|(_, t)| t))
+            .filter_map(|t| t.then.as_ref())
+            .map(|t| t.op.as_str()),
+    );
     if let RemoveDef::Call(target) = &definition.remove {
         ops.push(&target.op);
     }
@@ -165,6 +173,7 @@ impl Checker<'_> {
 
     fn run(&mut self) {
         let definition = self.definition;
+        self.check_id();
         if let Some(list) = &definition.list {
             self.check_op(&list.op, "list");
             self.check_params(&list.op, &list.params, "list", false);
@@ -252,6 +261,36 @@ impl Checker<'_> {
                 }
                 _ => {}
             }
+        }
+    }
+
+    /// `id` is `label` or absent; a kind with `id: label` is not a singleton, and its `create` has
+    /// no `id` pointer.
+    fn check_id(&mut self) {
+        let definition = self.definition;
+        let Some(id) = &definition.id else {
+            return;
+        };
+        if id != "label" {
+            self.problem(
+                "bad-id",
+                "id",
+                format!("`id` is `label` or absent, found `{id}`"),
+            );
+        } else if definition.singleton {
+            self.problem(
+                "bad-id",
+                "id",
+                "a singleton has no label for its ID to be".to_owned(),
+            );
+        }
+        if id == "label" && definition.create.as_ref().is_some_and(|c| c.id.is_some()) {
+            self.problem(
+                "bad-id",
+                "create.id",
+                "with `id: label` the new item's ID is its label, so `create` has no `id` pointer"
+                    .to_owned(),
+            );
         }
     }
 
@@ -443,10 +482,16 @@ impl Checker<'_> {
             if let Some(wait) = &target.wait {
                 self.check_wait(&loc, &target.op, wait);
             }
+            if let Some(then) = &target.then {
+                self.check_then(&loc, target, then);
+            }
             for (pointer, fixed) in &target.fixed {
                 let here = format!("{loc}.fixed.{pointer}");
                 if let ParamValue::Context(name) = &fixed.value {
                     self.check_context_name(name, &here);
+                }
+                if let ParamValue::Read(reference) = &fixed.value {
+                    self.check_read(reference, &here, &loc);
                 }
                 self.check_request_pointer(&target.op, target.body, pointer, &here, false);
                 if target.body == BodyKind::Json {
@@ -484,6 +529,70 @@ impl Checker<'_> {
                 );
             }
         }
+    }
+
+    /// A follow-up call: an operation that exists, a body of `json` or `none`, parameters and
+    /// fixed fields as for any target, and every `$response` pointer in the response of the call
+    /// it follows (after its `wait`, if it has one).
+    fn check_then(&mut self, loc: &str, target: &TargetDef, then: &ThenDef) {
+        let here = format!("{loc}.then");
+        self.check_op(&then.op, &here);
+        if !matches!(then.body, BodyKind::Json | BodyKind::None) {
+            self.problem(
+                "bad-then",
+                &format!("{here}.body"),
+                "a follow-up call has `body: json` or `body: none`".to_owned(),
+            );
+        }
+        let response_op = target
+            .wait
+            .as_ref()
+            .map_or(target.op.as_str(), |w| w.op.as_str())
+            .to_owned();
+        self.check_params_for(&then.op, &then.params, &here, false, Some(&response_op));
+        if then.body == BodyKind::None && !then.fixed.is_empty() {
+            self.problem(
+                "bad-then",
+                &format!("{here}.fixed"),
+                "`fixed` is the body, and this follow-up call has `body: none`".to_owned(),
+            );
+        }
+        for (pointer, fixed) in &then.fixed {
+            let at = format!("{here}.fixed.{pointer}");
+            match &fixed.value {
+                ParamValue::Context(name) => self.check_context_name(name, &at),
+                ParamValue::Response(found) => {
+                    self.check_pointer(&response_op, "", found, &at, false);
+                }
+                ParamValue::Read(reference) => self.check_read(reference, &at, &here),
+                _ => {}
+            }
+            if then.body == BodyKind::Json {
+                self.check_request_pointer(&then.op, then.body, pointer, &at, false);
+                self.check_fixed_type(&then.op, pointer, fixed, &at);
+            }
+        }
+    }
+
+    /// A `$read`: a source of the kind, a pointer in its response, and not on `create`. `owner` is
+    /// the location of the target it is written in.
+    fn check_read(&mut self, reference: &ReadRef, location: &str, owner: &str) {
+        if owner == "create" || owner.starts_with("create.") {
+            self.problem(
+                "bad-expression",
+                location,
+                "`$read` is not allowed on `create`, where there is no item yet".to_owned(),
+            );
+        }
+        if reference.source == "item" {
+            self.problem(
+                "unknown-source",
+                location,
+                "`item` cannot be read again; name a source under `read`".to_owned(),
+            );
+            return;
+        }
+        self.check_ref(reference, location, false);
     }
 
     /// A `wait`: a GET that exists, a parameter it has, and pointers in the responses.
@@ -894,11 +1003,30 @@ impl Checker<'_> {
         location: &str,
         allow_value: bool,
     ) {
+        self.check_params_for(op, params, location, allow_value, None);
+    }
+
+    /// As `check_params`. `response_op`, in a follow-up call, is the operation whose response a
+    /// `$response` pointer reads from.
+    fn check_params_for(
+        &mut self,
+        op: &str,
+        params: &[(String, ParamValue)],
+        location: &str,
+        allow_value: bool,
+        response_op: Option<&str>,
+    ) {
         for (name, value) in params {
             let here = format!("{location}.params.{name}");
             self.check_param_name(op, name, &here);
             match value {
                 ParamValue::Context(name) => self.check_context_name(name, &here),
+                ParamValue::Read(reference) => self.check_read(reference, &here, location),
+                ParamValue::Response(pointer) => {
+                    if let Some(response_op) = response_op {
+                        self.check_pointer(response_op, "", pointer, &here, false);
+                    }
+                }
                 ParamValue::Value if !allow_value => self.problem(
                     "bad-expression",
                     &here,

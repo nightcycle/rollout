@@ -299,12 +299,17 @@ async fn import_with<T: Transport, C: Clock>(
                 &mut result.warnings,
             )
             .await;
-            let label = kept
-                .or_else(|| {
+            // An item named by the project is known by its ID, as it is: no rule, no renaming and
+            // no numbering.
+            let label = if definition.id_is_label() {
+                id.clone()
+            } else {
+                kept.or_else(|| {
                     bound_label(input.state, &prefix, &id)
                         .filter(|label| !labelled.contains_key(label))
                 })
-                .unwrap_or_else(|| suggest_label(definition, &sources, &taken));
+                .unwrap_or_else(|| suggest_label(definition, &sources, &taken))
+            };
             taken.insert(label.clone());
             let address = format!("{prefix}{label}");
             result.bindings.push(Binding {
@@ -571,6 +576,7 @@ async fn fetch_source<T: Transport, C: Clock>(
         parent_id: resource.context.parent_id,
         value: Some(identity),
         context: &resource.ctx.values,
+        fresh: &[],
     };
     let params = resolve_params(&source.params, &context)?;
     let options = CallOptions {

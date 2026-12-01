@@ -89,6 +89,7 @@ fn context() -> ParamContext<'static> {
         parent_id: None,
         value: None,
         context: &[],
+        fresh: &[],
     }
 }
 

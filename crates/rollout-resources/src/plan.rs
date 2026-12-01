@@ -1,10 +1,11 @@
 //! Which calls an apply would make. Pure: no I/O, and file contents are not read.
 
+use rollout_lenient::{Lookup, Reader, Warnings};
 use serde_json::{Map, Value};
 
-use crate::definition::{Definition, ParamValue, PropertyDef, PropertyKind};
-use crate::helpers::{ParamContext, resolve_params};
-use crate::writes::{BodyKind, FixedValue, RemoveDef, TargetDef, WaitDef, WriteRef};
+use crate::definition::{Definition, ParamValue, PropertyDef, PropertyKind, ReadRef};
+use crate::helpers::{FreshValue, ParamContext, fresh_value, resolve_params};
+use crate::writes::{BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef};
 
 /// One call an apply would make.
 #[derive(Debug, Clone, PartialEq)]
@@ -22,6 +23,39 @@ pub struct WriteCall {
     pub identity_pointer: Option<String>,
     /// How to wait for the operation this call starts, with its parameters resolved.
     pub wait: Option<WaitCall>,
+    /// The call to make straight after this one, with everything resolved that can be before this
+    /// call has been made. See `finish_then`.
+    pub then: Option<ThenCall>,
+}
+
+/// A follow-up call, as far as it can be resolved before the call it follows has been made
+/// ("A follow-up call" in `docs/13`). The values that come from that call's response, and the
+/// fresh reads that must happen between the two, are left for `finish_then`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThenCall {
+    /// The name of the target it follows, such as `main` or `create`.
+    pub after_target: String,
+    /// The operation of the call it follows.
+    pub after_op: String,
+    pub op: String,
+    /// The parameters that were already resolved.
+    pub params: Map<String, Value>,
+    /// The parameters that wait for the response or a fresh read (`$response`, `$read`), in file
+    /// order.
+    pub late_params: Vec<(String, ParamValue)>,
+    /// `Json` or `None`.
+    pub body: BodyKind,
+    /// The body fields, in file order.
+    pub fixed: Vec<(String, ThenField)>,
+}
+
+/// One body field of a follow-up call.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ThenField {
+    /// Resolved already.
+    Ready(Value),
+    /// Waits for the response of the first call or for a fresh read.
+    Late(FixedValue),
 }
 
 /// How to wait for the operation a write call started ("Waiting for an operation" in `docs/13`).
@@ -228,15 +262,7 @@ fn resolve_fixed(
     if !fixed.integer || text_only {
         return Ok(value);
     }
-    match &value {
-        Value::String(text) if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) => text
-            .parse::<u64>()
-            .map(Value::from)
-            .map_err(|_| format!("fixed `{pointer}`: `{text}` is too large for a number")),
-        other => Err(format!(
-            "fixed `{pointer}`: expected an ID of digits to send as a number, found {other}"
-        )),
-    }
+    to_number(pointer, &value)
 }
 
 fn build_call(
@@ -350,7 +376,219 @@ fn build_call(
             Some(wait) => Some(resolve_wait(name, wait, context)?),
             None => None,
         },
+        then: match &target.then {
+            Some(then) => Some(resolve_then(name, &target.op, then, context)?),
+            None => None,
+        },
     })
+}
+
+fn is_late(value: &ParamValue) -> bool {
+    matches!(value, ParamValue::Response(_) | ParamValue::Read(_))
+}
+
+fn resolve_then(
+    name: &str,
+    after_op: &str,
+    then: &ThenDef,
+    context: &ParamContext<'_>,
+) -> Result<ThenCall, String> {
+    let here = format!("target `{name}`, then");
+    if !matches!(then.body, BodyKind::Json | BodyKind::None) {
+        return Err(format!("{here}: a follow-up call sends json or no body"));
+    }
+    let mut params = Map::new();
+    let mut late_params = Vec::new();
+    for (param, value) in &then.params {
+        if is_late(value) {
+            late_params.push((param.clone(), value.clone()));
+            continue;
+        }
+        let mut one = resolve_params(&[(param.clone(), value.clone())], context)
+            .map_err(|e| format!("{here}: {e}"))?;
+        if let Some(resolved) = one.remove(param) {
+            params.insert(param.clone(), resolved);
+        }
+    }
+    let mut fixed = Vec::new();
+    if then.body == BodyKind::Json {
+        for (pointer, field) in &then.fixed {
+            if is_late(&field.value) {
+                fixed.push((pointer.clone(), ThenField::Late(field.clone())));
+            } else {
+                let value = resolve_fixed(pointer, field, context, false)
+                    .map_err(|e| format!("{here}: {e}"))?;
+                fixed.push((pointer.clone(), ThenField::Ready(value)));
+            }
+        }
+    }
+    Ok(ThenCall {
+        after_target: name.to_owned(),
+        after_op: after_op.to_owned(),
+        op: then.op.clone(),
+        params,
+        late_params,
+        body: then.body,
+        fixed,
+    })
+}
+
+/// The reads a follow-up call needs made afresh before it is finished, without repeats, in the
+/// order they are written.
+pub fn then_reads(then: &ThenCall) -> Vec<ReadRef> {
+    let mut out: Vec<ReadRef> = Vec::new();
+    let late_fixed = then.fixed.iter().filter_map(|(_, f)| match f {
+        ThenField::Late(late) => Some(&late.value),
+        ThenField::Ready(_) => None,
+    });
+    for value in then.late_params.iter().map(|(_, v)| v).chain(late_fixed) {
+        if let ParamValue::Read(reference) = value
+            && !out.contains(reference)
+        {
+            out.push(reference.clone());
+        }
+    }
+    out
+}
+
+/// The reads one write target of the definition needs made afresh before its call: the `$read`
+/// values in its parameters and fixed fields (not those of its follow-up call; see
+/// `then_reads`). `target` is `create`, `remove` or the name of an update target. Without
+/// repeats, in the order they are written.
+pub fn fresh_reads(definition: &Definition, target: &str) -> Vec<ReadRef> {
+    let found = match target {
+        "create" => definition.create.as_ref(),
+        "remove" => match &definition.remove {
+            RemoveDef::Call(target) => Some(target),
+            RemoveDef::None | RemoveDef::Set(_) => None,
+        },
+        name => definition
+            .update
+            .iter()
+            .find(|(n, _)| n == name)
+            .map(|(_, t)| t),
+    };
+    let Some(found) = found else {
+        return Vec::new();
+    };
+    let mut out: Vec<ReadRef> = Vec::new();
+    for value in found
+        .params
+        .iter()
+        .map(|(_, v)| v)
+        .chain(found.fixed.iter().map(|(_, f)| &f.value))
+    {
+        if let ParamValue::Read(reference) = value
+            && !out.contains(reference)
+        {
+            out.push(reference.clone());
+        }
+    }
+    out
+}
+
+/// Look one value up in a response, as a plain value: not missing, not null.
+fn response_value(response: &Value, pointer: &str) -> Option<Value> {
+    let mut scratch = Warnings::new();
+    match Reader::new(response, "follow-up", &mut scratch).value(pointer) {
+        Lookup::Known(value) if !value.is_null() => Some(value.clone()),
+        _ => None,
+    }
+}
+
+fn late_value(
+    then: &ThenCall,
+    value: &ParamValue,
+    response: &Value,
+    fresh: &[FreshValue],
+) -> Result<Value, String> {
+    match value {
+        ParamValue::Response(pointer) => response_value(response, pointer).ok_or_else(|| {
+            format!(
+                "`$response:{pointer}` is not in the response of `{}`",
+                then.after_op
+            )
+        }),
+        ParamValue::Read(reference) => fresh_value(fresh, reference),
+        _ => Err("the value is not late".to_owned()),
+    }
+}
+
+/// Finish a follow-up call: fill in the values taken from the response of the call it follows
+/// (after its `wait`, if it has one) and from fresh reads, and return the call to make. `fresh`
+/// holds what `then_reads` asked for. `Err` names the `$response` pointer that is missing in the
+/// response, or the `$read` that could not be read.
+pub fn finish_then(
+    then: &ThenCall,
+    response: &Value,
+    fresh: &[FreshValue],
+) -> Result<WriteCall, String> {
+    let here = format!("follow-up `{}`", then.op);
+    let mut params = then.params.clone();
+    for (name, value) in &then.late_params {
+        let found = late_value(then, value, response, fresh).map_err(|e| format!("{here}: {e}"))?;
+        if matches!(found, Value::Object(_) | Value::Array(_)) {
+            return Err(format!(
+                "{here}: the value for parameter `{name}` is not a plain value"
+            ));
+        }
+        params.insert(name.clone(), found);
+    }
+    let body = match then.body {
+        BodyKind::Json => {
+            let mut root = Value::Object(Map::new());
+            for (pointer, field) in &then.fixed {
+                let value = match field {
+                    ThenField::Ready(value) => value.clone(),
+                    ThenField::Late(late) => {
+                        let found = late_value(then, &late.value, response, fresh)
+                            .map_err(|e| format!("{here}: {e}"))?;
+                        if late.integer {
+                            as_number(pointer, found).map_err(|e| format!("{here}: {e}"))?
+                        } else {
+                            found
+                        }
+                    }
+                };
+                set_at(&mut root, pointer, value);
+            }
+            WriteBody::Json(root)
+        }
+        _ => WriteBody::None,
+    };
+    Ok(WriteCall {
+        target: format!("{}.then", then.after_target),
+        op: then.op.clone(),
+        params,
+        body,
+        properties: Vec::new(),
+        costs_robux: false,
+        id_pointer: None,
+        identity_pointer: None,
+        wait: None,
+        then: None,
+    })
+}
+
+/// A late value sent as a number, for `type: integer`: a number stays, an ID of digits becomes one.
+fn as_number(pointer: &str, value: Value) -> Result<Value, String> {
+    match &value {
+        Value::Number(_) => Ok(value),
+        other => to_number(pointer, other),
+    }
+}
+
+/// An ID of digits as a JSON number.
+fn to_number(pointer: &str, value: &Value) -> Result<Value, String> {
+    match value {
+        Value::String(text) if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) => text
+            .parse::<u64>()
+            .map(Value::from)
+            .map_err(|_| format!("fixed `{pointer}`: `{text}` is too large for a number")),
+        other => Err(format!(
+            "fixed `{pointer}`: expected an ID of digits to send as a number, found {other}"
+        )),
+    }
 }
 
 fn resolve_wait(
@@ -532,6 +770,7 @@ pub fn plan_order(
         id_pointer: None,
         identity_pointer: None,
         wait: None,
+        then: None,
     }))
 }
 
@@ -548,36 +787,34 @@ pub fn plan_update(
     changed: &[(String, Value)],
     context: &ParamContext<'_>,
 ) -> Result<(Vec<WriteCall>, Vec<String>), String> {
+    let (targets, left) = update_targets(definition, changed)?;
+    let mut calls = Vec::with_capacity(targets.len());
+    for name in &targets {
+        calls.push(plan_update_target(definition, changed, name, context)?);
+    }
+    Ok((calls, left))
+}
+
+/// The update targets that would be called to write these properties, in the order they appear
+/// under `update`, and the properties that no call carries. A target is called when a property
+/// writes to it, or when a property's value chooses it with `write-when`.
+///
+/// Apply makes the calls one at a time with `plan_update_target`, so it can read what a call needs
+/// afresh immediately before making it.
+pub fn update_targets(
+    definition: &Definition,
+    changed: &[(String, Value)],
+) -> Result<(Vec<String>, Vec<String>), String> {
     check_names(definition, changed)?;
-    let mut calls = Vec::new();
+    let mut targets: Vec<String> = Vec::new();
     let mut carried: Vec<&str> = Vec::new();
-    for (name, target) in &definition.update {
+    for (name, _) in &definition.update {
         let entries = entries_for(definition, changed, name);
         if entries.is_empty() {
             continue;
         }
         carried.extend(entries.iter().map(|e| e.property));
-        // A target that takes the new value in its parameters gets it as text.
-        let value_text = if target
-            .params
-            .iter()
-            .any(|(_, p)| matches!(p, ParamValue::Value))
-        {
-            let first = entries.first().map(|e| &e.value);
-            match first {
-                Some(value) if !value.is_null() => Some(Value::String(scalar_text(value))),
-                _ => {
-                    return Err(format!("target `{name}`: `$value` has no value to send"));
-                }
-            }
-        } else {
-            None
-        };
-        let call_context = ParamContext {
-            value: value_text.as_ref().or(context.value),
-            ..*context
-        };
-        calls.push(build_call(name, target, &entries, &call_context)?);
+        targets.push(name.clone());
     }
     for (property_name, property) in &definition.properties {
         let Some((_, desired)) = changed.iter().find(|(n, _)| n == property_name) else {
@@ -591,28 +828,23 @@ pub fn plan_update(
             continue;
         };
         carried.push(property_name);
-        if let Some(existing) = calls.iter_mut().find(|c| c.target == *target_name) {
-            if !existing.properties.contains(property_name) {
-                existing.properties.push(property_name.clone());
-            }
+        if targets.contains(target_name) {
             continue;
         }
-        let Some((_, target)) = definition.update.iter().find(|(n, _)| n == target_name) else {
+        if !definition.update.iter().any(|(n, _)| n == target_name) {
             return Err(format!(
                 "`{property_name}` writes to `{target_name}`, which is not an update target"
             ));
-        };
-        let mut call = build_call(target_name, target, &[], context)?;
-        call.properties.push(property_name.clone());
-        calls.push(call);
+        }
+        targets.push(target_name.clone());
     }
     // However a call was chosen, it runs where its target stands under `update`, so the author of
-    // a definition controls the order by where each target is written. The sort is stable.
-    calls.sort_by_key(|call| {
+    // a definition controls the order by where each target is written.
+    targets.sort_by_key(|name| {
         definition
             .update
             .iter()
-            .position(|(name, _)| *name == call.target)
+            .position(|(n, _)| n == name)
             .unwrap_or(usize::MAX)
     });
     let left = definition
@@ -623,5 +855,55 @@ pub fn plan_update(
         })
         .map(|(name, _)| name.clone())
         .collect();
-    Ok((calls, left))
+    Ok((targets, left))
+}
+
+/// The one call that writes these properties through the update target `name`: the properties
+/// that write to it, and those whose value chooses it with `write-when`. Build it with the
+/// context as it should be when the call is made, `$read` values included.
+pub fn plan_update_target(
+    definition: &Definition,
+    changed: &[(String, Value)],
+    name: &str,
+    context: &ParamContext<'_>,
+) -> Result<WriteCall, String> {
+    check_names(definition, changed)?;
+    let Some((_, target)) = definition.update.iter().find(|(n, _)| n == name) else {
+        return Err(format!("`{name}` is not an update target"));
+    };
+    let entries = entries_for(definition, changed, name);
+    // A target that takes the new value in its parameters gets it as text.
+    let value_text = if !entries.is_empty()
+        && target
+            .params
+            .iter()
+            .any(|(_, p)| matches!(p, ParamValue::Value))
+    {
+        match entries.first().map(|e| &e.value) {
+            Some(value) if !value.is_null() => Some(Value::String(scalar_text(value))),
+            _ => {
+                return Err(format!("target `{name}`: `$value` has no value to send"));
+            }
+        }
+    } else {
+        None
+    };
+    let call_context = ParamContext {
+        value: value_text.as_ref().or(context.value),
+        ..*context
+    };
+    let mut call = build_call(name, target, &entries, &call_context)?;
+    for (property_name, property) in &definition.properties {
+        let Some((_, desired)) = changed.iter().find(|(n, _)| n == property_name) else {
+            continue;
+        };
+        let chosen = property
+            .write_when
+            .iter()
+            .any(|(key, target_name)| target_name == name && matches_key(key, desired));
+        if chosen && !call.properties.contains(property_name) {
+            call.properties.push(property_name.clone());
+        }
+    }
+    Ok(call)
 }
