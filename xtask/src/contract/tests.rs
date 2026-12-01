@@ -34,6 +34,10 @@ pub(crate) fn remove_operation(spec: &Spec, id: &str) -> Spec {
     Spec::from_value(document).unwrap()
 }
 
+fn builtin_count() -> usize {
+    rollout_resources::builtin().unwrap().len()
+}
+
 fn overlay(name: &str, section: &str) -> Overlay {
     Overlay::from_yaml_str(
         name,
@@ -46,7 +50,7 @@ fn overlay(name: &str, section: &str) -> Overlay {
 #[test]
 fn every_builtin_passes_the_contract_with_builtin_overlays() {
     let contract = check(pinned(), &rollout_overlay::builtin().unwrap()).unwrap();
-    assert_eq!(contract.definitions.len(), 5);
+    assert_eq!(contract.definitions.len(), builtin_count());
     assert!(contract.problems.is_empty(), "{:?}", contract.problems);
     assert!(contract.stale_overlays.is_empty());
     for format in [None, Some("text"), Some("json")] {
@@ -59,10 +63,13 @@ fn every_builtin_passes_the_contract_with_builtin_overlays() {
         if format == Some("json") {
             assert_eq!(
                 serde_json::from_str::<Value>(&output.text).unwrap(),
-                json!({"definitions": 5, "problems": []})
+                json!({"definitions": builtin_count(), "problems": []})
             );
         } else {
-            assert_eq!(output.text, "5 definitions, 0 problems");
+            assert_eq!(
+                output.text,
+                format!("{} definitions, 0 problems", builtin_count())
+            );
         }
     }
 }
@@ -125,12 +132,12 @@ fn removed_experience_name_reports_exactly_that_property_in_both_formats() {
             );
             assert_eq!(
                 output.text.lines().last(),
-                Some("5 definitions, 1 problems")
+                Some(format!("{} definitions, 1 problems", builtin_count()).as_str())
             );
             assert_eq!(output.text.lines().count(), 2);
         } else {
             let output: Value = serde_json::from_str(&output.text).unwrap();
-            assert_eq!(output["definitions"], 5);
+            assert_eq!(output["definitions"], builtin_count());
             assert_eq!(output["problems"].as_array().unwrap().len(), 1);
             assert_eq!(output["problems"][0]["definition"], "experience");
             assert_eq!(output["problems"][0]["kind"], "unknown-pointer");
@@ -167,7 +174,7 @@ fn project_resource_patches_repair_the_binding_in_file_order() {
     assert_eq!(output.exit_code, 0);
     assert_eq!(
         serde_json::from_str::<Value>(&output.text).unwrap(),
-        json!({"definitions": 5, "problems": []})
+        json!({"definitions": builtin_count(), "problems": []})
     );
 }
 

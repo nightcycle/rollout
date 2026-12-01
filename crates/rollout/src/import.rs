@@ -249,7 +249,14 @@ fn print_report(report: &Report<'_>, out: &mut dyn Write) {
             .iter()
             .filter_map(|binding| binding.address.strip_prefix(&prefix))
             .collect();
-        if labels.is_empty() {
+        // A kind that could not be listed is not the same as a kind with nothing in it.
+        let not_listed = result
+            .skipped
+            .iter()
+            .any(|skipped| skipped.property.is_none() && skipped.address == section);
+        if not_listed {
+            let _ = writeln!(out, "{section}: skipped");
+        } else if labels.is_empty() {
             let _ = writeln!(out, "{section}: none");
         } else {
             let _ = writeln!(out, "{section}: {} ({})", labels.len(), labels.join(", "));

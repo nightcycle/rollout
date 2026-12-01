@@ -5,8 +5,16 @@ use serde_json::{Value, json};
 
 use super::*;
 
-fn kinds() -> [&'static str; 5] {
-    ["experience", "place", "pass", "product", "badge"]
+fn kinds() -> [&'static str; 7] {
+    [
+        "experience",
+        "place",
+        "pass",
+        "product",
+        "badge",
+        "secret",
+        "notification",
+    ]
 }
 
 fn get(kind: &str) -> Definition {
@@ -41,7 +49,7 @@ fn value_of(observed: &[(String, Observed)], name: &str) -> Observed {
 }
 
 #[test]
-fn builtin_lists_five_kinds_in_order() {
+fn builtin_lists_seven_kinds_in_order() {
     let all = builtin().unwrap();
     let found: Vec<&str> = all.iter().map(|d| d.kind.as_str()).collect();
     assert_eq!(found, kinds());
@@ -570,13 +578,12 @@ fn file_properties_have_one_way_to_download() {
 
 #[test]
 fn sections_are_unique() {
-    let sections: Vec<String> = builtin()
-        .unwrap()
-        .into_iter()
-        .filter_map(|d| d.section)
-        .collect();
+    let definitions = builtin().unwrap();
+    let with_section = definitions.iter().filter(|d| d.section.is_some()).count();
+    let sections: Vec<String> = definitions.into_iter().filter_map(|d| d.section).collect();
     let unique: BTreeSet<&String> = sections.iter().collect();
-    assert_eq!(sections.len(), 4);
+    assert_eq!(sections.len(), with_section);
+    assert!(!sections.is_empty());
     assert_eq!(unique.len(), sections.len());
 }
 

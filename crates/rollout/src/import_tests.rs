@@ -112,6 +112,14 @@ fn scenario(universe: &str, pass_name: &str) -> Router {
         )
         .json(&format!("universes/{universe}/places"), json!({"data": []}))
         .json("developer-products/", json!({"developerProducts": []}))
+        .json(
+            &format!("cloud/v2/universes/{universe}/secrets"),
+            json!({"secrets": []}),
+        )
+        .json(
+            "notifications/v1/developer-configuration/experience-notifications-list",
+            json!({"notificationStringConfigs": []}),
+        )
         .json(&format!("universes/{universe}/badges"), json!({"data": []}))
         .json(
             &format!("cloud/v2/universes/{universe}"),
@@ -265,7 +273,20 @@ fn timestamps_match_known_values() {
 
 // ---------------------------------------------------------- a new project
 
-const NEW_REPORT: &str = "\
+/// The report for the `scenario`. Sections the scenario does not fill (every
+/// built-in kind beyond the four lists above) are listed as empty, in built-in order.
+fn new_report() -> String {
+    let filled = ["places", "passes", "products", "badges"];
+    let mut empty = String::new();
+    for definition in rollout_resources::builtin().unwrap() {
+        if let Some(section) = definition.section
+            && !filled.contains(&section.as_str())
+        {
+            empty.push_str(&format!("{section}: none\n"));
+        }
+    }
+    format!(
+        "\
 rollout import: production (universe 100)
 
 experience: 4 properties
@@ -273,12 +294,14 @@ places: none
 passes: 1 (vip)
 products: none
 badges: none
-
+{empty}
 Files: 1 downloaded
   passes.vip.icon -> assets/passes/vip/icon.png
 
 Wrote rollout.yml (8 values added) and state for production.
-";
+"
+    )
+}
 
 #[test]
 fn new_project_is_created_with_sections_state_and_assets() {
@@ -286,7 +309,7 @@ fn new_project_is_created_with_sections_state_and_assets() {
     let router = scenario("100", "VIP");
     let result = dir.import(&["--env", "production", "--universe", "100"], &router);
     ok(&result);
-    assert_eq!(result.out, NEW_REPORT);
+    assert_eq!(result.out, new_report());
 
     let yml = dir.yml().unwrap();
     let project = rollout_engine::Project::from_yaml_str(&yml).unwrap();
@@ -452,24 +475,46 @@ fn environment_missing_from_the_file_needs_a_universe() {
 }
 
 #[test]
-fn a_failed_list_call_is_an_error_and_leaves_a_new_project_empty() {
+fn a_failed_list_call_skips_that_kind_and_imports_the_rest() {
     let dir = Dir::new();
     let router = scenario("100", "VIP");
     router.0.lock().unwrap().routes.insert(
         0,
         Route {
-            needle: "game-passes/v1/universes/100/game-passes/creator".to_owned(),
+            needle: "universes/100/badges".to_owned(),
             status: 403,
             body: br#"{"message":"no"}"#.to_vec(),
         },
     );
     let result = dir.import(&["--env", "production", "--universe", "100"], &router);
-    assert_eq!(result.code, 1);
-    assert!(result.err.contains("error: "), "{}", result.err);
-    assert!(result.out.is_empty(), "{}", result.out);
-    assert!(dir.yml().is_none());
-    assert!(dir.state("production").is_none());
-    assert!(!dir.state_dir("production").join("state.json").exists());
+    ok(&result);
+    assert!(result.out.contains("passes: 1 (vip)"), "{}", result.out);
+    // The summary says skipped, not none: the kind was never looked at.
+    assert!(
+        result.out.contains(
+            "
+badges: skipped
+"
+        ),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("badges: none"), "{}", result.out);
+    assert!(
+        result.out.contains(
+            "Skipped: 1
+  badges: could not be listed: "
+        ) && result.out.contains("403"),
+        "{}",
+        result.out
+    );
+    // The other kinds are written, and the credentials never reach the output.
+    let project = rollout_engine::Project::from_yaml_str(&dir.yml().unwrap()).unwrap();
+    assert_eq!(project.sections["passes"]["vip"]["name"], json!("VIP"));
+    assert!(project.sections.get("badges").is_none());
+    let state = dir.state("production").unwrap();
+    assert_eq!(state.resource("experience").unwrap().id, "100");
+    assert_eq!(state.resource("passes.vip").unwrap().id, "555");
 }
 
 #[test]

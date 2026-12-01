@@ -124,6 +124,26 @@ What this settled:
 | The legacy configuration returns enumeration names, such as `"MorphToR15"`, where the spec documents integers. | The definitions carry the names. The reader accepts either form. |
 | The sandbox has no passes, products or badges. | Their lists were exercised and returned nothing; their property reads have not run live yet. |
 
+### Live read of secrets and notification strings on 2026-12-01
+
+Read-only, with the API key, after the two kinds were registered. Nothing was written to Roblox.
+
+| Check | Result |
+|---|---|
+| `GET apis/cloud/v2/universes/{universeId}/secrets` on a sandbox with no secrets | 200, `"secrets": []`, and `"nextPageCursor": "n"` |
+| The same call with `cursor=n` | The same body again, with the same cursor |
+| `GET apis/notifications/v1/developer-configuration/experience-notifications-list` | 200, an empty list |
+| `rollout import` of the sandbox with seven kinds | Clean: no skips; `rollout plan` afterwards reports no changes |
+| `rollout doctor` on the imported project | Lists `universe.secret:read` and `universe.notification-string:read` among the scopes the key needs |
+
+What this settled:
+
+| Finding | Consequence |
+|---|---|
+| The secrets list returns a next-page cursor on its last page, and the same cursor when that is followed. | The pager first treated this as a loop and failed. An empty page at a cursor already seen now ends a list; a page with items at one is still an error. Whether the cursor behaves differently when secrets exist is untested. |
+| A kind that cannot be listed stopped the whole import. | Import now skips that kind with the reason and carries on, so a key missing one scope still imports everything else. |
+| The sandbox has no secrets or notification strings. | Only their lists have run live. Their property reads and every write are untested. |
+
 ## Tests
 
 ### Unit tests

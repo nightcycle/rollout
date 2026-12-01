@@ -230,6 +230,10 @@ fn spec_pin_uses_default_directory_and_invalid_input_exits_two_without_writing()
     assert_eq!(std::fs::read(snapshot_path).unwrap(), snapshot);
 }
 
+fn builtin_count() -> usize {
+    rollout_resources::builtin().map_or(0, |all| all.len())
+}
+
 #[test]
 fn contract_pinned_spec_succeeds_in_both_formats_from_an_unrelated_directory() {
     let fixtures = WatcherFixtures::new().unwrap();
@@ -243,11 +247,14 @@ fn contract_pinned_spec_succeeds_in_both_formats_from_an_unrelated_directory() {
         assert!(output.stderr.is_empty());
         let stdout = String::from_utf8(output.stdout).unwrap();
         if format == "text" {
-            assert_eq!(stdout.trim(), "5 definitions, 0 problems");
+            assert_eq!(
+                stdout.trim(),
+                format!("{} definitions, 0 problems", builtin_count())
+            );
         } else {
             assert_eq!(
                 serde_json::from_str::<serde_json::Value>(&stdout).unwrap(),
-                serde_json::json!({"definitions": 5, "problems": []})
+                serde_json::json!({"definitions": builtin_count(), "problems": []})
             );
         }
     }
@@ -271,10 +278,13 @@ fn contract_field_removal_exits_one_and_resource_overlay_repairs_it() {
         if format == "text" {
             assert_eq!(stdout.lines().count(), 2);
             assert!(stdout.starts_with("experience: properties.name.read:"));
-            assert_eq!(stdout.lines().last(), Some("5 definitions, 1 problems"));
+            assert_eq!(
+                stdout.lines().last(),
+                Some(format!("{} definitions, 1 problems", builtin_count()).as_str())
+            );
         } else {
             let report: serde_json::Value = serde_json::from_str(&stdout).unwrap();
-            assert_eq!(report["definitions"], 5);
+            assert_eq!(report["definitions"], builtin_count());
             assert_eq!(report["problems"].as_array().unwrap().len(), 1);
             assert_eq!(report["problems"][0]["definition"], "experience");
             assert_eq!(report["problems"][0]["location"], "properties.name.read");
@@ -299,7 +309,7 @@ fn contract_field_removal_exits_one_and_resource_overlay_repairs_it() {
     assert!(output.stderr.is_empty());
     assert_eq!(
         serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap(),
-        serde_json::json!({"definitions": 5, "problems": []})
+        serde_json::json!({"definitions": builtin_count(), "problems": []})
     );
 }
 
@@ -330,7 +340,7 @@ fn contract_failed_overlay_exits_one_and_still_reports_the_definition_problem() 
     assert_eq!(output.status.code(), Some(1));
     assert!(output.stderr.is_empty());
     let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
-    assert_eq!(report["definitions"], 5);
+    assert_eq!(report["definitions"], builtin_count());
     let problems = report["problems"].as_array().unwrap();
     assert_eq!(problems.len(), 2);
     assert_eq!(problems[0]["definition"], "place-list-items");
