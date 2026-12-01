@@ -9,7 +9,7 @@ mod reader;
 mod warnings;
 
 pub use body::{BodyProblem, ErrorInfo, decode_error_body, parse_json_body};
-pub use reader::{Lookup, Reader, Variant};
+pub use reader::{Lookup, Presence, Reader, Variant};
 pub use warnings::{Warning, Warnings};
 
 /// Collapse runs of whitespace to single spaces and trim the ends.

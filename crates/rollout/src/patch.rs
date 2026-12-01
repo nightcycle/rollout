@@ -40,6 +40,10 @@ struct NewArgs {
     /// Where to write it to, as `target:/pointer`. Repeat to write to several places.
     #[arg(long = "write", value_name = "TARGET:/POINTER")]
     write: Vec<String>,
+    /// Mark the property as left out of the response by Roblox while it is not set, so a
+    /// missing field reads as "not set" and not as unknown.
+    #[arg(long)]
+    omitted_when_unset: bool,
     /// Why the patch exists. By default, a line that states the change.
     #[arg(long, value_name = "TEXT")]
     reason: Option<String>,
@@ -116,6 +120,7 @@ struct Draft<'a> {
     verified: String,
     read: &'a [String],
     write: &'a [String],
+    omitted_when_unset: bool,
     undocumented: bool,
 }
 
@@ -139,6 +144,12 @@ impl Draft<'_> {
                     }
                 }
             }
+        }
+        if self.omitted_when_unset {
+            text.push_str(
+                "        omitted-when-unset: true
+",
+            );
         }
         if self.undocumented {
             text.push_str("        undocumented: true\n");
@@ -247,8 +258,10 @@ fn new_patch(args: &NewArgs, now: u64, out: &mut dyn Write) -> Result<(), Failur
                 args.property
             ))
         })?;
-    if args.read.is_empty() && args.write.is_empty() {
-        return Err(usage("give at least one --read or --write"));
+    if args.read.is_empty() && args.write.is_empty() && !args.omitted_when_unset {
+        return Err(usage(
+            "give at least one --read, --write or --omitted-when-unset",
+        ));
     }
     if !args.project.is_dir() {
         return Err(failed(format!(
@@ -275,10 +288,15 @@ fn new_patch(args: &NewArgs, now: u64, out: &mut dyn Write) -> Result<(), Failur
     let definition = find_property(&before, kind, property)?;
     check_references(args, definition)?;
 
-    let reason = args
-        .reason
-        .clone()
-        .unwrap_or_else(|| default_reason(kind, property, &args.read, &args.write));
+    let reason = args.reason.clone().unwrap_or_else(|| {
+        default_reason(
+            kind,
+            property,
+            &args.read,
+            &args.write,
+            args.omitted_when_unset,
+        )
+    });
     let mut draft = Draft {
         kind,
         property,
@@ -286,6 +304,7 @@ fn new_patch(args: &NewArgs, now: u64, out: &mut dyn Write) -> Result<(), Failur
         verified: rfc3339_utc(now).chars().take(10).collect(),
         read: &args.read,
         write: &args.write,
+        omitted_when_unset: args.omitted_when_unset,
         undocumented: false,
     };
     let baseline: Vec<_> = rollout_resources::validate(definition, &loaded.spec)
@@ -370,13 +389,24 @@ fn check_references(args: &NewArgs, definition: &Definition) -> Result<(), Failu
     Ok(())
 }
 
-fn default_reason(kind: &str, property: &str, read: &[String], write: &[String]) -> String {
+fn default_reason(
+    kind: &str,
+    property: &str,
+    read: &[String],
+    write: &[String],
+    omitted_when_unset: bool,
+) -> String {
     let mut parts = Vec::new();
     if !read.is_empty() {
         parts.push(format!("Read {kind}.{property} from {}.", read.join(", ")));
     }
     if !write.is_empty() {
         parts.push(format!("Write {kind}.{property} to {}.", write.join(", ")));
+    }
+    if omitted_when_unset {
+        parts.push(format!(
+            "Roblox leaves {kind}.{property} out of the response when it is not set."
+        ));
     }
     parts.join(" ")
 }

@@ -586,7 +586,7 @@ fn observe_scalars_known_absent_unknown() {
     for (ty, known, expect, bad) in cases {
         let yaml = format!("  p: {{ type: {ty}, read: \"main:/v\" }}\n");
         assert_eq!(observe_one(&yaml, known).0, Observed::Known(expect), "{ty}");
-        let (absent, w) = observe_one(&yaml, json!({}));
+        let (absent, w) = observe_one(&yaml, json!({"v": null}));
         assert_eq!(absent, Observed::Absent, "{ty}");
         assert!(w.is_empty());
         let (unknown, w) = observe_one(&yaml, bad);
@@ -605,7 +605,10 @@ fn observe_scalars_known_absent_unknown() {
 #[test]
 fn observe_absent_with_default_is_known() {
     let yaml = "  p: { type: string, read: \"main:/v\", default: \"\" }\n";
-    assert_eq!(observe_one(yaml, json!({})).0, Observed::Known(json!("")));
+    assert_eq!(
+        observe_one(yaml, json!({"v": null})).0,
+        Observed::Known(json!(""))
+    );
     // But unknown stays unknown.
     assert_eq!(observe_one(yaml, json!({"v": []})).0, Observed::Unknown);
 }
@@ -621,7 +624,10 @@ fn observe_alternatives_use_the_second_when_the_first_is_absent() {
         observe_one(yaml, json!({"new": "n", "old": "o"})).0,
         Observed::Known(json!("n"))
     );
-    assert_eq!(observe_one(yaml, json!({})).0, Observed::Absent);
+    assert_eq!(
+        observe_one(yaml, json!({"new": null, "old": null})).0,
+        Observed::Absent
+    );
     // First unknown, second known: known wins. First unknown, second absent: unknown.
     assert_eq!(
         observe_one(yaml, json!({"new": {}, "old": "o"})).0,
@@ -651,7 +657,7 @@ fn observe_enum_by_wire_name_number_and_case() {
     assert_eq!(none, Observed::Unknown);
     assert_eq!(w.len(), 1);
     assert_eq!(observe_one(ENUM, json!({"v": 9})).0, Observed::Unknown);
-    assert_eq!(observe_one(ENUM, json!({})).0, Observed::Absent);
+    assert_eq!(observe_one(ENUM, json!({"v": null})).0, Observed::Absent);
 }
 
 const FLAGS: &str =
@@ -665,14 +671,195 @@ fn observe_flags() {
     assert_eq!(some, Observed::Known(json!(["a", "c"])));
     let none = observe_one(FLAGS, json!({"a": false, "b": false, "c": false})).0;
     assert_eq!(none, Observed::Known(json!([])));
-    // A missing member counts as false.
-    let missing = observe_one(FLAGS, json!({"a": true})).0;
-    assert_eq!(missing, Observed::Known(json!(["a"])));
-    assert_eq!(observe_one(FLAGS, json!({})).0, Observed::Known(json!([])));
+    // A null member counts as false.
+    let nulls = observe_one(FLAGS, json!({"a": true, "b": null, "c": null})).0;
+    assert_eq!(nulls, Observed::Known(json!(["a"])));
     // A member that cannot be read makes the property unknown.
-    let (unknown, w) = observe_one(FLAGS, json!({"a": true, "b": "perhaps"}));
+    let (unknown, w) = observe_one(FLAGS, json!({"a": true, "b": "perhaps", "c": false}));
     assert_eq!(unknown, Observed::Unknown);
     assert_eq!(w.len(), 1);
+}
+
+fn only_warning(w: &Warnings) -> rollout_lenient::Warning {
+    assert_eq!(w.len(), 1, "{:?}", w.iter().collect::<Vec<_>>());
+    w.iter().next().cloned().unwrap()
+}
+
+#[test]
+fn omitted_when_unset_parses_and_defaults_to_false() {
+    assert!(!single_property("  p: { type: string, read: \"main:/v\" }\n").omitted_when_unset);
+    assert!(
+        single_property("  p: { type: string, read: \"main:/v\", omitted-when-unset: true }\n")
+            .omitted_when_unset
+    );
+    assert!(
+        !single_property("  p: { type: string, read: \"main:/v\", omitted-when-unset: false }\n")
+            .omitted_when_unset
+    );
+    let flags = single_property(
+        "  p: { type: flags, omitted-when-unset: true, members: { a: \"main:/a\" } }\n",
+    );
+    assert!(flags.omitted_when_unset);
+}
+
+#[test]
+fn omitted_when_unset_needs_a_read() {
+    let (location, message) = parse_err(&with_properties(
+        "  p: { type: string, omitted-when-unset: true }\n",
+    ));
+    assert_eq!(location, "properties.p.omitted-when-unset");
+    assert_eq!(
+        message,
+        "only a property with a `read` can be omitted when unset"
+    );
+    let (location, _) = parse_err(&with_properties(
+        "  p: { type: string, read: \"main:/v\", omitted-when-unset: yes-please }\n",
+    ));
+    assert_eq!(location, "properties.p.omitted-when-unset");
+}
+
+#[test]
+fn observe_missing_field_is_unknown_with_one_warning() {
+    let (observed, w) = observe_one("  p: { type: string, read: \"main:/v\" }\n", json!({}));
+    assert_eq!(observed, Observed::Unknown);
+    let warning = only_warning(&w);
+    assert_eq!(warning.context, "ctx");
+    assert_eq!(warning.pointer, "/v");
+    assert_eq!(warning.expected, "the field to be in the response");
+    assert_eq!(warning.found, "no such field");
+}
+
+#[test]
+fn observe_missing_field_with_omitted_when_unset_is_absent_or_the_default() {
+    let yaml = "  p: { type: string, read: \"main:/v\", omitted-when-unset: true }\n";
+    let (observed, w) = observe_one(yaml, json!({}));
+    assert_eq!(observed, Observed::Absent);
+    assert!(w.is_empty());
+    let yaml = "  p: { type: string, read: \"main:/v\", omitted-when-unset: true, default: d }\n";
+    let (observed, w) = observe_one(yaml, json!({}));
+    assert_eq!(observed, Observed::Known(json!("d")));
+    assert!(w.is_empty());
+}
+
+#[test]
+fn observe_null_field_is_absent_or_the_default_without_a_warning() {
+    let (observed, w) = observe_one(
+        "  p: { type: string, read: \"main:/v\" }\n",
+        json!({"v": null}),
+    );
+    assert_eq!(observed, Observed::Absent);
+    assert!(w.is_empty());
+    let (observed, w) = observe_one(
+        "  p: { type: string, read: \"main:/v\", default: d }\n",
+        json!({"v": null}),
+    );
+    assert_eq!(observed, Observed::Known(json!("d")));
+    assert!(w.is_empty());
+}
+
+#[test]
+fn observe_missing_field_with_a_default_but_no_flag_is_still_unknown() {
+    let (observed, w) = observe_one(
+        "  p: { type: string, read: \"main:/v\", default: d }\n",
+        json!({}),
+    );
+    assert_eq!(observed, Observed::Unknown);
+    assert_eq!(only_warning(&w).pointer, "/v");
+}
+
+#[test]
+fn observe_alternatives_missing_then_value_is_the_value() {
+    let yaml = "  p: { type: string, read: [ \"main:/new\", \"main:/old\" ] }\n";
+    let (observed, w) = observe_one(yaml, json!({"old": "o"}));
+    assert_eq!(observed, Observed::Known(json!("o")));
+    assert!(w.is_empty());
+}
+
+#[test]
+fn observe_alternatives_one_missing_and_one_null_is_absent() {
+    let yaml = "  p: { type: string, read: [ \"main:/new\", \"main:/old\" ] }\n";
+    for body in [json!({"old": null}), json!({"new": null})] {
+        let (observed, w) = observe_one(yaml, body.clone());
+        assert_eq!(observed, Observed::Absent, "{body}");
+        assert!(w.is_empty(), "{body}");
+    }
+}
+
+#[test]
+fn observe_alternatives_both_missing_is_unknown_naming_the_first() {
+    let yaml = "  p: { type: string, read: [ \"main:/new\", \"main:/old\" ] }\n";
+    let (observed, w) = observe_one(yaml, json!({}));
+    assert_eq!(observed, Observed::Unknown);
+    assert_eq!(only_warning(&w).pointer, "/new");
+}
+
+#[test]
+fn observe_alternatives_a_missing_field_does_not_hide_an_unusable_one() {
+    let yaml = "  p: { type: string, read: [ \"main:/new\", \"main:/old\" ] }\n";
+    let (observed, w) = observe_one(yaml, json!({"old": {}}));
+    assert_eq!(observed, Observed::Unknown);
+    let warning = only_warning(&w);
+    assert_eq!(warning.pointer, "/old");
+    assert_eq!(warning.expected, "string");
+}
+
+#[test]
+fn observe_missing_parent_object_is_unknown() {
+    let yaml = "  p: { type: integer, read: \"main:/priceInformation/defaultPriceInRobux\" }\n";
+    let (observed, w) = observe_one(yaml, json!({"name": "x"}));
+    assert_eq!(observed, Observed::Unknown);
+    assert_eq!(
+        only_warning(&w).pointer,
+        "/priceInformation/defaultPriceInRobux"
+    );
+    // The parent is there and the child is not: also missing.
+    let (observed, _) = observe_one(yaml, json!({"priceInformation": {}}));
+    assert_eq!(observed, Observed::Unknown);
+    // A null parent is a null.
+    let (observed, w) = observe_one(yaml, json!({"priceInformation": null}));
+    assert_eq!(observed, Observed::Absent);
+    assert!(w.is_empty());
+}
+
+#[test]
+fn observe_flags_with_a_missing_member_is_unknown() {
+    let (observed, w) = observe_one(FLAGS, json!({"a": true, "b": false}));
+    assert_eq!(observed, Observed::Unknown);
+    let warning = only_warning(&w);
+    assert_eq!(warning.pointer, "/c");
+    assert_eq!(warning.found, "no such field");
+}
+
+#[test]
+fn observe_flags_with_omitted_when_unset_reads_a_missing_member_as_off() {
+    let yaml = "  p:\n    type: flags\n    omitted-when-unset: true\n    members: { a: \"main:/a\", b: \"main:/b\", c: \"main:/c\" }\n";
+    let (observed, w) = observe_one(yaml, json!({"a": true}));
+    assert_eq!(observed, Observed::Known(json!(["a"])));
+    assert!(w.is_empty());
+    let (observed, w) = observe_one(yaml, json!({}));
+    assert_eq!(observed, Observed::Known(json!([])));
+    assert!(w.is_empty());
+}
+
+#[test]
+fn a_failed_source_keeps_its_reason_and_adds_no_missing_field_warning() {
+    let property = single_property("  p: { type: string, read: \"gone:/v\" }\n");
+    let mut s = Sources::new();
+    s.insert_failure("gone", "401 unauthorized");
+    let mut w = Warnings::new();
+    assert_eq!(
+        observe_property("p", &property, &s, "ctx", &mut w),
+        Observed::Unknown
+    );
+    let warning = only_warning(&w);
+    assert_eq!(warning.pointer, "gone:");
+    assert_eq!(warning.expected, "a successful read");
+    assert_eq!(warning.found, "401 unauthorized");
+    // A source that was never asked for is not a missing field either.
+    let mut w = Warnings::new();
+    let observed = observe_property("p", &property, &Sources::new(), "ctx", &mut w);
+    assert_eq!(observed, Observed::Absent);
+    assert!(w.is_empty());
 }
 
 #[test]
@@ -686,7 +873,7 @@ fn observe_file_reads_the_identity() {
         observe_one(yaml, json!({"icon": "rbxassetid://9"})).0,
         Observed::Known(json!("rbxassetid://9"))
     );
-    assert_eq!(observe_one(yaml, json!({})).0, Observed::Absent);
+    assert_eq!(observe_one(yaml, json!({"icon": null})).0, Observed::Absent);
     assert_eq!(observe_one(yaml, json!({"icon": []})).0, Observed::Unknown);
 }
 

@@ -137,6 +137,7 @@ A property name may contain dots. `socialLinks.discord.title` appears in `rollou
 | `type` | all | One of the types below. |
 | `read` | all | Where the live value comes from. Omit for a property that cannot be read. |
 | `default` | all | The value that means the same as "not set on Roblox". A live value that is absent reads as this. |
+| `omitted-when-unset` | all with a `read` | `true` when Roblox leaves the field out of the response while it is not set, as Cloud v2 does for a social link or a private server price. Without it, a field missing from the response is unknown, not unset. |
 | `read-only` | all | `true` for a value rollout reports and never changes. Import leaves it out of `rollout.yml`. |
 | `undocumented` | all | `true` when the spec's response schema omits the field but the live API returns it. Skips the contract check for this pointer. |
 | `verified` | all | `documented`, `probed` or `verified`. Defaults to `documented`. See [09-verification.md](09-verification.md). |
@@ -159,8 +160,10 @@ A property name may contain dots. `socialLinks.discord.title` appears in `rollou
 Reading a property gives one of three results, as in `rollout-lenient`:
 
 - **Known**: a value in the same form `rollout.yml` uses. Enums are translated to their `name`.
-- **Absent**: nothing set. If the property has a `default`, the result is known with that value.
-- **Unknown**: something was there and could not be used, or the source failed. A warning says why.
+- **Absent**: nothing set. The field is in the response and is null, or it is missing and the property says `omitted-when-unset`. If the property has a `default`, the result is known with that value.
+- **Unknown**: something was there and could not be used, the source failed, or the response has no such field. A warning says why.
+
+A missing field is not taken to mean "not set", because a field Roblox renamed looks exactly the same. If it were read as unset, the plan would offer to write the property on every run and could never confirm it. So it is unknown: the property is skipped, with a warning that names the field, until a patch points the read at the new field or marks it `omitted-when-unset`. When a property has several read alternatives, it is unknown only if none of them gave a value, none was a null, and at least one was missing. A null anywhere on the way counts as a null: if `priceInformation` is null, the price under it is not set. A project can mark a property itself, without a release: `rollout patch new <name> --property <kind>.<property> --omitted-when-unset`.
 
 ## Grades
 

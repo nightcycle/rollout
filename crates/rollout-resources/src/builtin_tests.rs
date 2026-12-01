@@ -48,6 +48,110 @@ fn value_of(observed: &[(String, Observed)], name: &str) -> Observed {
         .unwrap_or_else(|| panic!("no property {name}"))
 }
 
+/// `base` with the top-level keys of `changes` set (a null removes the value, not the key).
+fn with(base: Value, changes: Value) -> Value {
+    let (Value::Object(mut base), Value::Object(changes)) = (base, changes) else {
+        panic!("both must be objects");
+    };
+    for (key, value) in changes {
+        base.insert(key, value);
+    }
+    Value::Object(base)
+}
+
+/// A Cloud v2 universe with every field the definition reads, the unset ones null.
+fn cloud_universe() -> Value {
+    json!({
+        "displayName": "Game",
+        "description": "A game",
+        "visibility": "PUBLIC",
+        "desktopEnabled": true,
+        "mobileEnabled": false,
+        "tabletEnabled": true,
+        "consoleEnabled": false,
+        "vrEnabled": true,
+        "voiceChatEnabled": true,
+        "privateServerPriceRobux": null,
+        "facebookSocialLink": null,
+        "twitterSocialLink": null,
+        "youtubeSocialLink": null,
+        "twitchSocialLink": null,
+        "discordSocialLink": null,
+        "robloxGroupSocialLink": null,
+        "guildedSocialLink": null,
+        "ageRating": "All Ages",
+        "user": "users/1",
+        "group": null,
+        "rootPlace": "universes/3/places/4",
+    })
+}
+
+/// The legacy universe settings with every field the definition reads.
+fn legacy_universe() -> Value {
+    json!({
+        "genre": "All",
+        "universeAvatarType": "MorphToR15",
+        "universeAnimationType": "Standard",
+        "universeCollisionType": "InnerBox",
+        "universeJointPositioningType": "Standard",
+        "isFriendsOnly": false,
+        "isForSale": false,
+        "price": 0,
+        "allowPrivateServers": false,
+        "isStudioAccessToApisAllowed": false,
+        "isMeshTextureApiAccessAllowed": false,
+        "isRewardedOnDemandAdsAllowed": false,
+        "promotionalText": "",
+        "isArchived": false,
+    })
+}
+
+/// Every source of the experience, complete.
+fn experience_sources() -> Vec<(&'static str, Value)> {
+    vec![
+        ("cloud", cloud_universe()),
+        ("public", json!({ "isActive": true })),
+        ("legacy", legacy_universe()),
+        ("teamCreate", json!({ "isEnabled": false })),
+    ]
+}
+
+/// Every source of a place, complete.
+fn place_sources() -> Vec<(&'static str, Value)> {
+    vec![
+        (
+            "main",
+            json!({ "displayName": "Start", "description": "A place", "serverSize": 12 }),
+        ),
+        (
+            "history",
+            json!({ "placeVersions": [{ "version": 7 }, { "version": 6 }] }),
+        ),
+        (
+            "legacy",
+            json!({ "customSocialSlotsCount": 0, "allowCopying": false, "socialSlotType": "Automatic" }),
+        ),
+    ]
+}
+
+/// `sources` with the named source changed by `changes`.
+fn changed(
+    sources: Vec<(&'static str, Value)>,
+    name: &str,
+    changes: Value,
+) -> Vec<(&'static str, Value)> {
+    sources
+        .into_iter()
+        .map(|(n, v)| {
+            if n == name {
+                (n, with(v, changes.clone()))
+            } else {
+                (n, v)
+            }
+        })
+        .collect()
+}
+
 #[test]
 fn builtin_lists_seven_kinds_in_order() {
     let all = builtin().unwrap();
@@ -283,9 +387,19 @@ fn check_legacy_enum_reads(
     };
     assert_eq!(values.len(), variants.len());
     assert!(values.iter().all(|value| value.number.is_none()));
+    let complete = || {
+        if kind == "place" {
+            place_sources()
+        } else {
+            experience_sources()
+        }
+    };
     for (wire, name) in variants {
         for text in [wire.to_string(), wire.to_ascii_uppercase()] {
-            let observed = read(&definition, &[("legacy", json!({ (field): text }))]);
+            let observed = read(
+                &definition,
+                &changed(complete(), "legacy", json!({ (field): text })),
+            );
             assert_eq!(
                 value_of(&observed, property_name),
                 Observed::Known(json!(name)),
@@ -294,7 +408,9 @@ fn check_legacy_enum_reads(
         }
     }
     let mut sources = Sources::new();
-    sources.insert("legacy", json!({ (field): "not-a-variant" }));
+    for (name, value) in changed(complete(), "legacy", json!({ (field): "not-a-variant" })) {
+        sources.insert(name, value);
+    }
     let mut warnings = Warnings::new();
     let observed = observe(&definition, &sources, kind, &mut warnings);
     assert_eq!(value_of(&observed, property_name), Observed::Unknown);
@@ -410,26 +526,23 @@ fn experience_selects_cookie_sources_only_for_properties_that_need_them() {
 #[test]
 fn experience_reads_cookie_settings_and_defaults_absent_promotional_text() {
     let definition = get("experience");
-    let observed = read(
-        &definition,
-        &[
-            (
-                "legacy",
-                json!({
-                    "isFriendsOnly": true,
-                    "isForSale": false,
-                    "price": 100,
-                    "allowPrivateServers": true,
-                    "isStudioAccessToApisAllowed": false,
-                    "isMeshTextureApiAccessAllowed": true,
-                    "isRewardedOnDemandAdsAllowed": false,
-                    "promotionalText": "Welcome",
-                    "isArchived": true,
-                }),
-            ),
-            ("teamCreate", json!({ "isEnabled": true })),
-        ],
+    let sources = changed(
+        experience_sources(),
+        "legacy",
+        json!({
+            "isFriendsOnly": true,
+            "isForSale": false,
+            "price": 100,
+            "allowPrivateServers": true,
+            "isStudioAccessToApisAllowed": false,
+            "isMeshTextureApiAccessAllowed": true,
+            "isRewardedOnDemandAdsAllowed": false,
+            "promotionalText": "Welcome",
+            "isArchived": true,
+        }),
     );
+    let sources = changed(sources, "teamCreate", json!({ "isEnabled": true }));
+    let observed = read(&definition, &sources);
     for (name, expected) in [
         ("friendsOnly", json!(true)),
         ("paidAccess.enabled", json!(false)),
@@ -448,7 +561,14 @@ fn experience_reads_cookie_settings_and_defaults_absent_promotional_text() {
             "{name}"
         );
     }
-    let absent = read(&definition, &[("legacy", json!({}))]);
+    let absent = read(
+        &definition,
+        &changed(
+            experience_sources(),
+            "legacy",
+            json!({ "promotionalText": null }),
+        ),
+    );
     assert_eq!(
         value_of(&absent, "promotionalText"),
         Observed::Known(json!(""))
@@ -459,10 +579,11 @@ fn experience_reads_cookie_settings_and_defaults_absent_promotional_text() {
 fn place_reads_reserved_slots_and_copying_from_legacy() {
     let observed = read(
         &get("place"),
-        &[(
+        &changed(
+            place_sources(),
             "legacy",
             json!({ "customSocialSlotsCount": 5, "allowCopying": false }),
-        )],
+        ),
     );
     assert_eq!(
         value_of(&observed, "reservedSlots"),
@@ -589,27 +710,21 @@ fn sections_are_unique() {
 
 #[test]
 fn experience_reads_enum_flags_and_nested_links() {
-    let observed = read(
-        &get("experience"),
-        &[
-            (
-                "cloud",
-                json!({
-                    "displayName": "Game",
-                    "visibility": "PRIVATE",
-                    "desktopEnabled": true,
-                    "mobileEnabled": false,
-                    "tabletEnabled": true,
-                    "consoleEnabled": false,
-                    "vrEnabled": true,
-                    "voiceChatEnabled": true,
-                    "privateServerPriceRobux": 25,
-                    "discordSocialLink": { "title": "Chat", "uri": "https://discord.gg/x" },
-                }),
-            ),
-            ("public", json!({ "isActive": true })),
-        ],
+    let sources = changed(
+        experience_sources(),
+        "cloud",
+        json!({
+            "visibility": "PRIVATE",
+            "desktopEnabled": true,
+            "mobileEnabled": false,
+            "tabletEnabled": true,
+            "consoleEnabled": false,
+            "vrEnabled": true,
+            "privateServerPriceRobux": 25,
+            "discordSocialLink": { "title": "Chat", "uri": "https://discord.gg/x" },
+        }),
     );
+    let observed = read(&get("experience"), &sources);
     assert_eq!(
         value_of(&observed, "visibility"),
         Observed::Known(json!("private"))
@@ -635,16 +750,17 @@ fn experience_reads_enum_flags_and_nested_links() {
 
 #[test]
 fn place_reads_the_file_version_from_history() {
-    let observed = read(
-        &get("place"),
-        &[
-            ("main", json!({ "displayName": "Start", "serverSize": 12 })),
-            (
-                "history",
-                json!({ "placeVersions": [{ "version": 7 }, { "version": 6 }] }),
-            ),
-        ],
+    let sources = changed(
+        place_sources(),
+        "main",
+        json!({ "displayName": "Start", "description": null, "serverSize": 12 }),
     );
+    let sources = changed(
+        sources,
+        "history",
+        json!({ "placeVersions": [{ "version": 7 }, { "version": 6 }] }),
+    );
+    let observed = read(&get("place"), &sources);
     assert_eq!(value_of(&observed, "file"), Observed::Known(json!("7")));
     assert_eq!(
         value_of(&observed, "maxPlayers"),
@@ -664,6 +780,7 @@ fn pass_reads_the_nested_price() {
             "main",
             json!({
                 "name": "VIP",
+                "description": null,
                 "isForSale": true,
                 "priceInformation": { "defaultPriceInRobux": 99 },
                 "isManagedPricingEnabled": false,
@@ -685,6 +802,7 @@ fn product_and_badge_read_their_fields() {
             "main",
             json!({
                 "name": "Coins",
+                "description": null,
                 "isForSale": false,
                 "priceInformation": { "defaultPriceInRobux": 5 },
                 "isManagedPricingEnabled": true,
@@ -699,7 +817,7 @@ fn product_and_badge_read_their_fields() {
         &get("badge"),
         &[(
             "main",
-            json!({ "name": "First", "enabled": true, "iconImageId": 9 }),
+            json!({ "name": "First", "description": null, "enabled": true, "iconImageId": 9 }),
         )],
     );
     assert_eq!(value_of(&observed, "enabled"), Observed::Known(json!(true)));
@@ -1329,4 +1447,78 @@ fn removal_plans_disable_sales_or_the_badge() {
             );
         }
     }
+}
+
+#[test]
+fn experience_reads_unset_cloud_fields_that_roblox_leaves_out_as_absent() {
+    let mut cloud = cloud_universe();
+    let Value::Object(map) = &mut cloud else {
+        panic!("an object");
+    };
+    for key in [
+        "privateServerPriceRobux",
+        "facebookSocialLink",
+        "twitterSocialLink",
+        "youtubeSocialLink",
+        "twitchSocialLink",
+        "discordSocialLink",
+        "robloxGroupSocialLink",
+        "guildedSocialLink",
+        "group",
+    ] {
+        map.remove(key);
+    }
+    let sources: Vec<_> = experience_sources()
+        .into_iter()
+        .map(|(n, v)| {
+            if n == "cloud" {
+                (n, cloud.clone())
+            } else {
+                (n, v)
+            }
+        })
+        .collect();
+    let observed = read(&get("experience"), &sources);
+    let mut checked = 0;
+    for (name, _) in &get("experience").properties {
+        if name == "privateServers.price"
+            || name == "owner.group"
+            || name.starts_with("socialLinks.")
+        {
+            assert_eq!(value_of(&observed, name), Observed::Absent, "{name}");
+            checked += 1;
+        }
+    }
+    assert_eq!(checked, 16);
+    assert_eq!(
+        value_of(&observed, "owner.user"),
+        Observed::Known(json!("users/1"))
+    );
+}
+
+#[test]
+fn experience_reads_a_missing_visibility_as_unknown() {
+    let mut cloud = cloud_universe();
+    let Value::Object(map) = &mut cloud else {
+        panic!("an object");
+    };
+    map.remove("visibility");
+    let mut sources = Sources::new();
+    for (name, value) in experience_sources() {
+        sources.insert(
+            name,
+            if name == "cloud" {
+                cloud.clone()
+            } else {
+                value
+            },
+        );
+    }
+    let mut warnings = Warnings::new();
+    let observed = observe(&get("experience"), &sources, "experience", &mut warnings);
+    assert_eq!(value_of(&observed, "visibility"), Observed::Unknown);
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let warning = warnings.iter().next().unwrap();
+    assert_eq!(warning.pointer, "/visibility");
+    assert_eq!(warning.found, "no such field");
 }

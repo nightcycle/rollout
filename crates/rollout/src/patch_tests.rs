@@ -361,7 +361,12 @@ fn a_malformed_reference_lists_the_valid_names() {
 fn usage_errors_exit_two() {
     let project = Project::new();
     let result = project.patch_new(&["x", "--property", "pass.price"]);
-    assert_refused(&result, &project, 2, &["--read or --write"]);
+    assert_refused(
+        &result,
+        &project,
+        2,
+        &["--read, --write or --omitted-when-unset"],
+    );
     for name in ["", "a b", "a.b", "../x", &"a".repeat(65)] {
         let result = project.patch_new(&[name, "--property", "pass.price", "--read", "main:/a"]);
         assert_refused(&result, &project, 2, &["not a valid patch name"]);
@@ -539,6 +544,74 @@ fn a_renamed_field_is_fixed_by_a_patch_alone() {
     let project = Project::new();
     project.write(
         "rollout.yml",
+        &format!(
+            "{BASE}passes:
+  vip:
+    price: 499
+"
+        ),
+    );
+    project.write_state(&[("passes.vip", "555")]);
+    // Roblox renamed `defaultPriceInRobux`; the old field is simply gone.
+    let renamed = || {
+        let transport = FakeTransport::new();
+        transport.push_json(
+            200,
+            json!({
+                "gamePassId": 555,
+                "name": "VIP",
+                "isForSale": true,
+                "priceInformation": {"defaultPrice": 499}
+            }),
+        );
+        transport
+    };
+
+    let before = project.run(&["plan", "--env", "production"], renamed());
+    assert_eq!(before.code, 0, "{}", before.err);
+    assert!(before.out.contains("? price: skipped"), "{}", before.out);
+    assert!(before.out.contains("1 property skipped."), "{}", before.out);
+    assert!(!before.out.contains("price: 499"), "{}", before.out);
+    assert!(
+        before.err.contains(PRICE) && before.err.contains("no such field"),
+        "the warning names the missing field: {}",
+        before.err
+    );
+    assert!(
+        before.err.ends_with(
+            "If Roblox renamed a field, rollout patch new writes a patch for it.
+"
+        ),
+        "{}",
+        before.err
+    );
+
+    let fix = project.patch_new(&[
+        "price-renamed",
+        "--property",
+        "pass.price",
+        "--read",
+        "main:/priceInformation/defaultPrice",
+    ]);
+    assert_eq!(fix.code, 0, "{}", fix.err);
+    assert!(fix.transport.requests().is_empty());
+
+    let after = project.run(&["plan", "--env", "production"], renamed());
+    assert_eq!(after.code, 0, "{}", after.err);
+    assert!(after.out.contains("Plan: no changes."), "{}", after.out);
+    assert!(!after.out.contains("skipped"), "{}", after.out);
+    assert!(
+        !after.err.contains("renamed a field"),
+        "a clean plan has no hint: {}",
+        after.err
+    );
+}
+
+#[test]
+fn a_restructured_field_is_fixed_by_a_patch_alone() {
+    let project = Project::new();
+    project.write(
+        "rollout.yml",
         &format!("{BASE}passes:\n  vip:\n    price: 499\n"),
     );
     project.write_state(&[("passes.vip", "555")]);
@@ -585,6 +658,90 @@ fn a_renamed_field_is_fixed_by_a_patch_alone() {
     assert!(
         !after.err.contains("renamed a field"),
         "a clean plan has no hint: {}",
+        after.err
+    );
+}
+
+#[test]
+fn omitted_when_unset_alone_is_a_change_with_its_own_default_reason() {
+    let project = Project::new();
+    let result = project.patch_new(&["om", "--property", "pass.price", "--omitted-when-unset"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "Wrote patches/om.yml\nRun rollout plan to check it.\n"
+    );
+    assert_eq!(
+        project.read("patches/om.yml"),
+        "rollout-patch:\n  reason: Roblox leaves pass.price out of the response when it is not set.\n  \
+         verified: 2026-12-01\nresources:\n  pass:\n    properties:\n      price:\n        \
+         omitted-when-unset: true\n"
+    );
+}
+
+#[test]
+fn omitted_when_unset_combines_with_read_and_write() {
+    let project = Project::new();
+    let result = project.patch_new(&[
+        "both",
+        "--property",
+        "pass.name",
+        "--read",
+        "main:/name",
+        "--write",
+        "main:/name",
+        "--omitted-when-unset",
+    ]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        project.read("patches/both.yml"),
+        "rollout-patch:\n  reason: Read pass.name from main:/name. Write pass.name to main:/name. \
+         Roblox leaves pass.name out of the response when it is not set.\n  verified: 2026-12-01\n\
+         resources:\n  pass:\n    properties:\n      name:\n        read: main:/name\n        \
+         write: main:/name\n        omitted-when-unset: true\n"
+    );
+}
+
+#[test]
+fn after_the_patch_a_missing_field_reads_as_unset_and_plan_stops_skipping_it() {
+    let project = Project::new();
+    project.write(
+        "rollout.yml",
+        &format!(
+            "{BASE}passes:
+  vip:
+    price: 499
+"
+        ),
+    );
+    project.write_state(&[("passes.vip", "555")]);
+    let unset = || {
+        let transport = FakeTransport::new();
+        transport.push_json(
+            200,
+            json!({"gamePassId": 555, "name": "VIP", "isForSale": true, "priceInformation": {}}),
+        );
+        transport
+    };
+    let before = project.run(&["plan", "--env", "production"], unset());
+    assert!(before.out.contains("? price: skipped"), "{}", before.out);
+
+    let fix = project.patch_new(&[
+        "price-unset",
+        "--property",
+        "pass.price",
+        "--omitted-when-unset",
+    ]);
+    assert_eq!(fix.code, 0, "{}", fix.err);
+
+    let after = project.run(&["plan", "--env", "production"], unset());
+    assert_eq!(after.code, 0, "{}", after.err);
+    assert!(!after.out.contains("skipped"), "{}", after.out);
+    assert!(after.out.contains("price"), "{}", after.out);
+    assert!(after.out.contains("499"), "{}", after.out);
+    assert!(
+        !after.err.contains("no such field"),
+        "no warning: {}",
         after.err
     );
 }

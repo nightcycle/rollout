@@ -79,62 +79,77 @@ properties:
   privateServers.price:
     type: integer
     read: cloud:/privateServerPriceRobux
+    omitted-when-unset: true
     write: cloud:/privateServerPriceRobux
   socialLinks.facebook.title:
     type: string
     read: cloud:/facebookSocialLink/title
+    omitted-when-unset: true
     write: cloud:/facebookSocialLink/title
   socialLinks.facebook.uri:
     type: string
     read: cloud:/facebookSocialLink/uri
+    omitted-when-unset: true
     write: cloud:/facebookSocialLink/uri
   socialLinks.twitter.title:
     type: string
     read: cloud:/twitterSocialLink/title
+    omitted-when-unset: true
     write: cloud:/twitterSocialLink/title
   socialLinks.twitter.uri:
     type: string
     read: cloud:/twitterSocialLink/uri
+    omitted-when-unset: true
     write: cloud:/twitterSocialLink/uri
   socialLinks.youtube.title:
     type: string
     read: cloud:/youtubeSocialLink/title
+    omitted-when-unset: true
     write: cloud:/youtubeSocialLink/title
   socialLinks.youtube.uri:
     type: string
     read: cloud:/youtubeSocialLink/uri
+    omitted-when-unset: true
     write: cloud:/youtubeSocialLink/uri
   socialLinks.twitch.title:
     type: string
     read: cloud:/twitchSocialLink/title
+    omitted-when-unset: true
     write: cloud:/twitchSocialLink/title
   socialLinks.twitch.uri:
     type: string
     read: cloud:/twitchSocialLink/uri
+    omitted-when-unset: true
     write: cloud:/twitchSocialLink/uri
   socialLinks.discord.title:
     type: string
     read: cloud:/discordSocialLink/title
+    omitted-when-unset: true
     write: cloud:/discordSocialLink/title
   socialLinks.discord.uri:
     type: string
     read: cloud:/discordSocialLink/uri
+    omitted-when-unset: true
     write: cloud:/discordSocialLink/uri
   socialLinks.robloxGroup.title:
     type: string
     read: cloud:/robloxGroupSocialLink/title
+    omitted-when-unset: true
     write: cloud:/robloxGroupSocialLink/title
   socialLinks.robloxGroup.uri:
     type: string
     read: cloud:/robloxGroupSocialLink/uri
+    omitted-when-unset: true
     write: cloud:/robloxGroupSocialLink/uri
   socialLinks.guilded.title:
     type: string
     read: cloud:/guildedSocialLink/title
+    omitted-when-unset: true
     write: cloud:/guildedSocialLink/title
   socialLinks.guilded.uri:
     type: string
     read: cloud:/guildedSocialLink/uri
+    omitted-when-unset: true
     write: cloud:/guildedSocialLink/uri
   ageRating:
     type: string
@@ -143,10 +158,12 @@ properties:
   owner.user:
     type: string
     read: cloud:/user
+    omitted-when-unset: true
     read-only: true
   owner.group:
     type: string
     read: cloud:/group
+    omitted-when-unset: true
     read-only: true
   startPlace:
     type: string

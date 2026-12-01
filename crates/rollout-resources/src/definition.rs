@@ -104,6 +104,9 @@ pub struct PropertyDef {
     pub default: Option<Value>,
     pub read_only: bool,
     pub undocumented: bool,
+    /// Roblox leaves the field out of the response while it is not set, so a missing field
+    /// reads as "not set" and not as unknown.
+    pub omitted_when_unset: bool,
     pub verified: Verified,
     /// Where the value is written; empty when the property is not written.
     pub write: Vec<WriteRef>,
@@ -624,6 +627,8 @@ fn parse_property(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Pro
     let default = o.raw("default").cloned();
     let read_only = o.boolean("read-only")?.unwrap_or(false);
     let undocumented = o.boolean("undocumented")?.unwrap_or(false);
+    let omitted_loc = o.at("omitted-when-unset");
+    let omitted_when_unset = o.boolean("omitted-when-unset")?.unwrap_or(false);
     let verified_loc = o.at("verified");
     let verified = match o.raw("verified") {
         None => Verified::Documented,
@@ -720,6 +725,12 @@ fn parse_property(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Pro
     if matches!(kind, PropertyKind::Flags { .. }) && !read.is_empty() {
         return invalid(read_loc, "a flags property is read through its `members`");
     }
+    if omitted_when_unset && read.is_empty() && !matches!(kind, PropertyKind::Flags { .. }) {
+        return invalid(
+            omitted_loc,
+            "only a property with a `read` can be omitted when unset",
+        );
+    }
 
     let is_flags = matches!(kind, PropertyKind::Flags { .. });
     if is_flags && write_value.is_some() {
@@ -765,6 +776,7 @@ fn parse_property(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Pro
         default: None,
         read_only,
         undocumented,
+        omitted_when_unset,
         verified,
         write,
         write_when,

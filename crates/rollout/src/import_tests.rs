@@ -107,6 +107,8 @@ fn scenario(universe: &str, pass_name: &str) -> Router {
                 "description": "",
                 "isForSale": true,
                 "priceInformation": {"defaultPriceInRobux": 499},
+                "isManagedPricingEnabled": null,
+                "isTrialEnabled": null,
                 "iconAssetId": 123
             }),
         )
@@ -134,6 +136,31 @@ fn scenario(universe: &str, pass_name: &str) -> Router {
                 "vrEnabled": false,
                 "voiceChatEnabled": false
             }),
+        )
+        // The cookie-only settings, as a project with a cookie sees them while nothing is set. They
+        // sit under the public settings' URL, so they come first.
+        .json(
+            &format!("universes/{universe}/configuration"),
+            json!({
+                "genre": null,
+                "universeAvatarType": null,
+                "universeAnimationType": null,
+                "universeCollisionType": null,
+                "universeJointPositioningType": null,
+                "isFriendsOnly": null,
+                "isForSale": null,
+                "price": null,
+                "allowPrivateServers": null,
+                "isStudioAccessToApisAllowed": null,
+                "isMeshTextureApiAccessAllowed": null,
+                "isRewardedOnDemandAdsAllowed": null,
+                "promotionalText": null,
+                "isArchived": null
+            }),
+        )
+        .json(
+            &format!("universes/{universe}/teamcreate"),
+            json!({"isEnabled": null}),
         )
         // Every other read of the experience, such as its public settings.
         .json(&format!("universes/{universe}"), json!({"isActive": true}));

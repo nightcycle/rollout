@@ -2,7 +2,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rollout_lenient::{Lookup, Reader, Variant, Warning, Warnings};
+use rollout_lenient::{Lookup, Presence, Reader, Variant, Warning, Warnings};
 use serde_json::Value;
 
 use crate::definition::{Definition, PropertyDef, PropertyKind, ReadRef};
@@ -113,9 +113,13 @@ fn observe_with(
         warned,
     };
     let lookup = match &property.kind {
-        PropertyKind::Flags { members } => read_flags(members, &mut ctx),
+        PropertyKind::Flags { members } => {
+            read_flags(members, property.omitted_when_unset, &mut ctx)
+        }
         kind => {
             let mut any_unknown = false;
+            let mut any_null = false;
+            let mut first_missing: Option<&ReadRef> = None;
             let mut found = None;
             for reference in &property.read {
                 match read_ref(kind, reference, &mut ctx) {
@@ -124,13 +128,25 @@ fn observe_with(
                         break;
                     }
                     Lookup::Unknown => any_unknown = true,
-                    Lookup::Absent => {}
+                    Lookup::Absent => match presence(reference, &ctx) {
+                        Some(Presence::Missing) => {
+                            first_missing.get_or_insert(reference);
+                        }
+                        Some(_) => any_null = true,
+                        None => {}
+                    },
                 }
             }
             match found {
                 Some(v) => Lookup::Known(v),
                 None if any_unknown => Lookup::Unknown,
-                None => Lookup::Absent,
+                None => match first_missing {
+                    Some(reference) if !any_null && !property.omitted_when_unset => {
+                        warn_missing(reference, &mut ctx);
+                        Lookup::Unknown
+                    }
+                    _ => Lookup::Absent,
+                },
             }
         }
     };
@@ -144,14 +160,24 @@ fn observe_with(
     }
 }
 
-fn read_flags(members: &[(String, ReadRef)], ctx: &mut Ctx<'_>) -> Lookup<Value> {
+fn read_flags(
+    members: &[(String, ReadRef)],
+    omitted_when_unset: bool,
+    ctx: &mut Ctx<'_>,
+) -> Lookup<Value> {
     let mut on = Vec::new();
     let mut unknown = false;
     for (name, reference) in members {
         match read_ref(&PropertyKind::Boolean, reference, ctx) {
             Lookup::Known(Value::Bool(true)) => on.push(name.clone()),
             Lookup::Unknown => unknown = true,
-            _ => {}
+            Lookup::Absent => {
+                if !omitted_when_unset && presence(reference, ctx) == Some(Presence::Missing) {
+                    warn_missing(reference, ctx);
+                    unknown = true;
+                }
+            }
+            Lookup::Known(_) => {}
         }
     }
     if unknown {
@@ -183,6 +209,23 @@ fn read_ref(kind: &PropertyKind, reference: &ReadRef, ctx: &mut Ctx<'_>) -> Look
             }
         }
     }
+}
+
+/// What is at a reference, or `None` when its source is not there (it failed, or was not asked).
+fn presence(reference: &ReadRef, ctx: &Ctx<'_>) -> Option<Presence> {
+    let root = ctx.sources.get(&reference.source)?;
+    let mut scratch = Warnings::new();
+    let reader = Reader::new(root, ctx.context, &mut scratch);
+    Some(reader.presence(&reference.pointer))
+}
+
+fn warn_missing(reference: &ReadRef, ctx: &mut Ctx<'_>) {
+    ctx.warnings.push(Warning {
+        context: ctx.context.to_owned(),
+        pointer: reference.pointer.clone(),
+        expected: "the field to be in the response".to_owned(),
+        found: "no such field".to_owned(),
+    });
 }
 
 fn read_typed(kind: &PropertyKind, reader: &mut Reader<'_, '_>, pointer: &str) -> Lookup<Value> {

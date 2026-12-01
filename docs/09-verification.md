@@ -144,6 +144,23 @@ What this settled:
 | A kind that cannot be listed stopped the whole import. | Import now skips that kind with the reason and carries on, so a key missing one scope still imports everything else. |
 | The sandbox has no secrets or notification strings. | Only their lists have run live. Their property reads and every write are untested. |
 
+### Live probe of missing fields on 2026-12-01
+
+Read-only. For every read binding of the experience and the place, a script checked whether the field was in the live response, null, or missing. It printed names and states, never values.
+
+| Check | Result |
+|---|---|
+| The experience: 44 read bindings over four sources | 16 fields missing, all on Cloud v2: `privateServerPriceRobux`, `group`, and the title and address of each of the seven social links. None of them is set on the sandbox. Every other field present. |
+| The place: 7 read bindings over three sources | Every field present. |
+| `rollout import`, then `rollout plan`, with the rule that a missing field is unknown | Clean: 18 experience properties, no skips, no warnings; `Plan: no changes.` |
+
+What this settled:
+
+| Finding | Consequence |
+|---|---|
+| Cloud v2 leaves a field out of the response while it is not set. The legacy endpoints returned every bound field. | Those 16 properties, and `owner.user` by the same reasoning, are marked `omitted-when-unset`. Every other property treats a missing field as unknown. |
+| Which fields the pass, product, badge, secret and notification reads leave out is not known: the sandbox has none of them. | They carry no marks, so an unset field that Roblox omits there would be reported as skipped until it is marked. |
+
 ## Tests
 
 ### Unit tests

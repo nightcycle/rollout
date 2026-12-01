@@ -43,6 +43,7 @@ Choices made while writing this plan. None has been confirmed. Each is small eno
 | The watcher polls hourly | [08](08-spec-watcher.md) | A repository cannot subscribe to another's pushes. |
 | Marks carry a verification level: documented, probed or verified | [09](09-verification.md) | The document is wrong often enough that an untested mark should look different. |
 | Reads ship before writes for every resource | [10](10-roadmap.md) | Decision 7 applied to the schedule. |
+| A field missing from a response is unknown, not unset, unless its definition says Roblox omits it when unset | [13](13-resource-definitions.md) | Decision 7 again. A renamed field would otherwise read as "not set", and rollout would write the property on every apply without ever being able to confirm it. The cost is one line in a definition for each field Roblox really does omit. |
 
 ## Open
 

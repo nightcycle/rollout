@@ -71,6 +71,16 @@ fn cloud_body() -> Value {
 /// route the places before calling this.
 fn route_experience(transport: &RoutedTransport) {
     transport.route_json(Method::Get, "cloud/v2/universes/100", 200, cloud_body());
+    // The cookie-only sources live under the public URL, which is a prefix of theirs. Answer 404 for
+    // them before the public route can answer with its own body.
+    for tail in ["configuration", "teamcreate"] {
+        transport.route_json(
+            Method::Get,
+            &format!("develop.roblox.com/v1/universes/100/{tail}"),
+            404,
+            json!({"message": "no route"}),
+        );
+    }
     transport.route_json(
         Method::Get,
         "develop.roblox.com/v1/universes/100",
@@ -112,6 +122,9 @@ fn pass_body(name: &str, price: i64, icon: bool) -> Value {
         "description": "",
         "isForSale": true,
         "priceInformation": {"defaultPriceInRobux": price},
+        "isManagedPricingEnabled": null,
+        "isTrialEnabled": null,
+        "iconAssetId": null,
     });
     if icon {
         body["iconAssetId"] = json!(123);
@@ -332,7 +345,7 @@ async fn root_place_is_start() {
             Method::Get,
             &format!("cloud/v2/universes/100/places/{id}"),
             200,
-            json!({"displayName": name, "root": root, "serverSize": 20}),
+            json!({"displayName": name, "description": null, "root": root, "serverSize": 20}),
         );
         transport.route_json(
             Method::Get,

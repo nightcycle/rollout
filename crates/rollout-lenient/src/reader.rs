@@ -42,6 +42,18 @@ impl<T> Lookup<T> {
     }
 }
 
+/// What is at a pointer, before any typing. See `Reader::presence`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Presence {
+    /// A value that is not null.
+    Present,
+    /// The field is there, and null. A null parent counts too: the field is not set.
+    Null,
+    /// No such field: a key on the way does not exist, an index is out of range, or a parent
+    /// is not an object or an array.
+    Missing,
+}
+
 /// One allowed value of an enumeration: its name and, optionally, its number.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Variant<'a> {
@@ -51,6 +63,9 @@ pub struct Variant<'a> {
 
 enum Walk<'v> {
     Found(&'v Value),
+    /// The field, or a parent on the way to it, is there and null.
+    Null,
+    /// A key on the way does not exist, or an index is out of range.
     Absent,
     /// A scalar was met where an object or array was needed to continue.
     Wrong {
@@ -105,7 +120,7 @@ fn walk<'v>(root: &'v Value, pointer: &str, base: &str) -> Walk<'v> {
         for raw in rest.split('/') {
             let token = raw.replace("~1", "/").replace("~0", "~");
             let next = match current {
-                Value::Null => return Walk::Absent,
+                Value::Null => return Walk::Null,
                 Value::Object(map) => map.get(&token),
                 Value::Array(items) => array_index(&token).and_then(|i| items.get(i)),
                 scalar => {
@@ -124,7 +139,7 @@ fn walk<'v>(root: &'v Value, pointer: &str, base: &str) -> Walk<'v> {
         }
     }
     if current.is_null() {
-        Walk::Absent
+        Walk::Null
     } else {
         Walk::Found(current)
     }
@@ -213,7 +228,7 @@ impl<'v, 'w> Reader<'v, 'w> {
                 );
                 return Err(());
             }
-            Walk::Absent => {}
+            Walk::Absent | Walk::Null => {}
         }
         for index in 0..self.fallbacks.len() {
             let Some(fallback) = self.fallbacks.get(index).cloned() else {
@@ -238,10 +253,36 @@ impl<'v, 'w> Reader<'v, 'w> {
                     self.warn(&at, "object or array", found);
                     return Err(());
                 }
-                Walk::BadPointer | Walk::Absent => {}
+                Walk::BadPointer | Walk::Absent | Walk::Null => {}
             }
         }
         Ok(None)
+    }
+
+    /// What is at `pointer`, following the same rules as the typed lookups (fallback roots
+    /// included). Records no warning.
+    pub fn presence(&self, pointer: &str) -> Presence {
+        let mut null = false;
+        match walk(self.root, pointer, "") {
+            Walk::Found(_) => return Presence::Present,
+            Walk::Null => null = true,
+            Walk::Absent | Walk::Wrong { .. } | Walk::BadPointer => {}
+        }
+        for fallback in &self.fallbacks {
+            let Walk::Found(inner) = walk(self.root, fallback, "") else {
+                continue;
+            };
+            match walk(inner, pointer, fallback) {
+                Walk::Found(_) => return Presence::Present,
+                Walk::Null => null = true,
+                Walk::Absent | Walk::Wrong { .. } | Walk::BadPointer => {}
+            }
+        }
+        if null {
+            Presence::Null
+        } else {
+            Presence::Missing
+        }
     }
 
     fn convert<T>(
@@ -891,5 +932,51 @@ mod tests {
         let mut r = Reader::new(&v, "ctx", &mut ws).with_fallback_roots(&["/data", "/result"]);
         assert!(r.integer("/id").is_absent());
         assert!(ws.is_empty());
+    }
+
+    #[test]
+    fn presence_tells_value_null_and_missing_apart() {
+        let v = json!({"a": 1, "n": null, "o": {"k": false, "z": null}, "s": "text", "l": [1, null], "e": {}});
+        let mut ws = Warnings::new();
+        let r = Reader::new(&v, "ctx", &mut ws);
+        assert_eq!(r.presence("/a"), Presence::Present);
+        assert_eq!(r.presence("/o/k"), Presence::Present);
+        assert_eq!(r.presence("/n"), Presence::Null);
+        assert_eq!(r.presence("/o/z"), Presence::Null);
+        assert_eq!(r.presence("/nope"), Presence::Missing);
+        assert_eq!(r.presence("/nope/deeper"), Presence::Missing);
+        assert_eq!(r.presence("/o/nope"), Presence::Missing);
+        assert_eq!(r.presence("/l/0"), Presence::Present);
+        assert_eq!(r.presence("/l/1"), Presence::Null);
+        assert_eq!(r.presence("/l/2"), Presence::Missing);
+        assert_eq!(r.presence("/s/x"), Presence::Missing);
+        assert_eq!(r.presence("/a/x"), Presence::Missing);
+        assert_eq!(r.presence("/n/x"), Presence::Null);
+        assert_eq!(r.presence("/e/x"), Presence::Missing);
+        assert_eq!(r.presence(""), Presence::Present);
+        assert_eq!(r.presence("no-slash"), Presence::Missing);
+        assert!(ws.iter().next().is_none());
+        let null_root = Value::Null;
+        let r = Reader::new(&null_root, "ctx", &mut ws);
+        assert_eq!(r.presence(""), Presence::Null);
+        assert_eq!(r.presence("/a"), Presence::Null);
+    }
+
+    #[test]
+    fn presence_follows_fallback_roots_and_escapes() {
+        let v = json!({"data": {"a": 1, "n": null}, "n": 5, "x/y": {"~k": 2}});
+        let mut ws = Warnings::new();
+        let r = Reader::new(&v, "ctx", &mut ws);
+        assert_eq!(r.presence("/a"), Presence::Missing);
+        assert_eq!(r.presence("/x~1y/~0k"), Presence::Present);
+        let r = Reader::new(&v, "ctx", &mut ws).with_fallback_roots(&["/data", "/gone"]);
+        assert_eq!(r.presence("/a"), Presence::Present);
+        assert_eq!(r.presence("/b"), Presence::Missing);
+        // Found at the real root wins over a null in a fallback.
+        assert_eq!(r.presence("/n"), Presence::Present);
+        let v2 = json!({"data": {"n": null}});
+        let r = Reader::new(&v2, "ctx", &mut ws).with_fallback_roots(&["/data"]);
+        assert_eq!(r.presence("/n"), Presence::Null);
+        assert!(ws.iter().next().is_none());
     }
 }

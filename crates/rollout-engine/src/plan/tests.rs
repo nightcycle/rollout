@@ -54,8 +54,11 @@ fn pass_body(name: &str, price: i64) -> Value {
     json!({
         "gamePassId": 555,
         "name": name,
+        "description": null,
         "isForSale": true,
         "priceInformation": {"defaultPriceInRobux": price},
+        "isManagedPricingEnabled": null,
+        "isTrialEnabled": null,
         "iconAssetId": 123
     })
 }
@@ -360,6 +363,56 @@ async fn absent_description_equals_desired_empty_string() {
     .unwrap();
     assert_eq!(plan.resources[0].action, Action::None);
     assert!(plan.resources[0].skipped.is_empty());
+}
+
+#[tokio::test]
+async fn a_property_whose_field_is_missing_is_skipped_not_changed() {
+    let (client, transport) = client();
+    let mut body = pass_body("VIP", 100);
+    body.as_object_mut().unwrap().remove("priceInformation");
+    transport.push_json(200, body);
+    let plan = run(
+        &client,
+        &["pass"],
+        json!({"passes": {"vip": {"price": 100}}}),
+        &bound("passes.vip", "555"),
+    )
+    .await
+    .unwrap();
+    let r = &plan.resources[0];
+    assert_eq!(r.action, Action::None);
+    assert!(r.changes.is_empty(), "{:?}", r.changes);
+    assert_eq!(r.skipped.len(), 1, "{:?}", r.skipped);
+    assert_eq!(r.skipped[0].name, "price");
+    let warnings: Vec<_> = plan.warnings.iter().collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].pointer, "/priceInformation/defaultPriceInRobux");
+    assert_eq!(warnings[0].found, "no such field");
+    assert!(!plan.has_changes());
+}
+
+#[tokio::test]
+async fn a_property_whose_field_is_null_is_a_change_from_nothing() {
+    let (client, transport) = client();
+    let mut body = pass_body("VIP", 100);
+    body["priceInformation"] = json!({"defaultPriceInRobux": null});
+    transport.push_json(200, body);
+    let plan = run(
+        &client,
+        &["pass"],
+        json!({"passes": {"vip": {"price": 100}}}),
+        &bound("passes.vip", "555"),
+    )
+    .await
+    .unwrap();
+    let r = &plan.resources[0];
+    assert_eq!(r.action, Action::Update);
+    assert!(r.skipped.is_empty(), "{:?}", r.skipped);
+    assert_eq!(r.changes.len(), 1, "{:?}", r.changes);
+    assert_eq!(r.changes[0].name, "price");
+    assert_eq!(r.changes[0].from, None);
+    assert_eq!(r.changes[0].to, json!(100));
+    assert!(plan.warnings.is_empty());
 }
 
 #[tokio::test]
