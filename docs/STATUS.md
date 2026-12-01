@@ -4,7 +4,7 @@ Last updated: 2026-12-01
 
 ## Progress
 
-**Overall: about 25%.**
+**Overall: about 40%.**
 
 Each milestone's weight is its share of the estimated work, taken from the token estimate in `docs/12-build-agents.md`. That estimate has not been tested against a finished milestone, so treat the overall figure as rough. Overall is the sum of weight × done.
 
@@ -12,12 +12,12 @@ Each milestone's weight is its share of the estimated work, taken from the token
 |---|---|---|---|
 | M0 Scaffold | 1% | 100% | Workspace, lints, pinned spec, CI file, `.env.example`. |
 | M1 Spec and generic client | 9% | 100% | Five crates built and reviewed. The live check passed through the real binary. The forgiveness suite covers three response shapes. |
-| M2 Spec watcher | 5% | 75% | The diff, the report and pin commands and the hourly workflow are committed. Classification by what rollout uses is in progress. The workflow has never run: it needs the repository pushed, with the workflow on the default branch. |
-| M3 State | 5% | 40% | The format, storage trait, lock logic and two local backends are done. The data store backend is in progress, written from the documentation. Left: the live check of conditional writes, and the `rollout state` commands. |
-| M4 Read-only resources | 15% | 45% | The format reference (`docs/13`), the definitions crate, the five definition files with their contract test, and the project-file module are done. The reader and `plan` are in progress. Left: `import`, and the commands in the binary. |
+| M2 Spec watcher | 5% | 85% | The diff, the report and pin commands, the hourly workflow, and classification by what rollout uses are committed. The workflow has never run: it needs the repository pushed, with the workflow on the default branch. |
+| M3 State | 5% | 60% | The format, storage trait, lock logic, two local backends and the data store backend are committed. The data store backend is written from the documentation and is not used yet. Left: the live check of conditional writes, switching the binary to it, and the `rollout state` commands. |
+| M4 Read-only resources | 15% | 100% | Definitions, reader, `plan` and `import`, in the engine and the binary. Live on the sandbox: import, then a plan with no changes. |
 | M5 Writes for the core resources | 15% | 0% | |
-| M6 Cookie auth and legacy settings | 8% | 0% | Cookie auth itself already works in the client; the legacy definitions are not written. |
-| M7 Patching in projects | 5% | 50% | Overlays, the first built-in one and `rollout patch check` are done. Applying `resources` patches to definitions is in progress. Left: `rollout patch new`, and pass-through fields. |
+| M6 Cookie auth and legacy settings | 8% | 50% | Cookie auth, the cookie-only settings as reads, `auth: key-only`, and skipping with a reason are done and checked live. `doctor` is in progress. Left: writing these settings, which needs M5. |
+| M7 Patching in projects | 5% | 70% | Overlays for the spec and for definitions, two built-in ones, and `rollout patch check` are done. Left: `rollout patch new`, and pass-through fields. |
 | M8 The rest of the coverage table | 28% | 0% | |
 | M9 Hardening and release | 9% | 0% | |
 

@@ -137,7 +137,7 @@ Legacy: `GET` and `PATCH develop/v2/places/{placeId}` (EXPERIMENTAL, cookie).
 | Server fill | `socialSlotType`, `customSocialSlotsCount` | 🍪 | 🍪 | 🍪 | Legacy. |
 | Allow copying | `allowCopying` | 🍪 | 🍪 | 🍪 | Legacy. |
 | Gear settings | `allowedGearTypes`, `isAllGenresAllowed` | 🍪 | 🍪 | 🍪 | Legacy. |
-| Place file contents | `.rbxl` or `.rbxlx` file, read back as a version number | ✅ | ✅ | ✅ | Read is ID only. Import uses asset delivery, which returned a download location for a place on 2026-12-01. Whether the bytes match what was published is untested. |
+| Place file contents | `.rbxl` or `.rbxlx` file, read back as a version number | ✅ | ✅ | ✅ | Read is ID only. Import uses asset delivery, which returned a valid binary place file on 2026-12-01. Whether the bytes match what was last published is untested. |
 | Version history | `version`, `isPublished`, `createdBy`, `createdTime` | ✅ | ✅ | ❌ | `place-version-history-api/v1` (EXPERIMENTAL). |
 | Instances in the data model | `engineInstance` | ✅ | ✅ | ✅ | `.../instances/{id}` (BETA). Not planned as a declarative resource. |
 | Matchmaking scoring configuration | `scoringConfigurationId` | ✅ | ✅ | ✅ | `matchmaking-api/v1` (BETA). |

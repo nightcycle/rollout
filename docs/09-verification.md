@@ -101,6 +101,29 @@ The last row is a finding about the key, and about Roblox:
 
 The document over-reports cookie requirements, so a 🍪 taken from the document is only a starting point. A 🍪 becomes `verified` when the sandbox run shows the operation failing with an API key and succeeding with a cookie.
 
+### Live import and plan on 2026-12-01
+
+This closed M4's live criteria. Both commands only read from Roblox.
+
+| Check | Result |
+|---|---|
+| `rollout import` of the sandbox into an empty folder | 18 experience properties and one place written to `rollout.yml`; state written; exit 0 |
+| The root place's label | `start`, from the definition's fixed rule |
+| The place file, through asset delivery with the API key | Downloaded: 89,515 bytes beginning `<roblox!`, a binary place file |
+| `rollout plan` on the imported project | `Plan: no changes.`, exit 0 with `--detailed-exitcode` |
+| `rollout import` a second time | Nothing added; `rollout.yml` identical byte for byte; the file not downloaded again |
+| A hand-written project with four deliberate differences | Exactly those four reported; exit 2 |
+| Cookie-only settings (genre, avatar settings and others), with the cookie | Read, and one deliberate difference reported |
+| The same with `auth: key-only` | Nine properties skipped, each with the reason; no cookie sent |
+
+What this settled:
+
+| Finding | Consequence |
+|---|---|
+| Asset delivery serves place files to an API key. | Place import works. Whether the bytes equal what was last published is still untested. |
+| The legacy configuration returns enumeration names, such as `"MorphToR15"`, where the spec documents integers. | The definitions carry the names. The reader accepts either form. |
+| The sandbox has no passes, products or badges. | Their lists were exercised and returned nothing; their property reads have not run live yet. |
+
 ## Tests
 
 ### Unit tests

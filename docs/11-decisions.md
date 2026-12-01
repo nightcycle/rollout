@@ -114,7 +114,7 @@ Statements this plan depends on that have only been read from the document:
 - Every write operation. None has been called.
 - Sending the etag on a Cloud v2 data store update.
 - Whether the first write to a new data store needs an extra scope on v2.
-- Whether asset delivery returns the bytes that were uploaded, and whether it serves place files.
+- Whether asset delivery returns the bytes that were uploaded. It does serve place files: confirmed on 2026-12-01.
 - Whether the legacy experience configuration read returns the avatar scale, asset override and permission fields the document omits.
 - Whether `ageRating` is writable.
 - Which asset types the Assets API accepts for upload.
