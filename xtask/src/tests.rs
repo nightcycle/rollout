@@ -65,10 +65,18 @@ fn usage_with_no_args_and_help() {
         args(&["spec-pin", "-h"]),
         args(&["contract", "--help"]),
         args(&["contract", "-h"]),
+        args(&["coverage", "--help"]),
+        args(&["coverage", "-h"]),
     ] {
         assert_eq!(run(&arguments).unwrap(), USAGE);
     }
-    for command in ["contract", "spec-diff", "spec-report", "spec-pin"] {
+    for command in [
+        "contract",
+        "coverage",
+        "spec-diff",
+        "spec-report",
+        "spec-pin",
+    ] {
         assert!(USAGE.contains(command));
     }
 }
