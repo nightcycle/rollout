@@ -1,0 +1,26 @@
+[package]
+name = "rollout"
+description = "Infrastructure-as-code for Roblox experiences."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[[bin]]
+name = "rollout"
+path = "src/main.rs"
+
+[dependencies]
+rollout-spec.workspace = true
+rollout-http.workspace = true
+rollout-lenient.workspace = true
+rollout-client.workspace = true
+clap.workspace = true
+dotenvy.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+tokio.workspace = true
+
+[lints]
+workspace = true
