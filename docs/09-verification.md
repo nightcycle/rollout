@@ -508,6 +508,20 @@ At 17:08, with a binary built from `005058a`, for a second account the owner nam
 
 Step 21, a plugin, has not been run: it needs the ID of a plugin the test account owns.
 
+### After round 7, on 2026-12-01
+
+Between 17:28 and 17:29, with a binary built from `b32a5c5`.
+
+| What was run | Result |
+|---|---|
+| A secret created and read back, with no patch file in the test project | **Passed.** The list is read through the built-in pager, which now ends at the empty page. |
+| The secret's domain changed | **Passed.** The plan shows the value going with it, as `(sealed, from $NAME)`, and the caution; with the variable not set it skips the change and says why. Roblox took the change, and the list has the new domain. |
+| The secret removed | **Passed.** |
+| A scoring configuration with one of its two weights in the project, and that one changed | **Passed.** The plan lists what is sent with the change, each with its value: the name, the other weight and the empty custom weights, the last two marked `(from Roblox)`, and the doubt on the custom weights. The other weight was kept. |
+| `rollout state rollback` to the oldest revision, then `rollout state push --from` the file it kept | **Passed.** The rollback says where it kept the state it replaced; pushing that file back restored the binding the rollback had dropped, and the plan had no changes. |
+
+With this, a secret has been through its whole round trip against Roblox: created, listed, its domain changed, its value sent again, deleted.
+
 ## Tests
 
 ### Unit tests
