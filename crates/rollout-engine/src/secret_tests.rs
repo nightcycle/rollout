@@ -222,7 +222,6 @@ fn apply_input<'a>(env: &'a Env, sections: &'a Map<String, Value>) -> ApplyInput
             lock_owner: "me",
             now: 1_000,
             lock_seconds: 600,
-            wall_clock: None,
         },
     }
 }
@@ -441,9 +440,9 @@ async fn the_variable_is_read_when_the_call_is_built_and_not_before() {
 // ------------------------------------------------------------------------------ updating
 
 #[tokio::test]
-async fn a_changed_domain_is_one_patch_with_the_domain_alone() {
+async fn a_changed_domain_is_one_patch_that_carries_the_value_and_the_key_id() {
     let env = Env::new("domain");
-    env.list(&[("DISCORD_WEBHOOK", "old.example")], 1);
+    env.list(&[("DISCORD_WEBHOOK", "old.example")], 2);
     env.list(&[("DISCORD_WEBHOOK", "discord.com")], 1);
     env.route(
         Method::Patch,
@@ -452,20 +451,83 @@ async fn a_changed_domain_is_one_patch_with_the_domain_alone() {
         json!({"id": "DISCORD_WEBHOOK", "domain": "discord.com"}),
     );
     let lookup = variables(&[("DISCORD", PLAINTEXT)]);
+    let sections = project(Some("discord.com"));
 
-    let applied = run_apply(&env, &project(Some("discord.com")), &lookup, &[]).await;
+    // The plan lists the value under the change, as its variable and never as its content.
+    let planned = run_plan(&env, &sections, &lookup, &[]).await.unwrap();
+    let found = &planned.resources[0];
+    assert_eq!(found.changes.len(), 1, "{found:?}");
+    assert_eq!(found.changes[0].name, "domain");
+    let along = crate::sent_values(&env.secret, found);
+    assert_eq!(along.len(), 1);
+    assert_eq!(along[0].1.len(), 1);
+    assert_eq!(along[0].1[0].name, "value");
+    assert_eq!(along[0].1[0].value, json!({"env": "DISCORD"}));
+    assert_eq!(along[0].1[0].from, crate::Origin::Environment);
+    assert_no_leak("the plan", &plan_texts(&planned));
+    // The plan has not asked for the key: it is read before the first write.
+    assert_eq!(env.key_reads(), 0);
+
+    let applied = run_apply(&env, &sections, &lookup, &[]).await;
 
     let writes = env.writes();
     assert_eq!(writes.len(), 1, "{writes:?}");
     assert_eq!(writes[0].method, Method::Patch);
-    assert_eq!(body_of(&writes[0]), &json!({"domain": "discord.com"}));
-    // Neither the key nor the value is asked for or sent.
-    assert_eq!(env.key_reads(), 0);
+    let body = body_of(&writes[0]);
+    assert_eq!(keys_of(body), ["domain", "key_id", "secret"]);
+    assert_eq!(body["domain"], "discord.com");
+    assert_eq!(body["key_id"], "key-1");
+    assert_eq!(env.open(&body["secret"]), PLAINTEXT);
+    assert_eq!(env.key_reads(), 1);
     env.assert_matched();
     let updated = result(&applied);
     assert_eq!(updated.outcome, Outcome::Updated);
-    assert_eq!(updated.written, ["domain"]);
     assert_no_leak("the apply", &applied_texts(&applied));
+}
+
+#[tokio::test]
+async fn a_changed_domain_with_its_variable_unset_is_skipped_and_sends_nothing() {
+    let env = Env::new("domain-unset");
+    env.list(&[("DISCORD_WEBHOOK", "old.example")], 2);
+    let sections = project(Some("discord.com"));
+    let planned = run_plan(&env, &sections, &variables(&[]), &[])
+        .await
+        .unwrap();
+    let found = &planned.resources[0];
+    assert!(found.changes.is_empty(), "{found:?}");
+    assert_eq!(found.skipped.len(), 1, "{found:?}");
+    assert_eq!(
+        found.skipped[0].reason,
+        "value must be sent with it, and the environment variable DISCORD is not set"
+    );
+    let _ = run_apply(&env, &sections, &variables(&[]), &[]).await;
+    assert!(env.writes().is_empty(), "{:?}", env.writes());
+    assert_eq!(
+        env.key_reads(),
+        0,
+        "no public key is read for a change that is skipped"
+    );
+    env.assert_matched();
+}
+
+#[tokio::test]
+async fn a_changed_domain_when_the_project_does_not_set_the_value_is_skipped() {
+    let env = Env::new("domain-no-value");
+    env.list(&[("DISCORD_WEBHOOK", "old.example")], 2);
+    let sections = json!({"secrets": {"DISCORD_WEBHOOK": {"domain": "discord.com"}}})
+        .as_object()
+        .cloned()
+        .unwrap();
+    let lookup = variables(&[("DISCORD", PLAINTEXT)]);
+    let planned = run_plan(&env, &sections, &lookup, &[]).await.unwrap();
+    let found = &planned.resources[0];
+    assert!(found.changes.is_empty(), "{found:?}");
+    assert_eq!(
+        found.skipped[0].reason,
+        "value must be sent with it: set secrets.DISCORD_WEBHOOK.value"
+    );
+    let _ = run_apply(&env, &sections, &lookup, &[]).await;
+    assert!(env.writes().is_empty(), "{:?}", env.writes());
 }
 
 #[tokio::test]
@@ -531,10 +593,9 @@ async fn a_rewrite_sends_the_value_and_the_key_id_in_one_patch() {
 }
 
 #[tokio::test]
-async fn a_rewrite_and_a_changed_domain_are_two_patches() {
+async fn a_rewrite_and_a_changed_domain_are_one_patch() {
     let env = Env::new("both");
-    env.list(&[("DISCORD_WEBHOOK", "old.example")], 1);
-    env.list(&[("DISCORD_WEBHOOK", "discord.com")], 1);
+    env.list(&[("DISCORD_WEBHOOK", "old.example")], 2);
     env.route(
         Method::Patch,
         "/secrets/DISCORD_WEBHOOK",
@@ -552,9 +613,8 @@ async fn a_rewrite_and_a_changed_domain_are_two_patches() {
     .await;
 
     let writes = env.writes();
-    assert_eq!(writes.len(), 2, "{writes:?}");
-    assert_eq!(body_of(&writes[0]), &json!({"domain": "discord.com"}));
-    assert_eq!(keys_of(body_of(&writes[1])), ["key_id", "secret"]);
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert_eq!(keys_of(body_of(&writes[0])), ["domain", "key_id", "secret"]);
     assert_eq!(result(&applied).outcome, Outcome::Updated);
     assert_no_leak("the apply", &applied_texts(&applied));
 }

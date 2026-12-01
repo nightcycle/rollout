@@ -151,7 +151,10 @@ impl<T: Transport, C: Clock> DataStoreBackend<T, C> {
                 OP_GET_ENTRY,
                 &params,
                 CallBody::None,
-                &CallOptions::default(),
+                &CallOptions {
+                    bookkeeping: true,
+                    ..CallOptions::default()
+                },
             )
             .await
         {
@@ -162,8 +165,8 @@ impl<T: Transport, C: Clock> DataStoreBackend<T, C> {
 
         let obj = response_object(outcome.json, "lock entry")?;
         let Some(value) = obj.get("value") else {
-            return Err(StoreError::Corrupt(
-                "lock entry response is missing `value`".to_owned(),
+            return Err(StoreError::LockDamaged(
+                "the lock entry has no `value`".to_owned(),
             ));
         };
         let etag = extract_etag(&obj).ok();
@@ -180,7 +183,15 @@ impl<T: Transport, C: Clock> DataStoreBackend<T, C> {
         let body = CallBody::Json(json!({ "etag": etag, "value": value }));
         match self
             .client
-            .call(OP_UPDATE_ENTRY, &params, body, &CallOptions::default())
+            .call(
+                OP_UPDATE_ENTRY,
+                &params,
+                body,
+                &CallOptions {
+                    bookkeeping: true,
+                    ..CallOptions::default()
+                },
+            )
             .await
         {
             Ok(_) => Ok(true),
@@ -211,7 +222,10 @@ impl<T: Transport, C: Clock> DataStoreBackend<T, C> {
                 OP_GET_ENTRY,
                 &params,
                 CallBody::None,
-                &CallOptions::default(),
+                &CallOptions {
+                    bookkeeping: true,
+                    ..CallOptions::default()
+                },
             )
             .await
             .ok()?;
@@ -229,7 +243,10 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                 OP_GET_ENTRY,
                 &params,
                 CallBody::None,
-                &CallOptions::default(),
+                &CallOptions {
+                    bookkeeping: true,
+                    ..CallOptions::default()
+                },
             )
             .await
         {
@@ -253,7 +270,15 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                 let body = CallBody::Json(json!({ "value": state_value }));
                 let outcome = match self
                     .client
-                    .call(OP_CREATE_ENTRY, &params, body, &CallOptions::default())
+                    .call(
+                        OP_CREATE_ENTRY,
+                        &params,
+                        body,
+                        &CallOptions {
+                            bookkeeping: true,
+                            ..CallOptions::default()
+                        },
+                    )
                     .await
                 {
                     Ok(outcome) => outcome,
@@ -284,7 +309,15 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                 let body = CallBody::Json(json!({ "etag": etag, "value": state_value }));
                 let outcome = match self
                     .client
-                    .call(OP_UPDATE_ENTRY, &params, body, &CallOptions::default())
+                    .call(
+                        OP_UPDATE_ENTRY,
+                        &params,
+                        body,
+                        &CallOptions {
+                            bookkeeping: true,
+                            ..CallOptions::default()
+                        },
+                    )
                     .await
                 {
                     Ok(outcome) => outcome,
@@ -331,7 +364,15 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
         let body = CallBody::Json(json!({ "value": lock_to_value(lock) }));
         match self
             .client
-            .call(OP_CREATE_ENTRY, &params, body, &CallOptions::default())
+            .call(
+                OP_CREATE_ENTRY,
+                &params,
+                body,
+                &CallOptions {
+                    bookkeeping: true,
+                    ..CallOptions::default()
+                },
+            )
             .await
         {
             Ok(_) => Ok(true),
@@ -400,7 +441,10 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                 OP_DELETE_ENTRY,
                 &params,
                 CallBody::None,
-                &CallOptions::default(),
+                &CallOptions {
+                    bookkeeping: true,
+                    ..CallOptions::default()
+                },
             )
             .await
         {
@@ -425,7 +469,10 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                     OP_LIST_REVISIONS,
                     &params,
                     CallBody::None,
-                    &CallOptions::default(),
+                    &CallOptions {
+                        bookkeeping: true,
+                        ..CallOptions::default()
+                    },
                 )
                 .await
             {
@@ -497,7 +544,10 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                 OP_GET_ENTRY,
                 &params,
                 CallBody::None,
-                &CallOptions::default(),
+                &CallOptions {
+                    bookkeeping: true,
+                    ..CallOptions::default()
+                },
             )
             .await
         {
@@ -553,25 +603,25 @@ fn extract_state_value(obj: &mut Map<String, Value>) -> Result<State, StoreError
 
 fn parse_lock_value(value: &Value) -> Result<LockRecord, StoreError> {
     let Some(obj) = value.as_object() else {
-        return Err(StoreError::Corrupt(
+        return Err(StoreError::LockDamaged(
             "lock entry `value` must be a JSON object".to_owned(),
         ));
     };
 
     let Some(owner) = obj.get("owner").and_then(Value::as_str) else {
-        return Err(StoreError::Corrupt(
+        return Err(StoreError::LockDamaged(
             "lock entry `value` is missing a string `owner`".to_owned(),
         ));
     };
 
     let Some(acquired_at) = obj.get("acquiredAt").and_then(Value::as_u64) else {
-        return Err(StoreError::Corrupt(
+        return Err(StoreError::LockDamaged(
             "lock entry `value` is missing an integer `acquiredAt`".to_owned(),
         ));
     };
 
     let Some(expires_at) = obj.get("expiresAt").and_then(Value::as_u64) else {
-        return Err(StoreError::Corrupt(
+        return Err(StoreError::LockDamaged(
             "lock entry `value` is missing an integer `expiresAt`".to_owned(),
         ));
     };
@@ -580,7 +630,7 @@ fn parse_lock_value(value: &Value) -> Result<LockRecord, StoreError> {
         None | Some(Value::Null) => None,
         Some(Value::String(text)) => Some(text.clone()),
         Some(_) => {
-            return Err(StoreError::Corrupt(
+            return Err(StoreError::LockDamaged(
                 "lock entry `value.note` must be a string or null".to_owned(),
             ));
         }

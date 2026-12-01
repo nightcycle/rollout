@@ -240,14 +240,16 @@ fn a_patch_can_add_and_remove_a_caution_on_a_property_and_a_remove_call() {
 }
 
 #[test]
-fn the_eight_built_in_cautions_carry_their_sentences() {
+fn the_nine_built_in_cautions_carry_their_sentences() {
     let price = "Roblox's document says changing the price cancels all private server subscriptions, and unsetting it disables all active private servers.";
     let avatar = "Roblox's document lists, among this change's errors, a failure to shut down all instances of the game after changing the avatar type, which suggests the change shuts its servers down.";
     let language = "Roblox's document lists, among this change's errors, a failure to disable automatic translation status for languages, which suggests the change turns automatic translation off.";
     let voice = "Roblox's document says updating this value will not affect active servers.";
     let place = "Roblox's document says the experience's name and description can be updated by updating the root place's, so changing these on the root place changes the experience's.";
     let secret = "Roblox's document says deleting a secret is permanent and cannot be undone.";
+    let domain = "Roblox refuses a change of domain that does not carry the value (seen live on 2026-12-01: Secret content required), so the value is sealed from its environment variable and sent again. If the variable holds a different value, the secret changes with the domain.";
     let expected = [
+        ("secret", "domain", domain),
         ("experience", "privateServers.price", price),
         ("experience", "avatar.type", avatar),
         ("experience", "sourceLanguage", language),
@@ -272,7 +274,7 @@ fn the_eight_built_in_cautions_carry_their_sentences() {
         panic!("expected a remove call");
     };
     assert_eq!(target.caution.as_deref(), Some(secret));
-    // Only these eight.
+    // Only these nine.
     let count: usize = builtin()
         .unwrap()
         .iter()
@@ -284,7 +286,7 @@ fn the_eight_built_in_cautions_carry_their_sentences() {
                 + usize::from(matches!(&d.remove, RemoveDef::Call(t) if t.caution.is_some()))
         })
         .sum();
-    assert_eq!(count, 8);
+    assert_eq!(count, 9);
 }
 
 // ------------------------------------------------------------------------------- part 2
@@ -490,11 +492,16 @@ fn a_patch_can_add_and_remove_a_sent_with() {
 }
 
 #[test]
-fn the_built_in_paid_access_lists_its_price_and_nothing_else_lists_anything() {
+fn the_built_in_paid_access_lists_its_price_and_a_secrets_domain_lists_its_value() {
     let experience = kind("experience");
     assert_eq!(
         experience.property("paidAccess.enabled").unwrap().sent_with,
         ["paidAccess.price"]
+    );
+    // A change of a secret's domain must carry the value, which Roblox refuses it without.
+    assert_eq!(
+        kind("secret").property("domain").unwrap().sent_with,
+        ["value"]
     );
     let listing: usize = builtin()
         .unwrap()
@@ -502,7 +509,7 @@ fn the_built_in_paid_access_lists_its_price_and_nothing_else_lists_anything() {
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| !p.sent_with.is_empty())
         .count();
-    assert_eq!(listing, 1);
+    assert_eq!(listing, 2);
 }
 
 #[test]

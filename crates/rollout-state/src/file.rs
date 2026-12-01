@@ -180,13 +180,11 @@ impl FileStore {
             }
         };
 
-        let text = String::from_utf8(bytes).map_err(|err| {
-            StoreError::Corrupt(format!("corrupt lock file {}: {err}", path.display()))
-        })?;
+        let text = String::from_utf8(bytes)
+            .map_err(|err| StoreError::LockDamaged(format!("{}: {err}", path.display())))?;
 
-        let record: LockRecord = serde_json::from_str(&text).map_err(|err| {
-            StoreError::Corrupt(format!("corrupt lock file {}: {err}", path.display()))
-        })?;
+        let record: LockRecord = serde_json::from_str(&text)
+            .map_err(|err| StoreError::LockDamaged(format!("{}: {err}", path.display())))?;
         Ok(Some(record))
     }
 
@@ -272,6 +270,7 @@ impl StateStore for FileStore {
 
         write_atomic(&history_path, json.as_bytes())?;
         write_atomic(&state_path, json.as_bytes())?;
+        clean_leftovers(&self.dir, STATE_FILE);
 
         Ok(version)
     }
@@ -298,6 +297,7 @@ impl StateStore for FileStore {
         // The new lock is written to a temporary file beside the lock file and renamed over it, so
         // a reader sees the old lock or the new one, never none.
         write_atomic(&self.lock_path(), json.as_bytes())?;
+        clean_leftovers(&self.dir, LOCK_FILE);
         Ok(true)
     }
 
@@ -333,33 +333,18 @@ impl StateStore for FileStore {
             .map_err(|err| StoreError::Io(format!("failed to serialize lock record: {err}")))?;
         json.push('\n');
 
+        // Under the operating-system lock nobody else is between a check and a change, so a lock
+        // that is not there can be made by writing the whole record to a temporary file and
+        // renaming it into place: the record is whole or absent, never an empty file a crash
+        // left between creating it and writing it. A record that is there, damaged or not, is
+        // not replaced.
         let path = self.lock_path();
-        let mut file = match OpenOptions::new().write(true).create_new(true).open(&path) {
-            Ok(file) => file,
-            Err(err) if err.kind() == ErrorKind::AlreadyExists => return Ok(false),
-            Err(err) => {
-                return Err(StoreError::Io(format!(
-                    "failed to create lock file {}: {err}",
-                    path.display()
-                )));
-            }
-        };
-
-        let write_result = (|| -> std::io::Result<()> {
-            file.write_all(json.as_bytes())?;
-            file.sync_all()?;
-            Ok(())
-        })();
-
-        if let Err(err) = write_result {
-            drop(file);
-            let _ = fs::remove_file(&path);
-            return Err(StoreError::Io(format!(
-                "failed to write lock file {}: {err}",
-                path.display()
-            )));
+        if path.exists() {
+            return Ok(false);
         }
-
+        self.between_compare_and_change();
+        write_atomic(&path, json.as_bytes())?;
+        clean_leftovers(&self.dir, LOCK_FILE);
         Ok(true)
     }
 
@@ -459,6 +444,26 @@ fn is_safe_version_name(version: &str) -> bool {
         && !version.contains('/')
         && !version.contains('\\')
         && !version.contains("..")
+}
+
+/// Remove what a crash left of earlier writes of `target` in `dir`: temporary files named
+/// `.<target>.<process>.<number>.tmp`. They are never read, and a write that has just succeeded
+/// has no use for them. Called with the operating-system lock held, when no other writer has one
+/// in use. Failures are ignored: a file that cannot be removed now is tried again next time.
+fn clean_leftovers(dir: &Path, target: &str) {
+    let prefix = format!(".{target}.");
+    let Ok(entries) = fs::read_dir(dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else {
+            continue;
+        };
+        if name.starts_with(&prefix) && name.ends_with(".tmp") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {

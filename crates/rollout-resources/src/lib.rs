@@ -50,6 +50,8 @@ mod context_tests;
 #[cfg(test)]
 mod doubt_tests;
 #[cfg(test)]
+mod each_tests;
+#[cfg(test)]
 mod example_label_tests;
 #[cfg(test)]
 mod filter_element_tests;
@@ -61,6 +63,8 @@ mod id_selection_tests;
 mod json_tests;
 #[cfg(test)]
 mod list_body_tests;
+#[cfg(test)]
+mod omitted_at_tests;
 #[cfg(test)]
 mod order_tests;
 #[cfg(test)]

@@ -56,6 +56,12 @@ pub struct SendOptions {
     /// [`SendError::TooLate`]. A request already dispatched is not interrupted.
     /// `None` is no limit.
     pub dispatch_by: Option<Duration>,
+    /// A Unix second, on the sender's wall clock ([`Sender::wall_secs`]), at or after which nothing
+    /// may be dispatched. It is checked at the same places as `dispatch_by`, and past either the
+    /// result is [`SendError::TooLate`]: a monotonic clock can stop while the machine sleeps, and
+    /// the wall clock then shows the time that passed. When the wall clock cannot be read, the
+    /// time is taken to be past. `None` is no limit.
+    pub dispatch_by_wall: Option<u64>,
 }
 
 /// Error returned when a request cannot obtain an HTTP response.
@@ -127,6 +133,12 @@ impl<T: Transport, C: Clock> Sender<T, C> {
         self.inner.rate_limiter.clock().now()
     }
 
+    /// The sender's wall clock, in whole Unix seconds; `None` when it cannot be read.
+    /// [`SendOptions::dispatch_by_wall`] is a time on it.
+    pub fn wall_secs(&self) -> Option<u64> {
+        self.inner.rate_limiter.clock().wall_secs()
+    }
+
     /// Sleep for `duration` through the sender's clock, so a caller that waits (for an operation
     /// to finish, say) is as testable as the sender's own retries.
     pub async fn sleep(&self, duration: Duration) {
@@ -153,12 +165,12 @@ impl<T: Transport, C: Clock> Sender<T, C> {
         };
 
         loop {
-            if self.late(options.dispatch_by, Duration::ZERO) {
+            if self.late(&options, Duration::ZERO) {
                 return Err(too_late(dispatched, unsure));
             }
             if let Some(key) = request.rate_limit_key.as_deref() {
                 let wait = self.inner.rate_limiter.reserve(key);
-                if self.late(options.dispatch_by, wait) {
+                if self.late(&options, wait) {
                     return Err(too_late(dispatched, unsure));
                 }
                 if !wait.is_zero() {
@@ -187,7 +199,7 @@ impl<T: Transport, C: Clock> Sender<T, C> {
             // A wait can end late, and preparing the request takes time. Look at the clock once
             // more, immediately before the request leaves: this is the check that counts, the
             // earlier ones only avoid sleeping for nothing.
-            if self.late(options.dispatch_by, Duration::ZERO) {
+            if self.late(&options, Duration::ZERO) {
                 return Err(too_late(dispatched, unsure));
             }
             dispatched += 1;
@@ -196,7 +208,7 @@ impl<T: Transport, C: Clock> Sender<T, C> {
                     unsure = true;
                     if repeatable && attempt < max_attempts {
                         let delay = self.inner.policy.backoff_delay(attempt - 1);
-                        if self.late(options.dispatch_by, delay) {
+                        if self.late(&options, delay) {
                             return Err(too_late(dispatched, unsure));
                         }
                         self.inner.rate_limiter.clock().sleep(delay).await;
@@ -214,7 +226,7 @@ impl<T: Transport, C: Clock> Sender<T, C> {
                             let delay = parse_retry_after(&response)
                                 .map(|d| d.min(self.inner.policy.max_retry_after))
                                 .unwrap_or_else(|| self.inner.policy.backoff_delay(attempt - 1));
-                            if self.late(options.dispatch_by, delay) {
+                            if self.late(&options, delay) {
                                 return Err(too_late(dispatched, unsure));
                             }
                             self.inner.rate_limiter.clock().sleep(delay).await;
@@ -247,7 +259,7 @@ impl<T: Transport, C: Clock> Sender<T, C> {
                         unsure = true;
                         if repeatable && attempt < max_attempts {
                             let delay = self.inner.policy.backoff_delay(attempt - 1);
-                            if self.late(options.dispatch_by, delay) {
+                            if self.late(&options, delay) {
                                 return Err(too_late(dispatched, unsure));
                             }
                             self.inner.rate_limiter.clock().sleep(delay).await;
@@ -266,8 +278,24 @@ impl<T: Transport, C: Clock> Sender<T, C> {
 impl<T: Transport, C: Clock> Sender<T, C> {
     /// Whether a request that must wait `wait` more before it can be dispatched would be
     /// dispatched at or after `dispatch_by`.
-    fn late(&self, dispatch_by: Option<Duration>, wait: Duration) -> bool {
-        dispatch_by.is_some_and(|by| self.now().saturating_add(wait) >= by)
+    fn late(&self, options: &SendOptions, wait: Duration) -> bool {
+        if options
+            .dispatch_by
+            .is_some_and(|by| self.now().saturating_add(wait) >= by)
+        {
+            return true;
+        }
+        match options.dispatch_by_wall {
+            None => false,
+            Some(by) => match self.wall_secs() {
+                // The wall clock cannot be read: the time is not known to be in time.
+                None => true,
+                Some(wall) => {
+                    let whole = wait.as_secs() + u64::from(wait.subsec_nanos() > 0);
+                    wall.saturating_add(whole) >= by
+                }
+            },
+        }
     }
 }
 

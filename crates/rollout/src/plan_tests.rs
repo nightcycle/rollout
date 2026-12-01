@@ -96,11 +96,13 @@ impl Project {
         argv.extend_from_slice(args);
         let mut out = Vec::new();
         let mut err = Vec::new();
+        let clock = FakeClock::new();
+        clock.set_wall(1_800_000_000);
         let code = runtime().block_on(run_with_patches(
             argv.into_iter().map(str::to_owned),
             env,
             transport.clone(),
-            FakeClock::new(),
+            clock,
             &mut out,
             &mut err,
             None,
@@ -998,7 +1000,7 @@ fn a_property_that_is_sent_with_a_change_is_named_under_it() {
     assert_eq!(result.code, 0, "{}", result.err);
     assert!(
         result.out.contains(
-            "    paidAccess.enabled: false \u{2192} true\n        sent with it: paidAccess.price\n"
+            "    paidAccess.enabled: false \u{2192} true\n        sent with it:\n            paidAccess.price: 50  (from Roblox)\n"
         ),
         "{}",
         result.out
@@ -1126,4 +1128,72 @@ fn a_plugin_bound_by_hand_is_read_by_its_id_and_its_change_is_planned() {
         "{}",
         requests[0].url
     );
+}
+
+#[test]
+fn a_plan_under_a_lock_another_apply_holds_warns_once_and_still_prints_its_plan() {
+    let p = Project::with_yml(&format!(
+        "{BASE}experience:
+  visibility: public
+"
+    ));
+    runtime()
+        .block_on(rollout_state::acquire_lock(
+            &FileStore::new(p.state_dir("production")),
+            "other-run",
+            1_800_000_000,
+            600,
+            None,
+        ))
+        .unwrap();
+    let t = FakeTransport::new();
+    t.push_response(200, vec![], r#"{"visibility":"PRIVATE"}"#);
+    let held = p.plan(&["--env", "production"], t);
+    assert_eq!(held.code, 0, "{}", held.err);
+    assert_eq!(
+        held.err
+            .matches("warning: another apply is running on production; this plan may be out of date before it is read")
+            .count(),
+        1,
+        "{}",
+        held.err
+    );
+    assert!(held.out.contains("visibility: private"), "{}", held.out);
+    // The exit code is the one the plan alone would give.
+    let t = FakeTransport::new();
+    t.push_response(200, vec![], r#"{"visibility":"PRIVATE"}"#);
+    let q = Project::with_yml(&format!(
+        "{BASE}experience:
+  visibility: public
+"
+    ));
+    let free = q.plan(&["--env", "production", "--detailed-exitcode"], t);
+    assert!(!free.err.contains("another apply"));
+    let t = FakeTransport::new();
+    t.push_response(200, vec![], r#"{"visibility":"PRIVATE"}"#);
+    let held_exit = p.plan(&["--env", "production", "--detailed-exitcode"], t);
+    assert_eq!(held_exit.code, free.code);
+}
+
+#[test]
+fn a_plan_under_an_expired_lock_does_not_warn() {
+    let p = Project::with_yml(&format!(
+        "{BASE}experience:
+  visibility: public
+"
+    ));
+    runtime()
+        .block_on(rollout_state::acquire_lock(
+            &FileStore::new(p.state_dir("production")),
+            "dead-run",
+            1_800_000_000 - 2000,
+            600,
+            None,
+        ))
+        .unwrap();
+    let t = FakeTransport::new();
+    t.push_response(200, vec![], r#"{"visibility":"PRIVATE"}"#);
+    let outcome = p.plan(&["--env", "production"], t);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+    assert!(!outcome.err.contains("another apply"), "{}", outcome.err);
 }

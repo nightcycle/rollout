@@ -417,7 +417,6 @@ async fn the_read_that_confirms_a_write_calls_the_shared_source_again() {
                 lock_owner: "me",
                 now: 1_000,
                 lock_seconds: 600,
-                wall_clock: None,
             },
         },
         &mut state,

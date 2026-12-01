@@ -222,6 +222,17 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 "valueLocation.valuePath",
             ],
         ),
+        (
+            "serverAttribute",
+            vec![
+                "name",
+                "dataType",
+                "defaultValue.sourceCase",
+                "defaultValue.constant.stringValue",
+                "defaultValue.constant.type",
+            ],
+        ),
+        ("secret", vec!["domain"]),
         ("asset", vec!["type", "name", "description", "state"]),
         (
             "config",
@@ -251,7 +262,7 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 .map(move |(name, _)| format!("{}.{name}", definition.kind))
         })
         .collect();
-    assert_eq!(expected.len(), 49);
+    assert_eq!(expected.len(), 55);
     assert_eq!(actual, expected);
 }
 
@@ -952,7 +963,6 @@ fn builtin_write_targets_and_removal_policies() {
                 "teamCreate",
                 "activate",
                 "deactivate",
-                "icon",
                 "sourceLanguage",
             ],
             None,

@@ -7,7 +7,7 @@ use std::path::Path;
 
 use rollout_client::{CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
-use rollout_lenient::{Presence, Reader, Warnings};
+use rollout_lenient::Warnings;
 use rollout_resources::{
     ContextValues, Definition, Difference, Observed, ParamContext, PropertyDef, PropertyKind,
     Sources, compare, listing_uses_context, missing_required, normalize_desired, observe_property,
@@ -311,7 +311,7 @@ fn parse_desired(
         if property.read_only {
             return Err(EngineError::Invalid {
                 location: here,
-                message: "this property is read-only and cannot be set".to_owned(),
+                message: "rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from rollout.yml".to_owned(),
             });
         }
         let normalized =
@@ -538,6 +538,8 @@ async fn plan_existing<T: Transport, C: Clock>(
             if desired.iter().any(|(d, _)| d == name)
                 || listed.contains(&name)
                 || definition.property(name).is_some_and(is_file)
+                // A sealed value is never read, and never taken from Roblox.
+                || definition.property(name).is_some_and(is_sealed)
             {
                 continue;
             }
@@ -709,28 +711,15 @@ async fn plan_existing<T: Transport, C: Clock>(
             unreadable.push(name.to_owned());
             continue;
         };
-        // What a `whole` target carries is read quietly: an item that has no such field is
-        // normal, and only a value that cannot be read is worth a warning.
+        // What a `whole` target carries is read as any property is: Known, Absent (the item does
+        // not have it: the call leaves it out, or sends its default) or Unknown (skips the change,
+        // with the warning the reader gave). A field that is missing is unknown unless the
+        // definition says Roblox omits it while unset.
         let carried = whole_listed.contains(&name);
-        let mut scratch = Warnings::new();
-        let observed = observe_property(
-            name,
-            property,
-            &sources,
-            address,
-            if carried { &mut scratch } else { warnings },
-        );
-        match observed {
+        match observe_property(name, property, &sources, address, warnings) {
             Observed::Known(value) if !value.is_null() => live.push((name.to_owned(), value)),
-            // The item has no such value: the call leaves it out (or sends its default).
             Observed::Absent | Observed::Known(_) if carried => {}
-            Observed::Unknown if carried && not_in_response(property, &sources) => {}
-            _ => {
-                if carried {
-                    warnings.extend(scratch);
-                }
-                unreadable.push(name.to_owned());
-            }
+            _ => unreadable.push(name.to_owned()),
         }
     }
     let replacing = changes
@@ -780,11 +769,26 @@ async fn plan_existing<T: Transport, C: Clock>(
                 desired,
                 live: &live,
                 unread: &unread,
+                address,
             };
             let refused = changes.iter().enumerate().find_map(|(index, change)| {
                 crate::companions::together(definition, &change.name, &change.to, known)
-                    .err()
-                    .map(|refused| (index, refused.reason))
+                    .map(|group| {
+                        // A sealed value that comes along needs its variable to hold something.
+                        group.iter().skip(1).find_map(|(name, value)| {
+                            let sealed = definition.property(name).is_some_and(is_sealed);
+                            sealed
+                                .then(|| seals.missing(value))
+                                .flatten()
+                                .map(|reason| crate::companions::Refused {
+                                    reason: format!("{name} must be sent with it, and {reason}"),
+                                })
+                        })
+                    })
+                    .map_or_else(
+                        |refused| Some((index, refused.reason)),
+                        |found| found.map(|refused| (index, refused.reason)),
+                    )
             });
             let Some((index, reason)) = refused else {
                 break;
@@ -818,25 +822,6 @@ async fn plan_existing<T: Transport, C: Clock>(
         },
         gone,
     })
-}
-
-/// Whether every place the property is read from is a field the response does not have, or has as
-/// null: the item does not have the property, which is not the same as being unable to read it.
-fn not_in_response(property: &rollout_resources::PropertyDef, sources: &Sources) -> bool {
-    !property.read.is_empty()
-        && property.read.iter().all(|reference| {
-            let Some(root) = sources.get(&reference.source) else {
-                return false;
-            };
-            let Ok(pointer) = sources.resolve(&reference.pointer) else {
-                return false;
-            };
-            let mut scratch = Warnings::new();
-            matches!(
-                Reader::new(root, String::new(), &mut scratch).presence(&pointer),
-                Presence::Missing | Presence::Null
-            )
-        })
 }
 
 fn key_text(value: &Value) -> String {

@@ -68,7 +68,6 @@ experience:
   archived: true
   teamCreate: true
   sourceLanguage: "..."
-  icon: "assets/example.png"
 ```
 
 | Property | Type | Values | Default | Notes |
@@ -114,7 +113,7 @@ experience:
 | `archived` | boolean |  |  | needs a cookie to read; needs a cookie to write |
 | `teamCreate` | boolean |  |  |  |
 | `sourceLanguage` | string |  |  | needs a cookie to read; caution: Roblox's document lists, among this change's errors, a failure to disable automatic translation status for languages, which suggests the change turns automatic translation off. |
-| `icon` | file | `png` |  | Roblox leaves it out while unset; in doubt: Roblox's document says this upload refuses the source language (error 26, You can't update translations for source language), and it has no other upload for the source language. |
+| `icon` | file | `png` |  | read-only; Roblox leaves it out while unset |
 
 ## `places`
 
@@ -262,7 +261,7 @@ secrets:
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
 | `value` | sealed |  |  | write-only: name an environment variable, not the value; it is encrypted and sent when the item is created, and afterwards only with `--rewrite` |
-| `domain` | string |  |  | in doubt: Whether Roblox accepts an update that carries the domain alone, without the value and its key ID, has not been tried. |
+| `domain` | string |  |  | caution: Roblox refuses a change of domain that does not carry the value (seen live on 2026-12-01: Secret content required), so the value is sealed from its environment variable and sent again. If the variable holds a different value, the secret changes with the domain. |
 
 ## `notifications`
 
@@ -365,15 +364,15 @@ playerAttributes:
 |---|---|---|---|---|
 | `name` | string |  |  | set at creation only |
 | `dataType` | enum | `Invalid`, `Bool`, `Number`, `String` |  | set at creation only |
-| `defaultValue.boolValue` | boolean |  |  | written together with `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath`; in doubt: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both. |
-| `defaultValue.numericValue` | number |  |  | written together with `defaultValue.boolValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath`; in doubt: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both. |
-| `defaultValue.stringValue` | string |  |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath`; in doubt: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both. |
-| `defaultValue.type` | enum | `Invalid`, `Bool`, `Number`, `String` |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath`; in doubt: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both. |
-| `valueLocation.locationCase` | enum | `Invalid`, `DataStoreLocation` |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath`; in doubt: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both. |
-| `valueLocation.dataStoreName` | string |  |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath`; in doubt: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both. |
-| `valueLocation.scope` | string |  |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.keyTemplate`, `valueLocation.valuePath`; in doubt: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both. |
-| `valueLocation.keyTemplate` | string |  |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.valuePath`; in doubt: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both. |
-| `valueLocation.valuePath` | string |  |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`; in doubt: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both. |
+| `defaultValue.boolValue` | boolean |  |  | written together with `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath` |
+| `defaultValue.numericValue` | number |  |  | written together with `defaultValue.boolValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath` |
+| `defaultValue.stringValue` | string |  |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath` |
+| `defaultValue.type` | enum | `Invalid`, `Bool`, `Number`, `String` |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath` |
+| `valueLocation.locationCase` | enum | `Invalid`, `DataStoreLocation` |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath` |
+| `valueLocation.dataStoreName` | string |  |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath` |
+| `valueLocation.scope` | string |  |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.keyTemplate`, `valueLocation.valuePath` |
+| `valueLocation.keyTemplate` | string |  |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.valuePath` |
+| `valueLocation.valuePath` | string |  |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate` |
 
 ## `serverAttributes`
 
@@ -405,16 +404,16 @@ serverAttributes:
 |---|---|---|---|---|
 | `name` | string |  |  | set at creation only |
 | `dataType` | enum | `Invalid`, `Bool`, `Number`, `String` |  | set at creation only |
-| `defaultValue.sourceCase` | enum | `Invalid`, `Constant`, `PlayerAttributeReference` |  | written together with `defaultValue.constant.boolValue`, `defaultValue.constant.numericValue`, `defaultValue.constant.stringValue`, `defaultValue.constant.type`, `defaultValue.playerAttributeReference`; in doubt: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried. |
-| `defaultValue.constant.boolValue` | boolean |  |  | written together with `defaultValue.sourceCase`, `defaultValue.constant.numericValue`, `defaultValue.constant.stringValue`, `defaultValue.constant.type`, `defaultValue.playerAttributeReference`; in doubt: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried. |
-| `defaultValue.constant.numericValue` | number |  |  | written together with `defaultValue.sourceCase`, `defaultValue.constant.boolValue`, `defaultValue.constant.stringValue`, `defaultValue.constant.type`, `defaultValue.playerAttributeReference`; in doubt: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried. |
-| `defaultValue.constant.stringValue` | string |  |  | written together with `defaultValue.sourceCase`, `defaultValue.constant.boolValue`, `defaultValue.constant.numericValue`, `defaultValue.constant.type`, `defaultValue.playerAttributeReference`; in doubt: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried. |
-| `defaultValue.constant.type` | enum | `Invalid`, `Bool`, `Number`, `String` |  | written together with `defaultValue.sourceCase`, `defaultValue.constant.boolValue`, `defaultValue.constant.numericValue`, `defaultValue.constant.stringValue`, `defaultValue.playerAttributeReference`; in doubt: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried. |
-| `defaultValue.playerAttributeReference` | string |  |  | written together with `defaultValue.sourceCase`, `defaultValue.constant.boolValue`, `defaultValue.constant.numericValue`, `defaultValue.constant.stringValue`, `defaultValue.constant.type`; in doubt: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried. |
+| `defaultValue.sourceCase` | enum | `Invalid`, `Constant`, `PlayerAttributeReference` |  | written together with `defaultValue.constant.boolValue`, `defaultValue.constant.numericValue`, `defaultValue.constant.stringValue`, `defaultValue.constant.type`, `defaultValue.playerAttributeReference` |
+| `defaultValue.constant.boolValue` | boolean |  |  | written together with `defaultValue.sourceCase`, `defaultValue.constant.numericValue`, `defaultValue.constant.stringValue`, `defaultValue.constant.type`, `defaultValue.playerAttributeReference` |
+| `defaultValue.constant.numericValue` | number |  |  | written together with `defaultValue.sourceCase`, `defaultValue.constant.boolValue`, `defaultValue.constant.stringValue`, `defaultValue.constant.type`, `defaultValue.playerAttributeReference` |
+| `defaultValue.constant.stringValue` | string |  |  | written together with `defaultValue.sourceCase`, `defaultValue.constant.boolValue`, `defaultValue.constant.numericValue`, `defaultValue.constant.type`, `defaultValue.playerAttributeReference` |
+| `defaultValue.constant.type` | enum | `Invalid`, `Bool`, `Number`, `String` |  | written together with `defaultValue.sourceCase`, `defaultValue.constant.boolValue`, `defaultValue.constant.numericValue`, `defaultValue.constant.stringValue`, `defaultValue.playerAttributeReference` |
+| `defaultValue.playerAttributeReference` | string |  |  | written together with `defaultValue.sourceCase`, `defaultValue.constant.boolValue`, `defaultValue.constant.numericValue`, `defaultValue.constant.stringValue`, `defaultValue.constant.type` |
 
 ## `scoringConfigurations`
 
-A matchmaking scoring configuration: how servers are scored for players. Custom signals and place links are not defined.
+A matchmaking scoring configuration: how servers are scored for players. Place links are not defined.
 
 The label is your choice. `rollout import` derives a label from `scoring` at `/scoringConfiguration/name`, in lower camel case.
 
@@ -444,16 +443,16 @@ scoringConfigurations:
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
 | `name` | string |  |  | written together with `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`, `customSignalWeights` |
-| `weights.occupancy` | number |  |  | written together with `name`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`, `customSignalWeights` |
-| `weights.age` | number |  |  | written together with `name`, `weights.occupancy`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`, `customSignalWeights` |
-| `weights.language` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`, `customSignalWeights` |
-| `weights.latency` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`, `customSignalWeights` |
-| `weights.preferredPlayers` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`, `customSignalWeights` |
-| `weights.voiceChat` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`, `customSignalWeights` |
-| `weights.deviceType` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.playHistory`, `weights.textChat`, `customSignalWeights` |
-| `weights.playHistory` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.textChat`, `customSignalWeights` |
-| `weights.textChat` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `customSignalWeights` |
-| `customSignalWeights` | json |  | `{}` | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`; in doubt: Seen live only as an empty map. Whether a map with entries reads back in the form it is written is not known.; a whole value: lists and maps are compared and written as one piece |
+| `weights.occupancy` | number |  |  | written together with `name`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`, `customSignalWeights`; Roblox leaves it out while unset |
+| `weights.age` | number |  |  | written together with `name`, `weights.occupancy`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`, `customSignalWeights`; Roblox leaves it out while unset |
+| `weights.language` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`, `customSignalWeights`; Roblox leaves it out while unset |
+| `weights.latency` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`, `customSignalWeights`; Roblox leaves it out while unset |
+| `weights.preferredPlayers` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`, `customSignalWeights`; Roblox leaves it out while unset |
+| `weights.voiceChat` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`, `customSignalWeights`; Roblox leaves it out while unset |
+| `weights.deviceType` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.playHistory`, `weights.textChat`, `customSignalWeights`; Roblox leaves it out while unset |
+| `weights.playHistory` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.textChat`, `customSignalWeights`; Roblox leaves it out while unset |
+| `weights.textChat` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `customSignalWeights`; Roblox leaves it out while unset |
+| `customSignalWeights` | json |  | `{}` | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`; in doubt: Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried.; a whole value: lists and maps are compared and written as one piece |
 | `template` | enum | `NotApplicable`, `UseDefault` |  | set at creation only |
 
 ## `analyticsAlerts`
@@ -548,22 +547,20 @@ An image on the experience's page, in the source language, shown in order with a
 The label is your choice. `rollout import` derives a label from `item` at `/mediaAssetAltText`, in lower camel case.
 
 `rollout import` can discover items of this kind.
-rollout can create one.
-Removing one from the project calls Roblox to remove it (`DELETE gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/images/{imageId}`), then drops it from state.
-The order of items matters: rollout writes them in project order.
+rollout cannot create one.
+Removing one from the project only drops it from state.
+rollout does not manage the order of items.
 It needs the experience's source language.
 
 ```yaml
 thumbnails:
-  example:
-    image: "assets/example.png"
-    altText: "..."
+  example: {}
 ```
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
-| `image` | file | `png` |  | needs a cookie to read; set at creation only; changing it replaces the item; in doubt: Roblox's document says the upload, the order and the delete of a thumbnail each refuse the source language (errors 26 and 23, You can't update translations for source language). Its upload for the source language is another call, which rollout does not use yet. |
-| `altText` | string |  | `""` | needs a cookie to read; in doubt: Roblox's document says this call refuses the source language (error 26, You can't update translations for source language). |
+| `image` | file | `png` |  | read-only; needs a cookie to read |
+| `altText` | string |  | `""` | read-only; needs a cookie to read |
 | `state` | enum | `approved`, `pendingReview`, `unavailable`, `rejected`, `error` |  | read-only; needs a cookie to read |
 
 ## `assets`

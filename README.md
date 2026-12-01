@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-24 kinds, 180 properties: 107 documented, 24 probed, 49 verified, 21 in doubt.
+24 kinds, 180 properties: 101 documented, 24 probed, 55 verified, 2 in doubt.
 
 #### `experience`
 
@@ -92,7 +92,7 @@ Can be updated. rollout cannot list this kind. rollout cannot create one. Removi
 | `archived` | boolean | 🍪 | 🍪 | 🍪 | probed |
 | `teamCreate` | boolean | ✅ | ✅ | ✅ | probed |
 | `sourceLanguage` | string | 🍪 | 🍪 | ✅ | documented |
-| `icon` | file | ✅ | ✅ | ✅ | documented, in doubt |
+| `icon` | file | ✅ | ✅ | ❌ | documented |
 
 #### `places`
 
@@ -153,7 +153,7 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
 | `value` | sealed | ❌ | ❌ | ✅ | documented |
-| `domain` | string | ✅ | ✅ | ✅ | documented, in doubt |
+| `domain` | string | ✅ | ✅ | ✅ | verified |
 
 #### `notifications`
 
@@ -194,15 +194,15 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 |---|---|---|---|---|---|
 | `name` | string | ✅ | ✅ | ✅ (at creation) | verified |
 | `dataType` | enum | ✅ | ✅ | ✅ (at creation) | verified |
-| `defaultValue.boolValue` | boolean | ✅ | ✅ | ✅ | documented, in doubt |
-| `defaultValue.numericValue` | number | ✅ | ✅ | ✅ | verified, in doubt |
-| `defaultValue.stringValue` | string | ✅ | ✅ | ✅ | documented, in doubt |
-| `defaultValue.type` | enum | ✅ | ✅ | ✅ | verified, in doubt |
-| `valueLocation.locationCase` | enum | ✅ | ✅ | ✅ | verified, in doubt |
-| `valueLocation.dataStoreName` | string | ✅ | ✅ | ✅ | verified, in doubt |
-| `valueLocation.scope` | string | ✅ | ✅ | ✅ | verified, in doubt |
-| `valueLocation.keyTemplate` | string | ✅ | ✅ | ✅ | verified, in doubt |
-| `valueLocation.valuePath` | string | ✅ | ✅ | ✅ | verified, in doubt |
+| `defaultValue.boolValue` | boolean | ✅ | ✅ | ✅ | documented |
+| `defaultValue.numericValue` | number | ✅ | ✅ | ✅ | verified |
+| `defaultValue.stringValue` | string | ✅ | ✅ | ✅ | documented |
+| `defaultValue.type` | enum | ✅ | ✅ | ✅ | verified |
+| `valueLocation.locationCase` | enum | ✅ | ✅ | ✅ | verified |
+| `valueLocation.dataStoreName` | string | ✅ | ✅ | ✅ | verified |
+| `valueLocation.scope` | string | ✅ | ✅ | ✅ | verified |
+| `valueLocation.keyTemplate` | string | ✅ | ✅ | ✅ | verified |
+| `valueLocation.valuePath` | string | ✅ | ✅ | ✅ | verified |
 
 #### `serverAttributes`
 
@@ -210,14 +210,14 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `name` | string | ✅ | ✅ | ✅ (at creation) | documented |
-| `dataType` | enum | ✅ | ✅ | ✅ (at creation) | documented |
-| `defaultValue.sourceCase` | enum | ✅ | ✅ | ✅ | documented, in doubt |
-| `defaultValue.constant.boolValue` | boolean | ✅ | ✅ | ✅ | documented, in doubt |
-| `defaultValue.constant.numericValue` | number | ✅ | ✅ | ✅ | documented, in doubt |
-| `defaultValue.constant.stringValue` | string | ✅ | ✅ | ✅ | documented, in doubt |
-| `defaultValue.constant.type` | enum | ✅ | ✅ | ✅ | documented, in doubt |
-| `defaultValue.playerAttributeReference` | string | ✅ | ✅ | ✅ | documented, in doubt |
+| `name` | string | ✅ | ✅ | ✅ (at creation) | verified |
+| `dataType` | enum | ✅ | ✅ | ✅ (at creation) | verified |
+| `defaultValue.sourceCase` | enum | ✅ | ✅ | ✅ | verified |
+| `defaultValue.constant.boolValue` | boolean | ✅ | ✅ | ✅ | documented |
+| `defaultValue.constant.numericValue` | number | ✅ | ✅ | ✅ | documented |
+| `defaultValue.constant.stringValue` | string | ✅ | ✅ | ✅ | verified |
+| `defaultValue.constant.type` | enum | ✅ | ✅ | ✅ | verified |
+| `defaultValue.playerAttributeReference` | string | ✅ | ✅ | ✅ | documented |
 
 #### `scoringConfigurations`
 
@@ -282,12 +282,12 @@ Can be listed and updated. rollout cannot create one. Removing one calls Roblox,
 
 #### `thumbnails`
 
-Can be listed, created and updated. Removing one calls Roblox, then drops it from state.
+Can be listed. rollout cannot create one. rollout cannot update one. Removing one only drops it from state.
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `image` | file | ✅ | 🍪 | ✅ (at creation) | documented, in doubt |
-| `altText` | string | 🍪 | 🍪 | ✅ | documented, in doubt |
+| `image` | file | ✅ | 🍪 | ❌ | documented |
+| `altText` | string | ❌ | 🍪 | ❌ | documented |
 | `state` | enum | ❌ | 🍪 | ❌ | documented |
 
 #### `assets`
@@ -397,26 +397,7 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 
 **In doubt.**
 
-- `experience.icon`: Roblox's document says this upload refuses the source language (error 26, You can't update translations for source language), and it has no other upload for the source language.
-- `secrets.domain`: Whether Roblox accepts an update that carries the domain alone, without the value and its key ID, has not been tried.
-- `playerAttributes.defaultValue.boolValue`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
-- `playerAttributes.defaultValue.numericValue`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
-- `playerAttributes.defaultValue.stringValue`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
-- `playerAttributes.defaultValue.type`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
-- `playerAttributes.valueLocation.locationCase`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
-- `playerAttributes.valueLocation.dataStoreName`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
-- `playerAttributes.valueLocation.scope`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
-- `playerAttributes.valueLocation.keyTemplate`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
-- `playerAttributes.valueLocation.valuePath`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
-- `serverAttributes.defaultValue.sourceCase`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
-- `serverAttributes.defaultValue.constant.boolValue`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
-- `serverAttributes.defaultValue.constant.numericValue`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
-- `serverAttributes.defaultValue.constant.stringValue`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
-- `serverAttributes.defaultValue.constant.type`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
-- `serverAttributes.defaultValue.playerAttributeReference`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
-- `scoringConfigurations.customSignalWeights`: Seen live only as an empty map. Whether a map with entries reads back in the form it is written is not known.
-- `thumbnails.image`: Roblox's document says the upload, the order and the delete of a thumbnail each refuse the source language (errors 26 and 23, You can't update translations for source language). Its upload for the source language is another call, which rollout does not use yet.
-- `thumbnails.altText`: Roblox's document says this call refuses the source language (error 26, You can't update translations for source language).
+- `scoringConfigurations.customSignalWeights`: Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried.
 - `assets.file`: Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.
 
 <!-- coverage:end -->

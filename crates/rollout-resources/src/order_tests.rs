@@ -126,14 +126,11 @@ fn the_thumbnail_definition_parses_with_every_new_key() {
 
 #[test]
 fn a_definition_without_the_new_keys_has_none_of_them() {
-    // Thumbnails are the one built-in kind that is ordered and replaced. The supported languages
-    // and the three kinds of translator are the ones that filter their list with `where`.
+    // No built-in kind is ordered or replaced: Roblox refuses the writes that thumbnails, the one
+    // kind that was, offered for the source language, so the definition is read and import only
+    // (`resources/thumbnail.yml`). The supported languages and the three kinds of translator are
+    // the ones that filter their list with `where`.
     for definition in builtin().unwrap() {
-        if definition.kind == "thumbnail" {
-            assert!(definition.order.is_some());
-            assert!(definition.properties.iter().any(|(_, p)| p.recreate));
-            continue;
-        }
         assert!(definition.order.is_none(), "{}", definition.kind);
         assert!(
             definition.list.as_ref().is_none_or(|l| l.filters.is_empty()

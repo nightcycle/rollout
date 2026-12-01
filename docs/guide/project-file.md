@@ -155,7 +155,7 @@ Rules that apply everywhere:
 
 - **What you do not write is not managed.** A property missing from the file is left as it is on Roblox. Plan does not compare it and apply does not change it.
 - **Unknown properties are errors**, with a suggestion where one is close: `error: passes.vip.pric: unknown property; did you mean `price`?`. This is checked before reading the managed resources; data store state may already have been read.
-- **Properties with ❌ in the Write column cannot be set.** The experience's `name` and `description` are examples. Writing one is an error: `this property is read-only and cannot be set`.
+- **Properties with ❌ in the Write column cannot be set.** The experience's `name` and `description` are examples. Setting one is an error that says so, with its location: `rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from rollout.yml`.
 - **Values have types.** `price: abc` is an error, with its location, before reading the managed resources. Enums take the names in the definition (`visibility: public`), not Roblox's raw values. A `flags` property, such as `devices`, takes a list of the members that are on, and a member the list leaves out is off. A `json` property takes a whole, non-null YAML value, such as an event's categories or a config's entries; nested nulls are allowed. A change sends the whole value, and its field names are Roblox's own. See the [resource reference](reference.md) for what each property accepts.
 - **There are no pass-through fields.** A key named `extra` under a resource is an error, like any unknown property: `passes.vip.extra: rollout has no pass-through fields. To use a field rollout does not know, add it as a property in a patch file under patches/ (see docs/guide/when-roblox-changes.md).` See [When Roblox changes](when-roblox-changes.md).
 - **A property with a 🍪** needs the cookie. See [Authentication](authentication.md).
@@ -212,7 +212,7 @@ The translation's code must be a language the experience supports. The source la
 
 A config change overwrites a draft and then publishes it immediately. For an update, set all three writable values: `entries`, `conditionalRules.rules` and `conditionalRules.rulesOrder`. They are written together even when only one changes. If a companion is missing from the project or unreadable, apply skips the change so the overwrite cannot clear an unmanaged value. First publish, an entry change and its removal were seen live in the sandbox on 2026-12-01. Roblox returned null for no conditional rules; rollout treats that as empty rules and order.
 
-The order of labels under `thumbnails` is the wanted order, for the experience's source language. **Roblox refused its per-language upload, alt text, order and delete calls live on 2026-12-01.** The documented upload with no language was accepted, but returned an ID the thumbnail list does not use. rollout reads and imports these thumbnails but cannot write them; the plan still carries the warning under those changes. Roblox also refused the source-language upload for `experience.icon`, and no other documented call sets it. Icons under `icons` and thumbnails for other languages were not tried. Whether Roblox's list order is the display order remains untested.
+**Roblox refused the per-language upload, alt text, order and delete calls for thumbnails live on 2026-12-01,** and the documented upload with no language returned an ID the thumbnail list does not use. So rollout does not offer these writes: thumbnails are read and imported only. A label under `thumbnails` that is not bound is a skip that says `rollout cannot create a thumbnail`, not a create that would fail; setting `image` or `altText` is an error that says rollout cannot write the property; and removing a bound label forgets it and says Roblox still has the thumbnail. Roblox also refused the source-language upload for `experience.icon`, and no other documented call sets it, so the icon is read and imported only too. A project can put a write back with a patch file. Icons under `icons` and thumbnails for other languages were not tried. Whether Roblox's list order is the display order remains untested.
 
 ## Secrets
 
@@ -232,7 +232,7 @@ The label is the secret's ID on Roblox, as written: letters, digits and undersco
 - **Nothing derived from the value is kept.** State holds no hash of it. If Roblox rotates the experience's public key between the plan and the apply, the call fails with Roblox's message; run the plan again.
 - **A literal value is refused** with its location, before anything is read: `a secret's value is not written in rollout.yml; name an environment variable: value: { env: NAME }`.
 - **Import** brings each secret's `domain` and no value, and says so: `secrets: values cannot be read; add value: { env: NAME } to create or rewrite one`.
-- The update of a secret's `domain` alone, without the value, has not been tried against Roblox; the plan marks it `in doubt`.
+- **Changing the domain sends the value again.** Roblox refuses a change of domain without the value (seen live on 2026-12-01: `Secret content required`), so a change of `domain` carries `value` too, sealed from its variable and sent with the key's ID. The plan lists it under the change as `value: (sealed, from $DISCORD_WEBHOOK_URL)` with a caution. If the variable holds a different value than before, the secret changes with the domain; if the variable is not set, or the project does not set `value`, the change is skipped and says so.
 
 ## Removing a resource
 
@@ -255,7 +255,7 @@ What removal does depends on the kind. This is taken from the `remove` key of ea
 | `scoringConfigurations` | Calls Roblox to delete the configuration, then drops it from state. |
 | `analyticsAlerts` | Calls Roblox to delete the alert, then drops it from state. |
 | `logAttributeRules` | Calls Roblox to delete the rule, then drops it from state. |
-| `thumbnails` | Attempts the per-language delete, which Roblox refused for the source language live on 2026-12-01. rollout cannot remove these thumbnails. |
+| `thumbnails` | Nothing on Roblox: rollout cannot remove a thumbnail (Roblox refused the delete for the source language live on 2026-12-01), so it forgets the label and says Roblox still has it. |
 | `assets` | Drops the label from state. The asset stays on Roblox; set its `state: archived` to archive it explicitly. |
 | `configs` | Drops the label from state. The published config and its draft stay on Roblox. |
 | `languages` | Calls Roblox with the cookie to remove the supported language, then drops it from state; seen live for Spanish on 2026-12-01. Whether this also deletes translations is untested: the translation was removed first. |

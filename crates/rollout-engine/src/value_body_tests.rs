@@ -106,7 +106,6 @@ async fn send(name: &str, definition: Definition, old: Value, value: Value) -> (
                 lock_owner: "me",
                 now: 1_000,
                 lock_seconds: 600,
-                wall_clock: None,
             },
         },
         &mut state,

@@ -364,3 +364,108 @@ fn an_unread_property_says_what_a_selection_looked_for() {
         "the live value could not be read"
     );
 }
+
+// Round 7, fix 13: a list whose last page still has a cursor.
+
+fn secret_page(ids: &[&str], next: &str) -> Value {
+    let items: Vec<Value> = ids
+        .iter()
+        .map(|id| json!({"id": id, "domain": "example.com"}))
+        .collect();
+    json!({"secrets": items, "nextPageCursor": next})
+}
+
+fn secret_list_without_last_empty() -> rollout_resources::Definition {
+    let mut definition = definition("secret");
+    if let Some(list) = definition.list.as_mut()
+        && let Some(page) = list.page.as_mut()
+    {
+        page.last_empty = false;
+    }
+    definition
+}
+
+#[tokio::test]
+async fn a_list_that_says_its_last_page_has_a_cursor_ends_at_the_first_empty_page() {
+    let (client, transport) = client();
+    assert!(
+        definition("secret")
+            .list
+            .as_ref()
+            .and_then(|l| l.page.as_ref())
+            .is_some_and(|p| p.last_empty),
+        "the secrets list says so"
+    );
+    transport.push_json(200, secret_page(&["S1"], "c1"));
+    transport.push_json(200, secret_page(&[], "c2"));
+    let mut warnings = Warnings::new();
+    let items = list_items(
+        &client,
+        &definition("secret"),
+        &CONTEXT,
+        &ContextRead::default(),
+        &mut warnings,
+    )
+    .await
+    .unwrap();
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["S1"]);
+    assert_eq!(transport.requests().len(), 2);
+    assert!(warnings.is_empty());
+}
+
+#[tokio::test]
+async fn an_empty_first_page_with_a_cursor_gives_no_items_and_no_error() {
+    let (client, transport) = client();
+    transport.push_json(200, secret_page(&[], "c1"));
+    let mut warnings = Warnings::new();
+    let items = list_items(
+        &client,
+        &definition("secret"),
+        &CONTEXT,
+        &ContextRead::default(),
+        &mut warnings,
+    )
+    .await
+    .unwrap();
+    assert!(items.is_empty());
+    assert_eq!(transport.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn without_last_empty_an_empty_page_with_a_new_cursor_is_followed_as_before() {
+    let (client, transport) = client();
+    transport.push_json(200, secret_page(&["S1"], "c1"));
+    transport.push_json(200, secret_page(&[], "c2"));
+    // The cursor repeats at an empty page: today's rule ends the list there.
+    transport.push_json(200, secret_page(&[], "c2"));
+    let mut warnings = Warnings::new();
+    let items = list_items(
+        &client,
+        &secret_list_without_last_empty(),
+        &CONTEXT,
+        &ContextRead::default(),
+        &mut warnings,
+    )
+    .await
+    .unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(transport.requests().len(), 3);
+    // And a cursor that comes back twice with items is still an error, for every list.
+    let (second, transport) = crate::testing::client();
+    transport.push_json(200, secret_page(&["S1"], "same"));
+    transport.push_json(200, secret_page(&["S2"], "same"));
+    let err = list_items(
+        &second,
+        &definition("secret"),
+        &CONTEXT,
+        &ContextRead::default(),
+        &mut Warnings::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, EngineError::List { message, .. } if message.contains("twice")),
+        "{err}"
+    );
+}

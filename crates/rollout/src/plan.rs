@@ -8,7 +8,8 @@ use std::path::PathBuf;
 use clap::Args;
 use rollout_client::Credentials;
 use rollout_engine::{
-    Action, EngineError, OrderPlan, Plan, PlanInput, ResourcePlan, Sealing, sent_along,
+    Action, EngineError, OrderPlan, Origin, Plan, PlanInput, ResourcePlan, Sealing, SentWith,
+    sent_values,
 };
 use rollout_http::{Clock, Transport};
 use rollout_resources::{Definition, PropertyKind, RemoveDef, sealed_variable};
@@ -94,6 +95,23 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         }
     };
 
+    // The state was read above, and the lock is read now, before Roblox is: a run that is applying
+    // has taken it before its first save, so this plan is either made from a state that run has
+    // already moved, or sees the lock. It cannot be trusted until that run is over.
+    match context.lock_held_by_another().await {
+        Ok(Some(_)) => {
+            let _ = writeln!(
+                err,
+                "warning: another apply is running on {}; this plan may be out of date before it is read",
+                context.environment.name
+            );
+        }
+        Ok(None) => {}
+        Err(message) => {
+            let _ = writeln!(err, "warning: {message}");
+        }
+    }
+
     let input = PlanInput {
         definitions: &context.definitions,
         sections: &context.sections,
@@ -118,6 +136,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         let mut value = plan_json(&plan, &context.environment.name, &undocumented);
         add_doubts(&mut value, &plan, &context.definitions);
         add_cautions(&mut value, &plan, &context.definitions);
+        add_sent_with(&mut value, &plan, &context.definitions);
         let text = serde_json::to_string_pretty(&value).unwrap_or_default();
         let _ = writeln!(out, "{text}");
     } else {
@@ -310,13 +329,17 @@ fn doubt_of<'a>(definitions: &'a [Definition], kind: &str, property: &str) -> Op
         .and_then(|p| p.doubt.as_deref())
 }
 
-/// Whether any change in the plan writes a property whose write is in doubt.
+/// Whether any change in the plan writes a property whose write is in doubt, or carries one.
 fn any_doubt(plan: &Plan, definitions: &[Definition]) -> bool {
     plan.resources.iter().any(|resource| {
         resource
             .changes
             .iter()
             .any(|c| doubt_of(definitions, &resource.kind, &c.name).is_some())
+            || sent_with_of(definitions, resource)
+                .iter()
+                .flat_map(|(_, items)| items)
+                .any(|item| doubt_of(definitions, &resource.kind, &item.name).is_some())
     })
 }
 
@@ -383,14 +406,60 @@ pub(crate) fn add_cautions(value: &mut Value, plan: &Plan, definitions: &[Defini
     }
 }
 
-/// The properties a change sends along that are not changes themselves, by the position of the
-/// change in its resource's `changes`.
-fn sent_with_of(definitions: &[Definition], resource: &ResourcePlan) -> Vec<(usize, Vec<String>)> {
+/// The properties a change sends along that are not changes themselves, with their values and
+/// where the values come from, by the position of the change in its resource's `changes`.
+fn sent_with_of(
+    definitions: &[Definition],
+    resource: &ResourcePlan,
+) -> Vec<(usize, Vec<SentWith>)> {
     definitions
         .iter()
         .find(|d| d.kind == resource.kind)
-        .map(|d| sent_along(d, resource))
+        .map(|d| sent_values(d, resource))
         .unwrap_or_default()
+}
+
+/// Adds `"sentWith"` to each change in the `--json` form: every property the write of the change
+/// carries that is not itself a change, as `{ "name", "value", "from" }` (`from` is `project`,
+/// `roblox`, `default` or `environment`), with the property's `doubt` when it has one. A sealed
+/// value is its variable's name and `from: environment`, never its content.
+pub(crate) fn add_sent_with(value: &mut Value, plan: &Plan, definitions: &[Definition]) {
+    for (resource, planned) in plan.resources.iter().enumerate() {
+        let along = sent_with_of(definitions, planned);
+        for change in 0..planned.changes.len() {
+            let items: Vec<Value> = along
+                .iter()
+                .find(|(at, _)| *at == change)
+                .map(|(_, items)| items.as_slice())
+                .unwrap_or_default()
+                .iter()
+                .map(|item| {
+                    let shown = if item.from == Origin::Environment {
+                        sealed_variable(&item.value).map_or(Value::Null, |name| json!(name))
+                    } else {
+                        item.value.clone()
+                    };
+                    let mut entry = json!({
+                        "name": item.name,
+                        "value": shown,
+                        "from": item.from.name(),
+                    });
+                    if let Some(doubt) = doubt_of(definitions, &planned.kind, &item.name) {
+                        entry["doubt"] = json!(doubt);
+                    }
+                    entry
+                })
+                .collect();
+            if let Some(entry) = value
+                .get_mut("resources")
+                .and_then(|r| r.get_mut(resource))
+                .and_then(|r| r.get_mut("changes"))
+                .and_then(|c| c.get_mut(change))
+            {
+                entry["sentWith"] = Value::Array(items);
+            }
+        }
+    }
 }
 
 const DOUBT_NOTE: &str =
@@ -478,6 +547,14 @@ fn print_resource(
         let _ = writeln!(out, "    caution: {caution}");
     }
     let definition = definitions.iter().find(|d| d.kind == resource.kind);
+    if resource.action == Action::Remove
+        && definition.is_some_and(|d| matches!(d.remove, RemoveDef::None))
+    {
+        let _ = writeln!(
+            out,
+            "    rollout only forgets it: Roblox has no way to remove it, so it stays"
+        );
+    }
     let along = sent_with_of(definitions, resource);
     for (index, change) in resource.changes.iter().enumerate() {
         let kind = definition
@@ -508,8 +585,26 @@ fn print_resource(
             line.push_str(&format!("  ({note})"));
         }
         let _ = writeln!(out, "{line}");
-        if let Some((_, names)) = along.iter().find(|(at, _)| *at == index) {
-            let _ = writeln!(out, "        sent with it: {}", names.join(", "));
+        if let Some((_, items)) = along.iter().find(|(at, _)| *at == index) {
+            let _ = writeln!(out, "        sent with it:");
+            for item in items {
+                let item_kind = definition
+                    .and_then(|d| d.property(&item.name))
+                    .map(|p| &p.kind);
+                let shown = match item.from {
+                    Origin::Environment => show_sealed(&item.value, None),
+                    _ => show_property_value(&item.value, item_kind),
+                };
+                let suffix = match item.from {
+                    Origin::Project | Origin::Environment => "",
+                    Origin::Roblox => "  (from Roblox)",
+                    Origin::Default => "  (default)",
+                };
+                let _ = writeln!(out, "            {}: {shown}{suffix}", item.name);
+                if let Some(doubt) = doubt_of(definitions, &resource.kind, &item.name) {
+                    let _ = writeln!(out, "                in doubt: {doubt}");
+                }
+            }
         }
         if let Some(doubt) = doubt_of(definitions, &resource.kind, &change.name) {
             let _ = writeln!(out, "        in doubt: {doubt}");
@@ -876,14 +971,27 @@ mod doubt_tests {
 
     use super::*;
 
-    const PLAYER: &str = "An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.";
+    const CUSTOM: &str = "Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried.";
     const ALT: &str = "Roblox's document says this call refuses the source language (error 26, You can't update translations for source language).";
 
     fn definitions() -> Vec<Definition> {
-        ["experience", "thumbnail", "playerAttribute"]
+        // The built-in thumbnail offers no write, so the doubt on a create and a replacement is
+        // shown over the fixture that still has them, with the doubt it used to carry.
+        let mut thumbnail = Definition::from_yaml_str(include_str!(
+            "../../rollout-resources/fixtures/writable-thumbnail.yml"
+        ))
+        .unwrap();
+        for (name, property) in &mut thumbnail.properties {
+            if name == "altText" {
+                property.doubt = Some(ALT.to_owned());
+            }
+        }
+        let mut all: Vec<Definition> = ["experience", "scoringConfiguration"]
             .iter()
             .map(|kind| builtin_definition(kind).unwrap().unwrap())
-            .collect()
+            .collect();
+        all.push(thumbnail);
+        all
     }
 
     fn change(name: &str, from: Option<Value>, to: Value) -> PropertyChange {
@@ -939,18 +1047,18 @@ mod doubt_tests {
     #[test]
     fn an_update_that_writes_a_property_in_doubt_says_why_under_the_change() {
         let plan = plan_of(vec![resource(
-            "playerAttributes.skill",
-            "playerAttribute",
+            "scoringConfigurations.casual",
+            "scoringConfiguration",
             Action::Update,
             vec![
-                change("defaultValue.numericValue", Some(json!(1000)), json!(1200)),
+                change("customSignalWeights", Some(json!({})), json!({"skill": 8})),
                 change("name", Some(json!("Old")), json!("New")),
             ],
         )]);
         assert_eq!(
             text(&plan),
             format!(
-                "rollout plan: production (universe 100)\n\n~ playerAttributes.skill\n    defaultValue.numericValue: 1000 \u{2192} 1200\n        in doubt: {PLAYER}\n    name: Old \u{2192} New\n\nPlan: 1 to update.\n{DOUBT_NOTE}\n"
+                "rollout plan: production (universe 100)\n\n~ scoringConfigurations.casual\n    customSignalWeights: {{}} \u{2192} {{\"skill\":8}}\n        in doubt: {CUSTOM}\n    name: Old \u{2192} New\n\nPlan: 1 to update.\n{DOUBT_NOTE}\n"
             )
         );
         assert_eq!(
@@ -1008,18 +1116,18 @@ mod doubt_tests {
     #[test]
     fn json_carries_the_doubt_on_the_change_that_has_one() {
         let plan = plan_of(vec![resource(
-            "playerAttributes.skill",
-            "playerAttribute",
+            "scoringConfigurations.casual",
+            "scoringConfiguration",
             Action::Update,
             vec![
-                change("defaultValue.numericValue", Some(json!(1000)), json!(1200)),
+                change("customSignalWeights", Some(json!({})), json!({"skill": 8})),
                 change("name", Some(json!("Old")), json!("New")),
             ],
         )]);
         let mut value = plan_json(&plan, "production", &Undocumented::new());
         add_doubts(&mut value, &plan, &definitions());
         let changes = &value["resources"][0]["changes"];
-        assert_eq!(changes[0]["doubt"], json!(PLAYER));
+        assert_eq!(changes[0]["doubt"], json!(CUSTOM));
         assert!(changes[1].get("doubt").is_none());
     }
 }
@@ -1041,9 +1149,21 @@ mod caution_tests {
     const ALT_CAUTION: &str = "Roblox's document says this changes more.";
 
     fn definitions() -> Vec<Definition> {
-        let patch = json!({"properties": {"altText": {"caution": ALT_CAUTION}}});
-        let mut all = builtin_with_patches(&[("thumbnail", &patch)]).unwrap();
-        all.retain(|d| ["experience", "thumbnail", "place", "secret"].contains(&d.kind.as_str()));
+        // The built-in thumbnail offers no write; the fixture that still has them carries the
+        // doubt and the caution the tests show.
+        let mut thumbnail = Definition::from_yaml_str(include_str!(
+            "../../rollout-resources/fixtures/writable-thumbnail.yml"
+        ))
+        .unwrap();
+        for (name, property) in &mut thumbnail.properties {
+            if name == "altText" {
+                property.doubt = Some(ALT_DOUBT.to_owned());
+                property.caution = Some(ALT_CAUTION.to_owned());
+            }
+        }
+        let mut all = builtin_with_patches(&[]).unwrap();
+        all.retain(|d| ["experience", "place", "secret"].contains(&d.kind.as_str()));
+        all.push(thumbnail);
         all
     }
 
@@ -1214,5 +1334,195 @@ mod caution_tests {
         assert!(changes[0].get("doubt").is_none());
         assert!(changes[1].get("caution").is_none());
         assert_eq!(value["resources"][1]["caution"], json!(SECRET));
+    }
+}
+
+#[cfg(test)]
+mod sent_with_tests {
+    use rollout_engine::PropertyChange;
+    use rollout_resources::builtin;
+
+    use super::*;
+
+    fn definitions() -> Vec<Definition> {
+        let mut all = builtin().unwrap();
+        all.retain(|d| ["experience", "scoringConfiguration"].contains(&d.kind.as_str()));
+        all
+    }
+
+    fn change(name: &str, from: Option<Value>, to: Value) -> PropertyChange {
+        PropertyChange {
+            name: name.to_owned(),
+            from,
+            to,
+            note: None,
+        }
+    }
+
+    fn resource(
+        address: &str,
+        kind: &str,
+        changes: Vec<PropertyChange>,
+        desired: Vec<(&str, Value)>,
+        live: Vec<(&str, Value)>,
+    ) -> ResourcePlan {
+        let own = |pairs: Vec<(&str, Value)>| {
+            pairs
+                .into_iter()
+                .map(|(name, value)| (name.to_owned(), value))
+                .collect()
+        };
+        ResourcePlan {
+            address: address.to_owned(),
+            kind: kind.to_owned(),
+            id: Some("10".to_owned()),
+            action: Action::Update,
+            changes,
+            skipped: vec![],
+            desired: own(desired),
+            live: own(live),
+            uploads: vec![],
+        }
+    }
+
+    fn plan_of(resources: Vec<ResourcePlan>) -> Plan {
+        Plan {
+            universe: "100".to_owned(),
+            resources,
+            orders: vec![],
+            warnings: Default::default(),
+            contexts: Vec::new(),
+        }
+    }
+
+    fn text(plan: &Plan) -> String {
+        let mut output = Vec::new();
+        print_text(
+            plan,
+            "production",
+            &definitions(),
+            &Undocumented::new(),
+            &mut output,
+        );
+        String::from_utf8(output).unwrap()
+    }
+
+    fn json_of(plan: &Plan) -> Value {
+        let mut value = plan_json(plan, "production", &Undocumented::new());
+        add_doubts(&mut value, plan, &definitions());
+        add_sent_with(&mut value, plan, &definitions());
+        value
+    }
+
+    const CUSTOM_DOUBT: &str = "Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried.";
+
+    fn casual() -> Plan {
+        plan_of(vec![resource(
+            "scoringConfigurations.casual",
+            "scoringConfiguration",
+            vec![change("weights.latency", Some(json!(2)), json!(3))],
+            vec![
+                ("name", json!("Casual Play")),
+                ("weights.latency", json!(3)),
+            ],
+            vec![
+                ("weights.occupancy", json!(1)),
+                ("customSignalWeights", json!({})),
+            ],
+        )])
+    }
+
+    #[test]
+    fn the_text_lists_every_property_sent_with_a_change_with_its_value_and_where_it_is_from() {
+        let shown = text(&casual());
+        assert_eq!(
+            shown,
+            format!(
+                "rollout plan: production (universe 100)\n\n~ scoringConfigurations.casual\n    weights.latency: 2 \u{2192} 3\n        sent with it:\n            name: \"Casual Play\"\n            weights.occupancy: 1  (from Roblox)\n            customSignalWeights: {{}}  (from Roblox)\n                in doubt: {CUSTOM_DOUBT}\n\nPlan: 1 to update.\nSome of these writes are in doubt and have not been tried against Roblox; each says why.\n"
+            )
+        );
+    }
+
+    #[test]
+    fn the_json_gives_each_change_its_sent_with_list_with_the_doubt() {
+        let value = json_of(&casual());
+        let sent = &value["resources"][0]["changes"][0]["sentWith"];
+        assert_eq!(
+            *sent,
+            json!([
+                {"name": "name", "value": "Casual Play", "from": "project"},
+                {"name": "weights.occupancy", "value": 1, "from": "roblox"},
+                {"name": "customSignalWeights", "value": {}, "from": "roblox", "doubt": CUSTOM_DOUBT}
+            ])
+        );
+    }
+
+    #[test]
+    fn a_change_that_carries_nothing_has_an_empty_list() {
+        let plan = plan_of(vec![resource(
+            "experience",
+            "experience",
+            vec![change("name", Some(json!("A")), json!("B"))],
+            vec![("name", json!("B"))],
+            vec![],
+        )]);
+        let value = json_of(&plan);
+        assert_eq!(value["resources"][0]["changes"][0]["sentWith"], json!([]));
+        assert!(!text(&plan).contains("sent with it"));
+    }
+
+    #[test]
+    fn a_masked_pair_shows_the_other_half_with_the_projects_value_and_no_suffix() {
+        let plan = plan_of(vec![resource(
+            "experience",
+            "experience",
+            vec![change(
+                "socialLinks.discord.title",
+                Some(json!("Old")),
+                json!("Chat"),
+            )],
+            vec![
+                ("socialLinks.discord.title", json!("Chat")),
+                ("socialLinks.discord.uri", json!("https://discord.gg/abc")),
+            ],
+            vec![],
+        )]);
+        let shown = text(&plan);
+        assert!(
+            shown.contains(
+                "    socialLinks.discord.title: Old \u{2192} Chat\n        sent with it:\n            socialLinks.discord.uri: \"https://discord.gg/abc\"\n\nPlan:"
+            ),
+            "{shown}"
+        );
+        let value = json_of(&plan);
+        assert_eq!(
+            value["resources"][0]["changes"][0]["sentWith"],
+            json!([{"name": "socialLinks.discord.uri", "value": "https://discord.gg/abc", "from": "project"}])
+        );
+    }
+
+    #[test]
+    fn a_value_from_the_definitions_default_says_so() {
+        // Nothing read and nothing set for the custom signals: the definition's `{}` is sent.
+        let plan = plan_of(vec![resource(
+            "scoringConfigurations.casual",
+            "scoringConfiguration",
+            vec![change("weights.latency", Some(json!(2)), json!(3))],
+            vec![
+                ("name", json!("Casual Play")),
+                ("weights.latency", json!(3)),
+            ],
+            vec![],
+        )]);
+        let shown = text(&plan);
+        assert!(
+            shown.contains("            customSignalWeights: {}  (default)\n"),
+            "{shown}"
+        );
+        let value = json_of(&plan);
+        assert_eq!(
+            value["resources"][0]["changes"][0]["sentWith"][1]["from"],
+            "default"
+        );
     }
 }

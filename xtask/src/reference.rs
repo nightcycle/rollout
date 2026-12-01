@@ -335,7 +335,7 @@ fn notes(
             code_names(companions.iter().map(String::as_str))
         ));
     }
-    if property.omitted_when_unset {
+    if property.omitted_when_unset || property.omitted_at.is_some() {
         notes.push("Roblox leaves it out while unset".to_owned());
     }
     if property.undocumented {

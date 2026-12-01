@@ -31,7 +31,7 @@ use crate::plan::{
     Action, LiveFile, OrderPlan, Plan, PlanInput, PlannedUpload, ResourcePlan, Skipped, plan_with,
 };
 use crate::reader::{
-    ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items,
+    ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items, list_read,
     read_fresh, read_sources, unread_reason,
 };
 use crate::seal::{Sealing, not_set_reason, seal};
@@ -54,6 +54,9 @@ const WAIT_LIMIT: u64 = 5 * 60;
 const RUN_LOCK: &str = "(apply)";
 /// What apply says when the stored state is not the one the plan was made from.
 pub const STALE_PLAN_MESSAGE: &str = "state changed after this plan was made (someone else applied). Nothing was sent. Run rollout apply again.";
+/// Why a removal made by setting values stays unconfirmed when the list does not settle it.
+const REMOVAL_NOT_CONFIRMED: &str =
+    "the list could not be read in full, so the removal is not confirmed";
 const LOCK_LOST: &str =
     "the state lock was lost, so another run may be writing; apply stopped before its next write";
 /// What a run says when a call ran out of the time its lease allowed, and the lease itself still
@@ -78,11 +81,6 @@ pub struct ApplyOptions<'a> {
     pub lock_owner: &'a str,
     pub now: u64,
     pub lock_seconds: u64,
-    /// The wall clock, in whole Unix seconds, read afresh each time it is called. The lease is
-    /// measured on it as well as on the client's monotonic clock, and ends when either says it is
-    /// over: a monotonic clock stops while the machine sleeps, and the wall clock does not. `None`
-    /// measures the lease on the monotonic clock alone.
-    pub wall_clock: Option<&'a dyn Fn() -> u64>,
 }
 
 /// What `apply` needs.
@@ -360,10 +358,12 @@ pub async fn apply_with<T: Transport, C: Clock, S: StateStore>(
 /// ([`Client::clock_now`]), which is monotonic and is the clock the sender holds every request to,
 /// counted from the moment this function starts: `options.now` must be the wall clock, cut to the
 /// second, read immediately before the call. The other is the wall clock
-/// (`options.wall_clock`), read at each check and compared with the lock's `expires_at`: a
+/// (`Client::wall_secs`), read at each check and compared with the lock's `expires_at`: a
 /// monotonic clock stops while the machine sleeps, and the wall clock then shows the time that
 /// passed. A wall clock set forward ends the lease early, which is safe; one set back cannot
-/// extend it, because the monotonic clock still counts.
+/// extend it, because the monotonic clock still counts. A wall clock that cannot be read counts
+/// as a lease that has ended. Every request carries both limits, and the sender checks both
+/// before each dispatch.
 pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
     client: &Client<T, C>,
     input: &ApplyInput<'_>,
@@ -405,6 +405,13 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
     }
 
     let options = &input.options;
+    // A lease cannot be measured without the wall clock: with the clock unreadable it has ended
+    // before it began, so nothing is sent.
+    if client.wall_secs().is_none() {
+        return Err(EngineError::State {
+            message: "the system clock cannot be read, so the lock's lease cannot be measured; nothing was sent".to_owned(),
+        });
+    }
     // The lease is counted from here, before the lock is asked for, so that nothing that takes
     // time after this (the lock, the check of the state, any read) is left out of it.
     let locked_at = client.clock_now();
@@ -710,7 +717,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let counted = options
             .now
             .saturating_add(now.saturating_sub(self.locked_at).as_secs());
-        let wall = self.wall_now().map_or(counted, |wall| wall.max(counted));
+        let Some(read) = self.wall_now() else {
+            self.lock_lost = true;
+            return false;
+        };
+        let wall = read.max(counted);
         let expires_at = wall.saturating_add(options.lock_seconds);
         match renew_lock(self.store, options.lock_owner, wall, options.lock_seconds).await {
             Ok(true) => {
@@ -734,9 +745,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
     }
 
-    /// The wall clock, in Unix seconds, when the run has one.
+    /// The wall clock, in Unix seconds, read through the client; `None` when it cannot be read.
     fn wall_now(&self) -> Option<u64> {
-        self.input.options.wall_clock.map(|wall| wall())
+        self.client.wall_secs()
     }
 
     /// The end of the lease on the client's clock, judged on both clocks: the monotonic end, or the
@@ -747,7 +758,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     }
 
     /// When the wall clock will have reached the lock's expiry, less the rounding second, counted
-    /// on the client's clock from `now`. Unbounded when the run has no wall clock.
+    /// on the client's clock from `now`. A wall clock that cannot be read ends the lease: the
+    /// deadline is then no later than any moment.
     fn wall_deadline(&self, now: Duration) -> Duration {
         match self.wall_now() {
             Some(wall) => now.saturating_add(Duration::from_secs(
@@ -755,7 +767,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     .saturating_sub(WALL_ROUNDING.as_secs())
                     .saturating_sub(wall),
             )),
-            None => Duration::MAX,
+            None => Duration::ZERO,
         }
     }
 
@@ -767,7 +779,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// request is sent does not move it. Every write carries it, so the sender, which retries and
     /// waits on its own, does not dispatch a request after the lease ran out ("Locks" in
     /// `docs/06`).
-    fn dispatch_by(&mut self) -> Option<Duration> {
+    fn dispatch_by(&mut self) -> Option<CallOptions> {
         if self.lock_lost {
             return None;
         }
@@ -777,7 +789,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             self.lock_lost = true;
             return None;
         }
-        Some(end)
+        Some(CallOptions {
+            dispatch_by: Some(end),
+            // The sender checks the wall clock too, down to the dispatch: a suspended machine
+            // moves the wall clock and hardly the monotonic one.
+            dispatch_by_wall: Some(self.expires_at.saturating_sub(WALL_ROUNDING.as_secs())),
+            ..CallOptions::default()
+        })
     }
 
     /// A call came back with `SendError::TooLate`: say what that means. The sender refuses an
@@ -1152,6 +1170,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             desired: &rp.desired,
                             live: &rp.live,
                             unread: &unread,
+                            address: &rp.address,
                         };
                         self.update_calls(
                             definition,
@@ -1193,6 +1212,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     self.remove_call(definition, id, ctx, &mut result, &mut work)
                         .await;
                 }
+                // Roblox has no call to remove it, or a call it is known to refuse: the item is
+                // only forgotten, and still there.
+                (RemoveDef::None, _) => self.warnings.push(Warning {
+                    context: rp.address.clone(),
+                    pointer: String::new(),
+                    expected: "the item to be removed".to_owned(),
+                    found: format!(
+                        "rollout cannot remove a {}: it is forgotten here, and Roblox still has it",
+                        definition.kind
+                    ),
+                }),
                 _ => {}
             },
         }
@@ -2031,12 +2061,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return Sent::Failed(error.to_string(), None, Fate::NotSent);
         }
         // Every write is held to the lease down to the request: see `dispatch_by`.
-        let Some(by) = self.dispatch_by() else {
+        let Some(held) = self.dispatch_by() else {
             return Sent::Failed(LOCK_LOST.to_owned(), None, Fate::NotSent);
-        };
-        let held = CallOptions {
-            dispatch_by: Some(by),
-            ..CallOptions::default()
         };
         match self.client.call(&call.op, &call.params, body, &held).await {
             Ok(outcome) => {
@@ -2198,7 +2224,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 return Err(OUT_OF_TIME.to_owned());
             }
             // A progress call is a request like the others: held to the lease.
-            let Some(by) = self.dispatch_by() else {
+            let Some(held) = self.dispatch_by() else {
                 return Err(LOCK_LOST.to_owned());
             };
             self.client.sleep(Duration::from_secs(delay)).await;
@@ -2206,10 +2232,6 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             step += 1;
             let mut params = wait.params.clone();
             params.insert(wait.param.clone(), Value::String(operation.to_owned()));
-            let held = CallOptions {
-                dispatch_by: Some(by),
-                ..CallOptions::default()
-            };
             match self
                 .client
                 .call(&wait.op, &params, CallBody::None, &held)
@@ -2475,19 +2497,28 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         };
         // A kind read from its list is listed again, to see what the write left behind.
         let item = if reads_item(definition, Some(&names)) {
-            let listed = list_items(self.client, definition, &context, ctx, &mut self.warnings)
+            let read = list_read(self.client, definition, &context, ctx, &mut self.warnings)
                 .await
                 .map_err(|e| e.to_string());
-            // A removal made by setting values, whose list was read and no longer has the item,
-            // is confirmed: the item is gone, and there is nothing left to compare. A list that
-            // could not be read confirms nothing.
+            // A removal made by setting values is confirmed when the list, as Roblox returned it,
+            // shows the item gone: the list field was there, every row's ID could be read and none
+            // is the item's, before any filter. Then there is nothing left to compare. A list that
+            // could not be read, or was filtered or damaged, confirms nothing.
             if work.removal
-                && listed
-                    .as_ref()
-                    .is_ok_and(|items| !items.iter().any(|item| item.id == id))
+                && let Ok(read) = &read
             {
-                return;
+                if read.shows_absent(id) {
+                    return;
+                }
+                if !read.items.iter().any(|item| item.id == id) {
+                    let named: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+                    for name in &named {
+                        unconfirmed(result, name, REMOVAL_NOT_CONFIRMED.to_owned());
+                    }
+                    return;
+                }
             }
+            let listed = read.map(|read| read.items);
             ItemRead::from_list(&listed, id)
         } else {
             ItemRead::NotNeeded

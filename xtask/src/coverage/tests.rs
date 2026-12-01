@@ -469,7 +469,7 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 #[test]
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
-    assert!(block.contains("107 documented, 24 probed, 49 verified, 21 in doubt."));
+    assert!(block.contains("101 documented, 24 probed, 55 verified, 2 in doubt."));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
         .lines()
@@ -478,29 +478,7 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
         .collect();
     assert_eq!(
         names,
-        [
-            "experience.icon",
-            "secrets.domain",
-            "playerAttributes.defaultValue.boolValue",
-            "playerAttributes.defaultValue.numericValue",
-            "playerAttributes.defaultValue.stringValue",
-            "playerAttributes.defaultValue.type",
-            "playerAttributes.valueLocation.locationCase",
-            "playerAttributes.valueLocation.dataStoreName",
-            "playerAttributes.valueLocation.scope",
-            "playerAttributes.valueLocation.keyTemplate",
-            "playerAttributes.valueLocation.valuePath",
-            "serverAttributes.defaultValue.sourceCase",
-            "serverAttributes.defaultValue.constant.boolValue",
-            "serverAttributes.defaultValue.constant.numericValue",
-            "serverAttributes.defaultValue.constant.stringValue",
-            "serverAttributes.defaultValue.constant.type",
-            "serverAttributes.defaultValue.playerAttributeReference",
-            "scoringConfigurations.customSignalWeights",
-            "thumbnails.image",
-            "thumbnails.altText",
-            "assets.file"
-        ]
+        ["scoringConfigurations.customSignalWeights", "assets.file"]
     );
-    assert_eq!(block.matches(", in doubt |").count(), 21);
+    assert_eq!(block.matches(", in doubt |").count(), 2);
 }

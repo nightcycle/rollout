@@ -1,4 +1,4 @@
-# A matchmaking scoring configuration: how servers are scored for players. Custom signals and place links are not defined.
+# A matchmaking scoring configuration: how servers are scored for players. Place links are not defined.
 # The format is documented in docs/13-resource-definitions.md.
 kind: scoringConfiguration
 section: scoringConfigurations
@@ -49,48 +49,59 @@ properties:
     verified: verified
     type: number
     read: scoring:/scoringConfiguration/signalWeights/Occupancy/weight
+    omitted-when-unset: /scoringConfiguration/signalWeights/Occupancy
     write: [create:/matchmakingSignalWeights/Occupancy, main:/matchmakingSignalWeights/Occupancy]
   weights.age:
     type: number
     read: scoring:/scoringConfiguration/signalWeights/Age/weight
+    omitted-when-unset: /scoringConfiguration/signalWeights/Age
     write: [create:/matchmakingSignalWeights/Age, main:/matchmakingSignalWeights/Age]
   weights.language:
     type: number
     read: scoring:/scoringConfiguration/signalWeights/Language/weight
+    omitted-when-unset: /scoringConfiguration/signalWeights/Language
     write: [create:/matchmakingSignalWeights/Language, main:/matchmakingSignalWeights/Language]
   weights.latency:
     verified: verified
     type: number
     read: scoring:/scoringConfiguration/signalWeights/Latency/weight
+    omitted-when-unset: /scoringConfiguration/signalWeights/Latency
     write: [create:/matchmakingSignalWeights/Latency, main:/matchmakingSignalWeights/Latency]
   weights.preferredPlayers:
     type: number
     read: scoring:/scoringConfiguration/signalWeights/PreferredPlayers/weight
+    omitted-when-unset: /scoringConfiguration/signalWeights/PreferredPlayers
     write: [create:/matchmakingSignalWeights/PreferredPlayers, main:/matchmakingSignalWeights/PreferredPlayers]
   weights.voiceChat:
     type: number
     read: scoring:/scoringConfiguration/signalWeights/VoiceChat/weight
+    omitted-when-unset: /scoringConfiguration/signalWeights/VoiceChat
     write: [create:/matchmakingSignalWeights/VoiceChat, main:/matchmakingSignalWeights/VoiceChat]
   weights.deviceType:
     type: number
     read: scoring:/scoringConfiguration/signalWeights/DeviceType/weight
+    omitted-when-unset: /scoringConfiguration/signalWeights/DeviceType
     write: [create:/matchmakingSignalWeights/DeviceType, main:/matchmakingSignalWeights/DeviceType]
   weights.playHistory:
     type: number
     read: scoring:/scoringConfiguration/signalWeights/PlayHistory/weight
+    omitted-when-unset: /scoringConfiguration/signalWeights/PlayHistory
     write: [create:/matchmakingSignalWeights/PlayHistory, main:/matchmakingSignalWeights/PlayHistory]
   weights.textChat:
     type: number
     read: scoring:/scoringConfiguration/signalWeights/TextChat/weight
+    omitted-when-unset: /scoringConfiguration/signalWeights/TextChat
     write: [create:/matchmakingSignalWeights/TextChat, main:/matchmakingSignalWeights/TextChat]
   # The update refuses a request without this field (seen live on 2026-12-01: "CustomSignalWeights
-  # cannot be null"). Seen only as an empty map; the read calls it customSignals.
+  # cannot be null"). The read calls it customSignals and gives, for each signal, an object with
+  # its `weight`; the write takes a map of numbers. `each` takes the weight out of every entry.
   customSignalWeights:
     type: json
     read: scoring:/scoringConfiguration/customSignals
+    each: /weight
     default: {}
-    write: main:/customSignalWeights
-    doubt: "Seen live only as an empty map. Whether a map with entries reads back in the form it is written is not known."
+    write: [create:/customSignalWeights, main:/customSignalWeights]
+    doubt: "Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried."
   # Only on create: it is never read back, so a later run cannot compare it.
   template:
     type: enum

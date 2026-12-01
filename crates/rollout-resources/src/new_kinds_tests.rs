@@ -76,7 +76,7 @@ fn secret_shape() {
     assert_eq!(source_names(&d), ["key"]);
     assert!(sources_needed(&d, None).is_empty());
     assert!(reads_item(&d, None));
-    assert_eq!(update_names(&d), ["main", "value"]);
+    assert_eq!(update_names(&d), ["main"]);
     assert!(d.create.is_some());
     let RemoveDef::Call(remove) = &d.remove else {
         panic!("a secret is removed by a call, found {:?}", d.remove);
@@ -149,12 +149,16 @@ fn secret_label_and_observe() {
 }
 
 #[test]
-fn secret_update_sends_the_domain_without_a_mask() {
+fn secret_update_sends_the_domain_and_the_key_id_without_a_mask() {
     let d = secret();
+    let keys = [("keyId".to_owned(), Ok("k1".to_owned()))];
     let (calls, left) = plan_update(
         &d,
         &desired(&[("domain", json!("example.com"))]),
-        &context(),
+        &ParamContext {
+            context: &keys,
+            ..context()
+        },
     )
     .unwrap();
     assert!(left.is_empty());
@@ -168,7 +172,10 @@ fn secret_update_sends_the_domain_without_a_mask() {
     assert_eq!(call.params.get("universeId"), Some(&json!("5")));
     assert_eq!(call.params.get("secretId"), Some(&json!("abc")));
     assert_eq!(call.params.len(), 2);
-    assert_eq!(call.body, WriteBody::Json(json!({"domain": "example.com"})));
+    assert_eq!(
+        call.body,
+        WriteBody::Json(json!({"domain": "example.com", "key_id": "k1"}))
+    );
     assert_eq!(call.properties, ["domain"]);
 }
 

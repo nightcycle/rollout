@@ -1,5 +1,12 @@
 # An image on the experience's page, in the source language, shown in order with alt text.
 # The format is documented in docs/13-resource-definitions.md.
+#
+# Read and import only. Seen live on 2026-12-01: Roblox refused each write for the experience's
+# source language with `You can't update translations for source language` (or `delete`): the
+# upload of an image, its alt text, the order of the thumbnails and the delete of one. The
+# upload with no language (`POST publish/v1/games/{gameId}/thumbnail/image`) was accepted, but the
+# ID it returns is not the ID the thumbnail has in the list, so rollout cannot bind it. A write
+# that is known to be refused is not offered; a project can put one back with a patch file.
 kind: thumbnail
 section: thumbnails
 parent: experience
@@ -24,39 +31,12 @@ read:
 context:
   language: language:/languageCode
 
-create:
-  op: POST gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/image
-  params: { gameId: $experience.id, languageCode: $context.language }
-  body: multipart
-  id: /mediaAssetId
-
-update:
-  alt:
-    op: POST gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/alt-text
-    params: { gameId: $experience.id, languageCode: $context.language }
-    body: json
-    fixed: { /thumbnailId: { value: $id, type: integer } }
-
-# The spec does not say whether a deleted thumbnail can be recovered.
-remove:
-  op: DELETE gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/images/{imageId}
-  params: { gameId: $experience.id, languageCode: $context.language, imageId: $id }
-  body: none
-
-order:
-  op: POST gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/images/order
-  params: { gameId: $experience.id, languageCode: $context.language }
-  ids: /mediaAssetIds
-  type: integer
-
 properties:
-  # Roblox cannot change an image in place, so a new image replaces the thumbnail.
   image:
     type: file
     read: item:/mediaAssetId
     extension: png
-    write: create:/Files
-    recreate: true
+    read-only: true
     # The spec does not say the media asset ID is an asset ID. The list's own image URL
     # cannot be used: a selection step cannot match on the item's ID.
     import:
@@ -66,13 +46,11 @@ properties:
       # The list gives each thumbnail its own URL.
       - url: item:/mediaAssetUrl
         lossy: true
-    doubt: "Roblox's document says the upload, the order and the delete of a thumbnail each refuse the source language (errors 26 and 23, You can't update translations for source language). Its upload for the source language is another call, which rollout does not use yet."
   altText:
     type: string
     read: item:/mediaAssetAltText
-    write: alt:/altText
     default: ""
-    doubt: "Roblox's document says this call refuses the source language (error 26, You can't update translations for source language)."
+    read-only: true
   state:
     type: enum
     read: item:/state

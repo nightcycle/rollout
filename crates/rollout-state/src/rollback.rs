@@ -60,17 +60,50 @@ pub async fn rollback<S: StateStore>(
     result
 }
 
+/// Write `state` as the new current state, under the lock, with the serial raised: the same
+/// replacement a rollback makes, for a state that came from a file instead of a revision. History
+/// is kept. `from` names it in the result (`RolledBack::restored`).
+pub async fn restore<S: StateStore>(
+    store: &S,
+    state: State,
+    from: &str,
+    options: &RollbackOptions<'_>,
+) -> Result<RolledBack, RollbackError> {
+    acquire_lock(
+        store,
+        options.lock_owner,
+        options.now,
+        options.lock_seconds,
+        Some("restore"),
+    )
+    .await?;
+    let result = match store.read().await {
+        Ok(current) => replace_current(store, current, state, from, options).await,
+        Err(error) => Err(error.into()),
+    };
+    let _ = release_lock(store, options.lock_owner).await;
+    result
+}
+
 async fn rollback_locked<S: StateStore>(
     store: &S,
     revision: &str,
     options: &RollbackOptions<'_>,
 ) -> Result<RolledBack, RollbackError> {
     let current = store.read().await?;
-
-    let Some(mut target) = store.read_version(revision).await? else {
+    let Some(target) = store.read_version(revision).await? else {
         return Err(RollbackError::NoSuchRevision(revision.to_owned()));
     };
+    replace_current(store, current, target, revision, options).await
+}
 
+async fn replace_current<S: StateStore>(
+    store: &S,
+    current: Option<crate::store::Versioned<State>>,
+    mut target: State,
+    revision: &str,
+    options: &RollbackOptions<'_>,
+) -> Result<RolledBack, RollbackError> {
     if let Some(existing) = &current
         && target.resources == existing.value.resources
     {

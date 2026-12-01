@@ -52,7 +52,6 @@ fn options() -> ApplyOptions<'static> {
         lock_owner: "review",
         now: 1000,
         lock_seconds: 600,
-        wall_clock: None,
     }
 }
 
@@ -3433,18 +3432,6 @@ async fn an_event_time_that_is_not_a_time_is_refused_before_any_request() {
 // The sixth round.
 // ---------------------------------------------------------------------------------------------
 
-/// The input of a run whose lease is also measured on the wall clock of `clock`.
-fn input_on_wall<'a>(
-    env: &'a Env,
-    defs: &'a [Definition],
-    project: &'a Value,
-    wall: &'a dyn Fn() -> u64,
-) -> ApplyInput<'a> {
-    let mut input = input(env, defs, project);
-    input.options.wall_clock = Some(wall);
-    input
-}
-
 /// A run over a pass to create, on a clock whose wall time starts at the run's `now`, with the
 /// plan made and nothing yet sent. `adjust` sets what the store does on its first state read.
 async fn run_on_wall(name: &str, adjust: impl Fn(&ClockStore)) -> (Env, ApplyReport, ClockStore) {
@@ -3465,13 +3452,9 @@ async fn run_on_wall(name: &str, adjust: impl Fn(&ClockStore)) -> (Env, ApplyRep
     let client = timing_client(env.transport.clone(), clock.clone());
     let store = ClockStore::on(clock.clone());
     adjust(&store);
-    let wall = {
-        let clock = clock.clone();
-        move || clock.wall_secs()
-    };
     let report = apply_plan(
         &client,
-        &input_on_wall(&env, &defs, &project, &wall),
+        &input(&env, &defs, &project),
         &planned,
         &mut state,
         &mut None,
@@ -3845,7 +3828,7 @@ async fn a_whole_player_attribute_update_sends_the_whole_value_and_location_and_
             "id": "PA1",
             "name": "rolloutTest",
             "dataType": "Number",
-            "defaultValue": {"numericValue": 1, "type": "Number"},
+            "defaultValue": {"boolValue": null, "numericValue": 1, "stringValue": null, "type": "Number"},
             "attributeValueLocation": {
                 "locationCase": "DataStoreLocation",
                 "dataStoreLocation": {
@@ -3879,4 +3862,607 @@ async fn a_whole_player_attribute_update_sends_the_whole_value_and_location_and_
             }
         })
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Round 7, fix 1: a `whole` update does not erase what it could not read.
+// ---------------------------------------------------------------------------------------------
+
+fn scoring_project() -> Value {
+    json!({"scoringConfigurations": {"rolloutTest": {
+        "name": "rolloutTest",
+        "weights": {"occupancy": 2, "latency": 5}
+    }}})
+}
+
+#[tokio::test]
+async fn a_renamed_inner_field_of_a_carried_weight_skips_the_change_with_a_warning() {
+    // The reviewer's first scenario: `Age` carries `value`, not `weight`.
+    let env = scoring_env(
+        "whole-renamed-inner",
+        json!({"Occupancy": {"weight": 2}, "Latency": {"weight": 3}, "Age": {"value": 4}}),
+    );
+    let defs = [definition("scoringConfiguration")];
+    let state = bound("scoringConfigurations.rolloutTest", "SC1");
+    let planned = env.plan(&defs, scoring_project(), &state).await;
+    let found = &planned.resources[0];
+    assert!(found.changes.is_empty(), "{found:?}");
+    assert!(
+        found.skipped.iter().any(|s| s
+            .reason
+            .contains("written with it, and its live value could not be read")),
+        "{:?}",
+        found.skipped
+    );
+    assert!(
+        planned
+            .warnings
+            .iter()
+            .any(|w| w.pointer.contains("signalWeights/Age/weight")),
+        "{:?}",
+        planned.warnings
+    );
+    let _ = env
+        .apply(&defs, scoring_project(), &mut state.clone())
+        .await;
+    assert!(env.writes().is_empty());
+}
+
+#[tokio::test]
+async fn renamed_custom_signals_skip_the_change_and_send_nothing() {
+    // The reviewer's second scenario: `customSignals` is now `customSignalsV2`.
+    let env = Env::new("whole-renamed-custom");
+    env.route(
+        Method::Get,
+        SCORING_LIST,
+        200,
+        json!({"scoringConfigurations": [{"id": "SC1"}]}),
+    );
+    env.route(
+        Method::Get,
+        SCORING_ONE,
+        200,
+        json!({"scoringConfiguration": {
+            "id": "SC1", "name": "rolloutTest",
+            "signalWeights": {"Occupancy": {"weight": 2}, "Latency": {"weight": 3}},
+            "customSignalsV2": {}
+        }}),
+    );
+    env.route(Method::Patch, SCORING_ONE, 200, json!({}));
+    let defs = [definition("scoringConfiguration")];
+    let state = bound("scoringConfigurations.rolloutTest", "SC1");
+    let planned = env.plan(&defs, scoring_project(), &state).await;
+    let found = &planned.resources[0];
+    assert!(found.changes.is_empty(), "{found:?}");
+    assert!(
+        found
+            .skipped
+            .iter()
+            .any(|s| s.reason.contains("customSignalWeights")),
+        "{:?}",
+        found.skipped
+    );
+    assert!(
+        planned
+            .warnings
+            .iter()
+            .any(|w| w.pointer.contains("customSignals")),
+        "{:?}",
+        planned.warnings
+    );
+    let _ = env
+        .apply(&defs, scoring_project(), &mut state.clone())
+        .await;
+    assert!(env.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_weight_missing_from_an_intact_signal_weights_is_absent_and_left_out() {
+    let env = scoring_env(
+        "whole-absent-weight",
+        json!({"Occupancy": {"weight": 2}, "Latency": {"weight": 3}}),
+    );
+    let defs = [definition("scoringConfiguration")];
+    let state = bound("scoringConfigurations.rolloutTest", "SC1");
+    let planned = env.plan(&defs, scoring_project(), &state).await;
+    assert!(planned.resources[0].skipped.is_empty());
+    assert!(planned.warnings.is_empty(), "{:?}", planned.warnings);
+    let _ = env
+        .apply(&defs, scoring_project(), &mut state.clone())
+        .await;
+    assert_eq!(
+        body(&env.writes()[0])["matchmakingSignalWeights"],
+        json!({"Occupancy": 2, "Latency": 5})
+    );
+}
+
+#[tokio::test]
+async fn signal_weights_itself_missing_makes_every_weight_unknown() {
+    let env = Env::new("whole-no-signal-weights");
+    env.route(
+        Method::Get,
+        SCORING_LIST,
+        200,
+        json!({"scoringConfigurations": [{"id": "SC1"}]}),
+    );
+    env.route(
+        Method::Get,
+        SCORING_ONE,
+        200,
+        json!({"scoringConfiguration": {
+            "id": "SC1", "name": "rolloutTest", "signalWeightsRenamed": {}, "customSignals": {}
+        }}),
+    );
+    env.route(Method::Patch, SCORING_ONE, 200, json!({}));
+    let defs = [definition("scoringConfiguration")];
+    let state = bound("scoringConfigurations.rolloutTest", "SC1");
+    let planned = env.plan(&defs, scoring_project(), &state).await;
+    assert!(planned.resources[0].changes.is_empty());
+    assert!(!planned.warnings.is_empty());
+    let _ = env
+        .apply(&defs, scoring_project(), &mut state.clone())
+        .await;
+    assert!(env.writes().is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Round 7, fix 3: the lease on both clocks, inside the sender too.
+// ---------------------------------------------------------------------------------------------
+
+/// A clock that, when it sleeps, moves the monotonic clock only as far as asked and the wall clock
+/// to a second of its choice: a machine suspended during the wait.
+#[derive(Clone)]
+struct SuspendDuringWait {
+    inner: FakeClock,
+    wall_after_sleep: u64,
+}
+
+impl rollout_http::Clock for SuspendDuringWait {
+    fn now(&self) -> Duration {
+        self.inner.now()
+    }
+
+    async fn sleep(&self, duration: Duration) {
+        self.inner.sleep(duration).await;
+        self.inner.set_wall(self.wall_after_sleep);
+    }
+
+    fn wall_secs(&self) -> Option<u64> {
+        rollout_http::Clock::wall_secs(&self.inner)
+    }
+}
+
+async fn create_over_a_suspending_clock(
+    name: &str,
+    first_answer: u16,
+) -> (Env, ApplyReport, State, FakeClock) {
+    let env = Env::new(name);
+    let defs = [definition("pass")];
+    let project = json!({"passes":{"vip":{"name":"VIP"}}});
+    let inner = FakeClock::new();
+    inner.set_wall(1000);
+    let clock = SuspendDuringWait {
+        inner: inner.clone(),
+        wall_after_sleep: 2000,
+    };
+    let client = rollout_client::Client::new(
+        Arc::new(rollout_spec::Spec::embedded().unwrap()),
+        rollout_http::Sender::new(
+            env.transport.clone(),
+            clock,
+            rollout_http::RetryPolicy::default(),
+        ),
+        rollout_client::Credentials {
+            api_key: Some(rollout_client::Secret::new(crate::testing::KEY)),
+            cookie: Some(rollout_client::Secret::new(crate::testing::COOKIE)),
+        },
+    );
+    env.once(Method::Post, PASS_CREATE, first_answer, json!({}));
+    env.route(Method::Post, PASS_CREATE, 200, json!({"gamePassId":11}));
+    env.route(
+        Method::Get,
+        "game-passes/11/creator",
+        200,
+        json!({"name":"VIP"}),
+    );
+    let mut state = State::new();
+    let planned = plan(
+        &client,
+        &PlanInput {
+            definitions: &defs,
+            sections: project.as_object().unwrap(),
+            state: &state,
+            universe: "100",
+            project_dir: &env.dir,
+        },
+    )
+    .await
+    .unwrap();
+    let store = MemoryStore::new();
+    let report = apply_plan(
+        &client,
+        &input(&env, &defs, &project),
+        &planned,
+        &mut state,
+        &mut None,
+        &store,
+    )
+    .await
+    .unwrap();
+    (env, report, state, inner)
+}
+
+#[tokio::test]
+async fn a_429_retry_after_the_wall_clock_passed_the_lease_is_not_dispatched() {
+    let (env, report, state, clock) = create_over_a_suspending_clock("wall-429", 429).await;
+    // One POST reached the transport (the 429); the retry after the wait did not.
+    let posts = env
+        .writes()
+        .into_iter()
+        .filter(|r| r.method == Method::Post)
+        .count();
+    assert_eq!(posts, 1, "{:?}", env.writes());
+    // The monotonic clock barely moved, so only the wall clock can have stopped it.
+    assert!(clock.now() < Duration::from_secs(5), "{:?}", clock.now());
+    assert_ne!(report.resources[0].outcome, Outcome::Created, "{report:?}");
+    assert_eq!(report.resources[0].outcome, Outcome::Failed, "{report:?}");
+    assert!(state.resource("passes.vip").is_none());
+    assert!(!state.is_pending("passes.vip"), "nothing was made");
+}
+
+#[tokio::test]
+async fn an_unreadable_wall_clock_sends_no_write() {
+    let env = Env::new("wall-unreadable");
+    let defs = [definition("pass")];
+    let project = json!({"passes":{"vip":{"name":"VIP"}}});
+    env.route(Method::Post, PASS_CREATE, 200, json!({"gamePassId":11}));
+    env.route(
+        Method::Get,
+        "game-passes/11/creator",
+        200,
+        json!({"name":"VIP"}),
+    );
+    let mut state = State::new();
+    let planned = env.plan(&defs, project.clone(), &state).await;
+    let clock = FakeClock::new();
+    clock.set_wall_unreadable();
+    let client = timing_client(env.transport.clone(), clock);
+    let store = MemoryStore::new();
+    let result = apply_plan(
+        &client,
+        &input(&env, &defs, &project),
+        &planned,
+        &mut state,
+        &mut None,
+        &store,
+    )
+    .await;
+    assert!(env.writes().is_empty(), "{:?}", env.writes());
+    match result {
+        Ok(report) => assert_ne!(report.resources[0].outcome, Outcome::Created),
+        Err(error) => assert!(error.to_string().contains("clock"), "{error}"),
+    }
+    assert!(store.read_lock().await.unwrap().is_none() || state.resource("passes.vip").is_none());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Round 7, fix 4: a removal is confirmed only by a complete list.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_filtered_renamed_or_unreadable_list_does_not_confirm_a_removal() {
+    for (name, source, response) in [
+        // The still-present row is excluded by `except` (it is the source language).
+        (
+            "filtered",
+            "es",
+            json!({"data":[{"languageCode":"es","name":"Still here","description":"Still here"}]}),
+        ),
+        // The list field was renamed: reading it as empty proves nothing.
+        (
+            "missing-list",
+            "en",
+            json!({"renamedData":[{"languageCode":"es","name":"Still here"}]}),
+        ),
+        // A row whose ID has an unreadable shape might be the item.
+        (
+            "unreadable-id",
+            "en",
+            json!({"data":[{"languageCode":{"code":"es"},"name":"Still here"}]}),
+        ),
+    ] {
+        let env = Env::new(&format!("remove-not-proved-{name}"));
+        let defs = [definition("translation")];
+        env.route(
+            Method::Get,
+            "source-language/games/100",
+            200,
+            json!({"languageCode":source}),
+        );
+        env.route(Method::Get, "name-description/games/100", 200, response);
+        env.route(
+            Method::Patch,
+            "name-description/games/100",
+            200,
+            json!({"failedOperations":[]}),
+        );
+        let mut state = bound("translations.es", "es");
+        let report = env.apply(&defs, json!({}), &mut state).await;
+        assert_ne!(
+            report.resources[0].outcome,
+            Outcome::Removed,
+            "{name}: {report:?}"
+        );
+        assert!(state.resource("translations.es").is_some(), "{name}");
+        assert!(
+            report.resources[0].unconfirmed.iter().any(|u| u.reason
+                == "the list could not be read in full, so the removal is not confirmed"),
+            "{name}: {report:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_complete_list_without_the_item_confirms_a_removal() {
+    let env = Env::new("remove-proved");
+    let defs = [definition("translation")];
+    env.route(
+        Method::Get,
+        "source-language/games/100",
+        200,
+        json!({"languageCode":"en"}),
+    );
+    // The list is whole and has another language, and not this one.
+    env.route(
+        Method::Get,
+        "name-description/games/100",
+        200,
+        json!({"data":[{"languageCode":"fr","name":"Autre","description":"Autre"}]}),
+    );
+    env.route(
+        Method::Patch,
+        "name-description/games/100",
+        200,
+        json!({"failedOperations":[]}),
+    );
+    let mut state = bound("translations.es", "es");
+    let report = env.apply(&defs, json!({}), &mut state).await;
+    assert_eq!(report.resources[0].outcome, Outcome::Removed, "{report:?}");
+    assert!(state.resource("translations.es").is_none());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Round 7, fix 5: a map of custom signals is read from each entry's weight.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn custom_signals_are_sent_as_a_map_of_numbers_not_as_the_objects_that_were_read() {
+    let env = Env::new("whole-custom-signals");
+    env.route(
+        Method::Get,
+        SCORING_LIST,
+        200,
+        json!({"scoringConfigurations": [{"id": "SC1"}]}),
+    );
+    env.route(
+        Method::Get,
+        SCORING_ONE,
+        200,
+        json!({"scoringConfiguration": {
+            "id": "SC1", "name": "Score",
+            "signalWeights": {"Latency": {"weight": 3}},
+            "customSignals": {"skill": {"name": "skill", "weight": 8}}
+        }}),
+    );
+    env.route(Method::Patch, SCORING_ONE, 200, json!({}));
+    let defs = [definition("scoringConfiguration")];
+    let mut state = bound("scoringConfigurations.score", "SC1");
+    let project = json!({"scoringConfigurations": {"score": {
+        "name": "Score", "weights": {"latency": 5}
+    }}});
+    let _ = env.apply(&defs, project, &mut state).await;
+    let writes = env.writes();
+    assert_eq!(writes.len(), 1);
+    assert_eq!(body(&writes[0])["customSignalWeights"], json!({"skill": 8}));
+}
+
+#[tokio::test]
+async fn a_custom_signal_without_a_weight_skips_the_change_and_sends_nothing() {
+    let env = Env::new("whole-custom-signals-unread");
+    env.route(
+        Method::Get,
+        SCORING_LIST,
+        200,
+        json!({"scoringConfigurations": [{"id": "SC1"}]}),
+    );
+    env.route(
+        Method::Get,
+        SCORING_ONE,
+        200,
+        json!({"scoringConfiguration": {
+            "id": "SC1", "name": "Score",
+            "signalWeights": {"Latency": {"weight": 3}},
+            "customSignals": {"skill": {"name": "skill"}}
+        }}),
+    );
+    env.route(Method::Patch, SCORING_ONE, 200, json!({}));
+    let defs = [definition("scoringConfiguration")];
+    let mut state = bound("scoringConfigurations.score", "SC1");
+    let project = json!({"scoringConfigurations": {"score": {
+        "name": "Score", "weights": {"latency": 5}
+    }}});
+    let planned = env.plan(&defs, project.clone(), &state).await;
+    assert!(planned.resources[0].changes.is_empty());
+    assert!(
+        planned
+            .warnings
+            .iter()
+            .any(|w| w.to_string().contains("skill")),
+        "{:?}",
+        planned.warnings
+    );
+    let _ = env.apply(&defs, project, &mut state).await;
+    assert!(env.writes().is_empty());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Round 7, fix 12: writes Roblox is known to refuse are not offered.
+// ---------------------------------------------------------------------------------------------
+
+fn builtin_thumbnail() -> Definition {
+    rollout_resources::builtin()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.kind == "thumbnail")
+        .unwrap()
+}
+
+fn thumbnail_env(name: &str) -> Env {
+    let env = Env::new(name);
+    env.route(
+        Method::Get,
+        "source-language/games/100",
+        200,
+        json!({"languageCode":"en"}),
+    );
+    env.route(
+        Method::Get,
+        "game-thumbnails/games/100/images",
+        200,
+        json!({"data":[{"languageCode":"en","mediaAssets":[
+            {"mediaAssetId":"7","mediaAssetAltText":"Old","state":"Approved","mediaAssetUrl":"https://example.invalid/t.png"}
+        ]}]}),
+    );
+    env
+}
+
+#[tokio::test]
+async fn a_thumbnail_the_project_names_that_is_not_bound_is_a_skip_not_a_create_that_fails() {
+    let env = thumbnail_env("thumbnail-create");
+    let defs = [builtin_thumbnail()];
+    let project = json!({"thumbnails":{"hero":{}}});
+    let planned = env.plan(&defs, project.clone(), &State::new()).await;
+    let found = &planned.resources[0];
+    assert_ne!(found.action, Action::Create, "{found:?}");
+    assert!(found.changes.is_empty(), "{found:?}");
+    let reasons: Vec<&str> = found.skipped.iter().map(|s| s.reason.as_str()).collect();
+    assert!(
+        reasons
+            .iter()
+            .any(|r| r.contains("rollout cannot create a thumbnail")),
+        "{reasons:?}"
+    );
+    let _ = env.apply(&defs, project, &mut State::new()).await;
+    assert!(env.writes().is_empty(), "{:?}", env.writes());
+}
+
+#[tokio::test]
+async fn a_project_that_sets_a_read_only_thumbnail_property_is_told_rollout_cannot_write_it() {
+    let env = thumbnail_env("thumbnail-update");
+    let defs = [builtin_thumbnail()];
+    let state = bound("thumbnails.hero", "7");
+    let refused = plan(
+        &env.client,
+        &PlanInput {
+            definitions: &defs,
+            sections: json!({"thumbnails":{"hero":{"altText":"New"}}})
+                .as_object()
+                .unwrap(),
+            state: &state,
+            universe: "100",
+            project_dir: &env.dir,
+        },
+    )
+    .await;
+    match refused {
+        Err(EngineError::Invalid { location, message }) => {
+            assert_eq!(location, "thumbnails.hero.altText");
+            assert!(
+                message.starts_with("rollout cannot write this property"),
+                "{message}"
+            );
+        }
+        other => panic!("expected the project to be refused, found {other:?}"),
+    }
+    assert!(env.transport.requests().is_empty());
+}
+
+#[tokio::test]
+async fn the_icon_is_refused_in_the_same_words() {
+    let env = Env::new("icon-read-only");
+    env.file("icon.png", b"png");
+    let defs = [definition_without_patches("experience")];
+    let refused = plan(
+        &env.client,
+        &PlanInput {
+            definitions: &defs,
+            sections: json!({"experience":{"icon":"icon.png"}})
+                .as_object()
+                .unwrap(),
+            state: &State::new(),
+            universe: "100",
+            project_dir: &env.dir,
+        },
+    )
+    .await;
+    match refused {
+        Err(EngineError::Invalid { location, message }) => {
+            assert_eq!(location, "experience.icon");
+            assert!(
+                message.starts_with("rollout cannot write this property"),
+                "{message}"
+            );
+        }
+        other => panic!("expected the project to be refused, found {other:?}"),
+    }
+}
+
+fn definition_without_patches(kind: &str) -> Definition {
+    rollout_resources::builtin()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.kind == kind)
+        .unwrap()
+}
+
+#[tokio::test]
+async fn removing_a_bound_thumbnail_from_the_project_forgets_it_and_says_roblox_still_has_it() {
+    let env = thumbnail_env("thumbnail-remove");
+    let defs = [builtin_thumbnail()];
+    let mut state = bound("thumbnails.hero", "7");
+    let report = env.apply(&defs, json!({}), &mut state).await;
+    assert!(env.writes().is_empty(), "{:?}", env.writes());
+    assert!(state.resource("thumbnails.hero").is_none(), "{report:?}");
+    assert_eq!(report.resources[0].outcome, Outcome::Removed);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.to_string().contains("Roblox still has it")),
+        "{report:?}"
+    );
+}
+
+#[test]
+fn the_built_in_thumbnail_and_icon_offer_no_write() {
+    let thumbnail = builtin_thumbnail();
+    assert!(thumbnail.create.is_none());
+    assert!(thumbnail.update.is_empty());
+    assert!(thumbnail.order.is_none());
+    assert!(matches!(
+        thumbnail.remove,
+        rollout_resources::RemoveDef::None
+    ));
+    for (name, property) in &thumbnail.properties {
+        assert!(property.read_only, "{name}");
+        assert!(property.write.is_empty() && !property.recreate && property.doubt.is_none());
+    }
+    let experience = rollout_resources::builtin()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.kind == "experience")
+        .unwrap();
+    let icon = experience.property("icon").unwrap();
+    assert!(icon.read_only && icon.write.is_empty() && icon.doubt.is_none());
+    assert!(experience.update.iter().all(|(name, _)| name != "icon"));
 }

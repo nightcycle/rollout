@@ -136,6 +136,14 @@ Newest first. Every `import` writes a revision, and so does an `apply` that chan
 
 With state in a data store the versions are Roblox's revision IDs, and the list comes from Roblox without each revision's contents, so the serial is shown as `?` and there is no writer; `rollout state show --revision <version>` reads one in full. Roblox also keeps fewer revisions than rollout makes saves. In a live check on 2026-12-01, forty saves in two different hours left two revisions, one for each hour, so history and rollback reach back by the hour, not by the save.
 
+## `rollout state push --from`
+
+```
+rollout state push --from .rollout/rollback/production-serial-9.json --env production --yes
+```
+
+Writes the state in a file as the new current state, for whichever store the project uses. It shows the difference in bindings first and asks for `--yes`, as `rollback` does; takes the lock; raises the serial; and keeps the state it replaces in `.rollout/rollback/`. A file that is not a state is refused and nothing changes. Without `--from`, `push` copies the local state to the data store, as described above.
+
 ## `rollout state rollback`
 
 ```
@@ -175,7 +183,7 @@ Rolled back. State for production is now version 0000000008 (serial 8).
 
 If the revision already matches the current state it says so and does nothing.
 
-Rollback changes state only. It does not undo changes to the managed resources, so use it with care. For kinds whose IDs come from state, a label that rollback removes from state is planned as a create on the next run, unless required fields are missing. Applying that can make a second copy on Roblox. Configs, languages and translations are looked up by their Roblox names instead. Run `rollout plan` after a rollback and read it before you apply.
+Before it writes, rollback saves the state it is about to replace as a file in the project, `.rollout/rollback/<env>-serial-<n>.json`, and says so: `The state this replaces is kept in <path>.` With state in a data store Roblox keeps about one revision an hour, and the rollback's own save could push the revision it replaced out of the history; the file is the way back, with `rollout state push --from <file>`. Rollback changes state only. It does not undo changes to the managed resources, so use it with care. For kinds whose IDs come from state, a label that rollback removes from state is planned as a create on the next run, unless required fields are missing. Applying that can make a second copy on Roblox. Configs, languages and translations are looked up by their Roblox names instead. Run `rollout plan` after a rollback and read it before you apply.
 
 ## `rollout state mv`
 
@@ -245,7 +253,7 @@ Forgot assets.logo (was 123456) in state for production. Nothing on Roblox was c
 While an apply runs, it holds a lock for that environment, so two applies cannot write state at once. The lock expires after ten minutes, and the apply renews it while it runs. A renewal replaces the lock in one step, without leaving a gap for another run to take it. Once it holds the lock, apply reads the stored state again: if someone else has applied since your plan was made, it sends nothing and stops with `state changed after this plan was made (someone else applied). Nothing was sent. Run rollout apply again.` An apply that is going to write anything saves the state once before its first write, so every other plan made from the older state is refused in the same way, even when the apply only changed settings. Two runs started from the same state can therefore never both create the same item. If an apply was killed, the lock can stay behind, and the next apply stops with:
 
 ```
-error: another apply holds the lock on production (owner rollout-4242-1796119200, expires 2026-12-01T10:10:00Z). If that run is dead, run rollout state unlock --env production.
+error: another apply holds the lock on production (owner rollout-4242-1796119200, expires 2026-12-01T10:10:00Z). If that run is dead, run rollout state unlock --env production --force.
 ```
 
 ```
@@ -255,6 +263,11 @@ rollout state unlock --env production
 - With no lock: `no lock on production`.
 - With an expired lock, it removes it: `removed expired lock on production (held by ..., expired at ...)`.
 - With a lock that has not expired, it refuses and says who holds it, until when, and to pass `--force` if that run is really dead. Use `--force` only when you are sure no other apply is running.
+- With a lock record that cannot be read (a crash left it half written, or something else wrote there), it says `the lock record for production is damaged; run rollout state unlock --env production --force` and exits 1; with `--force` it removes the record and says so. Every command that takes the lock says the same of such a record.
+
+A plan or an apply reads the lock before it reads Roblox. While another apply holds it, `rollout apply` stops before reading anything: `another apply is running on production (owner ..., until ...). Wait for it to finish and run again.`; `rollout plan` goes on and warns once that the plan may be out of date before it is read. The line `Some changes may have been made before this error` is printed only when the run sent a request that was not a GET.
+
+The file `state.lock` in a local state folder must not be deleted, renamed or replaced while a run is going: the system lock is on that file.
 
 ## `rollout outputs`
 

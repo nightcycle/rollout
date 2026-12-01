@@ -20,6 +20,8 @@ pub(crate) struct Known<'a> {
     pub live: &'a [(String, Value)],
     /// The properties whose live value could not be read.
     pub unread: &'a [String],
+    /// The address of the item, for what a refusal tells the person to set. Empty when unknown.
+    pub address: &'a str,
 }
 
 /// Why a property cannot be sent. The plan works it out from what it read and shows such a change
@@ -28,6 +30,12 @@ pub(crate) struct Known<'a> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Refused {
     pub reason: String,
+}
+
+fn is_sealed(definition: &Definition, name: &str) -> bool {
+    definition
+        .property(name)
+        .is_some_and(|p| matches!(p.kind, PropertyKind::Sealed { .. }))
 }
 
 fn is_file(definition: &Definition, name: &str) -> bool {
@@ -159,6 +167,24 @@ pub(crate) fn together(
             if group.iter().any(|(n, _)| *n == listed) {
                 continue;
             }
+            // A sealed value comes only from the project, as the variable that holds it, and is
+            // sealed when the call is built. Nothing is taken from Roblox: it never says.
+            if is_sealed(definition, &listed) {
+                match known.desired.iter().find(|(n, _)| *n == listed) {
+                    Some((n, v)) => group.push((n.clone(), v.clone())),
+                    None => {
+                        let at = if known.address.is_empty() {
+                            listed.clone()
+                        } else {
+                            format!("{}.{listed}", known.address)
+                        };
+                        return Err(Refused {
+                            reason: format!("{listed} must be sent with it: set {at}"),
+                        });
+                    }
+                }
+                continue;
+            }
             // A property the plan could not read is refused before anything else is considered:
             // a file the project sets is no exception, since what the plan could not check is
             // not something to send along.
@@ -206,9 +232,86 @@ pub(crate) fn unread_names(plan_skipped: &[crate::plan::Skipped]) -> Vec<String>
     plan_skipped.iter().map(|s| s.name.clone()).collect()
 }
 
+/// Where the value a change takes along comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Origin {
+    /// The project sets it.
+    Project,
+    /// The project does not, and the plan read it from Roblox.
+    Roblox,
+    /// Neither: the definition's default.
+    Default,
+    /// A sealed value, taken from an environment variable when the call is built.
+    Environment,
+}
+
+impl Origin {
+    /// The name `plan --json` gives it.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Project => "project",
+            Self::Roblox => "roblox",
+            Self::Default => "default",
+            Self::Environment => "environment",
+        }
+    }
+}
+
+/// One property a change sends along: its value, and where the value comes from.
+#[derive(Debug, Clone, PartialEq)]
+pub struct SentWith {
+    pub name: String,
+    pub value: Value,
+    pub from: Origin,
+}
+
 /// For each change of a plan, by its position in `changes`, the properties the write of it will
-/// send that are not changes themselves: companions that come along. Empty entries are left out.
-/// A change that cannot be sent is not listed.
+/// send that are not changes themselves: companions that come along, with their values and where
+/// they come from. Empty entries are left out. A change that cannot be sent is not listed.
+pub fn sent_values(definition: &Definition, plan: &ResourcePlan) -> Vec<(usize, Vec<SentWith>)> {
+    if plan.action != Action::Update {
+        return Vec::new();
+    }
+    let unread = unread_names(&plan.skipped);
+    let known = Known {
+        desired: &plan.desired,
+        live: &plan.live,
+        unread: &unread,
+        address: &plan.address,
+    };
+    let mut out = Vec::new();
+    for (index, change) in plan.changes.iter().enumerate() {
+        let Ok(group) = together(definition, &change.name, &change.to, known) else {
+            continue;
+        };
+        let added: Vec<SentWith> = group
+            .into_iter()
+            .skip(1)
+            .filter(|(name, _)| !plan.changes.iter().any(|c| c.name == *name))
+            .map(|(name, value)| {
+                let sealed = definition
+                    .property(&name)
+                    .is_some_and(|p| matches!(p.kind, PropertyKind::Sealed { .. }));
+                let from = if sealed {
+                    Origin::Environment
+                } else if plan.desired.iter().any(|(n, _)| *n == name) {
+                    Origin::Project
+                } else if plan.live.iter().any(|(n, _)| *n == name) {
+                    Origin::Roblox
+                } else {
+                    Origin::Default
+                };
+                SentWith { name, value, from }
+            })
+            .collect();
+        if !added.is_empty() {
+            out.push((index, added));
+        }
+    }
+    out
+}
+
+/// As [`sent_values`], with the names only.
 pub fn sent_along(definition: &Definition, plan: &ResourcePlan) -> Vec<(usize, Vec<String>)> {
     if plan.action != Action::Update {
         return Vec::new();
@@ -218,6 +321,7 @@ pub fn sent_along(definition: &Definition, plan: &ResourcePlan) -> Vec<(usize, V
         desired: &plan.desired,
         live: &plan.live,
         unread: &unread,
+        address: &plan.address,
     };
     let mut out = Vec::new();
     for (index, change) in plan.changes.iter().enumerate() {

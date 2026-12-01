@@ -38,10 +38,12 @@ remove:
 
 properties:
   name:
+    verified: verified
     type: string
     read: item:/name
     write: create:/name
   dataType:
+    verified: verified
     type: enum
     read: item:/dataType
     write: create:/dataType
@@ -51,10 +53,10 @@ properties:
       - { name: Number }
       - { name: String }
   defaultValue.sourceCase:
+    verified: verified
     type: enum
     read: item:/defaultValue/sourceCase
     write: [create:/defaultValue/sourceCase, main:/defaultValue/sourceCase]
-    doubt: "The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried."
     values:
       - { name: Invalid }
       - { name: Constant }
@@ -63,22 +65,20 @@ properties:
     type: boolean
     read: item:/defaultValue/constant/boolValue
     write: [create:/defaultValue/constant/boolValue, main:/defaultValue/constant/boolValue]
-    doubt: "The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried."
   defaultValue.constant.numericValue:
     type: number
     read: item:/defaultValue/constant/numericValue
     write: [create:/defaultValue/constant/numericValue, main:/defaultValue/constant/numericValue]
-    doubt: "The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried."
   defaultValue.constant.stringValue:
+    verified: verified
     type: string
     read: item:/defaultValue/constant/stringValue
     write: [create:/defaultValue/constant/stringValue, main:/defaultValue/constant/stringValue]
-    doubt: "The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried."
   defaultValue.constant.type:
+    verified: verified
     type: enum
     read: item:/defaultValue/constant/type
     write: [create:/defaultValue/constant/type, main:/defaultValue/constant/type]
-    doubt: "The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried."
     values:
       - { name: Invalid }
       - { name: Bool }
@@ -88,4 +88,3 @@ properties:
     type: string
     read: item:/defaultValue/playerAttributeReference/id
     write: [create:/defaultValue/playerAttributeReference/id, main:/defaultValue/playerAttributeReference/id]
-    doubt: "The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried."

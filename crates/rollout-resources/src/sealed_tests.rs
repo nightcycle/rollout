@@ -82,7 +82,7 @@ fn a_sealed_property_is_written_with_a_key_from_the_context_and_never_read() {
     );
     assert!(value.read.is_empty());
     assert_eq!(value.grade(), Grade::None);
-    assert_eq!(value.write_targets(), ["create", "value"]);
+    assert_eq!(value.write_targets(), ["create", "main"]);
 }
 
 #[test]
@@ -129,8 +129,8 @@ fn only_a_sealed_property_has_a_seal() {
 fn a_sealed_property_is_not_read() {
     assert_eq!(
         contract(&with(
-            "    write: [create:/secret, value:/secret]",
-            "    read: item:/secret\n    write: [create:/secret, value:/secret]"
+            "    write: [create:/secret, main:/secret]",
+            "    read: item:/secret\n    write: [create:/secret, main:/secret]"
         )),
         [pair("bad-read", "properties.value.read")]
     );
@@ -138,7 +138,10 @@ fn a_sealed_property_is_not_read() {
 
 #[test]
 fn a_sealed_property_is_written() {
-    let problems = contract(&with("    write: [create:/secret, value:/secret]\n", ""));
+    // The domain lists the value in its `sent-with`, which needs the value to write somewhere.
+    let text = with("    write: [create:/secret, main:/secret]\n", "")
+        .replace("    sent-with: [value]\n", "");
+    let problems = contract(&text);
     assert!(
         problems.contains(&pair("bad-write", "properties.value.write")),
         "{problems:?}"
@@ -271,7 +274,7 @@ fn a_rewrite_sends_the_value_and_the_key_id_and_nothing_else() {
         plan_update(&d, &desired(&[("value", json!("SEALED"))]), &context(&keys)).unwrap();
     assert!(left.is_empty());
     assert_eq!(calls.len(), 1);
-    assert_eq!(calls[0].target, "value");
+    assert_eq!(calls[0].target, "main");
     assert_eq!(
         calls[0].body,
         WriteBody::Json(json!({ "key_id": "k1", "secret": "SEALED" }))
@@ -280,7 +283,9 @@ fn a_rewrite_sends_the_value_and_the_key_id_and_nothing_else() {
 }
 
 #[test]
-fn a_changed_domain_alone_sends_neither_the_value_nor_the_key_id() {
+fn a_changed_domain_alone_sends_the_key_id_it_is_fixed_with_and_not_the_value() {
+    // The definition layer sends what the project gives. The value that must go with a change of
+    // domain is added by the engine, from `sent-with` ("Sealed values" in `docs/13`).
     let d = secret();
     let keys = keys();
     let (calls, _) = plan_update(
@@ -293,12 +298,13 @@ fn a_changed_domain_alone_sends_neither_the_value_nor_the_key_id() {
     assert_eq!(calls[0].target, "main");
     assert_eq!(
         calls[0].body,
-        WriteBody::Json(json!({ "domain": "a.example" }))
+        WriteBody::Json(json!({ "domain": "a.example", "key_id": "k1" }))
     );
+    assert_eq!(secret().property("domain").unwrap().sent_with, ["value"]);
 }
 
 #[test]
-fn both_changed_make_two_calls_in_the_order_of_the_targets() {
+fn both_changed_make_one_call() {
     let d = secret();
     let keys = keys();
     let (calls, _) = plan_update(
@@ -308,7 +314,11 @@ fn both_changed_make_two_calls_in_the_order_of_the_targets() {
     )
     .unwrap();
     let targets: Vec<&str> = calls.iter().map(|c| c.target.as_str()).collect();
-    assert_eq!(targets, ["main", "value"]);
+    assert_eq!(targets, ["main"]);
+    assert_eq!(
+        calls[0].body,
+        WriteBody::Json(json!({ "domain": "a.example", "key_id": "k1", "secret": "SEALED" }))
+    );
 }
 
 #[test]

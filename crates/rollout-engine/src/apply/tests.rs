@@ -358,7 +358,6 @@ impl Harness {
                 lock_owner: "me",
                 now: NOW,
                 lock_seconds: 600,
-                wall_clock: None,
             },
         };
         apply(
@@ -396,7 +395,6 @@ impl Harness {
                 lock_owner: "me",
                 now: NOW,
                 lock_seconds: 600,
-                wall_clock: None,
             },
         };
         apply(
@@ -876,7 +874,6 @@ async fn apply_still_skips_a_create_of_a_kind_that_has_none_when_the_plan_asks_f
                 lock_owner: "me",
                 now: NOW,
                 lock_seconds: 600,
-                wall_clock: None,
             },
         };
         let report = apply_plan(
@@ -1689,7 +1686,6 @@ async fn apply_plan_carries_out_the_plan_it_is_given_without_reading_again() {
             lock_owner: "me",
             now: NOW,
             lock_seconds: 600,
-            wall_clock: None,
         },
     };
     let report = apply_plan(

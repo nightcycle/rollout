@@ -52,7 +52,7 @@ pub use apply::{
     ApplyInput, ApplyOptions, ApplyReport, OrderOutcome, OrderResult, Outcome, ResourceResult,
     STALE_PLAN_MESSAGE, apply, apply_plan, apply_plan_with, apply_with, show_value,
 };
-pub use companions::sent_along;
+pub use companions::{Origin, SentWith, sent_along, sent_values};
 pub use doctor::{
     AuthNeed, Check, CookieProperty, CookieWrite, CredentialReport, DoctorReport, OperationUse,
     check_credentials, cookie_properties, cookie_writes, operations_used, properties_set,
@@ -72,7 +72,8 @@ pub use project::{
     select_environment_for_head, set_path,
 };
 pub use reader::{
-    ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, SharedSources,
-    list_items, read_context, read_context_full, read_fresh, read_sources, read_sources_status,
+    ContextCache, ContextRead, EngineError, ItemRead, ListRead, LiveItem, ReadContext,
+    SharedSources, list_items, list_read, read_context, read_context_full, read_fresh,
+    read_sources, read_sources_status,
 };
 pub use seal::{SealError, Sealing, Secret, seal};

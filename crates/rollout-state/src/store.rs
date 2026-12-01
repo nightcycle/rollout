@@ -56,6 +56,11 @@ pub enum StoreError {
     Locked { holder: LockRecord },
     #[error("corrupt state storage: {0}")]
     Corrupt(String),
+    /// The stored lock record cannot be read as a lock (a crash left it half written, or
+    /// something else wrote there). It is neither held nor free: only a person can say, and
+    /// `rollout state unlock --force` removes it. The text says what was wrong with it.
+    #[error("the lock record is damaged ({0})")]
+    LockDamaged(String),
     #[error("state storage I/O error: {0}")]
     Io(String),
     #[error(transparent)]

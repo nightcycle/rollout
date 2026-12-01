@@ -255,11 +255,13 @@ fn run_with(
     }
     let mut out = Vec::new();
     let mut err = Vec::new();
+    let clock = FakeClock::new();
+    clock.set_wall(NOW);
     let code = runtime().block_on(crate::run_with_input_and_patches(
         argv,
         credentials,
         transport.clone(),
-        FakeClock::new(),
+        clock,
         &mut std::io::empty(),
         &mut out,
         &mut err,
@@ -369,7 +371,9 @@ fn datastore_plan_reads_bindings_and_never_treats_state_as_a_section() {
     let project = remote_project("passes:\n  vip:\n    forSale: true\n");
     let t = FakeDataStore::default();
     t.seed(&sample(7));
+    // The order is the state, then the lock, then Roblox ("Concurrent runs" in `docs/06`).
     t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
     t.json(
         Method::Get,
         "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/555/creator",
@@ -398,6 +402,8 @@ fn datastore_apply_saves_a_removed_binding_under_the_lock() {
     let t = FakeDataStore::default();
     t.seed(&sample(7));
     t.expect(Method::Get, "/state");
+    // The lock is read before Roblox is, and taken only when the plan is confirmed.
+    t.expect(Method::Get, "/lock");
     t.acquire();
     // Apply reads the state again once it holds the lock, to see that it is still the one the
     // plan was made from.
@@ -1062,7 +1068,17 @@ fn datastore_rollback_and_unlock_use_the_remote_store() {
     assert_eq!(result.code, 0, "{}", result.err);
     announced(&result);
     assert!(t.0.lock().unwrap().lock.is_none());
-    assert!(!project.0.join(".rollout").exists());
+    // Nothing of the state is kept locally, except the copy of the state the rollback replaced: a
+    // data store keeps about one revision an hour, and the rollback's own save can push it out.
+    assert!(!project.0.join(".rollout").join("state").exists());
+    let kept = project
+        .0
+        .join(".rollout")
+        .join("rollback")
+        .join("production-serial-9.json");
+    let (kept_state, _) = State::from_json_str(&std::fs::read_to_string(kept).unwrap()).unwrap();
+    assert_eq!(kept_state.serial, 9);
+    assert!(kept_state.resource("passes.new").is_some());
 }
 
 #[test]
@@ -1277,4 +1293,75 @@ fn transfer_reports_a_lost_destination_lock_after_copying() {
     );
     assert!(result.out.is_empty());
     assert_eq!(t.state().unwrap().serial, 1);
+}
+
+#[test]
+fn datastore_apply_reads_state_then_lock_and_stops_at_a_held_lock_before_reading_roblox() {
+    let project = remote_project(
+        "passes:
+  vip:
+    forSale: true
+",
+    );
+    let t = FakeDataStore::default();
+    t.seed(&sample(7));
+    t.0.lock().unwrap().lock = Some(json!({
+        "owner": "other-run",
+        "acquiredAt": NOW,
+        "expiresAt": NOW + 600,
+        "note": null
+    }));
+    // Nothing else is scripted: a read of Roblox after the lock would be an unexpected request.
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    let result = run(&project, &["apply", "--yes"], &t);
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert!(
+        result
+            .err
+            .contains("error: another apply is running on production (owner other-run, until "),
+        "{}",
+        result.err
+    );
+    assert!(result.err.contains("Wait for it to finish and run again."));
+    assert!(!result.err.contains("Some changes may have been made"));
+    t.done();
+}
+
+#[test]
+fn datastore_plan_under_a_held_lock_warns_and_still_reads_roblox() {
+    let project = remote_project(
+        "passes:
+  vip:
+    forSale: true
+",
+    );
+    let t = FakeDataStore::default();
+    t.seed(&sample(7));
+    t.0.lock().unwrap().lock = Some(json!({
+        "owner": "other-run",
+        "acquiredAt": NOW,
+        "expiresAt": NOW + 600,
+        "note": null
+    }));
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    t.json(
+        Method::Get,
+        "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/555/creator",
+        200,
+        json!({"gamePassId": 555, "isForSale": true}),
+    );
+    let result = run(&project, &["plan", "--json"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.err.contains(
+            "warning: another apply is running on production; this plan may be out of date before it is read"
+        ),
+        "{}",
+        result.err
+    );
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert!(value["resources"].is_array());
+    t.done();
 }

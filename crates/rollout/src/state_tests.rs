@@ -780,10 +780,15 @@ fn rollback_with_yes_prints_exact_diff_restores_first_version_and_appends_histor
     );
     assert_eq!(result.code, 0, "{}", result.err);
     assert!(result.problems().is_empty(), "{}", result.err);
+    let kept = project
+        .0
+        .join(".rollout")
+        .join("rollback")
+        .join("production-serial-3.json");
     assert_eq!(
         result.out,
-        "\
-Roll back state for production to revision 0000000001 (serial 1, written 2026-11-29T09:15:00Z by rollout 0.1.0):
+        format!(
+            "Roll back state for production to revision 0000000001 (serial 1, written 2026-11-29T09:15:00Z by rollout 0.1.0):
 
   - passes.new  ->  777
   + passes.old  ->  555
@@ -791,9 +796,14 @@ Roll back state for production to revision 0000000001 (serial 1, written 2026-11
   ~ places.start  ->  5 (now 6)
 
 This changes only rollout's record of which Roblox IDs its labels stand for. Nothing on Roblox is changed.
+The state this replaces is kept in {}.
 Rolled back. State for production is now version 0000000004 (serial 4).
-"
+",
+            kept.display()
+        )
     );
+    // The file holds the state that was replaced, as `state show --json` prints it.
+    assert_eq!(std::fs::read_to_string(&kept).unwrap(), s3.to_json_string());
 
     let current = rt.block_on(store.read()).unwrap().unwrap();
     assert_eq!(current.version, "0000000004");
@@ -953,7 +963,7 @@ fn rollback_with_live_lock_prints_lock_message_and_leaves_lock_and_state() {
     assert_eq!(result.code, 1);
     assert_eq!(
         result.problems(),
-        "error: another apply holds the lock on production (owner ci-runner, expires 2026-12-01T10:10:00Z). If that run is dead, run rollout state unlock --env production.\n"
+        "error: another apply holds the lock on production (owner ci-runner, expires 2026-12-01T10:10:00Z). If that run is dead, run rollout state unlock --env production --force.\n"
     );
     assert_eq!(rt.block_on(store.read_lock()).unwrap(), Some(lock));
     assert_eq!(directory_listing(&project.state_dir("production")), before);
@@ -973,7 +983,7 @@ fn rollback_with_live_lock_prints_lock_message_and_leaves_lock_and_state() {
     assert_eq!(cli_result.code, 1);
     assert_eq!(
         cli_result.problems(),
-        "error: another apply holds the lock on production (owner live-ci, expires 2100-01-01T00:00:00Z). If that run is dead, run rollout state unlock --env production.\n"
+        "error: another apply holds the lock on production (owner live-ci, expires 2100-01-01T00:00:00Z). If that run is dead, run rollout state unlock --env production --force.\n"
     );
     assert!(cli_result.requests().is_empty());
     assert_eq!(rt.block_on(store.read_lock()).unwrap(), Some(future_lock));
@@ -1162,7 +1172,7 @@ fn mv_with_a_live_lock_names_the_holder_and_leaves_everything() {
     assert_eq!(result.code, 1);
     assert_eq!(
         result.problems(),
-        "error: another apply holds the lock on production (owner ci-runner, expires 2026-12-01T10:10:00Z). If that run is dead, run rollout state unlock --env production.\n"
+        "error: another apply holds the lock on production (owner ci-runner, expires 2026-12-01T10:10:00Z). If that run is dead, run rollout state unlock --env production --force.\n"
     );
     assert_eq!(runtime().block_on(store.read_lock()).unwrap(), Some(lock));
     assert_eq!(directory_listing(&project.state_dir("production")), before);
@@ -1292,7 +1302,7 @@ fn bind_and_unbind_with_a_live_lock_name_the_holder_and_leave_everything() {
         assert_eq!(result.code, 1, "{subcommand}");
         assert_eq!(
             result.problems(),
-            "error: another apply holds the lock on production (owner ci-runner, expires 2026-12-01T10:10:00Z). If that run is dead, run rollout state unlock --env production.\n"
+            "error: another apply holds the lock on production (owner ci-runner, expires 2026-12-01T10:10:00Z). If that run is dead, run rollout state unlock --env production --force.\n"
         );
         assert!(result.requests().is_empty());
     }
@@ -1585,4 +1595,181 @@ fn mv_refuses_an_address_with_a_pending_create_and_says_how_to_settle_it() {
         &["passes.vip", "passes.founder", "--env", "production"],
         "error: `passes.vip` has a create whose outcome is not recorded, so it cannot be moved or moved onto. Settle it first: `rollout state bind passes.vip <id>` if the item exists on Roblox, or `rollout state unbind passes.vip` if it does not.\n",
     );
+}
+
+// ------------------------------------------------------------ a damaged lock record
+
+#[test]
+fn unlock_says_a_damaged_lock_record_is_damaged_and_force_removes_it() {
+    for (name, content) in [
+        ("empty", ""),
+        ("half", "{\"owner\": \"ci\", \"acquiredAt\": 12"),
+    ] {
+        let project = Project::with_yml(BASE);
+        project.write(".rollout/state/production/lock.json", content);
+        let said = "the lock record for production is damaged; run rollout state unlock --env production --force";
+        let refused = project.state("unlock", &["--env", "production"]);
+        assert_eq!(refused.code, 1, "{name}: {}", refused.out);
+        assert!(
+            refused.err.contains(&format!("error: {said}\n")),
+            "{name}: {}",
+            refused.err
+        );
+        assert!(project.state_dir("production").join("lock.json").exists());
+        let forced = project.state("unlock", &["--env", "production", "--force"]);
+        assert_eq!(forced.code, 0, "{name}: {}", forced.err);
+        assert_eq!(
+            forced.out, "removed the damaged lock record on production\n",
+            "{name}"
+        );
+        assert!(!project.state_dir("production").join("lock.json").exists());
+        // Free again: another run can take it.
+        let rt = runtime();
+        let store = project.store("production");
+        rt.block_on(rollout_state::acquire_lock(&store, "next", 1000, 600, None))
+            .unwrap();
+    }
+}
+
+#[test]
+fn the_commands_that_take_the_lock_name_the_damage_and_the_way_out() {
+    let project = Project::with_yml(BASE);
+    project.write(".rollout/state/production/lock.json", "");
+    let said = "error: the lock record for production is damaged; run rollout state unlock --env production --force\n";
+    let bind = project.state("bind", &["passes.vip", "111", "--env", "production"]);
+    assert_eq!(bind.code, 1, "{}", bind.err);
+    assert!(bind.err.contains(said), "{}", bind.err);
+}
+
+// ------------------------------------------------------------ the replaced state is kept
+
+#[test]
+fn rollback_saves_the_state_it_replaces_before_it_changes_anything_and_push_from_restores_it() {
+    let project = Project::with_yml(BASE);
+    let store = project.store("production");
+    let rt = runtime();
+    let mut s1 = State::new();
+    s1.bind("passes.old", "555");
+    s1.stamp("rollout 0.1.0", "2026-11-29T09:15:00Z");
+    let v1 = rt.block_on(store.write(&s1, None)).unwrap();
+    let mut s2 = s1.clone();
+    s2.bind("passes.new", "777");
+    s2.stamp("rollout 0.1.0", "2026-11-30T09:15:00Z");
+    rt.block_on(store.write(&s2, Some(&v1))).unwrap();
+
+    // Without --yes nothing is changed and nothing is kept.
+    let dry = project.state("rollback", &[&v1, "--env", "production"]);
+    assert_eq!(dry.code, 1);
+    assert!(!project.0.join(".rollout").join("rollback").exists());
+
+    let done = project.state_at("rollback", &[&v1, "--env", "production", "--yes"], DEC_2026);
+    assert_eq!(done.code, 0, "{}", done.err);
+    let kept = project
+        .0
+        .join(".rollout")
+        .join("rollback")
+        .join("production-serial-2.json");
+    assert!(
+        done.out.contains(&format!(
+            "The state this replaces is kept in {}.",
+            kept.display()
+        )),
+        "{}",
+        done.out
+    );
+    // The file is the state that was replaced, and a state file.
+    let replaced = std::fs::read_to_string(&kept).unwrap();
+    let (parsed, _) = State::from_json_str(&replaced).unwrap();
+    assert!(parsed.resource("passes.new").is_some());
+    assert!(
+        rt.block_on(store.read())
+            .unwrap()
+            .unwrap()
+            .value
+            .resource("passes.new")
+            .is_none()
+    );
+
+    // push --from shows the difference, asks, and then writes it as the new current state.
+    let file = kept.to_str().unwrap();
+    let asked = project.state("push", &["--from", file, "--env", "production"]);
+    assert_eq!(asked.code, 1, "{}", asked.err);
+    assert!(
+        asked.out.contains("  + passes.new  ->  777"),
+        "{}",
+        asked.out
+    );
+    assert!(
+        asked.out.contains("Run again with --yes to restore."),
+        "{}",
+        asked.out
+    );
+    assert!(
+        rt.block_on(store.read())
+            .unwrap()
+            .unwrap()
+            .value
+            .resource("passes.new")
+            .is_none()
+    );
+    let restored = project.state_at(
+        "push",
+        &["--from", file, "--env", "production", "--yes"],
+        DEC_2026 + 60,
+    );
+    assert_eq!(restored.code, 0, "{}", restored.err);
+    assert!(
+        restored
+            .out
+            .contains("Restored. State for production is now version"),
+        "{}",
+        restored.out
+    );
+    let now = rt.block_on(store.read()).unwrap().unwrap();
+    assert!(now.value.resource("passes.new").is_some());
+    assert!(now.value.serial > 3, "serial raised: {}", now.value.serial);
+    assert_eq!(rt.block_on(store.read_lock()).unwrap(), None);
+}
+
+#[test]
+fn push_from_a_file_that_is_not_a_state_is_refused_and_changes_nothing() {
+    let project = Project::with_yml(BASE);
+    project.write("notes.json", "{\"hello\": \"world\"}");
+    project.write("broken.json", "not json at all");
+    let store = project.store("production");
+    let rt = runtime();
+    let mut s1 = State::new();
+    s1.bind("passes.old", "555");
+    let v1 = rt.block_on(store.write(&s1, None)).unwrap();
+    for name in ["notes.json", "broken.json", "missing.json"] {
+        let file = project.0.join(name);
+        let result = project.state(
+            "push",
+            &[
+                "--from",
+                file.to_str().unwrap(),
+                "--env",
+                "production",
+                "--yes",
+            ],
+        );
+        assert_eq!(result.code, 1, "{name}: {}{}", result.out, result.err);
+        assert!(
+            result.err.contains("not a state file") || result.err.contains("could not read"),
+            "{name}: {}",
+            result.err
+        );
+    }
+    assert_eq!(rt.block_on(store.read()).unwrap().unwrap().version, v1);
+}
+
+#[test]
+fn from_and_yes_belong_to_push() {
+    let project = Project::with_yml(BASE);
+    let pull = project.state("pull", &["--from", "x.json", "--env", "production"]);
+    assert_eq!(pull.code, 1);
+    assert!(pull.err.contains("are for push"), "{}", pull.err);
+    let lone = project.state("push", &["--yes", "--env", "production"]);
+    assert_eq!(lone.code, 1);
+    assert!(lone.err.contains("push --from"), "{}", lone.err);
 }

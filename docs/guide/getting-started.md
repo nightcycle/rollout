@@ -206,8 +206,8 @@ Plan: 1 to update.
 |---|---|
 | `+ passes.x (create)` | The label is in your file and has no entry in state, so rollout plans a create. Kinds whose labels are Roblox names are checked live first; see [Labels](project-file.md#labels). |
 | `~ passes.x` | The resource exists. The lines under it are the properties that differ, as `live → wanted`. |
-| `-/+ thumbnails.hero (replace)` | The image changed. This plans an upload followed by deletion of the old thumbnail, but Roblox refused both per-language calls for the source language live on 2026-12-01. |
-| `~ thumbnails (order)` | The order of the thumbnail labels changed, or a create, replacement or removal plans an order write. Roblox refused the source-language order write live on 2026-12-01. |
+| `-/+ thumbnails.hero (replace)` | The image changed: a new item is created and the old one removed. No built-in kind offers this now: Roblox refused the per-language thumbnail calls for the source language live on 2026-12-01, so thumbnails are read only. |
+| `~ thumbnails (order)` | The order of the labels of a kind that has an order write changed. rollout does not offer one for thumbnails: Roblox refused the source-language order write live on 2026-12-01. |
 | `- passes.x (remove)` | The label is in state but no longer in your file. What removal does depends on the kind; see [The project file](project-file.md#removing-a-resource). |
 | `? price: skipped (reason)` | rollout could not read the live value, so it did not compare it. Nothing will be written for that property, unless the item is replaced: a replacement is a new item, and gets everything your file sets. |
 
@@ -222,11 +222,11 @@ A property is skipped when:
 
 Skips do not fail the plan, and everything else is still compared. The last line counts them: `Plan: no changes. 1 property skipped.`
 
-A change may carry a line that begins `in doubt:`. It marks a write that Roblox's document or live calls give a reason to think will be refused. Some remain untried; the source-language icon and thumbnail calls were refused live on 2026-12-01. rollout still plans and sends them; the line explains the known refusal or why a write may fail. The README's table lists every such property.
+A change may carry a line that begins `in doubt:`. It marks a write that Roblox's document or live calls give a reason to think will be refused. Some remain untried. A write Roblox was seen to refuse is not offered at all (the source-language icon and thumbnail calls, refused live on 2026-12-01), so a line like this is about a write that may be refused, not one known to be. The README's table lists every such property.
 
 A change may also carry a line that begins `caution:`. It is a sentence from Roblox's document about what else the change does: changing a private server price cancels every subscription, deleting a secret is permanent. Nothing is in doubt there; rollout tells you before you apply.
 
-A line that begins `sent with it:` names properties that travel in the same call because Roblox wants them together: turning paid access on sends the price too. If one of them could not be read, the change is skipped, and the reason says which.
+A line that begins `sent with it:` is followed by one line for every other property the same call sends, with its value and where the value comes from: nothing after it for a value your file sets, `(from Roblox)` for one rollout read, `(default)` for the definition's default, and `(sealed, from $NAME)` for a secret's value, never its content. Turning paid access on sends the price too; a whole-item update such as a scoring configuration's sends every weight it has. A property in doubt says so under its line. `rollout plan --json` has the same list as `sentWith` on each change. If one of them could not be read, the change is skipped, and the reason says which.
 
 Two more skips say that a change cannot happen at all: `<property> can only be set when the item is created`, and `rollout cannot write <property>`. Neither counts as a change.
 

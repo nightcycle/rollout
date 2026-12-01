@@ -177,10 +177,13 @@ fn observe_with(
             let mut found = None;
             for reference in &property.read {
                 match read_ref(kind, reference, &mut ctx) {
-                    Lookup::Known(v) => {
-                        found = Some(v);
-                        break;
-                    }
+                    Lookup::Known(v) => match apply_each(property, reference, v, &mut ctx) {
+                        Some(v) => {
+                            found = Some(v);
+                            break;
+                        }
+                        None => any_unknown = true,
+                    },
                     Lookup::Unknown => any_unknown = true,
                     Lookup::Absent => match presence(reference, &ctx) {
                         Some(Presence::Missing) => {
@@ -195,7 +198,11 @@ fn observe_with(
                 Some(v) => Lookup::Known(v),
                 None if any_unknown => Lookup::Unknown,
                 None => match first_missing {
-                    Some(reference) if !any_null && !property.omitted_when_unset => {
+                    Some(reference)
+                        if !any_null
+                            && !property.omitted_when_unset
+                            && !omitted_here(property, reference, &ctx) =>
+                    {
                         warn_missing(reference, &mut ctx);
                         Lookup::Unknown
                     }
@@ -216,6 +223,94 @@ fn observe_with(
             None => Observed::Absent,
         },
     }
+}
+
+/// Whether the pointer form of `omitted-when-unset` says a missing field at `reference` is "not
+/// set": the named field's parent is there, as an object, and the field is missing from it or
+/// null. Anything else that reaches nothing is not enough.
+fn omitted_here(property: &PropertyDef, reference: &ReadRef, ctx: &Ctx<'_>) -> bool {
+    let Some(at) = &property.omitted_at else {
+        return false;
+    };
+    let Some(root) = ctx.sources.get(&reference.source) else {
+        return false;
+    };
+    let Some((parent, field)) = at.rsplit_once('/') else {
+        return false;
+    };
+    let field = field.replace("~1", "/").replace("~0", "~");
+    match root.pointer(parent) {
+        Some(Value::Object(map)) => map.get(&field).is_none_or(Value::is_null),
+        _ => false,
+    }
+}
+
+/// The value of a `json` property with an `each` pointer: what the pointer finds in every value of
+/// the map the property read (every element, for a list). `None`, with a warning, when the read is
+/// neither, or the pointer reaches nothing in one of them.
+fn apply_each(
+    property: &PropertyDef,
+    reference: &ReadRef,
+    value: Value,
+    ctx: &mut Ctx<'_>,
+) -> Option<Value> {
+    let Some(each) = &property.each else {
+        return Some(value);
+    };
+    let mut warn = |pointer: String, expected: &str, found: String| {
+        ctx.warnings.push(Warning {
+            context: ctx.context.to_owned(),
+            pointer,
+            expected: expected.to_owned(),
+            found,
+        });
+    };
+    let find = |inner: &Value| inner.pointer(each).filter(|v| !v.is_null()).cloned();
+    match &value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (key, inner) in map {
+                let Some(found) = find(inner) else {
+                    warn(
+                        format!("{}/{}{each}", reference.pointer, escape_key(key)),
+                        "a value at the `each` pointer of every entry",
+                        format!("nothing at `{each}` in the entry `{key}`"),
+                    );
+                    return None;
+                };
+                out.insert(key.clone(), found);
+            }
+            Some(canonical_json(&Value::Object(out)))
+        }
+        Value::Array(items) => {
+            let mut out = Vec::new();
+            for (index, inner) in items.iter().enumerate() {
+                let Some(found) = find(inner) else {
+                    warn(
+                        format!("{}/{index}{each}", reference.pointer),
+                        "a value at the `each` pointer of every element",
+                        format!("nothing at `{each}` in element {index}"),
+                    );
+                    return None;
+                };
+                out.push(found);
+            }
+            Some(Value::Array(out))
+        }
+        other => {
+            warn(
+                reference.pointer.clone(),
+                "a map or a list, to read `each` entry from",
+                crate::definition::describe(other),
+            );
+            None
+        }
+    }
+}
+
+/// A map key as a pointer segment.
+fn escape_key(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
 }
 
 fn read_flags(

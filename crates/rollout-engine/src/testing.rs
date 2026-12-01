@@ -98,12 +98,51 @@ pub fn routed_client_without_cookie(
     (client, transport)
 }
 
+/// The built-in definition of `kind`, except where Roblox is known to refuse the writes the
+/// built-in one used to offer (`resources/thumbnail.yml`, the experience's icon): the thumbnail is
+/// then the fixture that still creates, replaces, orders and removes, and the experience has the
+/// icon upload put back with the patch a project would use. The tests that exercise those features
+/// go on exercising them through these.
 pub fn definition(kind: &str) -> Definition {
+    match kind {
+        "thumbnail" => writable_thumbnail(),
+        "experience" => experience_with_icon_upload(),
+        _ => builtin_definition_of(kind),
+    }
+}
+
+fn builtin_definition_of(kind: &str) -> Definition {
     builtin()
         .expect("builtin definitions")
         .into_iter()
         .find(|d| d.kind == kind)
         .expect("definition kind")
+}
+
+/// The thumbnail definition as it was before its writes were taken out: create, alt text, order,
+/// remove and replace.
+pub fn writable_thumbnail() -> Definition {
+    Definition::from_yaml_str(include_str!(
+        "../../rollout-resources/fixtures/writable-thumbnail.yml"
+    ))
+    .expect("thumbnail fixture")
+}
+
+/// The built-in experience with the icon upload a project can put back with a patch.
+pub fn experience_with_icon_upload() -> Definition {
+    let patch = serde_json::json!({
+        "update": {"icon": {
+            "op": "POST gameinternationalization/v1/game-icon/games/{gameId}/language-codes/{languageCode}",
+            "params": {"gameId": "$id", "languageCode": "$context.language"},
+            "body": "multipart"
+        }},
+        "properties": {"icon": {"read-only": null, "write": "icon:/Files"}}
+    });
+    rollout_resources::builtin_with_patches(&[("experience", &patch)])
+        .expect("icon patch")
+        .into_iter()
+        .find(|d| d.kind == "experience")
+        .expect("experience")
 }
 
 pub fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {

@@ -506,8 +506,8 @@ async fn lock_read_present_absent_and_corrupt() {
 
     let corrupt = backend.read_lock().await.unwrap_err();
     assert!(
-        matches!(corrupt, StoreError::Corrupt(_)),
-        "expected Corrupt, got {corrupt:?}"
+        matches!(corrupt, StoreError::LockDamaged(_)),
+        "expected LockDamaged, got {corrupt:?}"
     );
 
     let requests = transport.requests();
@@ -1135,6 +1135,37 @@ async fn api_key_never_appears_in_error_display_text() {
         assert!(
             display.contains("[redacted]"),
             "expected redacted marker in error display: {display}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_lock_entry_holding_a_value_that_is_not_a_lock_is_damaged_and_blocks_taking_it() {
+    // Each of these is a value that is not a lock (the entry exists, so it is not "no lock").
+    for value in [
+        json!("text"),
+        json!([1, 2]),
+        json!({}),
+        json!({"owner": 5, "acquiredAt": 1, "expiresAt": 2}),
+        json!({"owner": "x", "acquiredAt": "late", "expiresAt": 2}),
+        json!({"owner": "x", "acquiredAt": 1, "expiresAt": 2, "note": 7}),
+    ] {
+        let (backend, transport) = default_backend();
+        transport.push_json(200, json!({"etag": "e1", "value": value}));
+        let read = backend.read_lock().await.unwrap_err();
+        assert!(
+            matches!(read, StoreError::LockDamaged(_)),
+            "{value}: {read:?}"
+        );
+        // Taking the lock does not go past it: the entry cannot be read as a lock.
+        let (backend, transport) = default_backend();
+        transport.push_json(200, json!({"etag": "e1", "value": value}));
+        let taken = crate::acquire_lock(&backend, "me", 1000, 600, None)
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(taken, StoreError::LockDamaged(_)),
+            "{value}: {taken:?}"
         );
     }
 }

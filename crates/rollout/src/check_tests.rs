@@ -1857,3 +1857,27 @@ fn a_plugin_in_state_is_read_by_id_with_get_requests_only() {
         result.requests[0].url
     );
 }
+
+#[test]
+fn a_list_whose_last_page_has_a_cursor_ends_at_the_empty_page_in_check_too() {
+    // `check` lists through the engine's pager, so `last: empty` serves it as it serves a plan.
+    let project = Project::new();
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "cursor=c1",
+        200,
+        json!({"secrets": [], "nextPageCursor": "c2"}),
+    );
+    transport.route_json(
+        Method::Get,
+        "/secrets",
+        200,
+        json!({"secrets": [{"id": "ONE", "domain": "example.com"}], "nextPageCursor": "c1"}),
+    );
+    let result = project.run(&["--universe", "100", "--kind", "secret"], transport);
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert!(result.out.contains("secrets"), "{}", result.out);
+    assert!(!result.out.contains("came back twice"), "{}", result.out);
+    assert_eq!(result.requests.len(), 2, "{:?}", result.requests);
+}

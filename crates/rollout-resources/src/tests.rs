@@ -122,7 +122,8 @@ fn parses_the_badge_example_completely() {
         list.page,
         Some(PageDef {
             param: "cursor".into(),
-            next: "/nextPageCursor".into()
+            next: "/nextPageCursor".into(),
+            last_empty: false
         })
     );
     assert_eq!(def.read.len(), 1);

@@ -758,13 +758,35 @@ fn predict(property: &PropertyDef, sources: &Sources) -> Expected {
     }
     let value = if !warnings.is_empty() {
         Observed::Unknown
-    } else if !null && !property.omitted_when_unset && !missing.is_empty() {
+    } else if !null
+        && !property.omitted_when_unset
+        && !missing.is_empty()
+        && !property
+            .read
+            .first()
+            .is_some_and(|reference| pointer_form_says_unset(property, reference, sources))
+    {
         warnings.push(missing.remove(0));
         Observed::Unknown
     } else {
         absent()
     };
     Expected { value, warnings }
+}
+
+/// The pointer form of `omitted-when-unset`, worked out again here: the named field's parent is an
+/// object and the field is missing from it or null.
+fn pointer_form_says_unset(property: &PropertyDef, reference: &ReadRef, sources: &Sources) -> bool {
+    let (Some(at), Some(root)) = (&property.omitted_at, sources.get(&reference.source)) else {
+        return false;
+    };
+    let Some((parent, field)) = at.rsplit_once('/') else {
+        return false;
+    };
+    match root.pointer(parent) {
+        Some(Value::Object(map)) => map.get(field).is_none_or(Value::is_null),
+        _ => false,
+    }
 }
 
 fn overlaps(a: &[Step], b: &[Step]) -> bool {
@@ -1045,7 +1067,15 @@ fn experience_icon_wrong_selection_container_must_be_unknown_with_warning() {
 
 #[test]
 fn every_builtin_survives_forgiveness_sweep_with_definition_derived_counts() {
-    let definitions = builtin().expect("built-in definitions parse");
+    let mut definitions = builtin().expect("built-in definitions parse");
+    // The sweep puts a sample list in every `json` property, which an `each` pointer cannot read
+    // entry by entry; what `each` does is tested in `each_tests`, and the sweep treats the read
+    // as the whole value it would be without it.
+    for definition in &mut definitions {
+        for (_, property) in &mut definition.properties {
+            property.each = None;
+        }
+    }
     let mut total = 0;
     let mut minimum = 0;
     for definition in &definitions {

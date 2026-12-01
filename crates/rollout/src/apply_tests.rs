@@ -99,11 +99,13 @@ impl Project {
         let mut argv = vec!["rollout", "apply", "--project", self.0.to_str().unwrap()];
         argv.extend_from_slice(flags);
         let mut err = Vec::new();
+        let clock = FakeClock::new();
+        clock.set_wall(NOW);
         let code = runtime().block_on(run_with_input_and_patches(
             argv.into_iter().map(str::to_owned),
             &lookup,
             transport.clone(),
-            FakeClock::new(),
+            clock,
             reader,
             &mut out,
             &mut err,
@@ -383,14 +385,28 @@ fn json_no_changes_has_null_apply() {
 }
 
 #[test]
-fn held_lock_reports_owner_expiry_and_unlock_hint_without_writing() {
-    let p = Project::with("experience:\n  visibility: public\n");
+fn a_lock_held_by_another_run_stops_apply_before_roblox_is_read() {
+    let p = Project::with(
+        "experience:
+  visibility: public
+",
+    );
     runtime()
         .block_on(acquire_lock(&p.store(), "other-run", NOW, 600, None))
         .unwrap();
     let result = p.apply(&["--env", "production", "--yes"], "", &transport(), &[]);
     assert_eq!(result.code, 1);
-    assert!(result.err.contains(&format!("error: another apply holds the lock on production (owner other-run, expires {}). If that run is dead, run rollout state unlock --env production.\n{CAUTION}", crate::import::rfc3339_utc(NOW + 600))));
+    assert_eq!(
+        result.err.lines().last().unwrap(),
+        format!(
+            "error: another apply is running on production (owner other-run, until {}). Wait for it to finish and run again.",
+            crate::import::rfc3339_utc(NOW + 600)
+        )
+    );
+    // Nothing is read from Roblox, nothing printed of a plan, and no line about changes.
+    assert!(result.requests.is_empty(), "{:?}", result.requests);
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert!(!result.err.contains("Some changes may have been made"));
     assert_eq!(
         runtime()
             .block_on(p.store().read_lock())
@@ -398,6 +414,196 @@ fn held_lock_reports_owner_expiry_and_unlock_hint_without_writing() {
             .unwrap()
             .owner,
         "other-run"
+    );
+}
+
+#[test]
+fn a_lock_that_has_expired_does_not_refuse_apply() {
+    let p = Project::with(
+        "experience:
+  visibility: public
+",
+    );
+    runtime()
+        .block_on(acquire_lock(&p.store(), "dead-run", NOW - 1000, 600, None))
+        .unwrap();
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &transport(),
+        &[(Method::Patch, PATCH)],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(!result.err.contains("another apply is running"));
+}
+
+/// A transport that, when Roblox is first read, has another run take the lock: the lock was free
+/// when `apply` looked, and is held by the time it asks for it.
+#[derive(Clone)]
+struct LockWhileReading {
+    inner: RoutedTransport,
+    store: std::sync::Arc<FileStore>,
+    taken: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl rollout_http::Transport for LockWhileReading {
+    async fn send(
+        &self,
+        request: &HttpRequest,
+    ) -> std::result::Result<rollout_http::HttpResponse, rollout_http::TransportError> {
+        if !self.taken.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            acquire_lock(&*self.store, "other-run", NOW, 600, None)
+                .await
+                .unwrap();
+        }
+        self.inner.send(request).await
+    }
+}
+
+fn apply_while_another_run_takes_the_lock(p: &Project, flags: &[&str]) -> (i32, String, String) {
+    let t = LockWhileReading {
+        inner: transport(),
+        store: std::sync::Arc::new(p.store()),
+        taken: std::sync::Arc::default(),
+    };
+    let mut argv = vec!["rollout", "apply", "--project", p.0.to_str().unwrap()];
+    argv.extend_from_slice(flags);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let clock = FakeClock::new();
+    clock.set_wall(NOW);
+    let code = runtime().block_on(run_with_input_and_patches(
+        argv.into_iter().map(str::to_owned),
+        &lookup,
+        t.clone(),
+        clock,
+        &mut Cursor::new(
+            "yes
+",
+        ),
+        &mut out,
+        &mut err,
+        None,
+        &|| NOW,
+    ));
+    assert!(
+        t.inner.requests().iter().all(|r| r.method == Method::Get),
+        "{:?}",
+        t.inner.requests()
+    );
+    (
+        code,
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    )
+}
+
+#[test]
+fn a_lock_taken_after_the_plan_is_refused_with_the_force_hint_and_no_changes_line() {
+    let p = Project::with(
+        "experience:
+  visibility: public
+",
+    );
+    let (code, _, err) = apply_while_another_run_takes_the_lock(&p, &["--env", "production"]);
+    assert_eq!(code, 1);
+    assert!(
+        err.contains(&format!(
+            "error: another apply holds the lock on production (owner other-run, expires {}). If that run is dead, run rollout state unlock --env production --force.
+",
+            crate::import::rfc3339_utc(NOW + 600)
+        )),
+        "{err}"
+    );
+    assert!(!err.contains("Some changes may have been made"), "{err}");
+}
+
+/// A transport that has another writer save the state when the first write is sent, so that the
+/// run's save after its create is refused.
+#[derive(Clone)]
+struct StateMovesOnWrite {
+    inner: RoutedTransport,
+    store: std::sync::Arc<FileStore>,
+    moved: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl rollout_http::Transport for StateMovesOnWrite {
+    async fn send(
+        &self,
+        request: &HttpRequest,
+    ) -> std::result::Result<rollout_http::HttpResponse, rollout_http::TransportError> {
+        if request.method == Method::Post
+            && !self.moved.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            let stored = self.store.read().await.unwrap().unwrap();
+            let mut other = stored.value.clone();
+            other.serial += 1;
+            self.store
+                .write(&other, Some(&stored.version))
+                .await
+                .unwrap();
+        }
+        self.inner.send(request).await
+    }
+}
+
+#[test]
+fn a_run_that_sent_a_write_before_it_failed_says_changes_may_have_been_made() {
+    let p = Project::with(
+        "passes:
+  vip:
+    name: VIP
+",
+    );
+    let inner = RoutedTransport::new();
+    inner.route_json(
+        Method::Post,
+        "game-passes/v1/universes/100/game-passes",
+        200,
+        json!({"gamePassId": 11}),
+    );
+    inner.route_json(
+        Method::Get,
+        "game-passes/11/creator",
+        200,
+        json!({"name": "VIP"}),
+    );
+    let t = StateMovesOnWrite {
+        inner: inner.clone(),
+        store: std::sync::Arc::new(p.store()),
+        moved: std::sync::Arc::default(),
+    };
+    let argv = [
+        "rollout",
+        "apply",
+        "--project",
+        p.0.to_str().unwrap(),
+        "--env",
+        "production",
+        "--yes",
+    ];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let clock = FakeClock::new();
+    clock.set_wall(NOW);
+    let code = runtime().block_on(run_with_input_and_patches(
+        argv.into_iter().map(str::to_owned),
+        &lookup,
+        t,
+        clock,
+        &mut Cursor::new(""),
+        &mut out,
+        &mut err,
+        None,
+        &|| NOW,
+    ));
+    let err = String::from_utf8(err).unwrap();
+    assert!(
+        inner.requests().iter().any(|r| r.method == Method::Post),
+        "the create was sent: {err}"
+    );
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("someone else saved it") && err.ends_with(CAUTION),
+        "{err}"
     );
 }
 
@@ -522,14 +728,29 @@ fn invalid_project_value_fails_before_asking_or_reading() {
 }
 
 #[test]
-fn state_lock_error_is_reported_after_confirmation() {
-    let p = Project::with("experience:\n  visibility: public\n");
-    p.write(".rollout/state/production/lock.json", "not json");
-    let result = p.apply(&["--env", "production"], "yes\n", &transport(), &[]);
-    assert_eq!(result.code, 1);
-    assert_eq!(result.out, format!("{PLAN}{QUESTION}"));
-    assert!(result.err.contains("error: could not take the state lock:"));
-    assert!(result.err.ends_with(CAUTION));
+fn a_damaged_lock_record_stops_apply_before_roblox_is_read_and_says_what_to_do() {
+    for content in ["not json", "", "{\"owner\": \"x\", \"acquiredAt\": 1"] {
+        let p = Project::with(
+            "experience:
+  visibility: public
+",
+        );
+        p.write(".rollout/state/production/lock.json", content);
+        let result = p.apply(
+            &["--env", "production"],
+            "yes
+",
+            &transport(),
+            &[],
+        );
+        assert_eq!(result.code, 1);
+        assert_eq!(
+            result.err.lines().last().unwrap(),
+            "error: the lock record for production is damaged; run rollout state unlock --env production --force"
+        );
+        assert!(result.requests.is_empty());
+        assert!(!result.err.contains("Some changes may have been made"));
+    }
 }
 
 #[test]
@@ -671,21 +892,18 @@ fn universe_is_an_assertion_and_mismatches_fail_before_any_request() {
 
 #[test]
 fn post_confirmation_errors_keep_json_stdout_machine_readable() {
-    let p = Project::with("experience:\n  visibility: public\n");
-    runtime()
-        .block_on(acquire_lock(&p.store(), "another-run", NOW, 600, None))
-        .unwrap();
-    let result = p.apply(
-        &["--env", "production", "--json", "--yes"],
-        "",
-        &transport(),
-        &[],
+    let p = Project::with(
+        "experience:
+  visibility: public
+",
     );
-    assert_eq!(result.code, 1);
-    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let (code, out, err) =
+        apply_while_another_run_takes_the_lock(&p, &["--env", "production", "--json", "--yes"]);
+    assert_eq!(code, 1);
+    let value: Value = serde_json::from_str(&out).unwrap();
     assert!(value["plan"].is_object());
     assert!(value["apply"].is_null());
-    assert!(result.err.ends_with(CAUTION));
+    assert!(!err.contains("Some changes may have been made"));
 }
 
 // ------------------------------------------------ choosing the environment by git branch
@@ -1059,7 +1277,7 @@ fn a_lock_held_under_the_name_an_older_run_would_have_had_is_not_taken() {
     let result = p.apply(&["--env", "production", "--yes"], "", &transport(), &[]);
     assert_eq!(result.code, 1, "{}", result.err);
     assert!(
-        result.err.contains("another apply holds the lock"),
+        result.err.contains("another apply is running"),
         "{}",
         result.err
     );

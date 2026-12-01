@@ -146,10 +146,9 @@ rollout plan: production (universe 100)
 + secrets.DISCORD_WEBHOOK (create)
     value: (sealed, from $DISCORD)
     domain: discord.com
-        in doubt: Whether Roblox accepts an update that carries the domain alone, without the value and its key ID, has not been tried.
+        caution: Roblox refuses a change of domain that does not carry the value (seen live on 2026-12-01: Secret content required), so the value is sealed from its environment variable and sent again. If the variable holds a different value, the secret changes with the domain.
 
 Plan: 1 to create.
-Some of these writes are in doubt and have not been tried against Roblox; each says why.
 "
     );
     assert!(run.writes().is_empty());
@@ -362,4 +361,58 @@ fn apply_with_a_rewrite_sends_the_value_again_and_nothing_else() {
         "{}",
         run.out
     );
+}
+
+#[test]
+fn a_changed_domain_is_planned_with_the_value_under_it_as_its_variable_and_the_caution() {
+    let project = Project::with(PROJECT);
+    let run = exec(
+        "plan",
+        &[],
+        &project,
+        &transport(&[("DISCORD_WEBHOOK", "old.example")]),
+        &lookup,
+    );
+    assert_eq!(run.code, 0, "{}", run.err);
+    assert_eq!(
+        run.out,
+        "\
+rollout plan: production (universe 100)
+
+~ secrets.DISCORD_WEBHOOK
+    domain: old.example \u{2192} discord.com
+        sent with it:
+            value: (sealed, from $DISCORD)
+        caution: Roblox refuses a change of domain that does not carry the value (seen live on 2026-12-01: Secret content required), so the value is sealed from its environment variable and sent again. If the variable holds a different value, the secret changes with the domain.
+
+Plan: 1 to update.
+"
+    );
+    let json = exec(
+        "plan",
+        &["--json"],
+        &project,
+        &transport(&[("DISCORD_WEBHOOK", "old.example")]),
+        &lookup,
+    );
+    let value: Value = serde_json::from_str(&json.out).unwrap();
+    let resource = value["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "secrets.DISCORD_WEBHOOK")
+        .unwrap();
+    let change = &resource["changes"][0];
+    assert_eq!(change["name"], "domain");
+    assert_eq!(
+        change["sentWith"],
+        json!([{"name": "value", "value": "DISCORD", "from": "environment"}])
+    );
+    assert!(
+        change["caution"]
+            .as_str()
+            .unwrap()
+            .contains("Secret content required")
+    );
+    // The plain output and the JSON carry neither the value nor the sealed text (`exec` checks).
 }

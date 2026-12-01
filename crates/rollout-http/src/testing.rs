@@ -241,6 +241,7 @@ struct FakeClockState {
     now: Duration,
     sleeps: Vec<Duration>,
     wall: u64,
+    wall_unreadable: bool,
 }
 
 /// Time moves only when `sleep` or `advance` is called. Records every `sleep`.
@@ -271,13 +272,24 @@ impl FakeClock {
     pub fn set_wall(&self, secs: u64) {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.wall = secs;
+        state.wall_unreadable = false;
+    }
+
+    /// Make the wall clock unreadable, as a system clock set before 1970 is, until `set_wall`.
+    pub fn set_wall_unreadable(&self) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.wall_unreadable = true;
     }
 }
 
 impl Clock for FakeClock {
-    fn wall_secs(&self) -> u64 {
+    fn wall_secs(&self) -> Option<u64> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
-        state.wall
+        if state.wall_unreadable {
+            None
+        } else {
+            Some(state.wall)
+        }
     }
 
     fn now(&self) -> Duration {

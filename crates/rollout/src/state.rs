@@ -68,6 +68,14 @@ struct CopyArgs {
     /// Replace existing destination state, as a new revision.
     #[arg(long)]
     force: bool,
+    /// For `push`: write the state in this file (as `state show --json` prints it, or as a
+    /// rollback kept it in .rollout/rollback) as the new current state of the project's store,
+    /// instead of copying the local state to the data store.
+    #[arg(long, value_name = "FILE")]
+    from: Option<PathBuf>,
+    /// With `--from`: confirm and write.
+    #[arg(long)]
+    yes: bool,
 }
 
 #[derive(Debug, Args)]
@@ -185,11 +193,25 @@ async fn run_command<T: Transport, C: Clock>(
     err: &mut dyn Write,
 ) -> Result<i32, String> {
     let target = args.command.target();
+    let project_dir = target.project.clone();
     let project = load_project(&target.project)?;
     let environment = select_environment(&project, Some(&target.env), None)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("unknown environment `{}`", target.env))?;
-    let copying = matches!(args.command, StateCommand::Push(_) | StateCommand::Pull(_));
+    if let StateCommand::Pull(copy) = &args.command
+        && (copy.from.is_some() || copy.yes)
+    {
+        return Err("--from and --yes are for push: pull has no file to read".to_owned());
+    }
+    if let StateCommand::Push(copy) = &args.command
+        && copy.from.is_none()
+        && copy.yes
+    {
+        return Err("--yes confirms a push --from <file>; a copy needs no confirmation".to_owned());
+    }
+    let restoring = matches!(&args.command, StateCommand::Push(copy) if copy.from.is_some());
+    let copying =
+        !restoring && matches!(args.command, StateCommand::Push(_) | StateCommand::Pull(_));
     let backend = if copying {
         StateBackend::DataStore
     } else {
@@ -230,11 +252,16 @@ async fn run_command<T: Transport, C: Clock>(
         StateCommand::Show(args) => run_show(args, env, &store, out).await.map(|()| 0),
         StateCommand::History(args) => run_history(args, env, &store, out).await.map(|()| 0),
         StateCommand::Unlock(args) => run_unlock(args, env, &store, now, out).await.map(|()| 0),
-        StateCommand::Rollback(args) => Ok(run_rollback(args, env, &store, now, out, err).await),
+        StateCommand::Rollback(args) => {
+            Ok(run_rollback(args, env, &store, &project_dir, now, out, err).await)
+        }
+        StateCommand::Push(copy) => {
+            Ok(run_restore(copy, env, &store, &project_dir, now, out, err).await)
+        }
         StateCommand::Mv(args) => Ok(run_mv(args, env, &store, now, &named, out, err).await),
         StateCommand::Bind(args) => Ok(run_bind(args, env, &store, now, &named, out, err).await),
         StateCommand::Unbind(args) => Ok(run_unbind(args, env, &store, now, out, err).await),
-        StateCommand::Push(_) | StateCommand::Pull(_) => Err("expected a state command".to_owned()),
+        StateCommand::Pull(_) => Err("expected a state command".to_owned()),
     }
 }
 
@@ -467,6 +494,11 @@ async fn run_history(
     Ok(())
 }
 
+/// What is said of a lock record that cannot be read, and what to do about it.
+pub(crate) fn lock_damaged_message(env: &str) -> String {
+    format!("the lock record for {env} is damaged; run rollout state unlock --env {env} --force")
+}
+
 async fn run_unlock(
     args: UnlockArgs,
     env: &str,
@@ -474,9 +506,26 @@ async fn run_unlock(
     now: u64,
     out: &mut dyn Write,
 ) -> Result<(), String> {
-    let Some(lock) = store.read_lock().await.map_err(|error| error.to_string())? else {
-        let _ = writeln!(out, "no lock on {env}");
-        return Ok(());
+    let lock = match store.read_lock().await {
+        Ok(Some(lock)) => lock,
+        Ok(None) => {
+            let _ = writeln!(out, "no lock on {env}");
+            return Ok(());
+        }
+        // A record that cannot be read is neither held nor free. Without --force it is reported;
+        // with it, it is removed, since nobody can say whose it was.
+        Err(StoreError::LockDamaged(_)) => {
+            if !args.force {
+                return Err(lock_damaged_message(env));
+            }
+            store
+                .delete_lock()
+                .await
+                .map_err(|error| error.to_string())?;
+            let _ = writeln!(out, "removed the damaged lock record on {env}");
+            return Ok(());
+        }
+        Err(error) => return Err(error.to_string()),
     };
     let expires = rfc3339_utc(lock.expires_at);
     let note = match lock.note.as_deref() {
@@ -519,10 +568,41 @@ async fn run_unlock(
     Ok(())
 }
 
+/// Where a replaced state is kept, under the project.
+const KEPT_DIR: [&str; 2] = [".rollout", "rollback"];
+
+/// Save the state that is about to be replaced as a file in the project, so that it is not lost
+/// with the revision a data store drops after an hour. The file is the state's own JSON, as
+/// `state show --json` prints it. Returns where it is, for the person to read.
+fn keep_replaced(dir: &Path, env: &str, current: &State) -> Result<PathBuf, String> {
+    let folder = KEPT_DIR
+        .iter()
+        .fold(dir.to_path_buf(), |path, part| path.join(part));
+    let path = folder.join(format!("{env}-serial-{}.json", current.serial));
+    std::fs::create_dir_all(&folder)
+        .and_then(|()| std::fs::write(&path, current.to_json_string()))
+        .map_err(|error| {
+            format!(
+                "could not keep the state this replaces in {}: {error}",
+                path.display()
+            )
+        })?;
+    Ok(if dir == Path::new(".") {
+        KEPT_DIR
+            .iter()
+            .collect::<PathBuf>()
+            .join(format!("{env}-serial-{}.json", current.serial))
+    } else {
+        path
+    })
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_rollback(
     args: RollbackArgs,
     env: &str,
     store: &impl StateStore,
+    dir: &Path,
     now: u64,
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -582,6 +662,24 @@ async fn run_rollback(
         return 1;
     }
 
+    // The state this replaces is saved before anything is changed: a data store keeps about one
+    // revision an hour, and the save below can push it out of that history.
+    if let Some(current) = &current {
+        match keep_replaced(dir, env, &current.value) {
+            Ok(path) => {
+                let _ = writeln!(
+                    out,
+                    "The state this replaces is kept in {}.",
+                    path.display()
+                );
+            }
+            Err(message) => {
+                let _ = writeln!(err, "error: {message}; nothing was changed");
+                return 1;
+            }
+        }
+    }
+
     let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
     let written_at = rfc3339_utc(now);
     let lock_owner = rollout_state::new_lock_owner(now);
@@ -621,10 +719,14 @@ async fn run_rollback(
         Err(RollbackError::Store(StoreError::Locked { holder })) => {
             let _ = writeln!(
                 err,
-                "error: another apply holds the lock on {env} (owner {}, expires {}). If that run is dead, run rollout state unlock --env {env}.",
+                "error: another apply holds the lock on {env} (owner {}, expires {}). If that run is dead, run rollout state unlock --env {env} --force.",
                 holder.owner,
                 rfc3339_utc(holder.expires_at)
             );
+            1
+        }
+        Err(RollbackError::Store(StoreError::LockDamaged(_))) => {
+            let _ = writeln!(err, "error: {}", lock_damaged_message(env));
             1
         }
         Err(RollbackError::Store(StoreError::Conflict { .. })) => {
@@ -635,6 +737,157 @@ async fn run_rollback(
             1
         }
         Err(RollbackError::Store(other)) => {
+            let _ = writeln!(err, "error: {other}");
+            1
+        }
+    }
+}
+
+/// `rollout state push --from <file>`: write the state in a file as the new current state, after
+/// showing how its bindings differ from the current ones and asking for `--yes`.
+async fn run_restore(
+    args: CopyArgs,
+    env: &str,
+    store: &impl StateStore,
+    dir: &Path,
+    now: u64,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let Some(file) = &args.from else {
+        let _ = writeln!(err, "error: expected a file to read");
+        return 1;
+    };
+    let text = match std::fs::read_to_string(file) {
+        Ok(text) => text,
+        Err(error) => {
+            let _ = writeln!(err, "error: could not read {}: {error}", file.display());
+            return 1;
+        }
+    };
+    // A state file says its format and has its resources. Anything else, such as another tool's
+    // JSON, would read as an empty state and wipe the bindings.
+    let looks_like_state = serde_json::from_str::<Value>(&text).is_ok_and(|value| {
+        value.get("format").is_some_and(Value::is_number)
+            && value.get("resources").is_some_and(Value::is_object)
+    });
+    if !looks_like_state {
+        let _ = writeln!(
+            err,
+            "error: {} is not a state file (it has no `format` and `resources`). Nothing was changed.",
+            file.display()
+        );
+        return 1;
+    }
+    let target = match State::from_json_str(&text) {
+        Ok((state, _)) => state,
+        Err(error) => {
+            let _ = writeln!(
+                err,
+                "error: {} is not a state file: {error}. Nothing was changed.",
+                file.display()
+            );
+            return 1;
+        }
+    };
+    let current = match store.read().await {
+        Ok(current) => current,
+        Err(error) => {
+            let _ = writeln!(err, "error: {error}");
+            return 1;
+        }
+    };
+    let diffs = state_diff(current.as_ref().map(|v| &v.value), &target);
+    if diffs.is_empty() {
+        let _ = writeln!(
+            out,
+            "{} already matches the current state. Nothing to do.",
+            file.display()
+        );
+        return 0;
+    }
+    let _ = writeln!(
+        out,
+        "Restore state for {env} from {} (serial {}):",
+        file.display(),
+        target.serial
+    );
+    let _ = writeln!(out);
+    for line in &diffs {
+        let _ = writeln!(out, "{line}");
+    }
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "This changes only rollout's record of which Roblox IDs its labels stand for. Nothing on Roblox is changed."
+    );
+    if !args.yes {
+        let _ = writeln!(out, "Run again with --yes to restore.");
+        return 1;
+    }
+    if let Some(current) = &current {
+        match keep_replaced(dir, env, &current.value) {
+            Ok(path) => {
+                let _ = writeln!(
+                    out,
+                    "The state this replaces is kept in {}.",
+                    path.display()
+                );
+            }
+            Err(message) => {
+                let _ = writeln!(err, "error: {message}; nothing was changed");
+                return 1;
+            }
+        }
+    }
+    let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
+    let written_at = rfc3339_utc(now);
+    let lock_owner = rollout_state::new_lock_owner(now);
+    let options = RollbackOptions {
+        lock_owner: &lock_owner,
+        now,
+        lock_seconds: 600,
+        written_by: &written_by,
+        written_at: &written_at,
+    };
+    let from = file.display().to_string();
+    match rollout_state::restore(store, target, &from, &options).await {
+        Ok(restored) => {
+            let _ = writeln!(
+                out,
+                "Restored. State for {env} is now version {} (serial {}).",
+                restored.version, restored.state.serial
+            );
+            0
+        }
+        Err(RollbackError::AlreadyCurrent(_)) => {
+            let _ = writeln!(
+                out,
+                "{from} already matches the current state. Nothing to do."
+            );
+            0
+        }
+        Err(RollbackError::Store(StoreError::Locked { holder })) => {
+            let _ = writeln!(
+                err,
+                "error: another apply holds the lock on {env} (owner {}, expires {}). If that run is dead, run rollout state unlock --env {env} --force.",
+                holder.owner,
+                rfc3339_utc(holder.expires_at)
+            );
+            1
+        }
+        Err(RollbackError::Store(StoreError::LockDamaged(_))) => {
+            let _ = writeln!(err, "error: {}", lock_damaged_message(env));
+            1
+        }
+        Err(RollbackError::Store(StoreError::Conflict { .. })) => {
+            let _ = writeln!(
+                err,
+                "error: the state changed while it was being restored; nothing was written. Try again."
+            );
+            1
+        }
+        Err(other) => {
             let _ = writeln!(err, "error: {other}");
             1
         }
@@ -713,10 +966,14 @@ async fn run_mv(
         Err(MoveError::Store(StoreError::Locked { holder })) => {
             let _ = writeln!(
                 err,
-                "error: another apply holds the lock on {env} (owner {}, expires {}). If that run is dead, run rollout state unlock --env {env}.",
+                "error: another apply holds the lock on {env} (owner {}, expires {}). If that run is dead, run rollout state unlock --env {env} --force.",
                 holder.owner,
                 rfc3339_utc(holder.expires_at)
             );
+            1
+        }
+        Err(MoveError::Store(StoreError::LockDamaged(_))) => {
+            let _ = writeln!(err, "error: {}", lock_damaged_message(env));
             1
         }
         Err(MoveError::Store(StoreError::Conflict { .. })) => {
@@ -755,10 +1012,13 @@ fn report_bind_error(error: BindError, env: &str, err: &mut dyn Write) -> i32 {
         BindError::Store(StoreError::Locked { holder }) => {
             let _ = writeln!(
                 err,
-                "error: another apply holds the lock on {env} (owner {}, expires {}). If that run is dead, run rollout state unlock --env {env}.",
+                "error: another apply holds the lock on {env} (owner {}, expires {}). If that run is dead, run rollout state unlock --env {env} --force.",
                 holder.owner,
                 rfc3339_utc(holder.expires_at)
             );
+        }
+        BindError::Store(StoreError::LockDamaged(_)) => {
+            let _ = writeln!(err, "error: {}", lock_damaged_message(env));
         }
         BindError::Store(StoreError::Conflict { .. }) => {
             let _ = writeln!(

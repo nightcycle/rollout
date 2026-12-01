@@ -23,6 +23,9 @@ Stated by the project owner on 2026-11-30.
 | 15 | The build uses a director: Claude Opus directs and reviews, and implementation is split roughly half to Claude Sonnet and half to Codex and Antigravity. Decided 2026-12-01; it replaces the milestone-by-milestone split first written in [12-build-agents.md](12-build-agents.md). |
 | 16 | Everything is unit tested. |
 | 17 | Live checks use credentials the project owner supplies locally in `.env`: an Open Cloud API key with every permission, and a `.ROBLOSECURITY` cookie. The director asks for them when they are first needed. |
+| 23 | rollout uses only the calls in Roblox's published API document. Asked on 2026-12-01 whether to try the three undocumented calls Mantle used for the source language's icon and thumbnails, the owner said: "Let's stay back from anything undocumented as that will likely change / break without warning." Where the documented calls cannot do something, rollout reads and imports it and does not write it. This answers open question 2 as well. |
+| 24 | Writing to the sandbox experience is allowed for live checks ("yes, write to the sandbox", 2026-12-01): that experience only, nothing that costs Robux, one step at a time with the plan read first. |
+| 25 | A cryptography dependency may be added, to seal a secret's value (2026-12-01). |
 
 ## Proposed
 
@@ -33,7 +36,7 @@ These five were made by the director on 2026-12-01 for a secret's value, after t
 | # | Decision |
 |---|---|
 | 18 | A secret's value never appears in `rollout.yml`. The project names an environment variable (`value: { env: DISCORD_WEBHOOK }`); a literal there is an error at its location, before anything is read. |
-| 19 | A secret's value is sent when the secret is created, and afterwards only when asked: `rollout plan` and `rollout apply` take `--rewrite <address>.<property>` (repeatable), such as `--rewrite secrets.DISCORD.value`. rollout cannot read a secret back, so without the flag an existing secret's value is never sent and never shown as a change. |
+| 19 | A secret's value is sent when the secret is created, afterwards when asked, and with a change that Roblox will not take without it: `rollout plan` and `rollout apply` take `--rewrite <address>.<property>` (repeatable), such as `--rewrite secrets.DISCORD.value`, and a change of a secret's domain carries the value again (seen live: `Secret content required`). rollout cannot read a secret back, so otherwise an existing secret's value is never sent and never shown as a change. |
 | 20 | No fingerprint of a secret's value is kept. State may live in a data store the experience's own scripts can read, and a hash of a short secret can be guessed offline, so state holds nothing derived from the value, and rollout does not try to detect a changed value. |
 | 21 | A secret is named by the project: its ID is the label in `rollout.yml`, verbatim (`id: label`). |
 | 22 | The cryptography dependency is `crypto_box` 0.9 with its `seal` feature (LibSodium's sealed box), and `base64` 0.22 made direct. Nothing else was added: not `zeroize`, not `rand`. |
@@ -58,6 +61,7 @@ These five were made by the director on 2026-12-01 for a secret's value, after t
 | An order that would name an item with no evidence that it exists is skipped whole | [13](13-resource-definitions.md) | Sending the rest would write an order the project did not ask for. |
 | State records the creates an apply has started, before it makes them | [06](06-state.md) | A run cut off between a create and the save of its ID would otherwise create the item again, and most of Roblox's items cannot be deleted. The price is one more save in each apply that creates something. |
 | A field missing from a response is unknown, not unset, unless its definition says Roblox omits it when unset | [13](13-resource-definitions.md) | Decision 7 again. A renamed field would otherwise read as "not set", and rollout would write the property on every apply without ever being able to confirm it. The cost is one line in a definition for each field Roblox really does omit. |
+| A write Roblox was seen to refuse is taken out of the built-in definition, so the plan does not offer it and the README shows it as not writable; a project can put it back with a patch file | [13](13-resource-definitions.md) | Seen live on 2026-12-01 for the source language: the icon upload and a thumbnail's upload, alt text, order and delete. Offering them made every apply fail on writes that were known to fail. |
 
 ### Changed
 
@@ -84,7 +88,7 @@ Blocks: M5.
 
 Roblox publishes no operation to create an experience or a place. Mantle called an undocumented cookie endpoint. The `Universe` schema mentions a `CreateUniverse` method, so a published one may be coming.
 
-Recommendation: adopt by ID for now. If creation is wanted sooner, add it as an overlay that is clearly labelled undocumented, not as built-in behaviour.
+**Answered on 2026-12-01: adopt only.** The owner decided against anything undocumented (decision 23). An experience or a place is adopted by its ID; rollout does not create one unless Roblox publishes a call for it.
 
 Blocks: nothing. It affects how a brand-new environment is set up.
 

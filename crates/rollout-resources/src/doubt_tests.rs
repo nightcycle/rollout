@@ -81,14 +81,14 @@ fn a_patch_can_add_a_doubt_and_a_null_removes_it() {
     );
 
     // A property that already has one loses it to a null.
-    let remove = json!({"properties": {"icon": {"doubt": null}}});
-    let definitions = builtin_with_patches(&[("experience", &remove)]).unwrap();
-    let experience = definitions.iter().find(|d| d.kind == "experience").unwrap();
-    assert_eq!(experience.property("icon").unwrap().doubt, None);
+    let remove = json!({"properties": {"file": {"doubt": null}}});
+    let definitions = builtin_with_patches(&[("asset", &remove)]).unwrap();
+    let asset = definitions.iter().find(|d| d.kind == "asset").unwrap();
+    assert_eq!(asset.property("file").unwrap().doubt, None);
     // The patch changes nothing else.
     let original = builtin().unwrap();
-    let original = original.iter().find(|d| d.kind == "experience").unwrap();
-    assert!(original.property("icon").unwrap().doubt.is_some());
+    let original = original.iter().find(|d| d.kind == "asset").unwrap();
+    assert!(original.property("file").unwrap().doubt.is_some());
 
     // A patch that adds one where there is no write is refused.
     let bad = json!({"properties": {"startPlace": {"doubt": sentence}}});
@@ -97,27 +97,26 @@ fn a_patch_can_add_a_doubt_and_a_null_removes_it() {
 
 #[test]
 fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
-    let icon = "Roblox's document says this upload refuses the source language (error 26, You can't update translations for source language), and it has no other upload for the source language.";
-    let image = "Roblox's document says the upload, the order and the delete of a thumbnail each refuse the source language (errors 26 and 23, You can't update translations for source language). Its upload for the source language is another call, which rollout does not use yet.";
-    let alt = "Roblox's document says this call refuses the source language (error 26, You can't update translations for source language).";
     let file = "Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.";
+    let custom = "Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried.";
     let expected = [
-        ("experience", "icon", icon),
-        ("thumbnail", "image", image),
-        ("thumbnail", "altText", alt),
         ("asset", "file", file),
+        ("scoringConfiguration", "customSignalWeights", custom),
     ];
     for (kind, property, sentence) in expected {
         let definition = builtin_definition(kind).unwrap().unwrap();
         let found = definition.property(property).unwrap();
         assert_eq!(found.doubt.as_deref(), Some(sentence), "{kind}.{property}");
     }
+    // The icon and the thumbnails are read only, and the attributes' own updates ran live on
+    // 2026-12-01 (a player attribute at 15:51, a server attribute at 16:07): none has a doubt.
     for name in [
         "genre",
         "avatar.type",
         "avatar.animation",
         "avatar.collision",
         "avatar.jointPositioning",
+        "icon",
     ] {
         assert_eq!(
             builtin_definition("experience")
@@ -126,40 +125,23 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
                 .property(name)
                 .unwrap()
                 .doubt,
-            None
+            None,
+            "{name}"
         );
     }
-    for (kind, count, sentence) in [
-        (
-            "playerAttribute",
-            9,
-            "An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.",
-        ),
-        (
-            "serverAttribute",
-            6,
-            "The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.",
-        ),
-    ] {
+    for kind in ["playerAttribute", "serverAttribute", "thumbnail"] {
         let definition = builtin_definition(kind).unwrap().unwrap();
-        let mut updates = 0;
         for (name, property) in &definition.properties {
-            if property.write.iter().any(|write| write.target == "main") {
-                updates += 1;
-                assert_eq!(property.doubt.as_deref(), Some(sentence), "{kind}.{name}");
-            } else {
-                assert_eq!(property.doubt, None, "{kind}.{name}");
-            }
+            assert_eq!(property.doubt, None, "{kind}.{name}");
         }
-        assert_eq!(updates, count);
     }
-    // Four unresolved original doubts, fifteen untried attribute updates, the scoring
-    // configuration's custom weights, seen only empty, and the update of a secret's domain alone.
+    // What is left: the asset's file, and the scoring configuration's custom weights, seen only
+    // empty. A secret's domain has a caution instead: it is sent with the value.
     let count: usize = builtin()
         .unwrap()
         .iter()
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    assert_eq!(count, 21);
+    assert_eq!(count, 2);
 }

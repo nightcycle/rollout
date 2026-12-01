@@ -139,6 +139,13 @@ pub struct CallOptions {
     /// [`ClientError::Transport`] (see [`ClientError::ran_out_of_time`]). A request already
     /// dispatched is not interrupted. `None` is no limit.
     pub dispatch_by: Option<Duration>,
+    /// A Unix second, on the client's wall clock ([`Client::wall_secs`]), at or after which
+    /// nothing is dispatched, checked at the same places as `dispatch_by`. A wall clock that
+    /// cannot be read counts as past it. `None` is no limit.
+    pub dispatch_by_wall: Option<u64>,
+    /// The call is rollout's own bookkeeping (state and lock entries in a data store), not a
+    /// change to the experience: it is left out of [`Client::writes_dispatched`].
+    pub bookkeeping: bool,
     /// Do not try another credential when the first one is refused. Left false, a GET made with
     /// automatic credentials that the API key is refused for (401 or 403) is made again with no
     /// credential, then with the cookie, where the operation allows it. See
@@ -258,6 +265,8 @@ pub struct Client<T: Transport, C: Clock> {
     limits: Mutex<HashMap<String, rollout_http::RateLimit>>,
     /// Operations whose change of credential has been reported already.
     reported: Mutex<HashSet<String>>,
+    /// How many requests that are not GETs have been dispatched, bookkeeping aside.
+    writes: std::sync::atomic::AtomicUsize,
 }
 
 impl<T: Transport, C: Clock> fmt::Debug for Client<T, C> {
@@ -278,7 +287,15 @@ impl<T: Transport, C: Clock> Client<T, C> {
             cookie_policy: CookiePolicy::Allow,
             limits: Mutex::new(HashMap::new()),
             reported: Mutex::new(HashSet::new()),
+            writes: std::sync::atomic::AtomicUsize::new(0),
         }
+    }
+
+    /// How many requests that are not GETs this client has dispatched (a request refused before it
+    /// was sent does not count), leaving out calls marked [`CallOptions::bookkeeping`]. Zero means
+    /// nothing was changed on Roblox through this client.
+    pub fn writes_dispatched(&self) -> usize {
+        self.writes.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     pub fn with_cookie_policy(mut self, policy: CookiePolicy) -> Self {
@@ -491,6 +508,13 @@ impl<T: Transport, C: Clock> Client<T, C> {
         self.sender.now()
     }
 
+    /// The client's wall clock, in whole Unix seconds, read afresh; `None` when the system clock
+    /// cannot be read. [`CallOptions::dispatch_by_wall`] is a time on it, and the engine measures
+    /// the lock's lease on it.
+    pub fn wall_secs(&self) -> Option<u64> {
+        self.sender.wall_secs()
+    }
+
     /// Sleep for `duration` through the client's clock. Anything that waits goes through this, so
     /// tests that use a fake clock never really sleep.
     pub async fn sleep(&self, duration: Duration) {
@@ -627,6 +651,13 @@ impl<T: Transport, C: Clock> Client<T, C> {
         });
     }
 
+    fn note_dispatch(&self, is_write: bool, options: &CallOptions) {
+        if is_write && !options.bookkeeping {
+            self.writes
+                .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+
     /// Send one planned request and decode the answer.
     async fn attempt(
         &self,
@@ -644,6 +675,7 @@ impl<T: Transport, C: Clock> Client<T, C> {
             self.ensure_limit(&operation_id, limit);
         }
 
+        let is_write = plan.request.method != rollout_http::Method::Get;
         let response = self
             .sender
             .send(
@@ -651,9 +683,16 @@ impl<T: Transport, C: Clock> Client<T, C> {
                 SendOptions {
                     csrf: plan.csrf,
                     dispatch_by: options.dispatch_by,
+                    dispatch_by_wall: options.dispatch_by_wall,
                 },
             )
             .await
+            .inspect(|_| self.note_dispatch(is_write, options))
+            .inspect_err(|error| {
+                if !matches!(error, SendError::TooLate { attempts: 0, .. }) {
+                    self.note_dispatch(is_write, options);
+                }
+            })
             .map_err(|source| ClientError::Transport {
                 operation: operation_id.clone(),
                 source,

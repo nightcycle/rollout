@@ -628,6 +628,7 @@ async fn read_state<T: Transport, C: Clock>(
                 StoreError::Corrupt(_) | StoreError::State(_) => "corrupt state storage".to_owned(),
                 StoreError::Conflict { .. } => "the state version changed".to_owned(),
                 StoreError::Locked { .. } => "state is locked".to_owned(),
+                StoreError::LockDamaged(_) => "the lock record is damaged".to_owned(),
             };
             Err(format!("cannot read state: {reason}"))
         }

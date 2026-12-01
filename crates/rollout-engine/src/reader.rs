@@ -346,6 +346,41 @@ pub async fn list_items<T: Transport, C: Clock>(
     ctx: &ContextRead,
     warnings: &mut Warnings,
 ) -> Result<Vec<LiveItem>, EngineError> {
+    list_read(client, definition, context, ctx, warnings)
+        .await
+        .map(|read| read.items)
+}
+
+/// What listing a kind came to, with what is needed to tell whether an item is really absent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListRead {
+    /// The items of the kind: rows that pass the list's `where` and `except` and have a readable
+    /// ID, as `list_items` gives them.
+    pub items: Vec<LiveItem>,
+    /// The ID of every row as Roblox returned it, before any filter, in order. A row whose ID
+    /// could not be read is not here, and makes `complete` false.
+    pub row_ids: Vec<String>,
+    /// Every page had its list field, as a list, and every row's ID could be read. Only then does
+    /// an ID missing from `row_ids` mean the item is not on Roblox.
+    pub complete: bool,
+}
+
+impl ListRead {
+    /// The list shows the item is gone: it was read in full, and no row has the ID, filtered or
+    /// not.
+    pub fn shows_absent(&self, id: &str) -> bool {
+        self.complete && !self.row_ids.iter().any(|row| row == id)
+    }
+}
+
+/// As [`list_items`], and also what the unfiltered rows were and whether the read was complete.
+pub async fn list_read<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    context: &ReadContext<'_>,
+    ctx: &ContextRead,
+    warnings: &mut Warnings,
+) -> Result<ListRead, EngineError> {
     let kind = definition.kind.clone();
     let list_error = |message: String| EngineError::List {
         kind: kind.clone(),
@@ -372,6 +407,8 @@ pub async fn list_items<T: Transport, C: Clock>(
     let read_context = format!("list {kind}");
 
     let mut items = Vec::new();
+    let mut row_ids: Vec<String> = Vec::new();
+    let mut complete = true;
     let mut seen_cursors: BTreeSet<String> = BTreeSet::new();
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_PAGES {
@@ -394,25 +431,39 @@ pub async fn list_items<T: Transport, C: Clock>(
             Lookup::Known(array) => {
                 page_was_empty = array.is_empty();
                 for item in array {
-                    if !list_item_matches(list, item, &ctx.values).map_err(list_error)? {
-                        continue;
-                    }
-                    let id = Reader::new(item, read_context.clone(), warnings).id(&list.id);
+                    let passes = list_item_matches(list, item, &ctx.values).map_err(list_error)?;
+                    // A row that is not one of the kind's is read quietly: it matters only for
+                    // knowing whether the list shows an item to be gone.
+                    let mut scratch = Warnings::new();
+                    let sink = if passes { &mut *warnings } else { &mut scratch };
+                    let id = Reader::new(item, read_context.clone(), sink).id(&list.id);
                     match id {
-                        Lookup::Known(id) => items.push(LiveItem {
-                            id,
-                            item: item.clone(),
-                        }),
-                        _ => warnings.push(Warning {
-                            context: read_context.clone(),
-                            pointer: list.id.clone(),
-                            expected: "an item ID".to_owned(),
-                            found: "no usable ID; the item was skipped".to_owned(),
-                        }),
+                        Lookup::Known(id) => {
+                            row_ids.push(id.clone());
+                            if passes {
+                                items.push(LiveItem {
+                                    id,
+                                    item: item.clone(),
+                                });
+                            }
+                        }
+                        _ => {
+                            // Whether the row is the item asked about is not known.
+                            complete = false;
+                            if passes {
+                                warnings.push(Warning {
+                                    context: read_context.clone(),
+                                    pointer: list.id.clone(),
+                                    expected: "an item ID".to_owned(),
+                                    found: "no usable ID; the item was skipped".to_owned(),
+                                });
+                            }
+                        }
                     }
                 }
             }
-            Lookup::Absent => {}
+            // A missing list field reads as no items, and proves nothing about any item.
+            Lookup::Absent => complete = false,
             Lookup::Unknown => {
                 return Err(list_error(format!(
                     "`{}` in the response is not a list",
@@ -422,22 +473,43 @@ pub async fn list_items<T: Transport, C: Clock>(
         }
 
         let Some(page) = &list.page else {
-            return Ok(items);
+            return Ok(ListRead {
+                items,
+                row_ids,
+                complete,
+            });
         };
         let next = Reader::new(&body, read_context.clone(), warnings)
             .string(&page.next)
             .known()
             .filter(|c| !c.is_empty());
         let Some(next) = next else {
-            return Ok(items);
+            return Ok(ListRead {
+                items,
+                row_ids,
+                complete,
+            });
         };
+        // A list that says so (`last: empty`) gives a cursor on its last page too: a page with no
+        // items is the end, whatever cursor comes with it, and not an error.
+        if page.last_empty && page_was_empty {
+            return Ok(ListRead {
+                items,
+                row_ids,
+                complete,
+            });
+        }
         if !seen_cursors.insert(next.clone()) {
             // Some lists hand back a cursor even on their last page, and the same one again
             // when it is followed: the secrets list answers `"nextPageCursor": "n"` with no
             // items. An empty page at a cursor already seen is the end. A page with items at
             // one is a loop.
             if page_was_empty {
-                return Ok(items);
+                return Ok(ListRead {
+                    items,
+                    row_ids,
+                    complete,
+                });
             }
             return Err(list_error(format!(
                 "the page cursor `{next}` came back twice"

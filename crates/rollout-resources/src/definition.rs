@@ -106,6 +106,9 @@ pub struct ListDef {
 pub struct PageDef {
     pub param: String,
     pub next: String,
+    /// `last: empty`: this list gives a cursor on its last page too, so a page with no items is
+    /// the end, whatever cursor comes with it.
+    pub last_empty: bool,
 }
 
 /// A request parameter: a literal, or an expression the engine fills in.
@@ -155,6 +158,14 @@ pub struct PropertyDef {
     /// Roblox leaves the field out of the response while it is not set, so a missing field
     /// reads as "not set" and not as unknown.
     pub omitted_when_unset: bool,
+    /// The pointer form of `omitted-when-unset`: the field Roblox leaves out while the property is
+    /// not set, a prefix of the property's read pointer. The property is not set when the field's
+    /// parent is there, as an object, and the field is missing from it or null. Anything else
+    /// that reaches nothing is unknown.
+    pub omitted_at: Option<String>,
+    /// For a `json` property: a pointer applied to every value of the map the property reads (or
+    /// every element, if it reads a list). The property's value is what each pointer finds.
+    pub each: Option<String>,
     pub verified: Verified,
     /// Where the value is written; empty when the property is not written.
     pub write: Vec<WriteRef>,
@@ -929,8 +940,26 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
             let mut p = Obj::new(v, "list.page")?;
             let param = p.required_string("param")?;
             let next = p.required_pointer("next")?;
+            let last_loc = p.at("last");
+            let last_empty = match p.raw("last") {
+                None => false,
+                Some(Value::String(text)) if text == "empty" => true,
+                Some(other) => {
+                    return invalid(
+                        last_loc,
+                        format!(
+                            "expected `empty`, the only way a list's last page is told, found {}",
+                            describe(other)
+                        ),
+                    );
+                }
+            };
             p.finish()?;
-            Some(PageDef { param, next })
+            Some(PageDef {
+                param,
+                next,
+                last_empty,
+            })
         }
     };
     Ok(ListDef {
@@ -1129,7 +1158,29 @@ fn parse_property(
     let read_only = o.boolean("read-only")?.unwrap_or(false);
     let undocumented = o.boolean("undocumented")?.unwrap_or(false);
     let omitted_loc = o.at("omitted-when-unset");
-    let omitted_when_unset = o.boolean("omitted-when-unset")?.unwrap_or(false);
+    let (omitted_when_unset, omitted_at) = match o.raw("omitted-when-unset") {
+        None => (false, None),
+        Some(Value::Bool(b)) => (*b, None),
+        Some(Value::String(s)) => match pointer_problem(s, false) {
+            None if !s.is_empty() => (false, Some(s.clone())),
+            None => {
+                return invalid(
+                    omitted_loc,
+                    "the field a pointer names must not be the whole response",
+                );
+            }
+            Some(message) => return invalid(omitted_loc, message),
+        },
+        Some(other) => {
+            return invalid(
+                omitted_loc,
+                format!(
+                    "expected true, false or a JSON pointer such as /a/b, found {}",
+                    describe(other)
+                ),
+            );
+        }
+    };
     let verified_loc = o.at("verified");
     let verified = match o.raw("verified") {
         None => Verified::Documented,
@@ -1165,13 +1216,17 @@ fn parse_property(
     let sent_with_value = o.raw("sent-with");
 
     let mut flag_writes = Vec::new();
+    let mut each: Option<String> = None;
     let kind = match type_name.as_str() {
         "string" => PropertyKind::String,
         "integer" => PropertyKind::Integer,
         "number" => PropertyKind::Number,
         "boolean" => PropertyKind::Boolean,
         "time" => PropertyKind::Time,
-        "json" => PropertyKind::Json,
+        "json" => {
+            each = o.pointer("each")?;
+            PropertyKind::Json
+        }
         "sealed" => {
             let seal_loc = o.at("seal");
             let Some(seal) = o.raw("seal") else {
@@ -1259,7 +1314,10 @@ fn parse_property(
     if matches!(kind, PropertyKind::Flags { .. }) && !read.is_empty() {
         return invalid(read_loc, "a flags property is read through its `members`");
     }
-    if omitted_when_unset && read.is_empty() && !matches!(kind, PropertyKind::Flags { .. }) {
+    if (omitted_when_unset || omitted_at.is_some())
+        && read.is_empty()
+        && !matches!(kind, PropertyKind::Flags { .. })
+    {
         return invalid(
             omitted_loc,
             "only a property with a `read` can be omitted when unset",
@@ -1391,6 +1449,8 @@ fn parse_property(
         read_only,
         undocumented,
         omitted_when_unset,
+        omitted_at,
+        each,
         verified,
         write,
         write_when,

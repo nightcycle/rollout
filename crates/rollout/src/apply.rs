@@ -7,8 +7,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::Args;
 use rollout_client::Credentials;
 use rollout_engine::{
-    ApplyInput, ApplyOptions, ApplyReport, EngineError, OrderOutcome, Outcome, PlanInput,
-    STALE_PLAN_MESSAGE, Sealing,
+    ApplyInput, ApplyOptions, ApplyReport, EngineError, OrderOutcome, Outcome, PlanInput, Sealing,
 };
 use rollout_http::{Clock, Transport};
 use serde_json::{Value, json};
@@ -17,7 +16,7 @@ use crate::api::print_warnings;
 use crate::context::{Loaded, load_context, no_environment_message};
 use crate::import::rfc3339_utc;
 use crate::plan::{
-    add_cautions, add_doubts, engine_message, error_code, plan_json, print_text,
+    add_cautions, add_doubts, add_sent_with, engine_message, error_code, plan_json, print_text,
     undocumented_properties,
 };
 
@@ -118,6 +117,26 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         return 1;
     }
 
+    // The state was read above; the lock is read now, before anything is read from Roblox. A lock
+    // another run holds means that run may be writing, and a plan made now could be out of date
+    // before it is read.
+    match context.lock_held_by_another().await {
+        Ok(Some(lock)) => {
+            let _ = writeln!(
+                err,
+                "error: another apply is running on {} (owner {}, until {}). Wait for it to finish and run again.",
+                context.environment.name,
+                lock.owner,
+                rfc3339_utc(lock.expires_at)
+            );
+            return 1;
+        }
+        Ok(None) => {}
+        Err(message) => {
+            let _ = writeln!(err, "error: {message}");
+            return 1;
+        }
+    }
     let sealing = Sealing {
         env,
         rewrite: &args.rewrite,
@@ -146,6 +165,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     let mut plan_value = plan_json(&planned, environment, &undocumented);
     add_doubts(&mut plan_value, &planned, &context.definitions);
     add_cautions(&mut plan_value, &planned, &context.definitions);
+    add_sent_with(&mut plan_value, &planned, &context.definitions);
     print_text(
         &planned,
         environment,
@@ -192,7 +212,6 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     }
 
     // Wall time starts after confirmation, so waiting at the prompt does not age the lock.
-    let wall_clock = now;
     let now = now();
     let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
     let written_at = rfc3339_utc(now);
@@ -210,7 +229,6 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             lock_owner: &lock_owner,
             now,
             lock_seconds: 600,
-            wall_clock: Some(wall_clock),
         },
     };
     let result = rollout_engine::apply_plan_with(
@@ -242,7 +260,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
                 EngineError::Locked { holder, expires_at } => {
                     let _ = writeln!(
                         err,
-                        "error: another apply holds the lock on {environment} (owner {holder}, expires {}). If that run is dead, run rollout state unlock --env {environment}.",
+                        "error: another apply holds the lock on {environment} (owner {holder}, expires {}). If that run is dead, run rollout state unlock --env {environment} --force.",
                         rfc3339_utc(*expires_at)
                     );
                 }
@@ -253,8 +271,10 @@ pub(crate) async fn run<T: Transport, C: Clock>(
                     let _ = writeln!(err, "error: {}", engine_message(other));
                 }
             }
-            // A stale plan is refused before anything is sent, so this line would be untrue.
-            if !matches!(&error, EngineError::State { message } if message == STALE_PLAN_MESSAGE) {
+            // Only a run that sent a request that is not a GET can have changed anything: a stale
+            // plan or a lock someone else holds is refused before anything is sent, and the line
+            // would be untrue.
+            if context.client.writes_dispatched() > 0 {
                 let _ = writeln!(
                     err,
                     "Some changes may have been made before this error. Run rollout plan to see where things stand."

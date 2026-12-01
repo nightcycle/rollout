@@ -1050,8 +1050,22 @@ fn the_builtin_source_language_is_written_in_the_query() {
 }
 
 #[test]
-fn the_builtin_icon_upload_is_addressed_by_the_source_language() {
-    let experience = builtin_definition("experience").unwrap().unwrap();
+fn an_icon_upload_is_addressed_by_the_source_language() {
+    // The built-in experience offers no upload (Roblox refused it for the source language), so the
+    // upload is put back with the patch a project would use.
+    let patch = json!({
+        "update": {"icon": {
+            "op": "POST gameinternationalization/v1/game-icon/games/{gameId}/language-codes/{languageCode}",
+            "params": {"gameId": "$id", "languageCode": "$context.language"},
+            "body": "multipart"
+        }},
+        "properties": {"icon": {"read-only": null, "write": "icon:/Files", "doubt": null}}
+    });
+    let experience = builtin_with_patches(&[("experience", &patch)])
+        .unwrap()
+        .into_iter()
+        .find(|d| d.kind == "experience")
+        .unwrap();
     let values = [("language".to_owned(), Ok("en".to_owned()))];
     let context = ParamContext {
         id: Some("100"),

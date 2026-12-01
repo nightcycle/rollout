@@ -13,7 +13,7 @@ const BASE: &str =
     "gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}";
 
 fn thumbnail() -> Definition {
-    Definition::from_yaml_str(include_str!("../../../resources/thumbnail.yml")).unwrap()
+    Definition::from_yaml_str(include_str!("../fixtures/writable-thumbnail.yml")).unwrap()
 }
 
 fn language() -> ContextValues {

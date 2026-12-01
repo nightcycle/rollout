@@ -384,3 +384,88 @@ fn a_killed_holder_does_not_block_the_next_run() {
     // Killed, it holds nothing, and its file is left behind.
     run(acquire_lock(&impatient(temp.path()), "A", 1000, 600, None)).unwrap();
 }
+
+// ---------------------------------------------------------------------------------------------
+// Round 7, fix 7: the lock record is whole or absent, and a damaged one is named.
+// ---------------------------------------------------------------------------------------------
+
+fn record(owner: &str, expires_at: u64) -> LockRecord {
+    LockRecord {
+        owner: owner.to_owned(),
+        acquired_at: 1000,
+        expires_at,
+        note: None,
+    }
+}
+
+#[test]
+fn a_damaged_lock_record_is_named_and_taking_the_lock_fails_on_it() {
+    for (name, content) in [
+        ("empty", ""),
+        ("half", "{\n  \"owner\": \"run\",\n  \"acquiredAt\": 10"),
+        ("not-a-lock", "[1, 2, 3]"),
+    ] {
+        let temp = TempDir::new(&format!("damaged-{name}"));
+        std::fs::create_dir_all(temp.path()).unwrap();
+        std::fs::write(temp.path().join("lock.json"), content).unwrap();
+        let store = FileStore::new(temp.path());
+        assert!(
+            matches!(run(store.read_lock()), Err(StoreError::LockDamaged(_))),
+            "{name}"
+        );
+        assert!(
+            matches!(
+                run(acquire_lock(&store, "me", 1000, 600, None)),
+                Err(StoreError::LockDamaged(_))
+            ),
+            "{name}"
+        );
+        // Neither creating over it nor renewing it makes it a lock.
+        assert!(!run(store.create_lock(&record("me", 1600))).unwrap());
+        assert_eq!(
+            std::fs::read_to_string(temp.path().join("lock.json")).unwrap(),
+            content,
+            "{name}: the damaged record is left as it was"
+        );
+        // Forcing it away is the way out, and the lock can then be taken.
+        run(store.delete_lock()).unwrap();
+        assert!(run(acquire_lock(&store, "me", 1000, 600, None)).is_ok());
+    }
+}
+
+#[test]
+fn a_crash_before_the_rename_leaves_the_old_record_whole_and_the_next_write_cleans_up() {
+    let temp = TempDir::new("crash-before-rename");
+    let store = FileStore::new(temp.path());
+    let first = run(acquire_lock(&store, "first", 1000, 600, None)).unwrap();
+    // A writer died after writing part of its temporary file and before renaming it.
+    let leftover = temp.path().join(".lock.json.4242.0.tmp");
+    std::fs::write(&leftover, "{\"owner\": \"dying\", \"acq").unwrap();
+    // The old record is intact, and the leftover is not looked at.
+    assert_eq!(run(store.read_lock()).unwrap(), Some(first.clone()));
+    // The next successful write removes it.
+    let renewed = record("first", 2600);
+    assert!(run(store.replace_lock(&renewed, &first)).unwrap());
+    assert!(!leftover.exists());
+    assert_eq!(run(store.read_lock()).unwrap(), Some(renewed));
+    // The same for a lock that is created afresh.
+    run(store.delete_lock()).unwrap();
+    std::fs::write(&leftover, "").unwrap();
+    assert!(run(store.create_lock(&record("second", 3000))).unwrap());
+    assert!(!leftover.exists());
+}
+
+#[test]
+fn a_new_lock_record_is_published_by_rename_so_no_empty_file_is_ever_there() {
+    let temp = TempDir::new("publish-by-rename");
+    let lock_path = temp.path().join("lock.json");
+    let watched = lock_path.clone();
+    // Whenever the store is between its comparison and its change, the record is not yet there:
+    // it has never been created empty ahead of its contents.
+    let (store, seen) = with_other(temp.path(), move || watched.exists());
+    assert!(run(store.create_lock(&record("run", 1600))).unwrap());
+    assert!(!seen.lock().unwrap().is_empty());
+    assert!(seen.lock().unwrap().iter().all(|existed| !existed));
+    let text = std::fs::read_to_string(&lock_path).unwrap();
+    assert!(serde_json::from_str::<LockRecord>(&text).is_ok(), "{text}");
+}

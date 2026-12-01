@@ -255,6 +255,25 @@ impl Checker<'_> {
             self.check_property_writes(name, property);
             self.check_recreate(name, property);
             self.check_sealed(name, property);
+            if let Some(at) = &property.omitted_at {
+                for reference in &property.read {
+                    if !is_pointer_prefix(at, &reference.pointer) {
+                        self.problem(
+                            "bad-read",
+                            &format!("{loc}.omitted-when-unset"),
+                            format!(
+                                "`{at}` must be the start of every pointer the property reads, and is not the start of `{}`",
+                                reference.pointer
+                            ),
+                        );
+                    }
+                }
+            }
+            if let Some(each) = &property.each {
+                for reference in &property.read {
+                    self.check_each(reference, each, &format!("{loc}.each"));
+                }
+            }
             let many = property.read.len() > 1;
             for (i, reference) in property.read.iter().enumerate() {
                 let here = if many {
@@ -1377,6 +1396,34 @@ impl Checker<'_> {
         }
     }
 
+    /// An `each` pointer is in the schema of what the property reads, where the spec gives it.
+    /// The spec names the value schema of an array's elements; a map's value schema it does not
+    /// list among the fields, so a pointer over a map's values is not checked here.
+    fn check_each(&mut self, reference: &ReadRef, each: &str, location: &str) {
+        let Some((op, prefix)) = self.target(reference, location) else {
+            return;
+        };
+        let Some(info) = self.info(&op) else {
+            return;
+        };
+        let read = format!("{prefix}{}", normalize_pointer(&reference.pointer));
+        let elements = format!("{read}/[]");
+        if !info.fields.contains_key(&elements) {
+            return;
+        }
+        let wanted = format!("{elements}{}", normalize_pointer(each));
+        if !info.fields.contains_key(&wanted) {
+            self.problem(
+                "unknown-pointer",
+                location,
+                format!(
+                    "`{each}` is not in the elements of `{}` in the response of `{op}`",
+                    reference.pointer
+                ),
+            );
+        }
+    }
+
     fn check_ref(&mut self, reference: &ReadRef, location: &str, undocumented: bool) {
         if let Some((op, prefix)) = self.target(reference, location) {
             self.check_pointer(&op, &prefix, &reference.pointer, location, undocumented);
@@ -1521,6 +1568,14 @@ impl Checker<'_> {
 }
 
 /// The first segment of a pointer: the form field of a multipart write.
+/// Whether `prefix` is `pointer` or names a field above it, by whole segments.
+pub(crate) fn is_pointer_prefix(prefix: &str, pointer: &str) -> bool {
+    pointer == prefix
+        || pointer
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.starts_with('/'))
+}
+
 fn first_segment(pointer: &str) -> String {
     pointer.split('/').nth(1).unwrap_or_default().to_owned()
 }

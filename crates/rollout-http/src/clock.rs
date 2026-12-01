@@ -10,13 +10,14 @@ pub trait Clock: Send + Sync {
     fn sleep(&self, duration: Duration) -> impl Future<Output = ()> + Send;
 
     /// The wall clock, in whole Unix seconds (cut down). Unlike [`Clock::now`] it keeps counting
-    /// while the machine sleeps, and it can be set forward or back. Zero when the system clock is
-    /// before the epoch.
-    fn wall_secs(&self) -> u64 {
+    /// while the machine sleeps, and it can be set forward or back. `None` when the system clock
+    /// cannot be read (it is before 1970): whoever relies on it must then treat the time as
+    /// unknown, which for a lease means it has ended.
+    fn wall_secs(&self) -> Option<u64> {
         std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
+            .ok()
             .map(|d| d.as_secs())
-            .unwrap_or(0)
     }
 }
 

@@ -1,0 +1,88 @@
+# Test fixture: the built-in thumbnail definition as it was before Roblox's refusal of writes for the
+# source language was recorded (docs/09-verification.md, 2026-12-01). Engine and binary tests use it
+# to keep exercising creating, replacing, ordering and removing, which no built-in definition offers.
+# An image on the experience's page, in the source language, shown in order with alt text.
+# The format is documented in docs/13-resource-definitions.md.
+kind: thumbnail
+section: thumbnails
+parent: experience
+
+label:
+  from: item:/mediaAssetAltText
+
+# Roblox keeps thumbnails per language. rollout manages the ones for the source language.
+# No API key can read these: Roblox's document asks for a scope that Roblox does not offer to a
+# key (overlays/localization-scope-not-offered.yml). They are read with the cookie.
+list:
+  op: GET gameinternationalization/v1/game-thumbnails/games/{gameId}/images
+  params: { gameId: $experience.id }
+  items: /data/[languageCode=$context.language]/mediaAssets
+  id: /mediaAssetId
+
+read:
+  language:
+    op: GET gameinternationalization/v1/source-language/games/{gameId}
+    params: { gameId: $experience.id }
+
+context:
+  language: language:/languageCode
+
+create:
+  op: POST gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/image
+  params: { gameId: $experience.id, languageCode: $context.language }
+  body: multipart
+  id: /mediaAssetId
+
+update:
+  alt:
+    op: POST gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/alt-text
+    params: { gameId: $experience.id, languageCode: $context.language }
+    body: json
+    fixed: { /thumbnailId: { value: $id, type: integer } }
+
+# The spec does not say whether a deleted thumbnail can be recovered.
+remove:
+  op: DELETE gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/images/{imageId}
+  params: { gameId: $experience.id, languageCode: $context.language, imageId: $id }
+  body: none
+
+order:
+  op: POST gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/images/order
+  params: { gameId: $experience.id, languageCode: $context.language }
+  ids: /mediaAssetIds
+  type: integer
+
+properties:
+  # Roblox cannot change an image in place, so a new image replaces the thumbnail.
+  image:
+    type: file
+    read: item:/mediaAssetId
+    extension: png
+    write: create:/Files
+    recreate: true
+    # The spec does not say the media asset ID is an asset ID. The list's own image URL
+    # cannot be used: a selection step cannot match on the item's ID.
+    import:
+      - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
+        params: { assetId: $value }
+        location: /location
+      # The list gives each thumbnail its own URL.
+      - url: item:/mediaAssetUrl
+        lossy: true
+    doubt: "Roblox's document says the upload, the order and the delete of a thumbnail each refuse the source language (errors 26 and 23, You can't update translations for source language). Its upload for the source language is another call, which rollout does not use yet."
+  altText:
+    type: string
+    read: item:/mediaAssetAltText
+    write: alt:/altText
+    default: ""
+    doubt: "Roblox's document says this call refuses the source language (error 26, You can't update translations for source language)."
+  state:
+    type: enum
+    read: item:/state
+    read-only: true
+    values:
+      - { name: approved, wire: Approved }
+      - { name: pendingReview, wire: PendingReview }
+      - { name: unavailable, wire: UnAvailable }
+      - { name: rejected, wire: Rejected }
+      - { name: error, wire: Error }

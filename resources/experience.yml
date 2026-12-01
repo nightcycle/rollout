@@ -57,10 +57,6 @@ update:
     op: POST develop/v1/universes/{universeId}/deactivate
     params: { universeId: $id }
     body: none
-  icon:
-    op: POST gameinternationalization/v1/game-icon/games/{gameId}/language-codes/{languageCode}
-    params: { gameId: $id, languageCode: $context.language }
-    body: multipart
   sourceLanguage:
     op: PATCH gameinternationalization/v1/source-language/games/{gameId}
     params: { gameId: $id, languageCode: $value }
@@ -316,11 +312,15 @@ properties:
     read: language:/languageCode
     write: sourceLanguage:/
     caution: "Roblox's document lists, among this change's errors, a failure to disable automatic translation status for languages, which suggests the change turns automatic translation off."
+  # Read only. Seen live on 2026-12-01: Roblox refused the upload of the icon for the source
+  # language with `You can't update translations for source language`, and its document has no
+  # other upload for the source language. A write that is known to be refused is not offered; a
+  # project can put it back with a patch file.
   icon:
     type: file
     read: icons:/data/[languageCode=$context.language]/imageId
     omitted-when-unset: true
-    write: icon:/Files
+    read-only: true
     extension: png
     import:
       - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
@@ -330,4 +330,3 @@ properties:
         params: { gameId: $id }
         location: /data/[languageCode=$context.language]/imageUrl
         lossy: true
-    doubt: "Roblox's document says this upload refuses the source language (error 26, You can't update translations for source language), and it has no other upload for the source language."

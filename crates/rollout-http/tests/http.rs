@@ -1137,3 +1137,130 @@ async fn a_retry_wait_that_ends_late_is_followed_by_a_check_before_the_dispatch(
         "a request left after the deadline"
     );
 }
+
+// `SendOptions::dispatch_by_wall`: the same promise on the wall clock (round 7, fix 3).
+
+/// A clock whose sleeps move the monotonic clock a little and the wall clock to a given second, as
+/// a machine that was suspended during the wait does.
+#[derive(Clone)]
+struct SuspendedDuringSleep {
+    inner: FakeClock,
+    wall_after_sleep: u64,
+}
+
+impl Clock for SuspendedDuringSleep {
+    fn now(&self) -> Duration {
+        self.inner.now()
+    }
+
+    async fn sleep(&self, duration: Duration) {
+        self.inner.sleep(duration).await;
+        self.inner.set_wall(self.wall_after_sleep);
+    }
+
+    fn wall_secs(&self) -> Option<u64> {
+        self.inner.wall_secs()
+    }
+}
+
+fn wall_by(second: u64) -> SendOptions {
+    SendOptions {
+        dispatch_by: Some(Duration::from_secs(600)),
+        dispatch_by_wall: Some(second),
+        ..SendOptions::default()
+    }
+}
+
+#[tokio::test]
+async fn a_retry_after_a_wait_that_moved_the_wall_clock_past_its_limit_is_not_sent() {
+    // (the first answer, the request, whether it may have been acted on)
+    for (first, request, unknown) in [
+        (429u16, post_request("https://example.test/w"), false),
+        (503, get_request("https://example.test/r"), true),
+    ] {
+        let transport = FakeTransport::new();
+        transport.push_response(first, vec![], "no");
+        transport.push_response(200, vec![], "ok");
+        let inner = FakeClock::new();
+        inner.set_wall(1000);
+        let clock = SuspendedDuringSleep {
+            inner: inner.clone(),
+            wall_after_sleep: 2000,
+        };
+        let sender = Sender::new(transport.clone(), clock, RetryPolicy::default());
+        // The monotonic clock moves 500 ms and stays far from its limit; the wall clock reaches
+        // 2000 during the wait, past the limit of 1599.
+        let error = sender.send(request, wall_by(1599)).await.unwrap_err();
+        assert_eq!(
+            error,
+            SendError::TooLate {
+                attempts: 1,
+                outcome_unknown: unknown
+            },
+            "{first}"
+        );
+        assert_eq!(transport.requests().len(), 1, "{first}");
+        assert!(inner.now() < Duration::from_secs(1));
+    }
+}
+
+#[tokio::test]
+async fn the_wall_limit_is_checked_before_the_first_dispatch_and_at_the_limit() {
+    for wall in [1599u64, 1700] {
+        let transport = FakeTransport::new();
+        transport.push_response(200, vec![], "ok");
+        let clock = FakeClock::new();
+        clock.set_wall(wall);
+        let sender = Sender::new(transport.clone(), clock, RetryPolicy::default());
+        let error = sender
+            .send(post_request("https://example.test/w"), wall_by(1599))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            SendError::TooLate {
+                attempts: 0,
+                outcome_unknown: false
+            }
+        );
+        assert!(transport.requests().is_empty());
+    }
+    // Before the limit, the request goes.
+    let transport = FakeTransport::new();
+    transport.push_response(200, vec![], "ok");
+    let clock = FakeClock::new();
+    clock.set_wall(1000);
+    let sender = Sender::new(transport.clone(), clock, RetryPolicy::default());
+    let response = sender
+        .send(post_request("https://example.test/w"), wall_by(1599))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 200);
+}
+
+#[tokio::test]
+async fn an_unreadable_wall_clock_sends_nothing_when_a_wall_limit_is_set() {
+    let transport = FakeTransport::new();
+    transport.push_response(200, vec![], "ok");
+    let clock = FakeClock::new();
+    clock.set_wall_unreadable();
+    let sender = Sender::new(transport.clone(), clock.clone(), RetryPolicy::default());
+    let error = sender
+        .send(post_request("https://example.test/w"), wall_by(1599))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        SendError::TooLate {
+            attempts: 0,
+            outcome_unknown: false
+        }
+    );
+    assert!(transport.requests().is_empty());
+    // With no wall limit, an unreadable clock is nothing to the sender.
+    let response = sender
+        .send(post_request("https://example.test/w"), by(600))
+        .await
+        .unwrap();
+    assert_eq!(response.status, 200);
+}
