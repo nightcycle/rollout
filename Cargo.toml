@@ -26,6 +26,7 @@ reqwest = { version = "0.12", default-features = false, features = ["rustls-tls"
 percent-encoding = "2"
 clap = { version = "4", features = ["derive"] }
 dotenvy = "0.15"
+sha2 = "0.10"
 
 # No `unwrap`, `expect` or `panic!` outside tests. See AGENTS.md rule 2.
 # The test exemptions are in clippy.toml.

@@ -11,6 +11,7 @@ repository.workspace = true
 [dependencies]
 rollout-spec.workspace = true
 serde_json.workspace = true
+sha2.workspace = true
 
 [lints]
 workspace = true
