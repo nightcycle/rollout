@@ -81,7 +81,8 @@ pub(crate) async fn run<T: Transport, C: Clock>(
 
     let undocumented = undocumented_properties(&context.definitions, context.client.spec());
     if args.json {
-        let value = plan_json(&plan, &context.environment.name, &undocumented);
+        let mut value = plan_json(&plan, &context.environment.name, &undocumented);
+        add_doubts(&mut value, &plan, &context.definitions);
         let text = serde_json::to_string_pretty(&value).unwrap_or_default();
         let _ = writeln!(out, "{text}");
     } else {
@@ -257,6 +258,47 @@ fn any_undocumented(plan: &Plan, undocumented: &Undocumented) -> bool {
     })
 }
 
+/// The doubt a definition records for the property a change writes, if any.
+fn doubt_of<'a>(definitions: &'a [Definition], kind: &str, property: &str) -> Option<&'a str> {
+    definitions
+        .iter()
+        .find(|d| d.kind == kind)
+        .and_then(|d| d.property(property))
+        .and_then(|p| p.doubt.as_deref())
+}
+
+/// Whether any change in the plan writes a property whose write is in doubt.
+fn any_doubt(plan: &Plan, definitions: &[Definition]) -> bool {
+    plan.resources.iter().any(|resource| {
+        resource
+            .changes
+            .iter()
+            .any(|c| doubt_of(definitions, &resource.kind, &c.name).is_some())
+    })
+}
+
+/// Adds `"doubt": "<sentence>"` to each change in the `--json` form that writes a property in doubt.
+pub(crate) fn add_doubts(value: &mut Value, plan: &Plan, definitions: &[Definition]) {
+    for (resource, planned) in plan.resources.iter().enumerate() {
+        for (change, planned_change) in planned.changes.iter().enumerate() {
+            let Some(doubt) = doubt_of(definitions, &planned.kind, &planned_change.name) else {
+                continue;
+            };
+            if let Some(entry) = value
+                .get_mut("resources")
+                .and_then(|r| r.get_mut(resource))
+                .and_then(|r| r.get_mut("changes"))
+                .and_then(|c| c.get_mut(change))
+            {
+                entry["doubt"] = json!(doubt);
+            }
+        }
+    }
+}
+
+const DOUBT_NOTE: &str =
+    "Some of these writes are in doubt and have not been tried against Roblox; each says why.";
+
 const UNDOCUMENTED_NOTE: &str = "Some of these properties use fields or operations Roblox does not document. They may change without notice.";
 
 pub(crate) fn plan_json(plan: &Plan, environment: &str, undocumented: &Undocumented) -> Value {
@@ -307,6 +349,9 @@ pub(crate) fn print_text(
     if any_undocumented(plan, undocumented) {
         let _ = writeln!(out, "{UNDOCUMENTED_NOTE}");
     }
+    if any_doubt(plan, definitions) {
+        let _ = writeln!(out, "{DOUBT_NOTE}");
+    }
 }
 
 fn print_resource(
@@ -352,6 +397,9 @@ fn print_resource(
             line.push_str(&format!("  ({note})"));
         }
         let _ = writeln!(out, "{line}");
+        if let Some(doubt) = doubt_of(definitions, &resource.kind, &change.name) {
+            let _ = writeln!(out, "        in doubt: {doubt}");
+        }
     }
     for skipped in &resource.skipped {
         let _ = writeln!(out, "    ? {}: skipped ({})", skipped.name, skipped.reason);
@@ -706,5 +754,157 @@ mod order_text_tests {
             value["summary"],
             json!({"create": 0, "replace": 1, "update": 0, "remove": 0, "order": 1, "skipped": 0})
         );
+    }
+}
+
+#[cfg(test)]
+mod doubt_tests {
+    use rollout_engine::PropertyChange;
+    use rollout_resources::builtin_definition;
+
+    use super::*;
+
+    const GENRE: &str = "Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns.";
+    const ALT: &str = "Roblox's document says this call refuses the source language (error 26, You can't update translations for source language).";
+
+    fn definitions() -> Vec<Definition> {
+        ["experience", "thumbnail"]
+            .iter()
+            .map(|kind| builtin_definition(kind).unwrap().unwrap())
+            .collect()
+    }
+
+    fn change(name: &str, from: Option<Value>, to: Value) -> PropertyChange {
+        PropertyChange {
+            name: name.to_owned(),
+            from,
+            to,
+            note: None,
+        }
+    }
+
+    fn resource(
+        address: &str,
+        kind: &str,
+        action: Action,
+        changes: Vec<PropertyChange>,
+    ) -> ResourcePlan {
+        ResourcePlan {
+            address: address.to_owned(),
+            kind: kind.to_owned(),
+            id: Some("10".to_owned()),
+            action,
+            changes,
+            skipped: vec![],
+            desired: vec![],
+        }
+    }
+
+    fn plan_of(resources: Vec<ResourcePlan>) -> Plan {
+        Plan {
+            universe: "100".to_owned(),
+            resources,
+            orders: vec![],
+            warnings: Default::default(),
+        }
+    }
+
+    fn text(plan: &Plan) -> String {
+        let mut output = Vec::new();
+        print_text(
+            plan,
+            "production",
+            &definitions(),
+            &Undocumented::new(),
+            &mut output,
+        );
+        String::from_utf8(output).unwrap()
+    }
+
+    #[test]
+    fn an_update_that_writes_a_property_in_doubt_says_why_under_the_change() {
+        let plan = plan_of(vec![resource(
+            "experience",
+            "experience",
+            Action::Update,
+            vec![
+                change("genre", Some(json!("all")), json!("fps")),
+                change("name", Some(json!("Old")), json!("New")),
+            ],
+        )]);
+        assert_eq!(
+            text(&plan),
+            format!(
+                "rollout plan: production (universe 100)\n\n~ experience\n    genre: all \u{2192} fps\n        in doubt: {GENRE}\n    name: Old \u{2192} New\n\nPlan: 1 to update.\n{DOUBT_NOTE}\n"
+            )
+        );
+        assert_eq!(
+            DOUBT_NOTE,
+            "Some of these writes are in doubt and have not been tried against Roblox; each says why."
+        );
+    }
+
+    #[test]
+    fn a_create_and_a_replacement_say_why_too() {
+        let create = resource(
+            "thumbnails.hero",
+            "thumbnail",
+            Action::Create,
+            vec![change("altText", None, json!("Hero"))],
+        );
+        assert_eq!(
+            text(&plan_of(vec![create])),
+            format!(
+                "rollout plan: production (universe 100)\n\n+ thumbnails.hero (create)\n    altText: Hero\n        in doubt: {ALT}\n\nPlan: 1 to create.\n{DOUBT_NOTE}\n"
+            )
+        );
+        let replace = resource(
+            "thumbnails.hero",
+            "thumbnail",
+            Action::Replace,
+            vec![change("altText", Some(json!("Old")), json!("Hero"))],
+        );
+        assert_eq!(
+            text(&plan_of(vec![replace])),
+            format!(
+                "rollout plan: production (universe 100)\n\n-/+ thumbnails.hero (replace)\n    altText: Old \u{2192} Hero\n        in doubt: {ALT}\n\nPlan: 1 to replace.\n{DOUBT_NOTE}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_property_in_doubt_that_is_not_changing_prints_nothing() {
+        let plan = plan_of(vec![resource(
+            "experience",
+            "experience",
+            Action::Update,
+            vec![change("name", Some(json!("Old")), json!("New"))],
+        )]);
+        let shown = text(&plan);
+        assert!(!shown.contains("doubt"), "{shown}");
+        let value = {
+            let mut value = plan_json(&plan, "production", &Undocumented::new());
+            add_doubts(&mut value, &plan, &definitions());
+            value
+        };
+        assert!(value["resources"][0]["changes"][0].get("doubt").is_none());
+    }
+
+    #[test]
+    fn json_carries_the_doubt_on_the_change_that_has_one() {
+        let plan = plan_of(vec![resource(
+            "experience",
+            "experience",
+            Action::Update,
+            vec![
+                change("genre", Some(json!("all")), json!("fps")),
+                change("name", Some(json!("Old")), json!("New")),
+            ],
+        )]);
+        let mut value = plan_json(&plan, "production", &Undocumented::new());
+        add_doubts(&mut value, &plan, &definitions());
+        let changes = &value["resources"][0]["changes"];
+        assert_eq!(changes[0]["doubt"], json!(GENRE));
+        assert!(changes[1].get("doubt").is_none());
     }
 }

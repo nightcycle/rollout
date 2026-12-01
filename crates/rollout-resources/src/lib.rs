@@ -46,6 +46,8 @@ mod builtin_tests;
 #[cfg(test)]
 mod context_tests;
 #[cfg(test)]
+mod doubt_tests;
+#[cfg(test)]
 mod example_label_tests;
 #[cfg(test)]
 mod filter_element_tests;

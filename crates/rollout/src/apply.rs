@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::api::print_warnings;
 use crate::context::{Loaded, load_context, no_environment_message};
 use crate::import::rfc3339_utc;
-use crate::plan::{engine_message, plan_json, print_text, undocumented_properties};
+use crate::plan::{add_doubts, engine_message, plan_json, print_text, undocumented_properties};
 
 #[derive(Debug, Args)]
 pub struct ApplyArgs {
@@ -126,7 +126,8 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     };
     let environment = &context.environment.name;
     let undocumented = undocumented_properties(&context.definitions, context.client.spec());
-    let plan_value = plan_json(&planned, environment, &undocumented);
+    let mut plan_value = plan_json(&planned, environment, &undocumented);
+    add_doubts(&mut plan_value, &planned, &context.definitions);
     print_text(
         &planned,
         environment,

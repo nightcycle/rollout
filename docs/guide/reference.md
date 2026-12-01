@@ -98,11 +98,11 @@ experience:
 | `owner.user` | string |  |  | read-only; Roblox leaves it out while unset |
 | `owner.group` | string |  |  | read-only; Roblox leaves it out while unset |
 | `startPlace` | string |  |  | read-only |
-| `genre` | enum | `all`, `adventure`, `building`, `comedy`, `fighting`, `fps`, `horror`, `medieval`, `military`, `naval`, `rpg`, `sciFi`, `sports`, `townAndCity`, `western` |  | needs a cookie to read; needs a cookie to write |
-| `avatar.type` | enum | `r6`, `r15`, `playerChoice` |  | needs a cookie to read; needs a cookie to write |
-| `avatar.animation` | enum | `standard`, `playerChoice` |  | needs a cookie to read; needs a cookie to write |
-| `avatar.collision` | enum | `innerBox`, `outerBox` |  | needs a cookie to read; needs a cookie to write |
-| `avatar.jointPositioning` | enum | `standard`, `artistIntent` |  | needs a cookie to read; needs a cookie to write |
+| `genre` | enum | `all`, `adventure`, `building`, `comedy`, `fighting`, `fps`, `horror`, `medieval`, `military`, `naval`, `rpg`, `sciFi`, `sports`, `townAndCity`, `western` |  | needs a cookie to read; needs a cookie to write; in doubt: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns. |
+| `avatar.type` | enum | `r6`, `r15`, `playerChoice` |  | needs a cookie to read; needs a cookie to write; in doubt: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns. |
+| `avatar.animation` | enum | `standard`, `playerChoice` |  | needs a cookie to read; needs a cookie to write; in doubt: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns. |
+| `avatar.collision` | enum | `innerBox`, `outerBox` |  | needs a cookie to read; needs a cookie to write; in doubt: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns. |
+| `avatar.jointPositioning` | enum | `standard`, `artistIntent` |  | needs a cookie to read; needs a cookie to write; in doubt: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns. |
 | `friendsOnly` | boolean |  |  | needs a cookie to read; needs a cookie to write |
 | `paidAccess.enabled` | boolean |  |  | needs a cookie to read; needs a cookie to write |
 | `paidAccess.price` | integer |  |  | needs a cookie to read; needs a cookie to write |
@@ -114,7 +114,7 @@ experience:
 | `archived` | boolean |  |  | needs a cookie to read; needs a cookie to write |
 | `teamCreate` | boolean |  |  |  |
 | `sourceLanguage` | string |  |  |  |
-| `icon` | file | `png` |  | Roblox leaves it out while unset |
+| `icon` | file | `png` |  | Roblox leaves it out while unset; in doubt: Roblox's document says this upload refuses the source language (error 26, You can't update translations for source language), and it has no other upload for the source language. |
 
 ## `places`
 
@@ -557,8 +557,8 @@ thumbnails:
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
-| `image` | file | `png` |  | set at creation only; changing it replaces the item |
-| `altText` | string |  | `""` |  |
+| `image` | file | `png` |  | set at creation only; changing it replaces the item; in doubt: Roblox's document says the upload, the order and the delete of a thumbnail each refuse the source language (errors 26 and 23, You can't update translations for source language). Its upload for the source language is another call, which rollout does not use yet. |
+| `altText` | string |  | `""` | in doubt: Roblox's document says this call refuses the source language (error 26, You can't update translations for source language). |
 | `state` | enum | `approved`, `pendingReview`, `unavailable`, `rejected`, `error` |  | read-only |
 
 ## `assets`
@@ -592,7 +592,7 @@ assets:
 | `description` | string |  | `""` | written together with `name`; Roblox leaves it out while unset |
 | `creator.user` | string |  |  | set at creation only; Roblox leaves it out while unset |
 | `creator.group` | string |  |  | set at creation only; Roblox leaves it out while unset |
-| `file` | file |  |  |  |
+| `file` | file |  |  | in doubt: Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way. |
 | `state` | enum | `active`, `archived` |  |  |
 | `moderation` | enum | `reviewing`, `rejected`, `approved` |  | read-only |
 

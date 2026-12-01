@@ -400,3 +400,95 @@ fn builtins_generate_in_order_with_overlays_and_repository_readme_is_current() {
     assert_eq!(output.exit_code, 0, "{}", output.text);
     assert_eq!(output.text, "README.md: coverage already up to date");
 }
+
+#[test]
+fn a_write_in_doubt_reads_its_level_then_in_doubt_and_is_counted_and_listed() {
+    let mut definitions = definitions();
+    // The doubts are set on the parsed definitions: `key` (verified) and `cookie` (probed) of the
+    // first, `born` (documented) of the second.
+    for (index, name, doubt) in [
+        (0, "key", "It may be refused."),
+        (0, "cookie", "The type may be wrong."),
+        (1, "born", "Not tried."),
+    ] {
+        let definition = &mut definitions[index];
+        let property = definition
+            .properties
+            .iter_mut()
+            .find(|(property, _)| property == name)
+            .map(|(_, property)| property)
+            .unwrap();
+        property.doubt = Some(doubt.to_owned());
+    }
+    let block = render(&definitions, &spec());
+    assert!(
+        block.contains("2 kinds, 20 properties: 18 documented, 1 probed, 1 verified, 3 in doubt.")
+    );
+    assert!(block.contains("| `key` | string | ✅ | ✅ | ✅ | verified, in doubt |"));
+    assert!(block.contains("| `cookie` | integer | 🍪 | 🍪 | 🍪 | probed, in doubt |"));
+    assert!(
+        block.contains("| `born` | string | ✅ | ✅ | 🍪 (at creation) | documented, in doubt |")
+    );
+    assert!(block.contains("| `public` | number | ✅ | ✅ | ❌ | documented |"));
+    assert!(block.ends_with(
+        "\n\n**In doubt.**\n\n- `samples.key`: It may be refused.\n- `samples.cookie`: The type may be wrong.\n- `singleton.born`: Not tried."
+    ));
+    assert!(LEAD.contains("in doubt"));
+    assert!(LEAD.contains("no live write has settled"));
+
+    // Regenerating over a README that has the block is current; a stale one is not.
+    let fixtures = Fixtures::new();
+    let original = format!("Before\n{BEGIN}\nold\n{END}\nAfter");
+    let path = fixtures.write("README.md", original.as_bytes());
+    let path = Path::new(&path);
+    assert_eq!(
+        update_readme(path, "README.md", &block, true)
+            .unwrap()
+            .exit_code,
+        1
+    );
+    assert_eq!(
+        update_readme(path, "README.md", &block, false)
+            .unwrap()
+            .exit_code,
+        0
+    );
+    let output = update_readme(path, "README.md", &block, true).unwrap();
+    assert_eq!(output.exit_code, 0);
+    assert_eq!(output.text, "README.md: coverage already up to date");
+}
+
+#[test]
+fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
+    let block = render(&definitions(), &spec());
+    assert!(!block.contains("in doubt."));
+    assert!(!block.contains("**In doubt.**"));
+    assert!(!block.contains(", in doubt |"));
+}
+
+#[test]
+fn the_built_in_readme_block_lists_the_nine_doubts_in_table_order() {
+    let block = builtin_block().unwrap();
+    assert!(block.contains("0 verified, 9 in doubt."));
+    let list = block.split("**In doubt.**").nth(1).unwrap();
+    let names: Vec<_> = list
+        .lines()
+        .filter_map(|line| line.strip_prefix("- `"))
+        .filter_map(|line| line.split('`').next())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "experience.genre",
+            "experience.avatar.type",
+            "experience.avatar.animation",
+            "experience.avatar.collision",
+            "experience.avatar.jointPositioning",
+            "experience.icon",
+            "thumbnails.image",
+            "thumbnails.altText",
+            "assets.file"
+        ]
+    );
+    assert_eq!(block.matches(", in doubt |").count(), 9);
+}

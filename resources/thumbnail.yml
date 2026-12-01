@@ -65,11 +65,13 @@ properties:
       # The list gives each thumbnail its own URL.
       - url: item:/mediaAssetUrl
         lossy: true
+    doubt: "Roblox's document says the upload, the order and the delete of a thumbnail each refuse the source language (errors 26 and 23, You can't update translations for source language). Its upload for the source language is another call, which rollout does not use yet."
   altText:
     type: string
     read: item:/mediaAssetAltText
     write: alt:/altText
     default: ""
+    doubt: "Roblox's document says this call refuses the source language (error 26, You can't update translations for source language)."
   state:
     type: enum
     read: item:/state

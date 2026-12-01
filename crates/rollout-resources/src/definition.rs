@@ -164,6 +164,8 @@ pub struct PropertyDef {
     pub flag_writes: Vec<(String, WriteRef)>,
     /// Roblox cannot change this property of an existing item, so a change replaces the item.
     pub recreate: bool,
+    /// One sentence saying why the write may be refused. Shown, and changes nothing else.
+    pub doubt: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -1116,6 +1118,8 @@ fn parse_property(
     let write_when_value = o.raw("write-when");
     let recreate_loc = o.at("recreate");
     let recreate = o.boolean("recreate")?.unwrap_or(false);
+    let doubt_loc = o.at("doubt");
+    let doubt = o.string("doubt")?;
 
     let mut flag_writes = Vec::new();
     let kind = match type_name.as_str() {
@@ -1264,6 +1268,13 @@ fn parse_property(
         }
     }
 
+    if doubt.is_some() && write.is_empty() && write_when.is_empty() {
+        return invalid(
+            doubt_loc,
+            "a doubt is about a write, and this property has none",
+        );
+    }
+
     let mut property = PropertyDef {
         kind,
         read,
@@ -1276,6 +1287,7 @@ fn parse_property(
         write_when,
         flag_writes,
         recreate,
+        doubt,
     };
     if let Some(default) = default {
         let default_loc = join(loc, "default");

@@ -766,6 +766,57 @@ fn a_plan_with_no_undocumented_change_shows_none_of_it() {
     assert_eq!(value["resources"][0]["changes"][0]["undocumented"], false);
 }
 
+const DOUBT_PATCH: &str = "rollout-patch: {reason: Roblox may refuse the write}
+resources:
+  experience:
+    properties:
+      visibility:
+        doubt: Roblox may refuse this.
+";
+
+#[test]
+fn a_changed_property_in_doubt_says_so_in_the_text_and_in_json() {
+    let project = Project::with_yml(&project_text("experience:\n  visibility: public\n"));
+    project.write("patches/doubt.yml", DOUBT_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        concat!(
+            "rollout plan: production (universe 100)\n\n",
+            "~ experience\n",
+            "    visibility: private \u{2192} public\n",
+            "        in doubt: Roblox may refuse this.\n\n",
+            "Plan: 1 to update.\n",
+            "Some of these writes are in doubt and have not been tried against Roblox; each says why.\n"
+        )
+    );
+
+    let project = Project::with_yml(&project_text("experience:\n  visibility: public\n"));
+    project.write("patches/doubt.yml", DOUBT_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = project.plan(&["--env", "production", "--json"], transport);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(
+        value["resources"][0]["changes"][0]["doubt"],
+        "Roblox may refuse this."
+    );
+}
+
+#[test]
+fn a_property_in_doubt_that_does_not_change_leaves_the_plan_as_it_was() {
+    let project = Project::with_yml(&project_text("experience:\n  visibility: private\n"));
+    project.write("patches/doubt.yml", DOUBT_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(!result.out.contains("doubt"), "{}", result.out);
+}
+
 const TRIAL_OPERATION_PATCH: &str =
     "rollout-patch: {reason: Read the trial days from an endpoint Roblox does not document}
 spec:

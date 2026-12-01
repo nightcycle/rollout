@@ -791,3 +791,18 @@ fn builtins_generate_in_order_every_example_parses_and_repository_page_is_curren
     assert_eq!(output.exit_code, 0, "{}", output.text);
     assert_eq!(output.text, "docs/guide/reference.md is up to date");
 }
+
+#[test]
+fn a_property_in_doubt_has_its_sentence_in_the_notes() {
+    let mut definition = Definition::from_yaml_str(LABELLED).unwrap();
+    for (name, property) in &mut definition.properties {
+        if name == "count" {
+            property.doubt = Some("Roblox may refuse it.".to_owned());
+        }
+    }
+    let page = render(&[definition], &[Comments::from_text(LABELLED)], &spec()).unwrap();
+    assert!(page.contains(
+        "| `count` | integer |  | `0` | set at creation only; in doubt: Roblox may refuse it. |\n"
+    ));
+    assert!(page.contains("| `name` | string |  | `\"\"` |  |\n"));
+}

@@ -337,6 +337,9 @@ fn notes(
     if property.undocumented {
         notes.push("not documented by Roblox".to_owned());
     }
+    if let Some(doubt) = &property.doubt {
+        notes.push(format!("in doubt: {doubt}"));
+    }
     if matches!(property.kind, PropertyKind::Json) {
         notes
             .push("a whole value: lists and maps are compared and written as one piece".to_owned());

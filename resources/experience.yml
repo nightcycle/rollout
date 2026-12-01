@@ -220,6 +220,7 @@ properties:
       - { name: sports, wire: Sports }
       - { name: townAndCity, wire: TownAndCity }
       - { name: western, wire: WildWest }
+    doubt: "Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns."
   avatar.type:
     type: enum
     verified: probed
@@ -229,6 +230,7 @@ properties:
       - { name: r6, wire: MorphToR6 }
       - { name: r15, wire: MorphToR15 }
       - { name: playerChoice, wire: PlayerChoice }
+    doubt: "Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns."
   avatar.animation:
     type: enum
     verified: probed
@@ -237,6 +239,7 @@ properties:
     values:
       - { name: standard, wire: Standard }
       - { name: playerChoice, wire: PlayerChoice }
+    doubt: "Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns."
   avatar.collision:
     type: enum
     verified: probed
@@ -245,6 +248,7 @@ properties:
     values:
       - { name: innerBox, wire: InnerBox }
       - { name: outerBox, wire: OuterBox }
+    doubt: "Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns."
   avatar.jointPositioning:
     type: enum
     verified: probed
@@ -253,6 +257,7 @@ properties:
     values:
       - { name: standard, wire: Standard }
       - { name: artistIntent, wire: ArtistIntent }
+    doubt: "Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns."
   friendsOnly:
     type: boolean
     verified: probed
@@ -322,3 +327,4 @@ properties:
         params: { gameId: $id }
         location: /data/[languageCode=$context.language]/imageUrl
         lossy: true
+    doubt: "Roblox's document says this upload refuses the source language (error 26, You can't update translations for source language), and it has no other upload for the source language."

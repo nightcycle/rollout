@@ -190,6 +190,7 @@ properties:
       - op: GET apis/asset-delivery-api/v1/assetId/{assetId}/version/{versionNumber}
         params: { assetId: $id, versionNumber: $value }
         location: /location
+    doubt: "Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way."
   state:
     type: enum
     read: main:/state
