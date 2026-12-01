@@ -762,6 +762,34 @@ plugins:
 | `created` | string |  |  | read-only |
 | `updated` | string |  |  | read-only |
 
+## `dashboards`
+
+An experience's custom analytics dashboard, with scalar metadata and an inline published document.
+
+The label is your choice. `rollout import` derives a label from `item` at `/name`, in lower camel case.
+
+`rollout import` can discover items of this kind.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`POST apis/analytics-custom-dashboards/v1/universes/{universeId}/custom-dashboards/{dashboardId}/delete`), then drops it from state.
+rollout does not manage the order of items.
+
+```yaml
+dashboards:
+  example:
+    name: "..."
+    description: "..."
+    isPinned: true
+    document: {}
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `description` | string |  |  |  |
+| `isPinned` | boolean |  |  |  |
+| `document` | json |  |  | a whole value: lists and maps are compared and written as one piece |
+| `latestPublishedVersion` | string |  |  | read-only |
+
 ## Not in this page
 
 What has been proven live is in the [README coverage table](../../README.md#what-rollout-implements-today).

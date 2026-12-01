@@ -1,0 +1,83 @@
+# An experience's custom analytics dashboard, with scalar metadata and an inline published document.
+# Seen live on 2026-12-01: with no dashboards the list leaves `dashboards` out altogether, so this
+# API may leave out any field that is at its default. Which ones is not known until a dashboard
+# exists, so nothing is marked omitted-when-unset yet: an unpinned dashboard's `isPinned` and an
+# empty description may read as unknown until then.
+kind: dashboard
+section: dashboards
+parent: experience
+
+label:
+  from: item:/name
+
+list:
+  op: GET apis/analytics-custom-dashboards/v1/universes/{universeId}/custom-dashboards
+  params: { universeId: $experience.id }
+  items: /dashboards
+  id: /dashboardId
+  page: { param: pageToken, next: /nextPageToken }
+  # The spec does not say whether the list returns a deleted dashboard. If it does, it is not an item.
+  except: { /lifecycleState: DASHBOARD_LIFECYCLE_STATE_DELETED }
+
+read:
+  dashboard:
+    op: GET apis/analytics-custom-dashboards/v1/universes/{universeId}/custom-dashboards/{dashboardId}
+    params: { universeId: $experience.id, dashboardId: $id }
+
+# Create persists the document; the spec keeps drafts local, so no second publish is needed here.
+create:
+  op: POST apis/analytics-custom-dashboards/v1/universes/{universeId}/custom-dashboards
+  params: { universeId: $experience.id }
+  body: json
+  id: /dashboard/metadata/dashboardId
+  # The optional idempotencyKey is request-only, with no read binding for reconciliation.
+
+update:
+  # The metadata patch accepts name, description and isPinned without replacing the document.
+  metadata:
+    op: PATCH apis/analytics-custom-dashboards/v1/universes/{universeId}/custom-dashboards/{dashboardId}/metadata
+    params: { universeId: $experience.id, dashboardId: $id }
+    body: json
+    fixed:
+      # Pin-only patches ignore this token in the spec; name and description enforce it.
+      /expectedHeadEtag: $read.dashboard:/dashboard/metadata/headEtag
+  # Publish replaces the full document (schemaVersion and config); metadata uses its own target above.
+  publish:
+    op: POST apis/analytics-custom-dashboards/v1/universes/{universeId}/custom-dashboards/{dashboardId}/publish
+    params: { universeId: $experience.id, dashboardId: $id }
+    body: json
+    whole: true
+    fixed:
+      # docs/13 reads afresh before each call, so a preceding metadata write cannot leave this token stale.
+      /expectedHeadEtag: $read.dashboard:/dashboard/metadata/headEtag
+
+# Soft delete has no documented restore; reusing a deleted dashboard's create idempotency key fails.
+remove:
+  op: POST apis/analytics-custom-dashboards/v1/universes/{universeId}/custom-dashboards/{dashboardId}/delete
+  params: { universeId: $experience.id, dashboardId: $id }
+  body: json
+  fixed:
+    /expectedHeadEtag: $read.dashboard:/dashboard/metadata/headEtag
+
+properties:
+  name:
+    type: string
+    read: dashboard:/dashboard/metadata/name
+    write: [create:/name, metadata:/patch/name]
+  description:
+    type: string
+    read: dashboard:/dashboard/metadata/description
+    write: [create:/description, metadata:/patch/description]
+  isPinned:
+    # Create has no isPinned field; apply sends this through metadata after creation.
+    type: boolean
+    read: dashboard:/dashboard/metadata/isPinned
+    write: metadata:/patch/isPinned
+  document:
+    type: json
+    read: dashboard:/dashboard/document
+    write: [create:/document, publish:/document]
+  latestPublishedVersion:
+    type: string
+    read: dashboard:/dashboard/metadata/latestPublishedVersion
+    read-only: true

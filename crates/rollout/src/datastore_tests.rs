@@ -852,6 +852,10 @@ fn datastore_import_writes_only_remote_state_and_preserves_the_setting() {
             "https://translationroles.roblox.com/v1/game-localization-roles/games/100/roles/translator/assignees",
             json!({"data": []}),
         ),
+        (
+            "https://apis.roblox.com/analytics-custom-dashboards/v1/universes/100/custom-dashboards",
+            json!({"dashboards": []}),
+        ),
     ] {
         t.json(Method::Get, url, 200, body);
     }

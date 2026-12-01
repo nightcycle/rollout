@@ -74,6 +74,8 @@ mod kinds_asset_tests;
 #[cfg(test)]
 mod kinds_config_tests;
 #[cfg(test)]
+mod kinds_dashboard_tests;
+#[cfg(test)]
 mod kinds_events_tests;
 #[cfg(test)]
 mod kinds_l10n_tests;
