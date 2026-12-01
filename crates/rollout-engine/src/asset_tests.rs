@@ -126,6 +126,8 @@ fn dir(name: &str) -> PathBuf {
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/w-engine-asset-tests")
         .join(unique);
+    // A process ID comes round again, so clear whatever an earlier run left here.
+    let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
