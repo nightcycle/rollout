@@ -672,6 +672,7 @@ fn json_has_every_requested_key_and_no_values_or_credentials() {
         report["kinds"][0],
         json!({
             "kind": "pass", "section": "passes", "listed": 2, "read": 2, "status": "mismatch",
+            "source": "list",
             "counts": {"ok": 10, "unset": 2, "missing": 2, "unreadable": 0, "unavailable": 0},
             "findings": [{"property": "description", "class": "missing", "pointer": "main:/description", "items": 2, "of": 2, "reason": "the response has no such field"}],
         })
@@ -1035,4 +1036,693 @@ fn a_kind_roblox_cannot_list_is_reported_as_such_and_makes_no_request() {
     );
     assert!(!result.out.contains("no list call"), "{}", result.out);
     assert!(transport.requests().is_empty());
+}
+
+fn bound_state(bindings: &[(&str, &str)]) -> State {
+    let mut state = State::new();
+    for (address, id) in bindings {
+        state
+            .resources
+            .insert((*address).to_owned(), rollout_state::ResourceState::new(id));
+    }
+    state
+}
+
+fn local_state(project: &Project, environment: &str, bindings: &[(&str, &str)]) {
+    project.write(
+        &format!(".rollout/state/{environment}/state.json"),
+        &bound_state(bindings).to_value().to_string(),
+    );
+}
+
+fn asset_body() -> Value {
+    json!({
+        "assetType": "Model", "displayName": PRIVATE, "description": null,
+        "creationContext": {"creator": {"userId": PRIVATE, "groupId": null}},
+        "revisionId": ITEM_ID, "state": "Active",
+        "moderationResult": {"moderationState": "Approved"},
+    })
+}
+
+fn assets(ids: &[u64]) -> RoutedTransport {
+    let transport = RoutedTransport::new();
+    for id in ids {
+        transport.route_json(
+            Method::Get,
+            &format!("/assets/v1/assets/{id}"),
+            200,
+            asset_body(),
+        );
+    }
+    transport
+}
+
+fn config_body() -> Value {
+    json!({
+        "entries": {"private": PRIVATE},
+        "conditionalRules": {"rules": {}, "rulesOrder": []},
+        "metadata": {"configVersion": ITEM_ID},
+    })
+}
+
+fn config_project() -> Project {
+    let project = Project::with_project();
+    project.write(
+        "rollout.yml",
+        &format!("{BASE}configs:\n  InExperienceConfig: {{}}\n"),
+    );
+    project
+}
+
+#[test]
+fn state_bound_asset_is_read_by_id_with_exact_text() {
+    let project = Project::with_project();
+    // The item need not occur in rollout.yml; a similarly prefixed section must be ignored.
+    local_state(
+        &project,
+        "production",
+        &[
+            ("assets.logo", &ITEM_ID.to_string()),
+            ("assetsOther.logo", "900002"),
+        ],
+    );
+    let result = project.run(
+        &["--env", "production", "--kind", "asset"],
+        assets(&[ITEM_ID]),
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout check: production (universe 100)\n\nassets (1 read): 6 ok, 2 unset\n\nResult: 0 kinds have fields that do not match (0 missing, 0 unreadable). 0 kinds could not be checked.\n"
+    );
+    assert_eq!(result.requests.len(), 1);
+    assert!(
+        result.requests[0]
+            .url
+            .ends_with(&format!("/assets/v1/assets/{ITEM_ID}"))
+    );
+}
+
+#[test]
+fn state_bound_assets_respect_limit_and_environment() {
+    let project = Project::with_project();
+    local_state(
+        &project,
+        "production",
+        &[
+            ("assets.a", &ITEM_ID.to_string()),
+            ("assets.b", &(ITEM_ID + 1).to_string()),
+        ],
+    );
+    local_state(&project, "staging", &[("assets.other", "900002")]);
+    let result = project.run(
+        &["--env", "production", "--kind", "asset", "--limit", "1"],
+        assets(&[ITEM_ID, ITEM_ID + 1]),
+    );
+    assert_eq!(result.code, 0);
+    assert!(result.out.contains("assets (1 of 2 read): 6 ok, 2 unset\n"));
+    assert_eq!(result.requests.len(), 1);
+    assert!(result.requests[0].url.ends_with(&ITEM_ID.to_string()));
+}
+
+#[test]
+fn empty_or_absent_local_state_has_no_items_and_is_unchecked() {
+    for exists in [false, true] {
+        let project = Project::with_project();
+        if exists {
+            local_state(&project, "production", &[("passes.other", "900002")]);
+        }
+        let result = project.run(
+            &["--env", "production", "--kind", "asset"],
+            RoutedTransport::new(),
+        );
+        assert_eq!(result.code, 0);
+        assert!(result.out.contains("assets: no items in state\n"));
+        assert!(result.out.ends_with("1 kind could not be checked.\n"));
+        assert!(result.requests.is_empty());
+    }
+}
+
+#[test]
+fn missing_state_bound_property_is_a_mismatch() {
+    let project = Project::with_project();
+    local_state(
+        &project,
+        "production",
+        &[("assets.logo", &ITEM_ID.to_string())],
+    );
+    let transport = RoutedTransport::new();
+    let mut body = asset_body();
+    body.as_object_mut().unwrap().remove("displayName");
+    transport.route_json(
+        Method::Get,
+        &format!("/assets/v1/assets/{ITEM_ID}"),
+        200,
+        body,
+    );
+    let result = project.run(&["--env", "production", "--kind", "asset"], transport);
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .out
+            .contains("assets (1 read): 5 ok, 2 unset, 1 missing\n")
+    );
+    assert!(
+        result
+            .out
+            .contains("  missing      name  main:/displayName  1 of 1 items\n")
+    );
+    assert!(result.out.ends_with("Result: 1 kind has fields that do not match (1 missing, 0 unreadable). 0 kinds could not be checked.\n"));
+}
+
+#[test]
+fn project_named_config_uses_its_label_verbatim_without_state() {
+    let project = config_project();
+    // State must not be read for a kind whose items come from the project.
+    project.write(".rollout/state/production/state.json", "invalid state");
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "/repositories/InExperienceConfig",
+        200,
+        config_body(),
+    );
+    let result = project.run(&["--env", "production", "--kind", "config"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.out.contains("configs (1 read): 4 ok\n"));
+    assert_eq!(result.requests.len(), 1);
+    assert!(
+        result.requests[0]
+            .url
+            .ends_with("/universes/100/repositories/InExperienceConfig")
+    );
+}
+
+#[test]
+fn project_named_config_uses_environment_overrides_and_limit() {
+    let project = Project::with_project();
+    project.write("rollout.yml", "environments:\n  production:\n    universe: 100\n    overrides:\n      configs:\n        InExperienceConfig: {}\n        DataStoresConfig: {}\nconfigs:\n  SharedConfig: {}\n");
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "/repositories/SharedConfig",
+        200,
+        config_body(),
+    );
+    let result = project.run(
+        &["--env", "production", "--kind", "config", "--limit", "1"],
+        transport,
+    );
+    assert_eq!(result.code, 0);
+    assert!(result.out.contains("configs (1 of 3 read): 4 ok\n"));
+    assert_eq!(result.requests.len(), 1);
+    assert!(
+        result.requests[0]
+            .url
+            .ends_with("/repositories/SharedConfig")
+    );
+    let transport = RoutedTransport::new();
+    for name in ["SharedConfig", "InExperienceConfig", "DataStoresConfig"] {
+        transport.route_json(
+            Method::Get,
+            &format!("/repositories/{name}"),
+            200,
+            config_body(),
+        );
+    }
+    let result = project.run(&["--env", "production", "--kind", "config"], transport);
+    assert_eq!(result.code, 0);
+    assert_eq!(result.requests.len(), 3);
+}
+
+#[test]
+fn config_identifying_404_is_not_on_roblox_yet_and_not_a_mismatch() {
+    let project = config_project();
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "/repositories/InExperienceConfig",
+        404,
+        json!({"message": format!("{PRIVATE} {KEY} {COOKIE}")}),
+    );
+    for json in [false, true] {
+        let mut args = vec!["--env", "production", "--kind", "config"];
+        if json {
+            args.push("--json");
+        }
+        let result = project.run(&args, transport.clone());
+        assert_eq!(result.code, 0);
+        if json {
+            let kind = &result.json()["kinds"][0];
+            assert_eq!(kind["status"], "not on Roblox yet");
+            assert_eq!(kind["not_on_roblox"], json!(["InExperienceConfig"]));
+            assert_eq!(kind["counts"]["unavailable"], 0);
+        } else {
+            assert_eq!(
+                result.out,
+                "rollout check: production (universe 100)\n\nconfigs (0 of 1 read): not on Roblox yet\n  InExperienceConfig: not on Roblox yet\n\nResult: 0 kinds have fields that do not match (0 missing, 0 unreadable). 1 kind could not be checked.\n"
+            );
+        }
+    }
+}
+
+#[test]
+fn config_identifying_500_is_unavailable_and_not_a_mismatch() {
+    let project = config_project();
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "/repositories/InExperienceConfig",
+        500,
+        json!({"message": format!("{PRIVATE} {KEY} {COOKIE}")}),
+    );
+    let result = project.run(&["--env", "production", "--kind", "config"], transport);
+    assert_eq!(result.code, 0);
+    assert!(result.out.contains("configs (1 read): 4 unavailable\n"));
+    assert!(result.out.contains("HTTP 500: service error"));
+    assert!(!result.out.contains("not on Roblox yet"));
+    assert!(result.out.ends_with("1 kind could not be checked.\n"));
+}
+
+#[test]
+fn no_named_configs_is_unchecked_even_if_state_names_one() {
+    let project = Project::with_project();
+    local_state(
+        &project,
+        "production",
+        &[("configs.StateOnly", "StateOnly")],
+    );
+    let result = project.run(
+        &["--env", "production", "--kind", "config"],
+        RoutedTransport::new(),
+    );
+    assert_eq!(result.code, 0);
+    assert!(result.out.contains("configs: none named in the project\n"));
+    assert!(result.out.ends_with("1 kind could not be checked.\n"));
+    assert!(result.requests.is_empty());
+}
+
+const STATE_ENTRY: &str = "/universes/100/data-stores/rollout/entries/state";
+
+#[test]
+fn datastore_state_is_read_once_with_get_and_all_kind_sources_are_in_json() {
+    let project = config_project();
+    project.write(
+        "rollout.yml",
+        &format!("{BASE}state: datastore\nconfigs:\n  InExperienceConfig: {{}}\n"),
+    );
+    let transport = passes(1, false);
+    transport.route_json(Method::Get, STATE_ENTRY, 200, json!({"etag": PRIVATE, "value": bound_state(&[("assets.logo", &ITEM_ID.to_string())]).to_value()}));
+    transport.route_json(
+        Method::Get,
+        &format!("/assets/v1/assets/{ITEM_ID}"),
+        200,
+        asset_body(),
+    );
+    transport.route_json(
+        Method::Get,
+        "/repositories/InExperienceConfig",
+        200,
+        config_body(),
+    );
+    let result = project.run(
+        &[
+            "--env",
+            "production",
+            "--kind",
+            "asset",
+            "--kind",
+            "config",
+            "--kind",
+            "pass",
+            "--json",
+        ],
+        transport,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    let report = result.json();
+    let kinds = report["kinds"].as_array().unwrap();
+    assert_eq!(kinds.len(), 3);
+    for (kind, source, count) in [
+        ("asset", "state", 6),
+        ("config", "project", 4),
+        ("pass", "list", 6),
+    ] {
+        let item = kinds.iter().find(|item| item["kind"] == kind).unwrap();
+        assert_eq!(item["source"], source);
+        assert_eq!(item["read"], 1);
+        assert_eq!(item["counts"]["ok"], count);
+    }
+    assert_eq!(
+        result
+            .requests
+            .iter()
+            .filter(|request| request.url.contains(STATE_ENTRY))
+            .count(),
+        1
+    );
+    assert_eq!(result.requests.len(), 5);
+}
+
+#[test]
+fn missing_datastore_key_or_failed_read_only_blocks_state_kinds() {
+    for status in [404, 403, 500] {
+        let project = Project::with_project();
+        project.write("rollout.yml", &format!("{BASE}state: datastore\n"));
+        let transport = passes(1, false);
+        transport.route_json(
+            Method::Get,
+            STATE_ENTRY,
+            status,
+            json!({"message": format!("{PRIVATE} {KEY} {COOKIE}")}),
+        );
+        let result = project.run(
+            &["--env", "production", "--kind", "asset", "--kind", "pass"],
+            transport,
+        );
+        assert_eq!(result.code, 0);
+        assert!(
+            result
+                .out
+                .contains("assets: unavailable - cannot read state:")
+        );
+        if status == 404 {
+            assert!(
+                result
+                    .out
+                    .contains("the data store state entry does not exist")
+            );
+            assert_eq!(
+                result
+                    .requests
+                    .iter()
+                    .filter(|request| request.url.contains(STATE_ENTRY))
+                    .count(),
+                1
+            );
+        }
+        assert!(result.out.contains("passes (1 read): 6 ok, 1 unset"));
+        assert!(result.out.ends_with("1 kind could not be checked.\n"));
+    }
+}
+
+#[test]
+fn datastore_without_api_key_leaves_other_kinds_checkable() {
+    let project = Project::with_project();
+    project.write("rollout.yml", &format!("{BASE}state: datastore\n"));
+    let result = project.run_env(
+        &["--env", "production", "--kind", "asset", "--kind", "pass"],
+        passes(1, false),
+        &|name| (name == "ROBLOSECURITY").then(|| COOKIE.to_owned()),
+    );
+    assert_eq!(result.code, 0);
+    assert!(result.out.contains(crate::context::DATA_STORE_KEY_ERROR));
+    assert!(result.out.contains("passes (1 read): 6 ok, 1 unset"));
+    assert!(
+        result
+            .requests
+            .iter()
+            .all(|request| !request.url.contains("data-stores"))
+    );
+    assert_eq!(result.requests.len(), 2);
+}
+
+#[test]
+fn corrupt_state_and_unusable_remote_state_do_not_leak_values_or_fail_check() {
+    let project = Project::with_project();
+    project.write(".rollout/state/production/state.json", PRIVATE);
+    let result = project.run(
+        &["--env", "production", "--kind", "asset"],
+        RoutedTransport::new(),
+    );
+    assert_eq!(result.code, 0);
+    assert!(
+        result
+            .out
+            .contains("assets: unavailable - cannot read state: corrupt state storage")
+    );
+    project.write("rollout.yml", &format!("{BASE}state: datastore\n"));
+    for body in [
+        json!({"etag": PRIVATE, "value": {"format": ITEM_ID}}),
+        json!({"etag": PRIVATE, "value": PRIVATE}),
+        json!({"etag": PRIVATE}),
+    ] {
+        let transport = RoutedTransport::new();
+        transport.route_json(Method::Get, STATE_ENTRY, 200, body);
+        let result = project.run(&["--env", "production", "--kind", "asset"], transport);
+        assert_eq!(result.code, 0);
+        assert!(
+            result
+                .out
+                .contains("assets: unavailable - cannot read state:")
+        );
+    }
+}
+
+// Inline definitions exercise existence semantics independently of the built-in config's
+// current source count. This uses the same guarded transport and text/JSON reporting.
+fn inline_check(
+    definition: &Definition,
+    project: Option<&ProjectReads>,
+    transport: RoutedTransport,
+) -> KindReport {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let loaded = rollout_overlay::load_spec(None).unwrap();
+    let client = Client::new(
+        Arc::new(loaded.spec),
+        Sender::new(
+            CheckTransport(transport.clone()),
+            FakeClock::new(),
+            RetryPolicy::default(),
+        ),
+        Credentials::from_lookup(both_credentials),
+    );
+    let kind = runtime.block_on(check_kind(&client, definition, "100", 5, project));
+    let report = Report {
+        universe: "100".to_owned(),
+        environment: None,
+        kinds: vec![kind],
+    };
+    let mut text = Vec::new();
+    print_text(&report, &mut text).unwrap();
+    let output = format!("{}{}", String::from_utf8(text).unwrap(), report.to_json());
+    for secret in [KEY, COOKIE, PRIVATE, &ITEM_ID.to_string()] {
+        assert!(!output.contains(secret), "{output}");
+    }
+    assert!(
+        transport
+            .requests()
+            .iter()
+            .all(|request| request.method == Method::Get)
+    );
+    report.kinds.into_iter().next().unwrap()
+}
+
+fn named_inputs() -> ProjectReads {
+    ProjectReads {
+        sections: Ok(json!({"configs": {"InExperienceConfig": {}}})
+            .as_object()
+            .unwrap()
+            .clone()),
+        state: Err("must not read state".to_owned()),
+    }
+}
+
+#[test]
+fn first_non_optional_source_alone_decides_named_item_existence() {
+    let definition = Definition::from_yaml_str("kind: config\nsection: configs\nid: label\nread:\n  optional:\n    op: GET apis/assets/v1/assets/{assetId}\n    params: {assetId: $id}\n    optional: true\n  identity:\n    op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}\n    params: {universeId: $experience.id, repository: $id}\n  later:\n    op: GET gameinternationalization/v1/source-language/games/{gameId}\n    params: {gameId: $experience.id}\nproperties:\n  name: {type: string, read: 'optional:/displayName'}\n  language: {type: string, read: 'later:/languageCode'}\n").unwrap();
+    for status in [200, 404, 500] {
+        let transport = RoutedTransport::new();
+        transport.route_json(
+            Method::Get,
+            "/assets/v1/assets/InExperienceConfig",
+            404,
+            json!({"message": PRIVATE}),
+        );
+        transport.route_json(
+            Method::Get,
+            "/repositories/InExperienceConfig",
+            status,
+            json!({"private": PRIVATE}),
+        );
+        transport.route_json(
+            Method::Get,
+            "/source-language/games/100",
+            404,
+            json!({"message": PRIVATE}),
+        );
+        let report = inline_check(&definition, Some(&named_inputs()), transport.clone());
+        assert_eq!(report.not_on_roblox.len(), usize::from(status == 404));
+        assert_eq!(
+            report.counts[Class::Unavailable.index()],
+            if status == 404 { 0 } else { 2 }
+        );
+        assert!(!report.mismatched());
+        assert_eq!(
+            transport
+                .requests()
+                .iter()
+                .filter(|request| request.url.contains("assets/v1"))
+                .count(),
+            1
+        );
+    }
+}
+
+#[test]
+fn all_optional_404_reads_cannot_establish_absence() {
+    let definition = Definition::from_yaml_str("kind: config\nsection: configs\nid: label\nread:\n  main:\n    op: GET apis/assets/v1/assets/{assetId}\n    params: {assetId: $id}\n    optional: true\nproperties:\n  name: {type: string, read: 'main:/displayName'}\n").unwrap();
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "/assets/v1/assets/InExperienceConfig",
+        404,
+        json!({"message": PRIVATE}),
+    );
+    let report = inline_check(&definition, Some(&named_inputs()), transport);
+    assert!(report.not_on_roblox.is_empty());
+    assert_eq!(report.counts[Class::Unavailable.index()], 1);
+}
+
+#[test]
+fn list_takes_precedence_over_project_labels_and_state() {
+    let definition = Definition::from_yaml_str("kind: sample\nsection: configs\nid: label\nlist:\n  op: GET apis/game-passes/v1/universes/{universeId}/game-passes/creator\n  params: {universeId: $experience.id}\n  items: /gamePasses\n  id: /gamePassId\nproperties:\n  name: {type: string, read: 'item:/name'}\n").unwrap();
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "/game-passes/creator",
+        200,
+        json!({"gamePasses": [{"gamePassId": ITEM_ID, "name": PRIVATE}]}),
+    );
+    let report = inline_check(&definition, Some(&named_inputs()), transport.clone());
+    assert_eq!(report.source, "list");
+    assert_eq!(report.read, 1);
+    assert_eq!(report.counts[Class::Ok.index()], 1);
+    assert_eq!(transport.requests().len(), 1);
+}
+
+#[test]
+fn without_project_unlistable_reason_suggests_project_and_sends_no_requests() {
+    let definition = rollout_resources::builtin()
+        .unwrap()
+        .into_iter()
+        .find(|definition| definition.kind == "asset")
+        .unwrap();
+    let transport = RoutedTransport::new();
+    let report = inline_check(&definition, None, transport.clone());
+    assert!(
+        report
+            .reason
+            .unwrap()
+            .contains("pass --project to read the ones in rollout's state")
+    );
+    assert!(transport.requests().is_empty());
+}
+
+#[test]
+fn branch_selection_reads_that_environments_bindings_and_named_overrides() {
+    let project = Project::with_project();
+    project.write("rollout.yml", "environments:\n  production:\n    universe: 200\n    branches: [main]\n  staging:\n    universe: 100\n    branches: [check-test-branch]\n    overrides:\n      configs:\n        InExperienceConfig: {}\n");
+    let init = std::process::Command::new("git")
+        .args(["init", "--quiet", "--initial-branch=check-test-branch"])
+        .current_dir(&project.0)
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+    local_state(&project, "production", &[("assets.production", "900002")]);
+    local_state(
+        &project,
+        "staging",
+        &[("assets.staging", &ITEM_ID.to_string())],
+    );
+    let transport = assets(&[ITEM_ID]);
+    transport.route_json(
+        Method::Get,
+        "/universes/100/repositories/InExperienceConfig",
+        200,
+        config_body(),
+    );
+    let result = project.run(
+        &["--kind", "asset", "--kind", "config", "--json"],
+        transport,
+    );
+    assert_eq!(result.code, 0);
+    assert_eq!(result.json()["environment"], "staging");
+    assert_eq!(result.requests.len(), 2);
+    for kind in result.json()["kinds"].as_array().unwrap() {
+        assert_eq!(kind["status"], "ok");
+        assert_eq!(kind["read"], 1);
+    }
+}
+
+#[test]
+fn absent_named_item_does_not_dilute_existing_property_findings() {
+    let project = config_project();
+    project.write(
+        "rollout.yml",
+        &format!("{BASE}configs:\n  FirstAbsent: {{}}\n  Present: {{}}\n  LastAbsent: {{}}\n"),
+    );
+    let transport = RoutedTransport::new();
+    let mut body = config_body();
+    body.as_object_mut().unwrap().remove("entries");
+    transport.route_json(Method::Get, "/repositories/Present", 200, body);
+    transport.route_json(
+        Method::Get,
+        "/repositories/FirstAbsent",
+        404,
+        json!({"message": PRIVATE}),
+    );
+    transport.route_json(
+        Method::Get,
+        "/repositories/LastAbsent",
+        404,
+        json!({"message": PRIVATE}),
+    );
+    let result = project.run(&["--env", "production", "--kind", "config"], transport);
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .out
+            .contains("configs (1 of 3 read): 3 ok, 1 missing\n")
+    );
+    assert!(result.out.contains("  FirstAbsent: not on Roblox yet\n"));
+    assert!(result.out.contains("  LastAbsent: not on Roblox yet\n"));
+    assert!(
+        result
+            .out
+            .contains("  missing      entries  published:/entries  1 of 1 items\n")
+    );
+    assert!(result.out.ends_with("0 kinds could not be checked.\n"));
+}
+
+#[test]
+fn unselected_state_kinds_do_not_read_datastore() {
+    let project = config_project();
+    project.write(
+        "rollout.yml",
+        &format!("{BASE}state: datastore\nconfigs:\n  InExperienceConfig: {{}}\n"),
+    );
+    let transport = passes(1, false);
+    transport.route_json(
+        Method::Get,
+        "/repositories/InExperienceConfig",
+        200,
+        config_body(),
+    );
+    let result = project.run(
+        &["--env", "production", "--kind", "config", "--kind", "pass"],
+        transport,
+    );
+    assert_eq!(result.code, 0);
+    assert!(result.out.contains("configs (1 read): 4 ok"));
+    assert!(
+        result
+            .requests
+            .iter()
+            .all(|request| !request.url.contains("data-stores"))
+    );
+    assert_eq!(result.requests.len(), 3);
 }

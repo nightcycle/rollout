@@ -218,14 +218,14 @@ The new plan reads current values and the saved bindings. If it offers to create
 Use the check command to find API fields that no longer match rollout's definitions:
 
 ```
-rollout check --env staging
+rollout check --project . --env staging
 ```
 
-It sends GET requests only, uses the project's patches, and neither reads nor writes state. It checks definitions rather than comparing live values with your desired settings. By default it visits every kind and reads up to five items per non-singleton kind, in list order. Use `--kind` to select kinds, `--limit` to change that count, and `--json` for a JSON report.
+It sends GET requests only, uses the project's patches, and writes nothing on Roblox or on disk. It checks definitions rather than comparing live values with your desired settings. By default it visits every kind and reads up to five items per non-singleton kind, in its source's order. With `--project`, it also checks kinds Roblox cannot list, such as assets, by the IDs bound in the selected environment's state, and kinds with `id: label`, such as config repositories, by the labels in the project after environment overrides; a kind with a list still uses that list. Local state is a file read; `state: datastore` reads the state entry with a GET and requires `ROLLOUT_API_KEY`. Without `--project`, these additional kinds remain unavailable and state is not read. Use `--kind` to select kinds, `--limit` to change that count, and `--json` for a JSON report whose per-kind `source` is `list`, `state` or `project`.
 
-The report counts `ok`, `unset`, `missing`, `unreadable` and `unavailable` properties. Missing or unreadable fields make it exit 1. No such mismatch means exit 0, even when reads were unavailable, a list was empty, or Roblox cannot list a kind; read the final count of kinds that could not be checked. Setup errors also exit 1, without a report; usage errors exit 64.
+The report counts `ok`, `unset`, `missing`, `unreadable` and `unavailable` properties. Missing or unreadable fields make it exit 1. No such mismatch means exit 0, even when reads were unavailable or no items could be checked; read the final count of kinds that could not be checked. That count includes kinds with `no items in state`, `none named in the project`, or only items `not on Roblox yet`: for a project-named item, a 404 from its first non-optional read source means it is not on Roblox yet, rather than a mismatch. State that cannot be opened or read makes only the kinds that need it `unavailable`, with a reason. Setup errors also exit 1, without a report; usage errors exit 64.
 
-The repository's [live.yml](../../.github/workflows/live.yml) is an example of scheduling this nightly and opening or updating a `live-desync` issue. It checks that its secrets exist, builds from source, runs outside the checkout with an explicit universe, uploads reports, and validates that a JSON report exists before opening an issue for exit 1. It needs `issues: write` for that step. A project check can use `--env` as above; the repository's standalone check uses `--universe` because it needs no project.
+The repository's [live.yml](../../.github/workflows/live.yml) is an example of scheduling this nightly and opening or updating a `live-desync` issue. It checks that its secrets exist, builds from source, runs outside the checkout with an explicit universe, uploads reports, and validates that a JSON report exists before opening an issue for exit 1. It needs `issues: write` for that step. A project check can use `--project . --env staging` as above to include state-bound and project-named items; the repository's standalone check uses `--universe` because it needs no project.
 
 ## Example: GitHub Actions
 

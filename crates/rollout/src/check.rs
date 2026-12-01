@@ -1,14 +1,16 @@
 //! Read-only verification of every built-in definition against one experience.
 
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use clap::Args;
 use rollout_client::{Client, CookiePolicy, Credentials};
+use rollout_engine::project::StateBackend;
 use rollout_engine::{
-    AuthMode, EngineError, Head, ReadContext, git_head, list_items, read_context_full,
-    read_sources, select_environment, select_environment_for_head,
+    AuthMode, EngineError, Environment, Head, Project, ReadContext, git_head, list_items,
+    read_context_full, read_sources, read_sources_status, select_environment,
+    select_environment_for_head,
 };
 use rollout_http::{
     Clock, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
@@ -18,18 +20,19 @@ use rollout_resources::{
     ContextValues, Definition, Observed, PropertyDef, PropertyKind, ReadRef, Sources,
     observe_property, resolve_pointer,
 };
-use serde_json::{Value, json};
+use rollout_state::{State, StateError, StateStore, StoreError};
+use serde_json::{Map, Value, json};
 
-use crate::context::{definitions, read_project};
+use crate::context::{definitions, open_state, read_project, require_state_key};
 
 const MISSING_HINT: &str =
     "mark it omitted-when-unset, or point the read at the field's new name: rollout patch new";
 
 #[derive(Debug, Args)]
 pub struct CheckArgs {
-    /// The project directory. No project is needed with --universe.
-    #[arg(long, value_name = "DIR", default_value = ".")]
-    project: PathBuf,
+    /// Also read state-bound and project-named items from this project directory.
+    #[arg(long, value_name = "DIR")]
+    project: Option<PathBuf>,
     /// The environment to check. Defaults to the one matching the git branch.
     #[arg(long, value_name = "NAME")]
     env: Option<String>,
@@ -39,7 +42,7 @@ pub struct CheckArgs {
     /// Check only this kind (or section name). Repeat to select several kinds.
     #[arg(long, value_name = "KIND")]
     kind: Vec<String>,
-    /// Maximum items to read per non-singleton kind, in list order.
+    /// Maximum items to read per non-singleton kind, in its source's order.
     #[arg(long, value_name = "N", default_value_t = 5, value_parser = parse_limit)]
     limit: usize,
     /// Print one JSON report instead of text.
@@ -252,12 +255,15 @@ struct KindReport {
     kind: String,
     section: String,
     singleton: bool,
+    source: &'static str,
     listed: usize,
     read: usize,
     status: &'static str,
     counts: [usize; 5],
     findings: Vec<Finding>,
     reason: Option<String>,
+    /// Only labels supplied by the project, never identities read from Roblox or state.
+    not_on_roblox: Vec<String>,
 }
 
 impl KindReport {
@@ -270,12 +276,14 @@ impl KindReport {
                 .unwrap_or(&definition.kind)
                 .clone(),
             singleton: definition.singleton,
+            source: item_source(definition),
             listed: 0,
             read: 0,
             status: "ok",
             counts: [0; 5],
             findings: Vec::new(),
             reason: None,
+            not_on_roblox: Vec::new(),
         }
     }
 
@@ -351,10 +359,15 @@ impl KindReport {
                 "items": 0, "of": self.read, "reason": reason,
             }));
         }
-        json!({
+        let mut report = json!({
             "kind": self.kind, "section": self.section, "listed": self.listed,
             "read": self.read, "status": self.status, "counts": counts, "findings": findings,
-        })
+            "source": self.source,
+        });
+        if !self.not_on_roblox.is_empty() {
+            report["not_on_roblox"] = json!(self.not_on_roblox);
+        }
+        report
     }
 }
 
@@ -397,7 +410,8 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         .cloned()
         .collect();
     let mut buffer = Vec::new();
-    let outcome = match check(&args, credentials, transport, clock).await {
+    let mut diagnostics = Vec::new();
+    let outcome = match check(&args, credentials, transport, clock, &mut diagnostics).await {
         Ok(report) => {
             let printed = if args.json {
                 serde_json::to_writer_pretty(&mut buffer, &report.to_json())
@@ -413,6 +427,11 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         Err(message) => Err(message),
     };
     let secrets: Vec<_> = secrets.iter().collect();
+    let _ = write!(
+        err,
+        "{}",
+        rollout_http::redact(&String::from_utf8_lossy(&diagnostics), &secrets)
+    );
     match outcome {
         Ok(code) => {
             let safe = rollout_http::redact(&String::from_utf8_lossy(&buffer), &secrets);
@@ -434,6 +453,7 @@ async fn check<T: Transport, C: Clock>(
     credentials: Credentials,
     transport: T,
     clock: C,
+    diagnostics: &mut dyn Write,
 ) -> Result<Report, String> {
     if args
         .universe
@@ -442,14 +462,15 @@ async fn check<T: Transport, C: Clock>(
     {
         return Err("--universe must be a string of digits".to_owned());
     }
-    let project = read_project(&args.project)?;
+    let dir = args.project.as_deref().unwrap_or_else(|| Path::new("."));
+    let project = read_project(dir)?;
     if project.is_none() && args.env.is_some() {
         return Err("--env requires a project with that environment".to_owned());
     }
     let environment = match &project {
         Some(project) => {
             let head = if args.env.is_none() {
-                git_head(&args.project)
+                git_head(dir)
             } else {
                 Head::Unavailable
             };
@@ -475,7 +496,7 @@ async fn check<T: Transport, C: Clock>(
             "no universe selected; pass --universe or select a project environment with --env"
                 .to_owned()
         })?;
-    let patches = args.project.join("patches");
+    let patches = dir.join("patches");
     let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
         .map_err(|error| error.to_string())?;
     let definitions = definitions(&loaded.overlays)?;
@@ -487,6 +508,12 @@ async fn check<T: Transport, C: Clock>(
             return Err(format!("unknown kind `{kind}`"));
         }
     }
+    let definitions: Vec<_> = definitions
+        .iter()
+        .filter(|definition| {
+            args.kind.is_empty() || args.kind.iter().any(|kind| matches_kind(definition, kind))
+        })
+        .collect();
     let policy = if project
         .as_ref()
         .is_some_and(|project| project.auth == AuthMode::KeyOnly)
@@ -495,17 +522,54 @@ async fn check<T: Transport, C: Clock>(
     } else {
         CookiePolicy::Allow
     };
-    let client = Client::new(
-        Arc::new(loaded.spec),
-        Sender::new(CheckTransport(transport), clock, RetryPolicy::default()),
-        credentials,
-    )
-    .with_cookie_policy(policy);
+    let state_key = project
+        .as_ref()
+        .map(|project| require_state_key(project.state, &credentials))
+        .unwrap_or(Ok(()));
+    let client = Arc::new(
+        Client::new(
+            Arc::new(loaded.spec),
+            Sender::new(CheckTransport(transport), clock, RetryPolicy::default()),
+            credentials,
+        )
+        .with_cookie_policy(policy),
+    );
+    let project_reads = match project.as_ref().filter(|_| args.project.is_some()) {
+        Some(project) => Some(ProjectReads {
+            sections: environment
+                .map(|environment| project.resolved_sections(environment))
+                .ok_or_else(|| "no project environment selected; pass --env".to_owned()),
+            state: if definitions
+                .iter()
+                .any(|definition| item_source(definition) == "state")
+            {
+                read_state(
+                    dir,
+                    project,
+                    environment,
+                    Arc::clone(&client),
+                    state_key,
+                    diagnostics,
+                )
+                .await
+            } else {
+                Ok(State::new())
+            },
+        }),
+        None => None,
+    };
     let mut kinds = Vec::new();
-    for definition in &definitions {
-        if args.kind.is_empty() || args.kind.iter().any(|kind| matches_kind(definition, kind)) {
-            kinds.push(check_kind(&client, definition, &universe, args.limit).await);
-        }
+    for definition in definitions {
+        kinds.push(
+            check_kind(
+                &client,
+                definition,
+                &universe,
+                args.limit,
+                project_reads.as_ref(),
+            )
+            .await,
+        );
     }
     Ok(Report {
         universe,
@@ -518,11 +582,61 @@ fn matches_kind(definition: &Definition, kind: &str) -> bool {
     definition.kind == kind || definition.section.as_deref() == Some(kind)
 }
 
+fn item_source(definition: &Definition) -> &'static str {
+    if definition.singleton || definition.list.is_some() {
+        "list"
+    } else if definition.id_is_label() {
+        "project"
+    } else {
+        "state"
+    }
+}
+
+struct ProjectReads {
+    sections: Result<Map<String, Value>, String>,
+    state: Result<State, String>,
+}
+
+async fn read_state<T: Transport, C: Clock>(
+    dir: &Path,
+    project: &Project,
+    environment: Option<&Environment>,
+    client: Arc<Client<T, C>>,
+    state_key: Result<(), String>,
+    diagnostics: &mut dyn Write,
+) -> Result<State, String> {
+    state_key?;
+    let environment = environment
+        .ok_or_else(|| "no project environment selected; pass --env to read state".to_owned())?;
+    let store = open_state(dir, project.state, environment, Some(client), diagnostics)?;
+    match store.read().await {
+        Ok(Some(versioned)) => Ok(versioned.value),
+        Ok(None) if project.state == StateBackend::Local => Ok(State::new()),
+        Ok(None) => Err("cannot read state: the data store state entry does not exist".to_owned()),
+        Err(error) => {
+            // State versions, malformed contents and lock holders may come from Roblox.
+            // Do not format those values into a report. I/O errors from the guarded client
+            // already have value-free messages; local file errors describe paths/access.
+            let reason = match error {
+                StoreError::Io(reason) => reason,
+                StoreError::State(StateError::NewerFormat { .. }) => {
+                    "the state format is newer than this version of rollout".to_owned()
+                }
+                StoreError::Corrupt(_) | StoreError::State(_) => "corrupt state storage".to_owned(),
+                StoreError::Conflict { .. } => "the state version changed".to_owned(),
+                StoreError::Locked { .. } => "state is locked".to_owned(),
+            };
+            Err(format!("cannot read state: {reason}"))
+        }
+    }
+}
+
 async fn check_kind<T: Transport, C: Clock>(
     client: &Client<T, C>,
     definition: &Definition,
     universe: &str,
     limit: usize,
+    project: Option<&ProjectReads>,
 ) -> KindReport {
     let mut report = KindReport::new(definition);
     let context = ReadContext {
@@ -560,13 +674,82 @@ async fn check_kind<T: Transport, C: Clock>(
         return report;
     }
     if definition.list.is_none() {
-        // Roblox cannot list this kind, and this command reads no state, so there is nothing
-        // it could read. That is not a failure of the definition.
-        report.status = "unavailable";
-        report.reason = Some(
-            "Roblox cannot list these, so there is nothing to read without rollout's state"
-                .to_owned(),
-        );
+        let Some(project) = project else {
+            report.status = "unavailable";
+            report.reason = Some(
+                "Roblox cannot list these, so there is nothing to read without rollout's state; pass --project to read the ones in rollout's state"
+                    .to_owned(),
+            );
+            return report;
+        };
+        let ids: Result<Vec<&str>, &String> = if definition.id_is_label() {
+            project.sections.as_ref().map(|sections| {
+                sections
+                    .get(&report.section)
+                    .and_then(Value::as_object)
+                    .into_iter()
+                    .flat_map(|items| items.keys().map(String::as_str))
+                    .collect()
+            })
+        } else {
+            project.state.as_ref().map(|state| {
+                let prefix = format!("{}.", report.section);
+                state
+                    .resources
+                    .iter()
+                    .filter(|(address, _)| address.starts_with(&prefix))
+                    .map(|(_, resource)| resource.id.as_str())
+                    .collect()
+            })
+        };
+        let ids = match ids {
+            Ok(ids) => ids,
+            Err(reason) => {
+                report.status = "unavailable";
+                report.reason = Some(reason.clone());
+                return report;
+            }
+        };
+        report.listed = ids.len();
+        report.status = if definition.id_is_label() {
+            "none named in the project"
+        } else {
+            "no items in state"
+        };
+        // plan::identifying_source is private. Keep its rule here: the first
+        // non-optional source in definition order, irrespective of its properties.
+        let identify = definition
+            .read
+            .iter()
+            .find(|(_, source)| !source.optional)
+            .map(|(name, _)| name.as_str());
+        for id in ids.into_iter().take(limit) {
+            let (sources, statuses) = read_sources_status(
+                client,
+                definition,
+                id,
+                &context,
+                &ctx,
+                None,
+                &names,
+                &mut warnings,
+            )
+            .await;
+            if definition.id_is_label()
+                && identify.is_some_and(|source| {
+                    statuses
+                        .iter()
+                        .any(|(name, status)| name == source && *status == 404)
+                })
+            {
+                report.not_on_roblox.push(id.to_owned());
+                if report.read == 0 {
+                    report.status = "not on Roblox yet";
+                }
+            } else {
+                report.add(classify(definition, &sources, &ctx.values));
+            }
+        }
         return report;
     }
     let items = match list_items(client, definition, &context, &ctx, &mut warnings).await {
@@ -651,7 +834,7 @@ fn print_text(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {
     writeln!(out, " (universe {})\n", report.universe)?;
     for kind in &report.kinds {
         write!(out, "{}", kind.section)?;
-        if !kind.singleton && kind.read > 0 {
+        if !kind.singleton && (kind.read > 0 || !kind.not_on_roblox.is_empty()) {
             if kind.read == kind.listed {
                 write!(out, " ({} read)", kind.read)?;
             } else {
@@ -662,8 +845,11 @@ fn print_text(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {
             writeln!(out, ": unavailable - {reason}")?;
             continue;
         }
-        if kind.status == "no items" {
-            writeln!(out, ": no items")?;
+        if matches!(
+            kind.status,
+            "no items" | "no items in state" | "none named in the project"
+        ) {
+            writeln!(out, ": {}", kind.status)?;
             continue;
         }
         let counts: Vec<_> = Class::ALL
@@ -673,7 +859,15 @@ fn print_text(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {
                 (count > 0).then(|| format!("{count} {}", class.name()))
             })
             .collect();
-        writeln!(out, ": {}", counts.join(", "))?;
+        let summary = if kind.status == "not on Roblox yet" {
+            kind.status.to_owned()
+        } else {
+            counts.join(", ")
+        };
+        writeln!(out, ": {summary}")?;
+        for label in &kind.not_on_roblox {
+            writeln!(out, "  {label}: not on Roblox yet")?;
+        }
         for finding in &kind.findings {
             writeln!(
                 out,
