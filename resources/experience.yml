@@ -10,6 +10,15 @@ read:
   public:
     op: GET develop/v1/universes/{universeId}
     params: { universeId: $id }
+  # Accepts only a cookie. Properties read from it are skipped when no cookie is set.
+  legacy:
+    op: GET develop/v1/universes/{universeId}/configuration
+    params: { universeId: $id }
+    optional: true
+  teamCreate:
+    op: GET develop/v1/universes/{universeId}/teamcreate
+    params: { universeId: $id }
+    optional: true
 
 properties:
   name:
@@ -101,3 +110,79 @@ properties:
     type: string
     read: cloud:/rootPlace
     read-only: true
+  # The spec documents these enumerations as integers; a live read on 2026-12-01 returned the names below.
+  genre:
+    type: enum
+    read: legacy:/genre
+    values:
+      - { name: all, wire: All }
+      - { name: adventure, wire: Adventure }
+      - { name: building, wire: Tutorial }
+      - { name: comedy, wire: Funny }
+      - { name: fighting, wire: Ninja }
+      - { name: fps, wire: Fps }
+      - { name: horror, wire: Scary }
+      - { name: medieval, wire: Fantasy }
+      - { name: military, wire: War }
+      - { name: naval, wire: Pirate }
+      - { name: rpg, wire: Rpg }
+      - { name: sciFi, wire: SciFi }
+      - { name: sports, wire: Sports }
+      - { name: townAndCity, wire: TownAndCity }
+      - { name: western, wire: WildWest }
+  avatar.type:
+    type: enum
+    read: legacy:/universeAvatarType
+    values:
+      - { name: r6, wire: MorphToR6 }
+      - { name: r15, wire: MorphToR15 }
+      - { name: playerChoice, wire: PlayerChoice }
+  avatar.animation:
+    type: enum
+    read: legacy:/universeAnimationType
+    values:
+      - { name: standard, wire: Standard }
+      - { name: playerChoice, wire: PlayerChoice }
+  avatar.collision:
+    type: enum
+    read: legacy:/universeCollisionType
+    values:
+      - { name: innerBox, wire: InnerBox }
+      - { name: outerBox, wire: OuterBox }
+  avatar.jointPositioning:
+    type: enum
+    read: legacy:/universeJointPositioningType
+    values:
+      - { name: standard, wire: Standard }
+      - { name: artistIntent, wire: ArtistIntent }
+  friendsOnly:
+    type: boolean
+    read: legacy:/isFriendsOnly
+  paidAccess.enabled:
+    type: boolean
+    read: legacy:/isForSale
+  paidAccess.price:
+    type: integer
+    read: legacy:/price
+  privateServers.allowed:
+    type: boolean
+    read: legacy:/allowPrivateServers
+  studioAccessToApis:
+    type: boolean
+    read: legacy:/isStudioAccessToApisAllowed
+  meshTextureApiAccess:
+    type: boolean
+    read: legacy:/isMeshTextureApiAccessAllowed
+  rewardedAds:
+    type: boolean
+    read: legacy:/isRewardedOnDemandAdsAllowed
+  promotionalText:
+    type: string
+    read: legacy:/promotionalText
+    default: ""
+  archived:
+    type: boolean
+    read: legacy:/isArchived
+  teamCreate:
+    type: boolean
+    read: teamCreate:/isEnabled

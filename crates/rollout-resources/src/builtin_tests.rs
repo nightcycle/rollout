@@ -137,7 +137,27 @@ fn property_names_match_the_brief() {
         experience.push(format!("socialLinks.{link}.title"));
         experience.push(format!("socialLinks.{link}.uri"));
     }
-    for tail in ["ageRating", "owner.user", "owner.group", "startPlace"] {
+    for tail in [
+        "ageRating",
+        "owner.user",
+        "owner.group",
+        "startPlace",
+        "genre",
+        "avatar.type",
+        "avatar.animation",
+        "avatar.collision",
+        "avatar.jointPositioning",
+        "friendsOnly",
+        "paidAccess.enabled",
+        "paidAccess.price",
+        "privateServers.allowed",
+        "studioAccessToApis",
+        "meshTextureApiAccess",
+        "rewardedAds",
+        "promotionalText",
+        "archived",
+        "teamCreate",
+    ] {
         experience.push(tail.to_owned());
     }
     let found: Vec<String> = names(&get("experience"))
@@ -148,7 +168,15 @@ fn property_names_match_the_brief() {
 
     assert_eq!(
         names(&get("place")),
-        ["name", "description", "maxPlayers", "file"]
+        [
+            "name",
+            "description",
+            "maxPlayers",
+            "serverFill",
+            "reservedSlots",
+            "allowCopying",
+            "file",
+        ]
     );
     assert_eq!(
         names(&get("pass")),
@@ -183,7 +211,8 @@ fn property_names_match_the_brief() {
 fn shapes_of_the_kinds() {
     let experience = get("experience");
     assert!(experience.singleton);
-    assert_eq!(experience.read.len(), 2);
+    assert_eq!(experience.read.len(), 4);
+    assert_eq!(get("place").read.len(), 3);
     for kind in ["place", "pass", "product", "badge"] {
         let d = get(kind);
         assert!(!d.singleton, "{kind}");
@@ -191,6 +220,329 @@ fn shapes_of_the_kinds() {
         assert!(d.label.is_some(), "{kind} label");
         let list = d.list.as_ref().unwrap_or_else(|| panic!("{kind} list"));
         assert!(list.page.is_some(), "{kind} paging");
+    }
+}
+
+#[test]
+fn cookie_sources_are_optional_and_resolve_the_resource_id() {
+    for (kind, source_name, parameter) in [
+        ("experience", "legacy", "universeId"),
+        ("experience", "teamCreate", "universeId"),
+        ("place", "legacy", "placeId"),
+    ] {
+        let definition = get(kind);
+        let source = definition.source(source_name).unwrap();
+        assert!(source.optional, "{kind}.{source_name}");
+        assert!(!source.anonymous, "{kind}.{source_name}");
+        assert_eq!(source.params, [(parameter.to_owned(), ParamValue::Id)]);
+    }
+}
+
+#[test]
+fn experience_and_place_enums_have_unique_names_and_wire_values() {
+    for kind in ["experience", "place"] {
+        for (name, property) in get(kind).properties {
+            if let PropertyKind::Enum { values } = property.kind {
+                let mut names = BTreeSet::new();
+                let mut wires = BTreeSet::new();
+                for value in values {
+                    assert!(
+                        names.insert(value.name.to_ascii_lowercase()),
+                        "{kind}.{name}: duplicate name {}",
+                        value.name
+                    );
+                    assert!(
+                        wires.insert(value.wire.to_ascii_lowercase()),
+                        "{kind}.{name}: duplicate wire value {}",
+                        value.wire
+                    );
+                }
+            }
+        }
+    }
+}
+
+fn check_legacy_enum_reads(
+    kind: &str,
+    property_name: &str,
+    field: &str,
+    variants: &[(&str, &str)],
+) {
+    let definition = get(kind);
+    let property = definition.property(property_name).unwrap();
+    let PropertyKind::Enum { values } = &property.kind else {
+        panic!("{kind}.{property_name} is not an enum");
+    };
+    assert_eq!(values.len(), variants.len());
+    assert!(values.iter().all(|value| value.number.is_none()));
+    for (wire, name) in variants {
+        for text in [wire.to_string(), wire.to_ascii_uppercase()] {
+            let observed = read(&definition, &[("legacy", json!({ (field): text }))]);
+            assert_eq!(
+                value_of(&observed, property_name),
+                Observed::Known(json!(name)),
+                "{kind}.{property_name}: {text}"
+            );
+        }
+    }
+    let mut sources = Sources::new();
+    sources.insert("legacy", json!({ (field): "not-a-variant" }));
+    let mut warnings = Warnings::new();
+    let observed = observe(&definition, &sources, kind, &mut warnings);
+    assert_eq!(value_of(&observed, property_name), Observed::Unknown);
+    assert_eq!(warnings.len(), 1, "{kind}.{property_name}: {warnings:?}");
+    let warning = warnings.iter().next().unwrap();
+    assert_eq!(warning.context, kind);
+    assert_eq!(warning.pointer, format!("/{field}"));
+    assert!(warning.found.contains("not-a-variant"));
+}
+
+#[test]
+fn experience_genre_reads_wire_names_in_any_case_and_warns_for_unknown_variants() {
+    check_legacy_enum_reads(
+        "experience",
+        "genre",
+        "genre",
+        &[
+            ("All", "all"),
+            ("Adventure", "adventure"),
+            ("Tutorial", "building"),
+            ("Funny", "comedy"),
+            ("Ninja", "fighting"),
+            ("Fps", "fps"),
+            ("Scary", "horror"),
+            ("Fantasy", "medieval"),
+            ("War", "military"),
+            ("Pirate", "naval"),
+            ("Rpg", "rpg"),
+            ("SciFi", "sciFi"),
+            ("Sports", "sports"),
+            ("TownAndCity", "townAndCity"),
+            ("WildWest", "western"),
+        ],
+    );
+}
+
+#[test]
+fn experience_avatar_type_reads_wire_names_in_any_case_and_warns_for_unknown_variants() {
+    check_legacy_enum_reads(
+        "experience",
+        "avatar.type",
+        "universeAvatarType",
+        &[
+            ("MorphToR6", "r6"),
+            ("MorphToR15", "r15"),
+            ("PlayerChoice", "playerChoice"),
+        ],
+    );
+}
+
+#[test]
+fn experience_avatar_animation_reads_wire_names_in_any_case_and_warns_for_unknown_variants() {
+    check_legacy_enum_reads(
+        "experience",
+        "avatar.animation",
+        "universeAnimationType",
+        &[("Standard", "standard"), ("PlayerChoice", "playerChoice")],
+    );
+}
+
+#[test]
+fn experience_avatar_collision_reads_wire_names_in_any_case_and_warns_for_unknown_variants() {
+    check_legacy_enum_reads(
+        "experience",
+        "avatar.collision",
+        "universeCollisionType",
+        &[("InnerBox", "innerBox"), ("OuterBox", "outerBox")],
+    );
+}
+
+#[test]
+fn experience_avatar_joints_read_wire_names_in_any_case_and_warn_for_unknown_variants() {
+    check_legacy_enum_reads(
+        "experience",
+        "avatar.jointPositioning",
+        "universeJointPositioningType",
+        &[("Standard", "standard"), ("ArtistIntent", "artistIntent")],
+    );
+}
+
+#[test]
+fn place_server_fill_reads_wire_names_in_any_case_and_warns_for_unknown_variants() {
+    check_legacy_enum_reads(
+        "place",
+        "serverFill",
+        "socialSlotType",
+        &[
+            ("Automatic", "robloxOptimized"),
+            ("Empty", "maximum"),
+            ("Custom", "reservedSlots"),
+        ],
+    );
+}
+
+#[test]
+fn experience_selects_cookie_sources_only_for_properties_that_need_them() {
+    let definition = get("experience");
+    assert_eq!(
+        sources_needed(&definition, Some(&["visibility"])),
+        ["cloud"]
+    );
+    assert_eq!(sources_needed(&definition, Some(&["genre"])), ["legacy"]);
+    assert_eq!(
+        sources_needed(&definition, Some(&["visibility", "genre"])),
+        ["cloud", "legacy"]
+    );
+    assert_eq!(
+        sources_needed(&definition, Some(&["teamCreate"])),
+        ["teamCreate"]
+    );
+}
+
+#[test]
+fn experience_reads_cookie_settings_and_defaults_absent_promotional_text() {
+    let definition = get("experience");
+    let observed = read(
+        &definition,
+        &[
+            (
+                "legacy",
+                json!({
+                    "isFriendsOnly": true,
+                    "isForSale": false,
+                    "price": 100,
+                    "allowPrivateServers": true,
+                    "isStudioAccessToApisAllowed": false,
+                    "isMeshTextureApiAccessAllowed": true,
+                    "isRewardedOnDemandAdsAllowed": false,
+                    "promotionalText": "Welcome",
+                    "isArchived": true,
+                }),
+            ),
+            ("teamCreate", json!({ "isEnabled": true })),
+        ],
+    );
+    for (name, expected) in [
+        ("friendsOnly", json!(true)),
+        ("paidAccess.enabled", json!(false)),
+        ("paidAccess.price", json!(100)),
+        ("privateServers.allowed", json!(true)),
+        ("studioAccessToApis", json!(false)),
+        ("meshTextureApiAccess", json!(true)),
+        ("rewardedAds", json!(false)),
+        ("promotionalText", json!("Welcome")),
+        ("archived", json!(true)),
+        ("teamCreate", json!(true)),
+    ] {
+        assert_eq!(
+            value_of(&observed, name),
+            Observed::Known(expected),
+            "{name}"
+        );
+    }
+    let absent = read(&definition, &[("legacy", json!({}))]);
+    assert_eq!(
+        value_of(&absent, "promotionalText"),
+        Observed::Known(json!(""))
+    );
+}
+
+#[test]
+fn place_reads_reserved_slots_and_copying_from_legacy() {
+    let observed = read(
+        &get("place"),
+        &[(
+            "legacy",
+            json!({ "customSocialSlotsCount": 5, "allowCopying": false }),
+        )],
+    );
+    assert_eq!(
+        value_of(&observed, "reservedSlots"),
+        Observed::Known(json!(5))
+    );
+    assert_eq!(
+        value_of(&observed, "allowCopying"),
+        Observed::Known(json!(false))
+    );
+}
+
+#[test]
+fn failed_legacy_sources_preserve_all_cloud_reads_and_warn_once() {
+    let mut experience_sources = Sources::new();
+    experience_sources.insert(
+        "cloud",
+        json!({
+            "displayName": "Game",
+            "description": "A game",
+            "visibility": "PUBLIC",
+            "desktopEnabled": true,
+            "mobileEnabled": false,
+            "tabletEnabled": true,
+            "consoleEnabled": false,
+            "vrEnabled": true,
+            "voiceChatEnabled": true,
+            "privateServerPriceRobux": 25,
+            "facebookSocialLink": { "title": "Facebook", "uri": "https://facebook.com/example" },
+            "twitterSocialLink": { "title": "Twitter", "uri": "https://twitter.com/example" },
+            "youtubeSocialLink": { "title": "YouTube", "uri": "https://youtube.com/example" },
+            "twitchSocialLink": { "title": "Twitch", "uri": "https://twitch.tv/example" },
+            "discordSocialLink": { "title": "Discord", "uri": "https://discord.gg/example" },
+            "robloxGroupSocialLink": { "title": "Group", "uri": "https://www.roblox.com/groups/1" },
+            "guildedSocialLink": { "title": "Guilded", "uri": "https://guilded.gg/example" },
+            "ageRating": "All Ages",
+            "user": "users/1",
+            "group": "groups/2",
+            "rootPlace": "universes/3/places/4",
+        }),
+    );
+    experience_sources.insert("public", json!({ "isActive": true }));
+    experience_sources.insert("teamCreate", json!({ "isEnabled": false }));
+    let mut place_sources = Sources::new();
+    place_sources.insert(
+        "main",
+        json!({ "displayName": "Start", "description": "A place", "serverSize": 12 }),
+    );
+    place_sources.insert("history", json!({ "placeVersions": [{ "version": 7 }] }));
+
+    let reason = "this operation only accepts a cookie; set ROBLOSECURITY";
+    for (kind, cloud, cloud_count, legacy_count, mut sources) in [
+        ("experience", "cloud", 24, 14, experience_sources),
+        ("place", "main", 3, 3, place_sources),
+    ] {
+        let definition = get(kind);
+        let mut before_warnings = Warnings::new();
+        let before = observe(&definition, &sources, kind, &mut before_warnings);
+        assert!(before_warnings.is_empty(), "{kind}: {before_warnings:?}");
+
+        sources.insert_failure("legacy", reason);
+        let mut warnings = Warnings::new();
+        let observed = observe(&definition, &sources, kind, &mut warnings);
+        let mut cloud_reads = 0;
+        let mut legacy_reads = 0;
+        for (name, property) in &definition.properties {
+            if property.read_refs().any(|r| r.source == "legacy") {
+                legacy_reads += 1;
+                assert_eq!(
+                    value_of(&observed, name),
+                    Observed::Unknown,
+                    "{kind}.{name}"
+                );
+            } else {
+                let expected = value_of(&before, name);
+                assert!(matches!(expected, Observed::Known(_)), "{kind}.{name}");
+                assert_eq!(value_of(&observed, name), expected, "{kind}.{name}");
+            }
+            if property.read_refs().any(|r| r.source == cloud) {
+                cloud_reads += 1;
+            }
+        }
+        assert_eq!(cloud_reads, cloud_count, "{kind}");
+        assert_eq!(legacy_reads, legacy_count, "{kind}");
+        assert_eq!(warnings.len(), 1, "{kind}: {warnings:?}");
+        let warning = warnings.iter().next().unwrap();
+        assert_eq!(warning.context, kind);
+        assert_eq!(warning.pointer, "legacy:");
+        assert_eq!(warning.found, reason);
     }
 }
 

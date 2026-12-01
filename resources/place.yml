@@ -24,6 +24,11 @@ read:
     op: GET apis/place-version-history-api/v1/{placeId}/history
     params: { placeId: $id, pageSize: 1 }
     optional: true
+  # Accepts only a cookie. Properties read from it are skipped when no cookie is set.
+  legacy:
+    op: GET develop/v2/places/{placeId}
+    params: { placeId: $id }
+    optional: true
 
 properties:
   name:
@@ -36,6 +41,19 @@ properties:
   maxPlayers:
     type: integer
     read: main:/serverSize
+  serverFill:
+    type: enum
+    read: legacy:/socialSlotType
+    values:
+      - { name: robloxOptimized, wire: Automatic }
+      - { name: maximum, wire: Empty }
+      - { name: reservedSlots, wire: Custom }
+  reservedSlots:
+    type: integer
+    read: legacy:/customSocialSlotsCount
+  allowCopying:
+    type: boolean
+    read: legacy:/allowCopying
   file:
     type: file
     read: history:/placeVersions/0/version
