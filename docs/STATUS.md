@@ -27,28 +27,32 @@ Work in progress counts as zero until the director has reviewed and committed it
 
 - Build plan (`docs/01` to `docs/13`), the README coverage table, and shared agent instructions in `AGENTS.md`.
 - **M0.** Cargo workspace, lint rules, pinned spec with its checksum and attribution, CI file, `.env.example`.
-- **M1.** `rollout-spec`, `rollout-lenient`, `rollout-http`, `rollout-client` and the `rollout` binary with `api list`, `api describe` and `api call`. Live check passed; see `docs/09-verification.md`.
-- **M2, so far.** `rollout_spec::diff`, `cargo xtask spec-diff`, `spec-report` and `spec-pin`, and `.github/workflows/spec-watch.yml`.
-- **M3, so far.** `rollout-state`: the format, `StateStore`, the lock functions, memory and file backends.
-- **M4, so far.** `rollout-resources`, the five files under `resources/`, and the `project` module of `rollout-engine`.
-- **M7, so far.** `rollout-overlay`, `overlays/public-reads.yml`, and `rollout patch check`.
+- **M1.** `rollout-spec`, `rollout-lenient`, `rollout-http`, `rollout-client` and the `rollout` binary with `api list`, `api describe` and `api call`. Live check passed.
+- **M2, so far.** `rollout_spec::diff`; `cargo xtask spec-diff`, `spec-report`, `spec-pin` and `contract`; `.github/workflows/spec-watch.yml`. A change is breaking only when it touches something a definition uses.
+- **M3, so far.** `rollout-state`: the format, `StateStore`, the lock functions, and memory, file and data store backends. The binary uses the file backend.
+- **M4.** `rollout-resources`; the five files under `resources/`; `rollout-engine` with `project`, `reader`, `plan` and `import`; `rollout plan` and `rollout import`. Live on the sandbox: import, then a plan with no changes.
+- **M6, so far.** The cookie-only settings of the experience and the place, as reads. `auth: key-only`. The `doctor` module of `rollout-engine`.
+- **M7, so far.** `rollout-overlay`; `overlays/public-reads.yml` and `overlays/place-list-items.yml`; `resources` patches applied to definitions; `rollout patch check`.
+- **M5, design only.** How definitions describe writes: the "Writes" section of `docs/13-resource-definitions.md`.
+
+The live results are in `docs/09-verification.md`.
 
 ## In progress
 
 | Work | Implementer | Milestone |
 |---|---|---|
-| The reader and `plan` in `rollout-engine` | Claude Sonnet | M4 |
-| `cargo xtask contract`; definitions loaded through overlays; an overlay closing the place-list gap; watcher classification by what rollout uses | Codex | M2, M7 |
-| The data store backend in `rollout-state` | Antigravity | M3 |
+| The write model in `rollout-resources`: parse the write keys, contract-check them, and compute the calls an apply would make | Claude Sonnet | M5 |
+| Multipart form bodies in `rollout-client`. Written and passing; waiting for a whole-workspace run before it is committed | Antigravity | M5 |
+| `rollout doctor` in the binary. Written and passing; waiting for the same run | Codex | M6 |
 
 ## Next
 
-1. Review the three pieces above.
-2. `import` in `rollout-engine`, then `rollout import` and `rollout plan` in the binary.
-3. Live check of every read in the five definitions against the sandbox.
-4. With the owner's go-ahead: the live check of conditional writes, then correct the data store backend's assumptions.
-5. `rollout state` commands.
-6. Design the write keys of the definition format for M5.
+1. Commit the two finished pieces once the workspace is green.
+2. Write keys for the five definitions, checked by the contract test.
+3. `apply` in `rollout-engine`: create, update, confirm by reading back, file uploads and their state bindings, removal, the purchase guard.
+4. `rollout apply` and `rollout publish` in the binary.
+5. With the owner's go-ahead: live write checks on the sandbox, starting with conditional writes to state.
+6. `rollout state` commands, and switching the binary's state to the data store.
 
 ## Waiting on the project owner
 
