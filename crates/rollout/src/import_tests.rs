@@ -144,33 +144,78 @@ fn empty_lists() -> Vec<(String, Value)> {
     out
 }
 
+/// One game pass of a scenario.
+struct PassSpec {
+    id: u64,
+    name: String,
+    price: u64,
+    /// The icon's asset ID; `None` for a pass with no icon. The bytes are `icon_bytes`.
+    icon: Option<u64>,
+}
+
+/// What an icon asset downloads as. Asset 123 is `PNG`; 125 is the same bytes under another ID.
+fn icon_bytes(icon: u64) -> Vec<u8> {
+    match icon {
+        123 | 125 => PNG.to_vec(),
+        other => format!("icon number {other}").into_bytes(),
+    }
+}
+
 /// An experience with one pass that has an icon, for `universe`. The places,
 /// products and badges lists are empty.
 fn scenario(universe: &str, pass_name: &str) -> Router {
+    scenario_with(
+        universe,
+        "PRIVATE",
+        &[PassSpec {
+            id: 555,
+            name: pass_name.to_owned(),
+            price: 499,
+            icon: Some(123),
+        }],
+    )
+}
+
+/// An experience for `universe` with these passes and this visibility.
+fn scenario_with(universe: &str, visibility: &str, passes: &[PassSpec]) -> Router {
     let router = Router::default();
-    router
-        .json(
-            "asset-delivery-api/v1/assetId/123",
-            json!({"location": CDN}),
-        )
-        .route("c0.rbxcdn.com/pass-icon", 200, PNG)
-        .json(
-            &format!("game-passes/v1/universes/{universe}/game-passes/creator"),
-            json!({"gamePasses": [{"gamePassId": 555}]}),
-        )
-        .json(
-            "game-passes/555/creator",
+    let listed: Vec<Value> = passes
+        .iter()
+        .map(|pass| json!({"gamePassId": pass.id}))
+        .collect();
+    router.json(
+        &format!("game-passes/v1/universes/{universe}/game-passes/creator"),
+        json!({"gamePasses": listed}),
+    );
+    for pass in passes {
+        router.json(
+            &format!("game-passes/{}/creator", pass.id),
             json!({
-                "gamePassId": 555,
-                "name": pass_name,
+                "gamePassId": pass.id,
+                "name": pass.name,
                 "description": "",
                 "isForSale": true,
-                "priceInformation": {"defaultPriceInRobux": 499},
+                "priceInformation": {"defaultPriceInRobux": pass.price},
                 "isManagedPricingEnabled": null,
                 "isTrialEnabled": null,
-                "iconAssetId": 123
+                "iconAssetId": pass.icon
             }),
-        )
+        );
+        if let Some(icon) = pass.icon {
+            let cdn = if icon == 123 {
+                CDN.to_owned()
+            } else {
+                format!("https://c0.rbxcdn.com/icon-{icon}")
+            };
+            router
+                .json(
+                    &format!("asset-delivery-api/v1/assetId/{icon}"),
+                    json!({"location": cdn}),
+                )
+                .route(cdn.trim_start_matches("https://"), 200, icon_bytes(icon));
+        }
+    }
+    router
         .json(&format!("universes/{universe}/places"), json!({"data": []}))
         .json("developer-products/", json!({"developerProducts": []}))
         .json(&format!("universes/{universe}/badges"), json!({"data": []}));
@@ -192,7 +237,7 @@ fn scenario(universe: &str, pass_name: &str) -> Router {
             json!({
                 "path": format!("universes/{universe}"),
                 "displayName": "My Game",
-                "visibility": "PRIVATE",
+                "visibility": visibility,
                 "desktopEnabled": true,
                 "mobileEnabled": true,
                 "tabletEnabled": false,
@@ -708,9 +753,14 @@ fn a_new_environment_is_added_and_the_rest_is_untouched() {
     assert_eq!(project.environments[0].universe, "100");
     assert_eq!(project.environments[0].branches, vec!["main"]);
     assert_eq!(project.environments[1].universe, "200");
+    // The project already describes production, so staging's differences go into its overrides
+    // and the shared sections are left as they were.
+    let overrides = Value::Object(project.environments[1].overrides.clone().unwrap());
     let sections = Value::Object(project.sections);
     assert_eq!(sections["experience"]["visibility"], json!("public"));
-    assert_eq!(sections["passes"]["vip"]["price"], json!(499));
+    assert!(sections.get("passes").is_none());
+    assert_eq!(overrides["experience"]["visibility"], json!("private"));
+    assert_eq!(overrides["passes"]["vip"]["price"], json!(499));
     assert!(dir.state("staging").is_some());
     assert!(dir.state("production").is_none());
 }
@@ -729,9 +779,11 @@ fn an_environment_added_with_nothing_else_to_add_still_writes_the_file() {
     let project = rollout_engine::Project::from_yaml_str(&dir.yml().unwrap()).unwrap();
     assert_eq!(project.environments.len(), 2);
     assert!(
-        result
-            .out
-            .contains("Wrote rollout.yml (0 values added) and state for again."),
+        result.out.contains(
+            "rollout.yml already describes again; nothing added.
+Wrote state for again.
+"
+        ),
         "{}",
         result.out
     );
@@ -955,4 +1007,380 @@ properties: {}
     );
     // With items in state there is nothing more to say about listing, and still no skip.
     assert!(!text.contains("Skipped"), "{text}");
+}
+
+// ------------------------------------------- a second environment (additional import)
+
+fn pass(id: u64, name: &str, price: u64, icon: Option<u64>) -> PassSpec {
+    PassSpec {
+        id,
+        name: name.to_owned(),
+        price,
+        icon,
+    }
+}
+
+/// Production: the passes `vip` (icon 123) and `gold`, visibility private.
+fn production_router() -> Router {
+    scenario_with(
+        "100",
+        "PRIVATE",
+        &[
+            pass(555, "VIP", 499, Some(123)),
+            pass(556, "Gold", 999, None),
+        ],
+    )
+}
+
+/// A directory where production has been imported.
+fn with_production() -> Dir {
+    let dir = Dir::new();
+    ok(&dir.import(
+        &["--env", "production", "--universe", "100"],
+        &production_router(),
+    ));
+    dir
+}
+
+fn plan_text(dir: &Dir, environment: &str, router: &Router) -> String {
+    let result = dir.run("plan", &["--env", environment], router);
+    assert_eq!(
+        result.code, 0,
+        "stdout: {}\nstderr: {}",
+        result.out, result.err
+    );
+    result.out
+}
+
+fn project_of(dir: &Dir) -> rollout_engine::Project {
+    rollout_engine::Project::from_yaml_str(&dir.yml().unwrap()).unwrap()
+}
+
+fn overrides_of(dir: &Dir, environment: &str) -> Value {
+    let project = project_of(dir);
+    let environment = project.environment(environment).unwrap();
+    Value::Object(environment.overrides.clone().unwrap_or_default())
+}
+
+/// The text of the file from its first section on, which is where the shared sections start.
+fn shared_text(dir: &Dir) -> String {
+    let text = dir.yml().unwrap();
+    let start = text.find("\nexperience:").unwrap();
+    text[start..].to_owned()
+}
+
+const NOTHING: &str = "Plan: no changes.\n";
+
+#[test]
+fn a_second_environment_writes_its_differences_into_its_own_overrides() {
+    let dir = with_production();
+    let before_yml = dir.yml().unwrap();
+    let before_shared = shared_text(&dir);
+    let production_before = plan_text(&dir, "production", &production_router());
+    assert!(production_before.contains(NOTHING), "{production_before}");
+
+    // Staging: visible to everyone, a different price on `vip` (same icon), a pass production
+    // lacks, and none of production's `gold`.
+    let staging = || {
+        scenario_with(
+            "200",
+            "PUBLIC",
+            &[
+                pass(655, "VIP", 599, Some(123)),
+                pass(657, "Beta", 299, None),
+            ],
+        )
+    };
+    let router = staging();
+    let result = dir.import(&["--env", "staging", "--universe", "200"], &router);
+    ok(&result);
+
+    // The shared sections are the same text; only the environments block grew.
+    assert_eq!(shared_text(&dir), before_shared);
+    assert_ne!(dir.yml().unwrap(), before_yml);
+    let project = project_of(&dir);
+    let production = project.environment("production").unwrap();
+    assert!(production.overrides.is_none());
+
+    let overrides = overrides_of(&dir, "staging");
+    assert_eq!(overrides["experience"], json!({"visibility": "public"}));
+    assert_eq!(overrides["passes"]["vip"], json!({"price": 599}));
+    assert_eq!(overrides["passes"]["beta"]["name"], json!("Beta"));
+    assert_eq!(overrides["passes"]["beta"]["price"], json!(299));
+    assert_eq!(overrides["passes"].as_object().unwrap().len(), 2);
+    assert_eq!(overrides.as_object().unwrap().len(), 2);
+
+    // vip's icon is the file production already has: no second copy, and it is not a download.
+    assert!(!dir.path("assets/staging").exists(), "{}", result.out);
+    assert!(
+        result.out.contains("identical to the file already"),
+        "{}",
+        result.out
+    );
+    assert!(result.out.contains("Files: 0 downloaded"), "{}", result.out);
+    assert!(
+        result.out.contains("added under environments.staging.overrides; the shared sections were not changed) and state for staging."),
+        "{}",
+        result.out
+    );
+    // The state binds the file at the path the project already names.
+    let state = dir.state("staging").unwrap();
+    assert!(
+        state
+            .resource("passes.vip")
+            .unwrap()
+            .files
+            .contains_key("icon")
+    );
+    assert_eq!(state.resource("passes.vip").unwrap().id, "655");
+    assert!(dir.state("production").is_some());
+
+    // Staging has none of `gold`: the plan offers to create it, and nothing else.
+    let plan = plan_text(&dir, "staging", &staging());
+    assert!(plan.contains("passes.gold"), "{plan}");
+    assert!(!plan.contains("passes.vip"), "{plan}");
+    assert!(!plan.contains("passes.beta"), "{plan}");
+    assert!(!plan.contains("experience"), "{plan}");
+    assert!(!plan.contains("No changes"), "{plan}");
+
+    // Production's plan is what it was.
+    let production_after = plan_text(&dir, "production", &production_router());
+    assert_eq!(production_after, production_before);
+}
+
+#[test]
+fn a_second_environment_that_matches_adds_nothing() {
+    let dir = with_production();
+    let before_shared = shared_text(&dir);
+    let router = scenario_with(
+        "200",
+        "PRIVATE",
+        &[
+            pass(655, "VIP", 499, Some(123)),
+            pass(656, "Gold", 999, None),
+        ],
+    );
+    let result = dir.import(&["--env", "staging", "--universe", "200"], &router);
+    ok(&result);
+    assert!(
+        result.out.contains(
+            "rollout.yml already describes staging; nothing added.\nWrote state for staging.\n"
+        ),
+        "{}",
+        result.out
+    );
+    assert_eq!(shared_text(&dir), before_shared);
+    assert_eq!(overrides_of(&dir, "staging"), json!({}));
+    let again = || {
+        scenario_with(
+            "200",
+            "PRIVATE",
+            &[
+                pass(655, "VIP", 499, Some(123)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+    assert!(plan_text(&dir, "staging", &again()).contains(NOTHING));
+    assert!(plan_text(&dir, "production", &production_router()).contains(NOTHING));
+}
+
+#[test]
+fn a_value_that_differs_only_in_form_is_not_an_override() {
+    // The same price written as `499.0` in the project, and a description with its keys in
+    // another order are the same value.
+    let dir = with_production();
+    let text = dir.yml().unwrap().replace("price: 499", "price: 499.0");
+    assert!(text.contains("price: 499.0"));
+    std::fs::write(dir.path("rollout.yml"), text).unwrap();
+    let router = scenario_with(
+        "200",
+        "PRIVATE",
+        &[
+            pass(655, "VIP", 499, Some(123)),
+            pass(656, "Gold", 999, None),
+        ],
+    );
+    let result = dir.import(&["--env", "staging", "--universe", "200"], &router);
+    ok(&result);
+    assert!(result.out.contains("nothing added."), "{}", result.out);
+    assert_eq!(overrides_of(&dir, "staging"), json!({}));
+}
+
+#[test]
+fn importing_again_after_the_overrides_exist_adds_nothing() {
+    let dir = with_production();
+    let staging = || {
+        scenario_with(
+            "200",
+            "PUBLIC",
+            &[
+                pass(655, "VIP", 599, Some(123)),
+                pass(657, "Beta", 299, None),
+            ],
+        )
+    };
+    ok(&dir.import(&["--env", "staging", "--universe", "200"], &staging()));
+    let first = dir.yml().unwrap();
+    let result = dir.import(&["--env", "staging"], &staging());
+    ok(&result);
+    assert!(
+        result
+            .out
+            .contains("rollout.yml already describes staging; nothing added."),
+        "{}",
+        result.out
+    );
+    assert_eq!(dir.yml().unwrap(), first);
+}
+
+#[test]
+fn an_override_that_no_longer_matches_live_is_replaced() {
+    let dir = with_production();
+    let staging = |price| {
+        scenario_with(
+            "200",
+            "PRIVATE",
+            &[
+                pass(655, "VIP", price, Some(123)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+    ok(&dir.import(&["--env", "staging", "--universe", "200"], &staging(599)));
+    assert_eq!(
+        overrides_of(&dir, "staging")["passes"]["vip"]["price"],
+        json!(599)
+    );
+    // Roblox now says 649: the override is replaced, and counted as one value.
+    let result = dir.import(&["--env", "staging"], &staging(649));
+    ok(&result);
+    assert!(
+        result
+            .out
+            .contains("Wrote rollout.yml (1 value added under environments.staging.overrides;"),
+        "{}",
+        result.out
+    );
+    assert_eq!(
+        overrides_of(&dir, "staging")["passes"]["vip"]["price"],
+        json!(649)
+    );
+    assert!(plan_text(&dir, "staging", &staging(649)).contains(NOTHING));
+}
+
+#[test]
+fn a_different_file_goes_under_the_environments_own_folder() {
+    let dir = with_production();
+    let staging = || {
+        scenario_with(
+            "200",
+            "PRIVATE",
+            &[
+                pass(655, "VIP", 499, Some(124)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+    let result = dir.import(&["--env", "staging", "--universe", "200"], &staging());
+    ok(&result);
+    assert!(
+        result.out.contains(
+            "Files: 1 downloaded\n  passes.vip.icon -> assets/staging/passes/vip/icon.png\n"
+        ),
+        "{}",
+        result.out
+    );
+    assert_eq!(
+        overrides_of(&dir, "staging")["passes"]["vip"],
+        json!({"icon": "assets/staging/passes/vip/icon.png"})
+    );
+    assert_eq!(
+        std::fs::read(dir.path("assets/staging/passes/vip/icon.png")).unwrap(),
+        icon_bytes(124)
+    );
+    // Production's file is where it was.
+    assert_eq!(
+        std::fs::read(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        PNG
+    );
+    assert!(
+        dir.yml()
+            .unwrap()
+            .contains("icon: assets/passes/vip/icon.png")
+    );
+    // The state binds the new file.
+    assert!(
+        dir.state("staging")
+            .unwrap()
+            .resource("passes.vip")
+            .unwrap()
+            .files
+            .contains_key("icon")
+    );
+    assert!(plan_text(&dir, "staging", &staging()).contains(NOTHING));
+}
+
+#[test]
+fn an_identical_file_under_another_id_is_not_kept_twice() {
+    let dir = with_production();
+    let router = scenario_with(
+        "200",
+        "PRIVATE",
+        &[
+            pass(655, "VIP", 499, Some(125)),
+            pass(656, "Gold", 999, None),
+        ],
+    );
+    let result = dir.import(&["--env", "staging", "--universe", "200"], &router);
+    ok(&result);
+    assert!(!dir.path("assets/staging").exists());
+    assert_eq!(overrides_of(&dir, "staging"), json!({}));
+    let state = dir.state("staging").unwrap();
+    let binding = &state.resource("passes.vip").unwrap().files["icon"];
+    assert_eq!(binding.remote_id, "125");
+}
+
+#[test]
+fn a_file_already_at_the_new_path_is_not_replaced_without_overwrite_files() {
+    let dir = with_production();
+    std::fs::create_dir_all(dir.path("assets/staging/passes/vip")).unwrap();
+    std::fs::write(dir.path("assets/staging/passes/vip/icon.png"), "mine").unwrap();
+    let staging = || {
+        scenario_with(
+            "200",
+            "PRIVATE",
+            &[
+                pass(655, "VIP", 499, Some(124)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+    let router = staging();
+    let result = dir.import(&["--env", "staging", "--universe", "200"], &router);
+    ok(&result);
+    assert!(
+        result.out.contains(
+            "passes.vip.icon: a file already exists at assets/staging/passes/vip/icon.png"
+        ),
+        "{}",
+        result.out
+    );
+    assert_eq!(
+        std::fs::read(dir.path("assets/staging/passes/vip/icon.png")).unwrap(),
+        b"mine"
+    );
+    assert!(router.urls().iter().all(|url| !url.contains("rbxcdn.com")));
+    assert_eq!(overrides_of(&dir, "staging"), json!({}));
+
+    let result = dir.import(&["--env", "staging", "--overwrite-files"], &staging());
+    ok(&result);
+    assert_eq!(
+        std::fs::read(dir.path("assets/staging/passes/vip/icon.png")).unwrap(),
+        icon_bytes(124)
+    );
+    assert_eq!(
+        overrides_of(&dir, "staging")["passes"]["vip"]["icon"],
+        json!("assets/staging/passes/vip/icon.png")
+    );
 }

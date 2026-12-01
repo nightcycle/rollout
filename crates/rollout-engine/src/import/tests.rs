@@ -952,3 +952,369 @@ async fn import_then_plan_reports_no_changes() {
     }
     assert!(!planned.has_changes());
 }
+
+// ------------------------------------------- an additional import: the overrides
+
+fn project_text(text: &str) -> Project {
+    Project::from_yaml_str(text).unwrap()
+}
+
+fn result_of(sections: Value) -> ImportResult {
+    ImportResult {
+        sections: sections.as_object().unwrap().clone(),
+        bindings: Vec::new(),
+        files: Vec::new(),
+        skipped: Vec::new(),
+        warnings: Warnings::new(),
+    }
+}
+
+/// What `import_overrides` writes for `staging`, and the project as `plan` would see it for
+/// staging once those overrides are in.
+fn overrides_for(
+    project: &Project,
+    kinds: &[&str],
+    sections: Value,
+) -> (OverridesUpdate, Map<String, Value>) {
+    overrides_for_result(project, kinds, &result_of(sections))
+}
+
+fn overrides_for_result(
+    project: &Project,
+    kinds: &[&str],
+    result: &ImportResult,
+) -> (OverridesUpdate, Map<String, Value>) {
+    let definitions: Vec<Definition> = kinds.iter().map(|k| definition(k)).collect();
+    let environment = project.environment("staging").unwrap();
+    let update = import_overrides(&definitions, project, environment, result);
+    let mut after = project.clone();
+    for environment in &mut after.environments {
+        if environment.name == "staging" {
+            environment.overrides = Some(update.overrides.clone());
+        }
+    }
+    let resolved = after.resolved_sections(after.environment("staging").unwrap());
+    (update, resolved)
+}
+
+const TWO: &str = "\
+environments:
+  production: { universe: 100 }
+  staging: { universe: 200 }
+";
+
+#[test]
+fn a_first_import_is_not_additional() {
+    let only = project_text(&format!(
+        "environments:\n  production: {{ universe: 100 }}\n{}",
+        "experience:\n  visibility: public\n"
+    ));
+    assert!(!is_additional_import(&only, "production"));
+    // Another environment, but nothing described yet.
+    assert!(!is_additional_import(&project_text(TWO), "staging"));
+    let described = project_text(&format!("{TWO}experience:\n  visibility: public\n"));
+    assert!(is_additional_import(&described, "staging"));
+    assert!(is_additional_import(&described, "production"));
+    // Empty sections are not content.
+    let empty = project_text(&format!("{TWO}passes: {{}}\n"));
+    assert!(!is_additional_import(&empty, "staging"));
+}
+
+#[test]
+fn a_singleton_difference_goes_into_overrides_and_an_equal_value_does_not() {
+    let project = project_text(&format!(
+        "{TWO}experience:\n  visibility: private\n  active: true\n"
+    ));
+    let (update, resolved) = overrides_for(
+        &project,
+        &["experience"],
+        json!({"experience": {"visibility": "public", "active": true}}),
+    );
+    assert_eq!(update.written, vec!["experience.visibility"]);
+    assert_eq!(
+        Value::Object(update.overrides),
+        json!({"experience": {"visibility": "public"}})
+    );
+    assert_eq!(resolved["experience"]["visibility"], json!("public"));
+    // The project itself is not touched: the function only reads it.
+    assert_eq!(
+        project.sections["experience"]["visibility"],
+        json!("private")
+    );
+}
+
+#[test]
+fn a_labelled_kind_writes_the_difference_the_extra_resource_whole_and_leaves_the_rest() {
+    let project = project_text(&format!(
+        "{TWO}passes:\n  vip:\n    name: VIP\n    price: 499\n  gold:\n    name: Gold\n    price: 999\n"
+    ));
+    let (update, resolved) = overrides_for(
+        &project,
+        &["pass"],
+        json!({"passes": {
+            "vip": {"name": "VIP", "price": 599},
+            "beta": {"name": "Beta", "price": 299}
+        }}),
+    );
+    assert_eq!(
+        Value::Object(update.overrides),
+        json!({"passes": {
+            "vip": {"price": 599},
+            "beta": {"name": "Beta", "price": 299}
+        }})
+    );
+    assert_eq!(
+        update.written,
+        vec!["passes.vip.price", "passes.beta.name", "passes.beta.price"]
+    );
+    // `gold` is the project's: staging keeps it, and the next plan offers to create it.
+    assert_eq!(resolved["passes"]["gold"]["price"], json!(999));
+    assert_eq!(resolved["passes"]["vip"]["price"], json!(599));
+    assert_eq!(resolved["passes"]["beta"]["name"], json!("Beta"));
+}
+
+#[test]
+fn values_equal_by_the_propertys_own_comparison_are_not_written() {
+    let project = project_text(&format!(
+        "{TWO}passes:\n  vip:\n    name: VIP\n    price: 499.0\nanalyticsAlerts:\n  slow:\n    filter: {{ a: 1, b: {{ x: 1, y: 2 }} }}\n"
+    ));
+    let (update, _) = overrides_for(
+        &project,
+        &["pass", "analyticsAlert"],
+        json!({
+            "passes": {"vip": {"name": "VIP", "price": 499}},
+            "analyticsAlerts": {"slow": {"filter": {"b": {"y": 2.0, "x": 1}, "a": 1}}}
+        }),
+    );
+    assert!(update.written.is_empty(), "{:?}", update.written);
+    assert!(update.overrides.is_empty());
+}
+
+#[test]
+fn a_json_property_is_one_value_and_a_removed_key_is_removed() {
+    let project = project_text(&format!(
+        "{TWO}analyticsAlerts:\n  slow:\n    filter: {{ a: 1, b: 2, c: {{ d: 4, e: 5 }} }}\n"
+    ));
+    let live = json!({"a": 1, "c": {"d": 4}, "f": 6});
+    let (update, resolved) = overrides_for(
+        &project,
+        &["analyticsAlert"],
+        json!({"analyticsAlerts": {"slow": {"filter": live}}}),
+    );
+    assert_eq!(update.written, vec!["analyticsAlerts.slow.filter"]);
+    // Overrides merge map into map, so what Roblox lacks is written as a removal.
+    assert_eq!(
+        update.overrides["analyticsAlerts"]["slow"]["filter"],
+        json!({"b": null, "c": {"e": null}, "f": 6})
+    );
+    assert_eq!(resolved["analyticsAlerts"]["slow"]["filter"], live);
+    // A json value the project does not set is written whole.
+    let bare = project_text(&format!("{TWO}analyticsAlerts:\n  slow:\n    name: x\n"));
+    let (update, _) = overrides_for(
+        &bare,
+        &["analyticsAlert"],
+        json!({"analyticsAlerts": {"slow": {"name": "x", "filter": {"a": {"b": 1}}}}}),
+    );
+    assert_eq!(
+        update.overrides["analyticsAlerts"]["slow"]["filter"],
+        json!({"a": {"b": 1}})
+    );
+}
+
+#[test]
+fn an_override_that_no_longer_matches_is_replaced_and_one_that_still_does_is_kept() {
+    let text = String::from(
+        "environments:\n  production: { universe: 100 }\n  staging:\n    universe: 200\n    overrides:\n      passes:\n        vip:\n          price: 599\n          name: Staging VIP\npasses:\n  vip:\n    name: VIP\n    price: 499\n",
+    );
+    let project = project_text(&text);
+    let (update, resolved) = overrides_for(
+        &project,
+        &["pass"],
+        json!({"passes": {"vip": {"name": "Staging VIP", "price": 649}}}),
+    );
+    assert_eq!(update.written, vec!["passes.vip.price"]);
+    assert_eq!(
+        update.overrides["passes"]["vip"],
+        json!({"price": 649, "name": "Staging VIP"})
+    );
+    assert_eq!(resolved["passes"]["vip"]["price"], json!(649));
+
+    // Importing what the overrides already say adds nothing.
+    let (update, _) = overrides_for(
+        &project,
+        &["pass"],
+        json!({"passes": {"vip": {"name": "Staging VIP", "price": 599}}}),
+    );
+    assert!(update.written.is_empty());
+    assert_eq!(
+        Value::Object(update.overrides),
+        Value::Object(
+            project
+                .environment("staging")
+                .unwrap()
+                .overrides
+                .clone()
+                .unwrap()
+        )
+    );
+}
+
+#[test]
+fn a_property_roblox_leaves_unset_removes_what_the_project_sets() {
+    let project = project_text(&format!(
+        "{TWO}passes:\n  vip:\n    name: VIP\n    price: 499\n"
+    ));
+    // Live has no price: the project's shared price is masked for staging with a null.
+    let (update, resolved) = overrides_for(
+        &project,
+        &["pass"],
+        json!({"passes": {"vip": {"name": "VIP"}}}),
+    );
+    assert_eq!(update.written, vec!["passes.vip.price"]);
+    assert_eq!(update.overrides["passes"]["vip"], json!({"price": null}));
+    assert!(resolved["passes"]["vip"].get("price").is_none());
+    // A price that only an override set is simply dropped.
+    let text = "environments:\n  production: { universe: 100 }\n  staging:\n    universe: 200\n    overrides:\n      passes:\n        vip:\n          price: 599\npasses:\n  vip:\n    name: VIP\n";
+    let project = project_text(text);
+    let (update, _) = overrides_for(
+        &project,
+        &["pass"],
+        json!({"passes": {"vip": {"name": "VIP"}}}),
+    );
+    assert_eq!(update.written, vec!["passes.vip.price"]);
+    assert!(update.overrides.is_empty());
+}
+
+#[test]
+fn what_import_could_not_read_or_list_is_left_alone() {
+    let project = project_text(&format!(
+        "{TWO}passes:\n  vip:\n    name: VIP\n    price: 499\n  gold:\n    name: Gold\nexperience:\n  visibility: private\n"
+    ));
+    let mut result = result_of(json!({"passes": {"vip": {"name": "VIP"}}}));
+    // The price could not be read; the experience was not listed at all.
+    result.skipped.push(SkippedImport {
+        address: "passes.vip".to_owned(),
+        property: Some("price".to_owned()),
+        reason: "HTTP 403".to_owned(),
+    });
+    let (update, _) = overrides_for_result(&project, &["pass", "experience"], &result);
+    assert!(update.written.is_empty(), "{:?}", update.written);
+    assert!(update.overrides.is_empty());
+}
+
+#[test]
+fn a_file_property_is_the_same_when_it_names_the_same_path() {
+    let project = project_text(&format!(
+        "{TWO}passes:\n  vip:\n    name: VIP\n    icon: assets/passes/vip/icon.png\n"
+    ));
+    let (update, _) = overrides_for(
+        &project,
+        &["pass"],
+        json!({"passes": {"vip": {"name": "VIP", "icon": "assets/passes/vip/icon.png"}}}),
+    );
+    assert!(update.written.is_empty());
+    let (update, resolved) = overrides_for(
+        &project,
+        &["pass"],
+        json!({"passes": {"vip": {"name": "VIP", "icon": "assets/staging/passes/vip/icon.png"}}}),
+    );
+    assert_eq!(update.written, vec!["passes.vip.icon"]);
+    assert_eq!(
+        resolved["passes"]["vip"]["icon"],
+        json!("assets/staging/passes/vip/icon.png")
+    );
+}
+
+#[tokio::test]
+async fn an_additional_import_downloads_under_the_environment_and_keeps_no_second_copy() {
+    let project_dir = dir("additional-files");
+    std::fs::create_dir_all(project_dir.join("assets/passes/vip")).unwrap();
+    std::fs::write(project_dir.join("assets/passes/vip/icon.png"), b"PNG BYTES").unwrap();
+    let (client, transport) = routed_client();
+    transport.route_json(
+        Method::Get,
+        "game-passes/v1/universes/100/game-passes/creator",
+        200,
+        json!({"gamePasses": [{"gamePassId": 555}, {"gamePassId": 556}]}),
+    );
+    for (id, icon) in [(555, 7), (556, 8)] {
+        transport.route_json(
+            Method::Get,
+            &format!("game-passes/{id}/creator"),
+            200,
+            json!({
+                "gamePassId": id, "name": format!("Pass {id}"), "description": "",
+                "isForSale": true, "priceInformation": {"defaultPriceInRobux": 1},
+                "isManagedPricingEnabled": null, "isTrialEnabled": null, "iconAssetId": icon
+            }),
+        );
+    }
+    transport.route_json(
+        Method::Get,
+        "asset-delivery-api/v1/assetId/7",
+        200,
+        json!({"location": "https://cdn.test/seven"}),
+    );
+    transport.route_json(
+        Method::Get,
+        "asset-delivery-api/v1/assetId/8",
+        200,
+        json!({"location": "https://cdn.test/eight"}),
+    );
+    transport.route_bytes(
+        Method::Get,
+        "cdn.test/seven",
+        200,
+        Vec::new(),
+        b"PNG BYTES".to_vec(),
+    );
+    transport.route_bytes(
+        Method::Get,
+        "cdn.test/eight",
+        200,
+        Vec::new(),
+        b"OTHER".to_vec(),
+    );
+    let definitions = vec![definition("pass")];
+    let sections: Map<String, Value> = json!({"passes": {
+        "pass555": {"icon": "assets/passes/vip/icon.png"}
+    }})
+    .as_object()
+    .unwrap()
+    .clone();
+    let state = State::new();
+    let result = import_additional(
+        &client,
+        &ImportInput {
+            definitions: &definitions,
+            universe: "100",
+            project_dir: &project_dir,
+            state: &state,
+            options: OPTIONS,
+        },
+        &AdditionalImport {
+            environment: "staging",
+            sections: &sections,
+        },
+    )
+    .await
+    .unwrap();
+    let paths: Vec<(&str, &str)> = result
+        .files
+        .iter()
+        .map(|f| (f.address.as_str(), f.path.as_str()))
+        .collect();
+    // The same bytes as the file the project names: that path, no copy. The other: the new folder.
+    assert_eq!(
+        paths,
+        vec![
+            ("passes.pass555", "assets/passes/vip/icon.png"),
+            ("passes.pass556", "assets/staging/passes/pass556/icon.png")
+        ]
+    );
+    assert!(!project_dir.join("assets/staging/passes/pass555").exists());
+    assert_eq!(
+        std::fs::read(project_dir.join("assets/staging/passes/pass556/icon.png")).unwrap(),
+        b"OTHER"
+    );
+}

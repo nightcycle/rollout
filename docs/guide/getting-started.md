@@ -121,6 +121,8 @@ Import names each resource itself: `vip` and `fiftyCoins` come from the names on
 
 **`.rollout/state/production/`**, the state for this environment. Do not delete it.
 
+Import more environments the same way, with `--env staging --universe <id>`. Once the project describes one environment, importing another leaves the shared sections alone: only what differs from the project goes into `environments.staging.overrides`, and its downloaded files go under `assets/staging/` (a file identical to one the project already has is not kept twice). See [Importing a second environment](project-file.md#importing-a-second-environment).
+
 Add a `branches` list to the environment so rollout can pick it from your git branch. This is optional; without it you pass `--env` each time.
 
 ```yaml

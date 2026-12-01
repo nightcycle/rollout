@@ -57,17 +57,7 @@ After that test succeeds, repeat the import and review for production. Stop the 
 
 ### Several environments in one project
 
-Import each deployed experience separately. There is one state folder per environment, but import adds settings to the **shared top-level sections**, and its file paths do not include the environment name. Importing staging and production into the same folder without reorganizing the first result would keep staging's existing values and skip files at the same paths.
-
-Start with staging, using the import above. In `rollout.yml`, move every imported resource section under `environments.staging.overrides`, keeping its contents and labels. Leave `universe` and any `branches` beside `overrides`. Do not leave copies of those resource sections at the top level.
-
-If import downloaded an `assets` folder, give it a name for this environment:
-
-```
-mv assets assets-staging
-```
-
-Change every staging file path from `assets/` to `assets-staging/` in `rollout.yml`. Keep `.rollout/state/staging/` where it is. Moving unchanged files does not change their recorded hashes.
+Import each deployed experience into the same project, one after another. Start with staging, using the import above. That first import writes everything it reads into the shared top-level sections, as for one environment.
 
 Now import production into the same project:
 
@@ -75,26 +65,15 @@ Now import production into the same project:
 rollout import --env production --universe 5678901234
 ```
 
-Move the newly imported top-level resource sections under `environments.production.overrides`. If files were downloaded, move their folder too and change production's paths to `assets-production/`:
+The project already describes staging, so this is an additional import, and it does not touch the shared sections. It compares what it reads from production with what the project already says for production, and writes only the differences into `environments.production.overrides`, at the same section, label and property. A resource that exists on production and not in the shared sections goes into the overrides whole. A resource the shared sections have and production lacks is left alone, and the next `rollout plan --env production` offers to create it. Files are kept apart: production's downloads go to `assets/production/<section>/<label>/<property>.<extension>`, and the override points at them. A file that is byte for byte the one the project already names for that property is not kept twice: no copy and no override, and production's state records the existing path.
 
-```
-mv assets assets-production
-```
-
-For a project with only a start place and experience settings, the resulting shape might be:
+The summary ends with `Wrote rollout.yml (N values added under environments.production.overrides; the shared sections were not changed) and state for production.`, or `rollout.yml already describes production; nothing added.` when production matches what the file says. For a project with only a start place and experience settings, the result might be:
 
 ```yaml
 environments:
   staging:
     universe: 6789012345
     branches: [dev, dev/*]
-    overrides:
-      experience:
-        visibility: private
-      places:
-        start:
-          name: '[STAGING] Harbor Run'
-          file: assets-staging/places/start/file.rbxl
   production:
     universe: 5678901234
     branches: [main]
@@ -104,10 +83,16 @@ environments:
       places:
         start:
           name: Harbor Run
-          file: assets-production/places/start/file.rbxl
+          file: assets/production/places/start/file.rbxl
+experience:
+  visibility: private
+places:
+  start:
+    name: '[STAGING] Harbor Run'
+    file: assets/places/start/file.rbxl
 ```
 
-Keep **all** the imported sections and values in your real file; this example only shows the nesting. Repeat for any other environments, then compare each with its Mantle configuration and check each explicitly:
+Repeat for any other environments, then compare each with its Mantle configuration and check each explicitly:
 
 ```
 rollout doctor --env staging
@@ -116,7 +101,9 @@ rollout doctor --env production
 rollout plan --env production
 ```
 
-You can later move settings shared by every environment into top-level sections. First align any differing labels using the state moves below; otherwise a label present in the shared file but absent from one environment's state is a create there. On any later import, review new top-level values again: import does not place them in overrides for you.
+Right after an import, `rollout plan` for that environment reports no changes, and the plan for every other environment is what it was. Importing an environment again compares with the overrides too: a value in its overrides that no longer matches Roblox is replaced with the live one, and counted in the summary.
+
+The first environment's values sit in the shared sections, so the others inherit them. If you would rather keep every environment's differences in its own overrides, move the first environment's values there yourself. Labels need to agree across environments: if production's state labels a resource differently from the shared file, align them using the state moves below, because a label in the shared file that one environment's state lacks is a create there.
 
 ## Field by field
 

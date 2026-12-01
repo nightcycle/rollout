@@ -6,9 +6,12 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use rollout_client::Credentials;
+use rollout_engine::import::{
+    AdditionalImport, import_additional, import_overrides, is_additional_import,
+};
 use rollout_engine::{
-    AuthMode, Environment, ImportInput, ImportOptions, ImportResult, Project, apply_to_state,
-    leaves_for, merge_into_sections_for,
+    AuthMode, Environment, ImportInput, ImportOptions, ImportResult, ImportedFile, Project,
+    apply_to_state, leaves_for, merge_into_sections_for,
 };
 use rollout_http::{Clock, Transport};
 use rollout_resources::Definition;
@@ -92,15 +95,47 @@ async fn run_inner<T: Transport, C: Clock>(
             overwrite_files: args.overwrite_files,
         },
     };
-    let result = rollout_engine::import(&context.client, &input)
+    // An environment added to a project that already describes another is imported into its own
+    // overrides; the shared sections are left alone.
+    let additional = !project_is_new && is_additional_import(&project, &context.environment.name);
+    let (result, added) = if additional {
+        let resolved = project.resolved_sections(&context.environment);
+        let result = import_additional(
+            &context.client,
+            &input,
+            &AdditionalImport {
+                environment: &context.environment.name,
+                sections: &resolved,
+            },
+        )
         .await
         .map_err(|error| error.to_string())?;
-
-    let added = merge_into_sections_for(
-        &context.definitions,
-        &mut project.sections,
-        &result.sections,
-    );
+        let update = import_overrides(
+            &context.definitions,
+            &project,
+            &context.environment,
+            &result,
+        );
+        if !update.written.is_empty()
+            && let Some(target) = project
+                .environments
+                .iter_mut()
+                .find(|candidate| candidate.name == context.environment.name)
+        {
+            target.overrides = Some(update.overrides);
+        }
+        (result, update.written)
+    } else {
+        let result = rollout_engine::import(&context.client, &input)
+            .await
+            .map_err(|error| error.to_string())?;
+        let added = merge_into_sections_for(
+            &context.definitions,
+            &mut project.sections,
+            &result.sections,
+        );
+        (result, added)
+    };
     let write_yml = project_is_new || environment_is_new || !added.is_empty();
     if write_yml {
         let text = project.to_yaml_string().map_err(|e| e.to_string())?;
@@ -134,7 +169,7 @@ async fn run_inner<T: Transport, C: Clock>(
         return Err(format!("{cause} ({yml}; state for {name} was not written)"));
     }
 
-    print_report(
+    print_report_for(
         &Report {
             environment: &context.environment,
             definitions: &context.definitions,
@@ -142,6 +177,7 @@ async fn run_inner<T: Transport, C: Clock>(
             added: added.len(),
             yml_written: write_yml,
         },
+        additional,
         out,
     );
     print_warnings(&result.warnings, err);
@@ -226,7 +262,15 @@ fn plural(count: usize, one: &str, many: &str) -> String {
     }
 }
 
+/// The report of a first import.
+#[cfg(test)]
 fn print_report(report: &Report<'_>, out: &mut dyn Write) {
+    print_report_for(report, false, out);
+}
+
+/// The report. For an additional import (`additional`), the values went into the environment's
+/// overrides, and the closing line says so.
+fn print_report_for(report: &Report<'_>, additional: bool, out: &mut dyn Write) {
     let result = report.result;
     let _ = writeln!(
         out,
@@ -275,10 +319,23 @@ fn print_report(report: &Report<'_>, out: &mut dyn Write) {
         }
     }
     let _ = writeln!(out);
+    // In an additional import a file the same as the one the project already names is not kept.
+    let own_folder = format!("assets/{}/", report.environment.name);
+    let kept = |file: &ImportedFile| !additional || file.path.starts_with(&own_folder);
     if !result.files.is_empty() {
-        let _ = writeln!(out, "Files: {} downloaded", result.files.len());
+        let _ = writeln!(
+            out,
+            "Files: {} downloaded",
+            result.files.iter().filter(|file| kept(file)).count()
+        );
         for file in &result.files {
-            let note = if file.lossy { " (thumbnail copy)" } else { "" };
+            let note = if !kept(file) {
+                " (identical to the file already in the project; no copy kept)"
+            } else if file.lossy {
+                " (thumbnail copy)"
+            } else {
+                ""
+            };
             let _ = writeln!(
                 out,
                 "  {}.{} -> {}{note}",
@@ -316,7 +373,18 @@ fn print_report(report: &Report<'_>, out: &mut dyn Write) {
         let _ = writeln!(out);
     }
     let name = &report.environment.name;
-    if report.yml_written {
+    if additional {
+        if report.added > 0 {
+            let _ = writeln!(
+                out,
+                "Wrote rollout.yml ({} added under environments.{name}.overrides; the shared sections were not changed) and state for {name}.",
+                plural(report.added, "value", "values")
+            );
+        } else {
+            let _ = writeln!(out, "rollout.yml already describes {name}; nothing added.");
+            let _ = writeln!(out, "Wrote state for {name}.");
+        }
+    } else if report.yml_written {
         let _ = writeln!(
             out,
             "Wrote rollout.yml ({}) and state for {name}.",

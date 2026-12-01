@@ -97,6 +97,10 @@ overrides:
 
 Removing a label with `null` has the same effect as deleting it from the file: if it is in state, the plan shows a removal (see below).
 
+#### Importing a second environment
+
+`rollout import --env <name>` into a project that already describes another environment does not change the shared sections. It works out what the project already says for that environment (the shared sections with its overrides applied, as `plan` sees them), compares each property it read, and writes only what differs into `environments.<name>.overrides`, at the same section, label and property. Equal values, including a map with its keys in another order or `1` and `1.0`, write nothing. A resource that exists on that experience and not in the shared sections is written into the overrides whole. A resource the shared sections have and the experience lacks is left alone: the next plan for that environment offers to create it. A value already in the overrides that no longer matches Roblox is replaced with the live one. Afterwards `rollout plan --env <name>` reports no changes for what was imported, and the plan for every other environment is what it was. The first import into an empty folder, or into a project with one environment, writes the shared sections as before.
+
 ## `auth`
 
 ```yaml
@@ -178,6 +182,8 @@ rollout keeps a hash of each file it has uploaded or imported, in state. In a pl
 A file that does not exist on disk stops the whole plan with an error that names the resource and property.
 
 `rollout import` writes downloaded files to `assets/<section>/<label>/<property>.<extension>`, for example `assets/passes/vip/icon.png`. It does not overwrite a file already at that path unless you pass `--overwrite-files`, and `--no-files` skips downloads. Place files are only uploaded by `apply --publish`.
+
+When the project already describes another environment, `rollout import` keeps each environment's files apart: it writes them to `assets/<environment>/<section>/<label>/<property>.<extension>`, for example `assets/staging/passes/vip/icon.png`, and the environment's `overrides` point at them. A downloaded file that is byte for byte the one the project already names for that property is not kept twice: there is no copy and no override, and the environment's state records the existing path. See [Importing a second environment](#importing-a-second-environment).
 
 ## Labels
 

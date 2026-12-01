@@ -13,14 +13,14 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::{Reader, Warnings};
 use rollout_resources::{
     Definition, Difference, ImportSource, Observed, ParamContext, PropertyKind, Sources, compare,
-    importing_uses_context, labelling_uses_context, listing_uses_context, observe, read_failure,
-    reading_uses_context, resolve_params, resolve_pointer, suggest_label,
+    importing_uses_context, labelling_uses_context, listing_uses_context, normalize_desired,
+    observe, read_failure, reading_uses_context, resolve_params, resolve_pointer, suggest_label,
 };
 use rollout_state::{FileBinding, State};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::project::set_path;
+use crate::project::{Environment, Project, get_path, leaves_for, remove_path, set_path};
 use crate::reader::{
     ContextRead, EngineError, LiveItem, ReadContext, list_items, read_context_full, read_sources,
 };
@@ -82,6 +82,15 @@ pub struct ImportedFile {
     pub bytes: u64,
 }
 
+/// What an additional import knows about the project: which environment it is for, and what the
+/// project already says for that environment (the shared sections with its overrides applied).
+/// See [`is_additional_import`].
+#[derive(Debug, Clone, Copy)]
+pub struct AdditionalImport<'a> {
+    pub environment: &'a str,
+    pub sections: &'a Map<String, Value>,
+}
+
 /// Something import could not bring in, and why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SkippedImport {
@@ -119,6 +128,8 @@ struct Resource<'a> {
     context: ReadContext<'a>,
     /// The kind's context values, read once.
     ctx: &'a ContextRead,
+    /// Set for an additional import: files go under the environment's own folder.
+    additional: Option<&'a AdditionalImport<'a>>,
 }
 
 /// Import reads the list, every property, the label rules and every file download, so the
@@ -134,6 +145,26 @@ fn needs_context(definition: &Definition) -> bool {
 pub async fn import<T: Transport, C: Clock>(
     client: &Client<T, C>,
     input: &ImportInput<'_>,
+) -> Result<ImportResult, EngineError> {
+    import_with(client, input, None).await
+}
+
+/// As [`import`], for an additional import (see [`is_additional_import`]): a downloaded file goes
+/// to `assets/<environment>/<section>/<label>/<property>.<ext>`, and one whose bytes equal the
+/// file the project already names for that property is not kept twice: the value read is that
+/// existing path.
+pub async fn import_additional<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    input: &ImportInput<'_>,
+    additional: &AdditionalImport<'_>,
+) -> Result<ImportResult, EngineError> {
+    import_with(client, input, Some(additional)).await
+}
+
+async fn import_with<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    input: &ImportInput<'_>,
+    additional: Option<&AdditionalImport<'_>>,
 ) -> Result<ImportResult, EngineError> {
     let mut result = ImportResult {
         sections: Map::new(),
@@ -181,6 +212,7 @@ pub async fn import<T: Transport, C: Clock>(
                 id: input.universe,
                 context,
                 ctx: &ctx,
+                additional,
             };
             let value = import_resource(client, input, &resource, &sources, &mut result).await;
             result.bindings.push(Binding {
@@ -287,6 +319,7 @@ pub async fn import<T: Transport, C: Clock>(
                 id: &id,
                 context,
                 ctx: &ctx,
+                additional,
             };
             let value = import_resource(client, input, &resource, &sources, &mut result).await;
             labelled.insert(label, value);
@@ -402,9 +435,13 @@ async fn import_file<T: Transport, C: Clock>(
         return None;
     }
     let extension = extension.unwrap_or("bin");
+    let folder = match resource.additional {
+        Some(additional) => format!("assets/{}/{}", additional.environment, resource.section),
+        None => format!("assets/{}", resource.section),
+    };
     let path = match resource.label {
-        Some(label) => format!("assets/{}/{label}/{name}.{extension}", resource.section),
-        None => format!("assets/{}/{name}.{extension}", resource.section),
+        Some(label) => format!("{folder}/{label}/{name}.{extension}"),
+        None => format!("{folder}/{name}.{extension}"),
     };
     let target = input.project_dir.join(&path);
     if target.exists() && !input.options.overwrite_files {
@@ -445,6 +482,24 @@ async fn import_file<T: Transport, C: Clock>(
         return None;
     };
 
+    // The same bytes as the file the project already names: keep no second copy, and read the
+    // property as that path, so nothing differs from what the project says.
+    if let Some(existing) = existing_file(resource, name)
+        && existing != path
+        && std::fs::read(input.project_dir.join(&existing)).is_ok_and(|have| have == bytes)
+    {
+        result.files.push(ImportedFile {
+            address: resource.address.to_owned(),
+            property: name.to_owned(),
+            path: existing.clone(),
+            sha256: hex_sha256(&bytes),
+            remote_id: remote_id.clone(),
+            lossy,
+            bytes: bytes.len() as u64,
+        });
+        return Some(Value::String(existing));
+    }
+
     let write = || -> std::io::Result<()> {
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
@@ -470,6 +525,16 @@ async fn import_file<T: Transport, C: Clock>(
         bytes: bytes.len() as u64,
     });
     Some(Value::String(path))
+}
+
+/// The path the project already names for this file property, in an additional import.
+fn existing_file(resource: &Resource<'_>, name: &str) -> Option<String> {
+    let section = resource.additional?.sections.get(resource.section)?;
+    let item = match resource.label {
+        Some(label) => section.as_object()?.get(label)?,
+        None => section,
+    };
+    get_path(item, name)?.as_str().map(str::to_owned)
 }
 
 /// Try one import source. `Err` is a reason, without secrets.
@@ -655,6 +720,270 @@ fn merge_map(
             Some(_) => {}
         }
     }
+}
+
+/// Whether importing `environment` into this project is an additional import: the project
+/// already has a resource section with content, and another environment. Every other import is a
+/// first import. The caller says the project file already existed; a new project is never
+/// additional.
+///
+/// An additional import never changes the shared sections. What differs goes into the
+/// environment's `overrides`: see [`import_overrides`].
+pub fn is_additional_import(project: &Project, environment: &str) -> bool {
+    let has_content = project
+        .sections
+        .values()
+        .any(|section| section.as_object().is_some_and(|map| !map.is_empty()));
+    has_content
+        && project
+            .environments
+            .iter()
+            .any(|other| other.name != environment)
+}
+
+/// What an additional import writes into one environment's overrides.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OverridesUpdate {
+    /// The environment's overrides after the import: the old ones with the changes made.
+    pub overrides: Map<String, Value>,
+    /// The dotted path of every value written, replaced or removed, e.g. `passes.vip.price`.
+    /// A resource written whole counts one path for each of its properties.
+    pub written: Vec<String>,
+}
+
+/// Work out what to write into `environment`'s overrides after an import. Pure: it reads
+/// nothing and changes nothing.
+///
+/// It compares each property the import read with what the project already says for the
+/// environment (the shared sections with its overrides applied, as `plan` sees them), by the
+/// property's own comparison. Equal: nothing is written. Different, or not set there: the live
+/// value goes into the overrides at the same path, replacing an override already there. A
+/// property the project sets and Roblox leaves unset is removed (a `null` over a shared value, or
+/// the override dropped). A property the import skipped is left alone, and so is a section it
+/// could not list. A resource the environment has and the project does not is written whole. A
+/// resource the project has and the environment does not is left alone. The shared sections are
+/// never in the result.
+pub fn import_overrides(
+    definitions: &[Definition],
+    project: &Project,
+    environment: &Environment,
+    result: &ImportResult,
+) -> OverridesUpdate {
+    let resolved = project.resolved_sections(environment);
+    let mut root = Value::Object(environment.overrides.clone().unwrap_or_default());
+    let mut written = Vec::new();
+    let views = Views {
+        shared: &project.sections,
+        resolved: &resolved,
+        result,
+    };
+    for definition in definitions {
+        let section = if definition.singleton {
+            definition.kind.as_str()
+        } else {
+            definition.section.as_deref().unwrap_or(&definition.kind)
+        };
+        let Some(imported) = result.sections.get(section) else {
+            continue;
+        };
+        if definition.singleton {
+            compare_resource(
+                definition,
+                &views,
+                (section, None),
+                imported,
+                (&mut root, &mut written),
+            );
+            continue;
+        }
+        let Some(imported) = imported.as_object() else {
+            continue;
+        };
+        for (label, value) in imported {
+            let known = resolved
+                .get(section)
+                .and_then(Value::as_object)
+                .is_some_and(|labels| labels.contains_key(label));
+            if known {
+                compare_resource(
+                    definition,
+                    &views,
+                    (section, Some(label)),
+                    value,
+                    (&mut root, &mut written),
+                );
+                continue;
+            }
+            let at = format!("{section}.{label}");
+            if put(&mut root, &at, value.clone()) {
+                let leaves = leaves_for(definition, value);
+                if leaves.is_empty() {
+                    written.push(at);
+                } else {
+                    for (path, _) in leaves {
+                        written.push(format!("{at}.{path}"));
+                    }
+                }
+            }
+        }
+    }
+    let overrides = match root {
+        Value::Object(map) => map,
+        _ => Map::new(),
+    };
+    OverridesUpdate { overrides, written }
+}
+
+/// What the comparison reads: the shared sections, the sections as the environment sees them,
+/// and what the import skipped.
+struct Views<'a> {
+    shared: &'a Map<String, Value>,
+    resolved: &'a Map<String, Value>,
+    result: &'a ImportResult,
+}
+
+fn item_in<'a>(
+    sections: &'a Map<String, Value>,
+    section: &str,
+    label: Option<&str>,
+) -> Option<&'a Value> {
+    let found = sections.get(section)?;
+    match label {
+        Some(label) => found.as_object()?.get(label),
+        None => Some(found),
+    }
+}
+
+/// Whether the project can read this property back, so import may write it.
+fn is_readable(property: &rollout_resources::PropertyDef) -> bool {
+    !property.read.is_empty() || matches!(property.kind, PropertyKind::Flags { .. })
+}
+
+/// Set a value at a dotted path in the overrides, replacing whatever is in the way.
+fn put(root: &mut Value, path: &str, value: Value) -> bool {
+    if set_path(root, path, value.clone()) {
+        return true;
+    }
+    // Something that is not a map sits on the way, such as `passes: null`: it gives way.
+    if let Some((first, _)) = path.split_once('.') {
+        remove_path(root, first);
+    }
+    set_path(root, path, value)
+}
+
+fn compare_resource(
+    definition: &Definition,
+    views: &Views<'_>,
+    (section, label): (&str, Option<&str>),
+    live: &Value,
+    (root, written): (&mut Value, &mut Vec<String>),
+) {
+    let address = match label {
+        Some(label) => format!("{section}.{label}"),
+        None => section.to_owned(),
+    };
+    let current = item_in(views.resolved, section, label);
+    let base = item_in(views.shared, section, label);
+    for (name, property) in &definition.properties {
+        if property.read_only || !is_readable(property) {
+            continue;
+        }
+        let skipped = views
+            .result
+            .skipped
+            .iter()
+            .any(|s| s.address == address && s.property.as_deref() == Some(name.as_str()));
+        if skipped {
+            continue;
+        }
+        let desired = current
+            .and_then(|item| get_path(item, name))
+            .filter(|value| !value.is_null());
+        let at = format!("{address}.{name}");
+        let shared_value = base.and_then(|item| get_path(item, name));
+        let Some(live_value) = get_path(live, name) else {
+            // Roblox leaves it unset. A project that sets it says something else.
+            let Some(desired) = desired else { continue };
+            if same_value(property, name, Some(desired), None) {
+                continue;
+            }
+            let changed = if shared_value.is_some() {
+                put(root, &at, Value::Null)
+            } else {
+                remove_path(root, &at).is_some()
+            };
+            if changed {
+                written.push(at);
+            }
+            continue;
+        };
+        if same_value(property, name, desired, Some(live_value)) {
+            continue;
+        }
+        let value = match (&property.kind, shared_value) {
+            (PropertyKind::Json, Some(base)) => overlay(base, live_value),
+            _ => live_value.clone(),
+        };
+        if put(root, &at, value) {
+            written.push(at);
+        }
+    }
+}
+
+/// Whether what the project says for a property is what Roblox has, by the property's own
+/// comparison. `live` is `None` when Roblox has it unset. A file property is the same when it
+/// names the path import read.
+fn same_value(
+    property: &rollout_resources::PropertyDef,
+    name: &str,
+    desired: Option<&Value>,
+    live: Option<&Value>,
+) -> bool {
+    if matches!(property.kind, PropertyKind::File { .. }) {
+        return match (desired, live) {
+            (Some(Value::String(a)), Some(Value::String(b))) => a == b,
+            (None, None) => true,
+            _ => false,
+        };
+    }
+    let normalized = desired.map(|value| normalize_desired(name, property, value));
+    let desired = match &normalized {
+        Some(Ok(value)) => value,
+        Some(Err(_)) => desired.unwrap_or(&Value::Null),
+        None => &Value::Null,
+    };
+    let observed = match live {
+        Some(value) => Observed::Known(value.clone()),
+        None => Observed::Absent,
+    };
+    compare(property, desired, &observed) == Difference::Same
+}
+
+/// What to write over `base` so that, merged as overrides are, the result is `live`: changed
+/// keys with their new values, and a `null` for each key that is gone. Overrides merge maps key
+/// by key, so a whole value that has lost a key needs the `null`.
+fn overlay(base: &Value, live: &Value) -> Value {
+    let (Value::Object(base), Value::Object(live)) = (base, live) else {
+        return live.clone();
+    };
+    let mut out = Map::new();
+    for (key, value) in live {
+        match base.get(key) {
+            Some(old) if old == value => {}
+            Some(old @ Value::Object(_)) if value.is_object() => {
+                out.insert(key.clone(), overlay(old, value));
+            }
+            _ => {
+                out.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    for key in base.keys() {
+        if !live.contains_key(key) {
+            out.insert(key.clone(), Value::Null);
+        }
+    }
+    Value::Object(out)
 }
 
 #[cfg(test)]
