@@ -612,7 +612,9 @@ fn state_is_read_from_the_environment_path_and_never_written() {
 
 #[test]
 fn no_state_means_everything_is_created_and_nothing_is_written() {
-    let project = Project::with_yml(&project_text("passes:\n  vip:\n    price: 599\n"));
+    let project = Project::with_yml(&project_text(
+        "passes:\n  vip:\n    name: VIP\n    price: 599\n",
+    ));
     let result = project.plan(&["--env", "production"], FakeTransport::new());
     assert_eq!(result.code, 0, "{}", result.err);
     assert!(

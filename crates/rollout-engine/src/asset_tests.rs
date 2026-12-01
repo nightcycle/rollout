@@ -100,6 +100,11 @@ properties:
     type: string
     read: main:/displayName
     write: [create:/request/displayName, main:/request/displayName]
+  file:
+    type: file
+    extension: png
+    read: main:/revisionId
+    write: [create:/fileContent, main:/fileContent]
 "#;
 
 const READ_555: &str = "assets/v1/assets/555";
@@ -626,10 +631,11 @@ fn named_state() -> State {
 #[tokio::test]
 async fn a_kind_with_no_list_is_planned_from_the_project_and_state_without_listing() {
     let env = Env::new("nolist-plan");
+    env.file("banner.png", b"banner");
     env.get(READ_555, 200, asset_read("555", "Old name", "1"));
     let project = json!({"assets": {
         "logo": {"name": "Logo"},
-        "banner": {"name": "Banner"}
+        "banner": {"name": "Banner", "file": "banner.png"}
     }});
 
     let planned = run_plan(&env, named(), project, &named_state()).await;
@@ -669,6 +675,7 @@ async fn a_kind_with_no_list_is_planned_from_the_project_and_state_without_listi
 #[tokio::test]
 async fn a_kind_with_no_list_applies_a_create_an_update_and_a_removal_without_listing() {
     let env = Env::new("nolist-apply");
+    env.file("banner.png", b"banner");
     env.get(READ_555, 200, asset_read("555", "Old name", "1"));
     env.get(
         "assets/v1/assets/888",
@@ -690,7 +697,7 @@ async fn a_kind_with_no_list_applies_a_create_an_update_and_a_removal_without_li
     );
     let project = json!({"assets": {
         "logo": {"name": "Logo"},
-        "banner": {"name": "Banner"}
+        "banner": {"name": "Banner", "file": "banner.png"}
     }});
 
     let applied = run_apply(&env, named(), project, named_state()).await;

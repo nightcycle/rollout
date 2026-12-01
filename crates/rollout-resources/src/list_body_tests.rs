@@ -787,6 +787,11 @@ properties:
     type: string
     read: main:/displayName
     write: create:/request/displayName
+  file:
+    type: file
+    extension: png
+    read: main:/revisionId
+    write: create:/fileContent
 "#;
     assert_eq!(contract(text), Vec::<(String, String)>::new());
     assert_eq!(

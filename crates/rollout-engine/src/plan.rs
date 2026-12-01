@@ -9,9 +9,9 @@ use rollout_client::{CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
 use rollout_lenient::Warnings;
 use rollout_resources::{
-    Definition, Difference, Observed, PropertyDef, PropertyKind, Sources, compare,
-    listing_uses_context, normalize_desired, observe_property, read_failure, reading_uses_context,
-    reads_item, sources_needed,
+    Definition, Difference, Observed, ParamContext, PropertyDef, PropertyKind, Sources, compare,
+    listing_uses_context, missing_required, normalize_desired, observe_property, read_failure,
+    reading_uses_context, reads_item, sources_needed,
 };
 use rollout_state::{ResourceState, State};
 use serde_json::{Map, Value, json};
@@ -602,6 +602,76 @@ fn parent_id<'a>(definition: &Definition, input: &PlanInput<'a>) -> Option<&'a s
     }
 }
 
+/// What a create would lack that Roblox requires, as skips ("What Roblox requires" in `docs/13`).
+///
+/// The call is built as apply will build it, with stand-ins where a value is not known yet: the ID
+/// of an item Roblox has not named, and the context values. A body only has a field or lacks it,
+/// so a stand-in changes nothing. When the call cannot be built here, nothing is found, and the
+/// check before the call is sent decides.
+fn missing_for_create<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    address: &str,
+    desired: &Desired,
+    input: &PlanInput<'_>,
+    id: Option<&str>,
+) -> Vec<Skipped> {
+    let stand_ins: Vec<(String, Result<String, String>)> = definition
+        .context
+        .iter()
+        .map(|(name, _)| (name.clone(), Ok("0".to_owned())))
+        .collect();
+    let context = ParamContext {
+        id: Some(id.unwrap_or("0")),
+        experience_id: Some(input.universe),
+        parent_id: parent_id(definition, input),
+        value: None,
+        context: &stand_ins,
+        fresh: &[],
+    };
+    let Ok((call, _)) = rollout_resources::plan_create(definition, desired, &context) else {
+        return Vec::new();
+    };
+    // What the project wrote into a json value is checked as the call is sent: an element it left
+    // incomplete is not a field it "does not set".
+    let whole: Vec<String> = definition
+        .properties
+        .iter()
+        .filter(|(name, property)| {
+            matches!(property.kind, PropertyKind::Json) && desired.iter().any(|(n, _)| n == name)
+        })
+        .flat_map(|(_, property)| property.write.iter())
+        .filter(|r| r.target == "create")
+        .map(|r| format!("{}/", r.pointer.to_lowercase()))
+        .collect();
+    missing_required(&call, client.spec())
+        .into_iter()
+        .filter(|m| {
+            let at = m.pointer.to_lowercase();
+            !whole.iter().any(|prefix| at.starts_with(prefix.as_str()))
+        })
+        .map(|missing| {
+            let field = missing.pointer.trim_start_matches('/').to_owned();
+            let supplier = definition.properties.iter().find(|(_, property)| {
+                property.write.iter().any(|r| {
+                    r.target == "create"
+                        && r.pointer.to_lowercase() == missing.pointer.to_lowercase()
+                })
+            });
+            match supplier {
+                Some((name, _)) => Skipped {
+                    name: name.clone(),
+                    reason: format!("Roblox requires {field}: set {address}.{name}"),
+                },
+                None => Skipped {
+                    name: "(create)".to_owned(),
+                    reason: format!("Roblox requires {field}, which the project does not set"),
+                },
+            }
+        })
+        .collect()
+}
+
 /// Plan the creation of an item. `id` is its ID when that is known before it exists: the label of
 /// an item named by the project.
 fn plan_create<T: Transport, C: Clock>(
@@ -634,6 +704,19 @@ fn plan_create<T: Transport, C: Clock>(
             from: None,
             to: value.clone(),
             note,
+        });
+    }
+    // A create that would lack a field Roblox requires is not planned: it would be refused.
+    let missing = missing_for_create(client, definition, address, desired, input, id);
+    if !missing.is_empty() {
+        return Ok(ResourcePlan {
+            address: address.to_owned(),
+            kind: definition.kind.clone(),
+            id: id.map(str::to_owned),
+            action: Action::None,
+            changes: Vec::new(),
+            skipped: missing,
+            desired: desired.clone(),
         });
     }
     note_missing_credentials(client, definition, &mut changes, true);

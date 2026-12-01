@@ -11,6 +11,7 @@ mod desired;
 mod helpers;
 mod observe;
 mod plan;
+mod required;
 mod writes;
 
 pub use builtin::{builtin, builtin_definition, builtin_with_patches};
@@ -33,6 +34,7 @@ pub use plan::{
     plan_create, plan_order, plan_remove, plan_update, plan_update_target, reported_failure,
     then_reads, update_targets, wire_value, written_together,
 };
+pub use required::{MissingField, missing_required};
 pub use writes::{
     BodyKind, FixedValue, OrderDef, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef,
 };
@@ -53,6 +55,8 @@ mod json_tests;
 mod list_body_tests;
 #[cfg(test)]
 mod order_tests;
+#[cfg(test)]
+mod required_tests;
 #[cfg(test)]
 mod tests;
 

@@ -604,13 +604,11 @@ update:
 
 ### What Roblox requires
 
-*Specified, not built yet.*
-
 Roblox's document marks some request fields as required. A definition does not repeat that: it is read from the spec, with the project's patches applied, and used in three places.
 
 - **When a definition is checked.** A required field that nothing in a target can ever write, no property and no `fixed` entry, is a problem (`missing-required`, at the target). Such a call could never be right.
-- **When a create is planned.** If the body the create would send lacks a required field, the plan shows the resource as skipped and nothing is sent. The reason names the field and the property that would supply it: `Roblox requires name, which the project does not set`.
-- **When any call is about to be sent.** The body as built is checked at every object in it: the body itself, the elements of a list, a JSON document in a form, and the value of a `json` property. A call that lacks a required field is not sent, and the resource fails with the reason. This is the net under the other two: it also catches an element of a `json` value that the project wrote incompletely.
+- **When a create is planned.** If the body the create would send lacks a required field, the plan shows the resource as skipped, with one line for each missing field, and nothing is sent. When a property writes exactly that field, the reason names it: `Roblox requires name: set passes.vip.name`. Otherwise it is `Roblox requires condition, which the project does not set`. What is missing inside a `json` value the project did set is left to the next check.
+- **When any call is about to be sent.** The body as built is checked at every object in it: the body itself, the elements of a list, a JSON document in a form, and the value of a `json` property. A call that lacks a required field is not sent, and the resource fails with the reason: `not sent: Roblox requires filter/1/values`. This is the net under the other two: it also catches an element of a `json` value that the project wrote incompletely.
 
 The rules behind all three:
 

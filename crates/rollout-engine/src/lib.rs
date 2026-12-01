@@ -24,6 +24,8 @@ mod list_failed_tests;
 #[cfg(test)]
 mod order_tests;
 #[cfg(test)]
+mod required_tests;
+#[cfg(test)]
 mod testing;
 
 pub use apply::{

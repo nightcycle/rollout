@@ -185,6 +185,8 @@ fn a_write_and_a_read_with_a_reason() {
         "--read",
         "main:/name",
         "--write",
+        "create:/name",
+        "--write",
         "main:/name",
         "--reason",
         "Check it.",
@@ -194,7 +196,7 @@ fn a_write_and_a_read_with_a_reason() {
         project.read("patches/both.yml"),
         "rollout-patch:\n  reason: Check it.\n\
          resources:\n  pass:\n    properties:\n      name:\n        read: main:/name\n        \
-         write: main:/name\n"
+         write:\n          - create:/name\n          - main:/name\n"
     );
     let write_only = project.patch_new(&[
         "w",
@@ -687,16 +689,18 @@ fn omitted_when_unset_combines_with_read_and_write() {
         "--read",
         "main:/name",
         "--write",
+        "create:/name",
+        "--write",
         "main:/name",
         "--omitted-when-unset",
     ]);
     assert_eq!(result.code, 0, "{}", result.err);
     assert_eq!(
         project.read("patches/both.yml"),
-        "rollout-patch:\n  reason: Read pass.name from main:/name. Write pass.name to main:/name. \
+        "rollout-patch:\n  reason: Read pass.name from main:/name. Write pass.name to create:/name, main:/name. \
          Roblox leaves pass.name out of the response when it is not set.\n\
          resources:\n  pass:\n    properties:\n      name:\n        read: main:/name\n        \
-         write: main:/name\n        omitted-when-unset: true\n"
+         write:\n          - create:/name\n          - main:/name\n        omitted-when-unset: true\n"
     );
 }
 

@@ -30,6 +30,9 @@ pub struct WriteCall {
     pub then: Option<ThenCall>,
     /// Pointer, in the response, to a failure the call reports inside a success (see
     /// `reported_failure`).
+    /// The target has a `mask`: the top level of what it describes is not checked for the fields
+    /// Roblox requires (see `missing_required`).
+    pub masked: bool,
     pub failed: Option<String>,
 }
 
@@ -757,6 +760,7 @@ fn build_call(
             None => None,
         },
         failed: target.failed.clone(),
+        masked: target.mask.is_some(),
     })
 }
 
@@ -947,6 +951,7 @@ pub fn finish_then(
         wait: None,
         then: None,
         failed: then.failed.clone(),
+        masked: false,
     })
 }
 
@@ -1187,6 +1192,7 @@ pub fn plan_order(
         wait: None,
         then: None,
         failed: order.failed.clone(),
+        masked: false,
     }))
 }
 

@@ -15,7 +15,7 @@ use rollout_lenient::{Presence, Reader, Warning, Warnings};
 use rollout_resources::{
     Definition, Difference, FreshValue, Observed, ParamContext, PropertyKind, ReadRef, RemoveDef,
     Sources, WaitCall, WriteBody, WriteCall, compare, finish_then, fresh_reads,
-    listing_uses_context, observe_property, plan_create, plan_order, plan_remove,
+    listing_uses_context, missing_required, observe_property, plan_create, plan_order, plan_remove,
     plan_update_target, read_failure, reading_uses_context, reads_item, reported_failure,
     sources_needed, then_reads, update_targets, writing_uses_context, written_together,
 };
@@ -1248,6 +1248,19 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
         if call.costs_robux && !options.allow_purchases {
             return Sent::NotMade(PURCHASE_REASON.to_owned());
+        }
+        // The net under the plan and the contract check: a call that lacks a field Roblox requires
+        // is not made, so a bad body is found before anything is sent.
+        let missing = missing_required(call, self.client.spec());
+        if !missing.is_empty() {
+            let fields: Vec<&str> = missing
+                .iter()
+                .map(|m| m.pointer.trim_start_matches('/'))
+                .collect();
+            return Sent::Failed(
+                format!("not sent: Roblox requires {}", fields.join(", ")),
+                None,
+            );
         }
         if !self.keep_lock().await {
             return Sent::Failed(LOCK_LOST.to_owned(), None);

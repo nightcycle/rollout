@@ -5,6 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{Definition, ParamValue, PropertyKind, ReadRef, context_name};
+use crate::required::unwritten_required;
 use crate::writes::{
     BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef, is_position, segments,
 };
@@ -15,12 +16,17 @@ pub struct ContractProblem {
     /// `unknown-operation`, `unknown-parameter`, `unknown-pointer`, `unknown-source`,
     /// `bad-expression`, `duplicate-enum-value`, `flag-not-boolean`, `unknown-target`,
     /// `unknown-write-pointer`, `bad-raw-target`, `bad-write`, `bad-context`,
-    /// `unknown-context`, `bad-label`, `bad-order`, `bad-wait`, `bad-id` or `bad-then`.
+    /// `unknown-context`, `bad-label`, `bad-order`, `bad-wait`, `bad-id`, `bad-then` or
+    /// `missing-required`.
     pub kind: String,
     /// Where in the definition, such as `properties.icon.import[1].op`.
     pub location: String,
     pub message: String,
 }
+
+/// A call to check for the fields Roblox requires: where it is in the definition, its operation,
+/// body, whether it has a mask, and the pointers written into it (as segments).
+type RequiredCheck = (String, String, BodyKind, bool, Vec<Vec<String>>);
 
 /// What the spec says about one operation.
 struct OpInfo {
@@ -118,6 +124,7 @@ fn op_info(spec: &Spec, id: &str) -> Option<OpInfo> {
 
 struct Checker<'a> {
     definition: &'a Definition,
+    spec: &'a Spec,
     infos: BTreeMap<String, Option<OpInfo>>,
     problems: Vec<ContractProblem>,
 }
@@ -169,6 +176,7 @@ pub fn validate(definition: &Definition, spec: &Spec) -> Vec<ContractProblem> {
         .collect();
     let mut checker = Checker {
         definition,
+        spec,
         infos,
         problems: Vec::new(),
     };
@@ -238,6 +246,7 @@ impl Checker<'_> {
         self.check_targets();
         self.check_forms();
         self.check_order();
+        self.check_required();
         for (name, property) in &definition.properties {
             let loc = format!("properties.{name}");
             self.check_property_writes(name, property);
@@ -283,6 +292,84 @@ impl Checker<'_> {
                     }
                 }
                 _ => {}
+            }
+        }
+    }
+
+    /// Every field the request schema requires can be written by the target, by a property or a
+    /// `fixed` entry ("What Roblox requires" in `docs/13`). The top level of what a `mask`
+    /// describes is exempt. A `then` call, a `remove` call and `order` are targets too.
+    fn check_required(&mut self) {
+        let definition = self.definition;
+        let spec = self.spec;
+        let pointers = |fixed: &[(String, FixedValue)]| -> Vec<Vec<String>> {
+            fixed.iter().map(|(p, _)| segments(p)).collect()
+        };
+        let mut calls: Vec<RequiredCheck> = Vec::new();
+        let mut targets: Vec<(String, &str, &TargetDef)> = Vec::new();
+        if let Some(create) = &definition.create {
+            targets.push(("create".to_owned(), "create", create));
+        }
+        for (name, target) in &definition.update {
+            targets.push((format!("update.{name}"), name, target));
+        }
+        if let RemoveDef::Call(target) = &definition.remove {
+            targets.push(("remove".to_owned(), "", target));
+        }
+        for (loc, name, target) in targets {
+            let mut paths = pointers(&target.fixed);
+            if !name.is_empty() {
+                for (_, property) in &definition.properties {
+                    paths.extend(
+                        property
+                            .write
+                            .iter()
+                            .chain(property.flag_writes.iter().map(|(_, r)| r))
+                            .filter(|r| r.target == name)
+                            .map(|r| segments(&r.pointer)),
+                    );
+                }
+            }
+            calls.push((
+                loc.clone(),
+                target.op.clone(),
+                target.body,
+                target.mask.is_some(),
+                paths,
+            ));
+            if let Some(then) = &target.then {
+                calls.push((
+                    format!("{loc}.then"),
+                    then.op.clone(),
+                    then.body,
+                    false,
+                    pointers(&then.fixed),
+                ));
+            }
+        }
+        if let Some(order) = &definition.order {
+            let mut paths = pointers(&order.fixed);
+            paths.push(segments(&order.ids));
+            calls.push((
+                "order".to_owned(),
+                order.op.clone(),
+                BodyKind::Json,
+                false,
+                paths,
+            ));
+        }
+        for (loc, op, body, masked, paths) in calls {
+            if !matches!(body, BodyKind::Json | BodyKind::Multipart) {
+                continue;
+            }
+            for field in unwritten_required(spec, &op, body, masked, &paths) {
+                self.problem(
+                    "missing-required",
+                    &loc,
+                    format!(
+                        "Roblox requires `{field}` in the request of `{op}`, and nothing in `{loc}` writes it, by a property or a `fixed` entry"
+                    ),
+                );
             }
         }
     }
