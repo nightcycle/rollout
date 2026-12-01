@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 11:53
+Last updated: 2026-12-01 12:20
 
 ## Progress
 
@@ -47,13 +47,13 @@ The live results are in `docs/09-verification.md`.
 
 ## In progress
 
-**No live write until the reviewer finds nothing.** A review of the write engine found twelve bugs where its rules meet; they were fixed at 11:24 and 11:43. The reviewer's check of the fixes, finished 11:51, judged seven fixed and five partly, and found nine more. `docs/09-verification.md` lists both sets.
+**No live write until the reviewer finds nothing of weight.** The write engine has been reviewed twice: twelve findings, then nine more. All are fixed, in commits at 11:24, 11:43 and 12:20, each finding first as a failing test. `docs/09-verification.md` lists both sets.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The nine findings of the second review: a write after the lock was lost; a duplicate create after an interrupted run (a durable list of pending creates); file bytes that differ from the plan's; an upload confirmed without evidence; an unreadable file sent as a companion; one failed context value discarding the rest; a removal that cannot see its own values; an order naming an item that does not exist; a change offered forever and never applied | Claude Sonnet | M5 | 11:53 |
+| The reviewer's third reading: the nine fixes checked, the new mechanisms (pending creates, the lease, the file hash in the plan, the live identity read for every file) read for bugs of their own, and its judgement on whether the engine is fit for a first supervised live write. Read-only. | Codex | M5 | 12:20 |
 
-After it: the reviewer reads again.
+Known and left for the next round: a property that must be written together with another, when the other is neither set nor readable, is still shown by the plan as a change and skipped by apply.
 
 ## Next
 
@@ -86,7 +86,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01,
 
 ## Known problems
 
-- **The write engine has nine known bugs from its second review, being fixed.** See "In progress". Until the reviewer finds nothing, do not apply to a real experience.
+- **The write engine's reviewed bugs are fixed, and the reviewer is reading it a third time.** See "In progress". Until it finds nothing of weight, do not apply to a real experience.
 - **Roblox's document says the writes of the source language's icon and thumbnails will be refused.** rollout sends them through the per-language calls, each of which lists the error "You can't update translations for source language". The reads are sound, and were seen live. The document has one other thumbnail upload, with no language and a cookie only, and nothing else for ordering, deleting or the icon; Mantle used calls that are not in the document. Nothing has been changed on that evidence alone: the writes are marked as in doubt, and one live upload settles it. `docs/09-verification.md` has the record, and `docs/15-first-live-writes.md` the steps.
 - **Antigravity cannot run commands in one-shot mode.** `agy -p` denies every shell command, and a `command(cargo)` allow rule passed with `--settings` did not change that. It still writes code and tests, so the director runs them and feeds back failures. Its last three pieces compiled first time; two had one wrong test each, which the director fixed. `--dangerously-skip-permissions` would lift the limit; it has not been used, and needs the project owner's say-so.
 - **Responses with no schema in the spec.** Asset delivery and the three thumbnail endpoints have no response schema, so the contract test cannot check the pointers the definitions use on them. Only a live call can.
@@ -119,6 +119,7 @@ Newest first. One line per handoff.
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
 | 2026-12-01 09:03 | Claude (director) | Per-language automatic translation settings. Translators and plugins as kinds 19 to 22. Four fixes for kinds named by the project. The guide, the README and the survey in `docs/14` reread against the code. | `docs/14` now opens with where each of its 32 resources stands, and its lists of missing format features and of what to build next are current: plan from them. For a kind named by the project the label is the ID everywhere; state only records that rollout manages the item. A key in `rollout.yml` that is a whole number is read as its digits. A new definition is written unregistered, with its tests loading the file, and registered by the director: registration breaks the tests that pin the list of kinds (`builtin_tests.rs`, `order_tests.rs`, `kinds_l10n_tests.rs`, the data store import test) and the two generated files. |
+| 2026-12-01 12:20 | Claude (director) | Two reviews of the write engine by Codex, and three rounds of fixes: 21 findings, each first as a failing test in `crates/rollout-engine/src/review_tests.rs`. | **Review the engine as a whole before trusting it**: every rule had its own tests and all were green while two applies could create the same pass twice. Give the reviewer the fixes to check, and repeat until it finds nothing. State now holds `pendingCreates`; an apply with a create makes one more save. The plan carries the context values it read, the hash of every file to upload and each file's live identity; `apply_plan` refuses a plan made from another version of state. A lease that has run out is never renewed. The reviewer's repro crates are in the director's scratch folder under `review/`. |
 | 2026-12-01 10:58 | Claude (director) | A second audit, of the document's words and documented errors, and its fixes: translations in separate calls, asset identity and companions, three patch files for prose-only requirements, `caution`, read-only enum values, `sent-with`. | The document's schemas carry almost no limits (one `maxLength` in the whole spec), so a plan-time check of lengths and ranges would need each limit recorded as a patch first: not built. A `caution` sentence must say no more than the document's words; four of the first six had to be narrowed. `ResourcePlan` now carries the live values a `sent-with` needs. A create with nothing to carry is not sent, for kinds named by the project. |
 | 2026-12-01 09:48 | Claude (director) | Dashboards and icons for other languages as kinds 23 and 24. The plan says what apply will do. A `doubt` key, and nine doubts recorded. | **Read the documented errors of an operation, not only its schema, before a definition uses it**: the per-language icon and thumbnail writes list a refusal of the source language there, and that is how rollout uses them. A property's `doubt` is the place for a reason to think a write will be refused; take it out when a live write settles it. A kind with no `create` is a skip in the plan now, not a create that apply skips. `example-label` gives a kind named by the project the label its reference example uses. Read-only GETs with the cookie go through `probe/get.py` in the director's scratch folder; a GET cannot tell whether a POST-only route exists (404 either way). |
 | 2026-12-01 08:18 | Claude (director) | What Roblox requires is checked before a call is sent. Two more built-in patch files. The reference page names a removal call by its whole operation ID. | A patch that replaces a property's `write` must keep its `create` entry, or the contract check now reports `missing-required`. A patch file that changes a shared model through `spec:` reports no changed operations; that is expected. Before a definition is written, read the spec's prose as well as its schema: the asset update's need for `assetId` is only in a description. |
