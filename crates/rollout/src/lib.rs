@@ -10,9 +10,11 @@ mod apply;
 mod context;
 mod doctor;
 mod import;
+mod init;
 mod outputs;
 mod patch;
 mod plan;
+mod spec;
 mod state;
 
 use std::io::{BufRead, Write};
@@ -41,8 +43,12 @@ pub struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum Command {
+    /// Write a starter rollout.yml and ignore local credentials and state.
+    Init(init::InitArgs),
     /// Browse and call any operation in the spec.
     Api(Box<api::ApiArgs>),
+    /// Show which Roblox API document this build carries.
+    Spec(spec::SpecArgs),
     /// Check the built-in and project overlays.
     Patch(patch::PatchArgs),
     /// Build or extend rollout.yml from a live experience and record its state. Only reads from Roblox.
@@ -180,6 +186,12 @@ async fn run_with_input_and_patches<T: Transport, C: Clock>(
     let (version, command) = (cli.version, cli.command);
     // Project commands load overlays from their own project directory.
     let command = match command {
+        Some(Command::Init(args)) if !version => {
+            return init::run(args, out, err);
+        }
+        Some(Command::Spec(args)) if !version => {
+            return spec::run(args, out, err);
+        }
         Some(Command::Apply(args)) if !version => {
             return apply::run(
                 args,
@@ -263,7 +275,9 @@ async fn run_with_input_and_patches<T: Transport, C: Clock>(
         }
         Some(Command::Patch(args)) => patch::run(args, &loaded, out),
         Some(
-            Command::Plan(_)
+            Command::Init(_)
+            | Command::Spec(_)
+            | Command::Plan(_)
             | Command::Import(_)
             | Command::Doctor(_)
             | Command::State(_)
