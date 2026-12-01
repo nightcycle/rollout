@@ -1,0 +1,103 @@
+# The experience (universe): its settings and links. One per project.
+# The format is documented in docs/13-resource-definitions.md.
+kind: experience
+singleton: true
+
+read:
+  cloud:
+    op: GET apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+  public:
+    op: GET develop/v1/universes/{universeId}
+    params: { universeId: $id }
+
+properties:
+  name:
+    type: string
+    read: cloud:/displayName
+    read-only: true
+  description:
+    type: string
+    read: cloud:/description
+    read-only: true
+  visibility:
+    type: enum
+    read: cloud:/visibility
+    values:
+      - { name: public, wire: PUBLIC }
+      - { name: private, wire: PRIVATE }
+  active:
+    type: boolean
+    read: public:/isActive
+  devices:
+    type: flags
+    members:
+      desktop: cloud:/desktopEnabled
+      mobile: cloud:/mobileEnabled
+      tablet: cloud:/tabletEnabled
+      console: cloud:/consoleEnabled
+      vr: cloud:/vrEnabled
+  voiceChat:
+    type: boolean
+    read: cloud:/voiceChatEnabled
+  privateServers.price:
+    type: integer
+    read: cloud:/privateServerPriceRobux
+  socialLinks.facebook.title:
+    type: string
+    read: cloud:/facebookSocialLink/title
+  socialLinks.facebook.uri:
+    type: string
+    read: cloud:/facebookSocialLink/uri
+  socialLinks.twitter.title:
+    type: string
+    read: cloud:/twitterSocialLink/title
+  socialLinks.twitter.uri:
+    type: string
+    read: cloud:/twitterSocialLink/uri
+  socialLinks.youtube.title:
+    type: string
+    read: cloud:/youtubeSocialLink/title
+  socialLinks.youtube.uri:
+    type: string
+    read: cloud:/youtubeSocialLink/uri
+  socialLinks.twitch.title:
+    type: string
+    read: cloud:/twitchSocialLink/title
+  socialLinks.twitch.uri:
+    type: string
+    read: cloud:/twitchSocialLink/uri
+  socialLinks.discord.title:
+    type: string
+    read: cloud:/discordSocialLink/title
+  socialLinks.discord.uri:
+    type: string
+    read: cloud:/discordSocialLink/uri
+  socialLinks.robloxGroup.title:
+    type: string
+    read: cloud:/robloxGroupSocialLink/title
+  socialLinks.robloxGroup.uri:
+    type: string
+    read: cloud:/robloxGroupSocialLink/uri
+  socialLinks.guilded.title:
+    type: string
+    read: cloud:/guildedSocialLink/title
+  socialLinks.guilded.uri:
+    type: string
+    read: cloud:/guildedSocialLink/uri
+  ageRating:
+    type: string
+    read: cloud:/ageRating
+    read-only: true
+  owner.user:
+    type: string
+    read: cloud:/user
+    read-only: true
+  owner.group:
+    type: string
+    read: cloud:/group
+    read-only: true
+  startPlace:
+    type: string
+    read: cloud:/rootPlace
+    read-only: true

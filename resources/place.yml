@@ -1,0 +1,46 @@
+# A place within the experience.
+# The format is documented in docs/13-resource-definitions.md.
+kind: place
+section: places
+parent: experience
+
+label:
+  fixed:
+    - { when: main:/root, equals: true, use: start }
+  from: main:/displayName
+
+list:
+  op: GET develop/v1/universes/{universeId}/places
+  params: { universeId: $experience.id, limit: 100 }
+  items: /data
+  id: /id
+  page: { param: cursor, next: /nextPageCursor }
+
+read:
+  main:
+    op: GET apis/cloud/v2/universes/{universeId}/places/{placeId}
+    params: { universeId: $experience.id, placeId: $id }
+  history:
+    op: GET apis/place-version-history-api/v1/{placeId}/history
+    params: { placeId: $id, pageSize: 1 }
+    optional: true
+
+properties:
+  name:
+    type: string
+    read: main:/displayName
+  description:
+    type: string
+    read: main:/description
+    default: ""
+  maxPlayers:
+    type: integer
+    read: main:/serverSize
+  file:
+    type: file
+    read: history:/placeVersions/0/version
+    extension: rbxl
+    import:
+      - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
+        params: { assetId: $id }
+        location: /location

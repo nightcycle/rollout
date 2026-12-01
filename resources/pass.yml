@@ -1,0 +1,53 @@
+# A game pass sold in the experience.
+# The format is documented in docs/13-resource-definitions.md.
+kind: pass
+section: passes
+parent: experience
+
+label:
+  from: main:/name
+
+list:
+  op: GET apis/game-passes/v1/universes/{universeId}/game-passes/creator
+  params: { universeId: $experience.id }
+  items: /gamePasses
+  id: /gamePassId
+  page: { param: pageToken, next: /nextPageToken }
+
+read:
+  main:
+    op: GET apis/game-passes/v1/universes/{universeId}/game-passes/{gamePassId}/creator
+    params: { universeId: $experience.id, gamePassId: $id }
+
+properties:
+  name:
+    type: string
+    read: main:/name
+  description:
+    type: string
+    read: main:/description
+    default: ""
+  forSale:
+    type: boolean
+    read: main:/isForSale
+  price:
+    type: integer
+    read: main:/priceInformation/defaultPriceInRobux
+  regionalPricing:
+    type: boolean
+    read: main:/isManagedPricingEnabled
+  trial:
+    type: boolean
+    read: main:/isTrialEnabled
+  icon:
+    type: file
+    read: main:/iconAssetId
+    extension: png
+    import:
+      - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
+        params: { assetId: $value }
+        location: /location
+      - op: GET thumbnails/v1/game-passes
+        params: { gamePassIds: $id, size: 150x150, format: Png }
+        location: /data/0/imageUrl
+        lossy: true

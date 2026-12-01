@@ -4,12 +4,14 @@
 //! the spec, reads properties out of JSON that someone else fetched, and compares desired
 //! values with what was read. It makes no network calls.
 
+mod builtin;
 mod contract;
 mod definition;
 mod desired;
 mod helpers;
 mod observe;
 
+pub use builtin::{builtin, builtin_definition};
 pub use contract::{ContractProblem, validate};
 pub use definition::{
     Definition, DefinitionError, EnumValue, FixedLabel, Grade, ImportSource, LabelRule, ListDef,
@@ -19,5 +21,7 @@ pub use desired::{Difference, compare, normalize_desired};
 pub use helpers::{ParamContext, resolve_params, sources_needed, suggest_label, to_label};
 pub use observe::{Observed, Sources, observe, observe_property};
 
+#[cfg(test)]
+mod builtin_tests;
 #[cfg(test)]
 mod tests;
