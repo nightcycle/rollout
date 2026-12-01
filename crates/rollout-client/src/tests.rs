@@ -679,3 +679,95 @@ fn planned_request_debug_hides_credentials() {
     let both = creds(true, true);
     assert!(!format!("{both:?}").contains(KEY));
 }
+
+// ---------------------------------------------------------------- fetch_url
+
+const CDN: &str = "https://c0.example-cdn.com/path/to/file.png?sig=SECRETSIG&exp=9";
+
+fn fetch(client: &TestClient, url: &str) -> Result<Vec<u8>, ClientError> {
+    run(client.fetch_url(url))
+}
+
+#[test]
+fn fetch_url_returns_the_body() {
+    let (client, transport, _) = client_for(twin_spec(), creds(true, true));
+    transport.push_response(200, vec![], b"PNGDATA".to_vec());
+    assert_eq!(fetch(&client, CDN).unwrap(), b"PNGDATA".to_vec());
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].url, CDN);
+    assert_eq!(requests[0].method, rollout_http::Method::Get);
+}
+
+#[test]
+fn fetch_url_sends_no_credentials() {
+    let (client, transport, _) = client_for(twin_spec(), creds(true, true));
+    transport.push_response(200, vec![], b"x".to_vec());
+    fetch(&client, CDN).unwrap();
+    let request = &transport.requests()[0];
+    assert!(request.headers.is_empty(), "{:?}", request.headers);
+    let text = format!("{request:?}");
+    assert!(!text.contains(KEY) && !text.contains(COOKIE));
+}
+
+#[test]
+fn fetch_url_404_is_a_download_error_with_status() {
+    let (client, transport, _) = client_for(twin_spec(), creds(true, true));
+    transport.push_response(404, vec![], b"nope".to_vec());
+    let error = fetch(&client, CDN).unwrap_err();
+    assert!(
+        matches!(&error, ClientError::Download { message, .. } if message.contains("404")),
+        "{error:?}"
+    );
+}
+
+#[test]
+fn fetch_url_network_failure_is_a_download_error() {
+    let (client, transport, _) = client_for(twin_spec(), creds(false, false));
+    transport.push_error(TransportError::Other(format!("connect failed for {CDN}")));
+    let error = fetch(&client, CDN).unwrap_err();
+    assert!(matches!(error, ClientError::Download { .. }), "{error:?}");
+    let text = error.to_string();
+    assert!(
+        !text.contains("SECRETSIG") && !text.contains("/path/to"),
+        "{text}"
+    );
+}
+
+#[test]
+fn fetch_url_refuses_http_without_a_request() {
+    let (client, transport, _) = client_for(twin_spec(), creds(true, true));
+    for url in [
+        "http://c0.example-cdn.com/a.png",
+        "ftp://x/y",
+        "nothing",
+        "",
+    ] {
+        let error = fetch(&client, url).unwrap_err();
+        assert!(matches!(error, ClientError::Download { .. }), "{url}");
+    }
+    assert!(transport.requests().is_empty());
+}
+
+#[test]
+fn fetch_url_error_holds_the_host_only() {
+    let (client, transport, _) = client_for(twin_spec(), creds(true, true));
+    transport.push_response(500, vec![], b"".to_vec());
+    let error = fetch(&client, CDN).unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains("c0.example-cdn.com"), "{text}");
+    for leaked in ["SECRETSIG", "/path/to", "file.png", "sig=", "https://"] {
+        assert!(!text.contains(leaked), "{text}");
+    }
+    assert!(!format!("{error:?}").contains("SECRETSIG"));
+}
+
+#[test]
+fn url_host_strips_credentials_port_and_path() {
+    assert_eq!(
+        url_host("https://user:pw@h.example.com:8443/a?b=c"),
+        "h.example.com"
+    );
+    assert_eq!(url_host("https://h.example.com#frag"), "h.example.com");
+    assert_eq!(url_host("https://"), UNKNOWN_HOST);
+}

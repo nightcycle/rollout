@@ -2,6 +2,7 @@
 //!
 //! See `docs/02-architecture.md` and `docs/07-project-and-cli.md`.
 
+pub mod import;
 pub mod plan;
 pub mod project;
 pub mod reader;
@@ -9,6 +10,10 @@ pub mod reader;
 #[cfg(test)]
 mod testing;
 
+pub use import::{
+    Binding, ImportInput, ImportOptions, ImportResult, ImportedFile, SkippedImport, apply_to_state,
+    import, merge_into_sections,
+};
 pub use plan::{Action, Plan, PlanInput, PropertyChange, ResourcePlan, Skipped, file_sha256, plan};
 pub use project::{
     AuthMode, Environment, Project, ProjectError, current_branch, get_path, glob_match, leaves,

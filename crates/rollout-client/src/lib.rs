@@ -188,6 +188,9 @@ pub enum ClientError {
         #[source]
         source: SendError,
     },
+    /// A file download failed. Only the host is named: CDN URLs can carry signed query strings.
+    #[error("download from {url_host}: {message}")]
+    Download { url_host: String, message: String },
 }
 
 /// Calls operations from a [`Spec`] through a [`Sender`].
@@ -443,6 +446,36 @@ impl<T: Transport, C: Clock> Client<T, C> {
         })
     }
 
+    /// GET a URL with no credentials, through the same sender (rate limits do not apply; retries do).
+    /// Only `https://` URLs are accepted; anything else is `ClientError::Download` without a request being made.
+    /// A non-2xx answer is `ClientError::Download` with the status.
+    pub async fn fetch_url(&self, url: &str) -> Result<Vec<u8>, ClientError> {
+        let host = url_host(url);
+        let download = |message: String| ClientError::Download {
+            url_host: host.clone(),
+            message,
+        };
+        let has_https = url
+            .get(..8)
+            .is_some_and(|prefix| prefix.eq_ignore_ascii_case("https://"));
+        if !has_https {
+            return Err(download("only https:// URLs are accepted".to_owned()));
+        }
+        if host.is_empty() || host == UNKNOWN_HOST {
+            return Err(download("the URL has no host".to_owned()));
+        }
+        let request = HttpRequest::new(rollout_http::Method::Get, url);
+        let response = self
+            .sender
+            .send(request, SendOptions { csrf: false })
+            .await
+            .map_err(|source| download(source.to_string().replace(url, &host)))?;
+        if !response.is_success() {
+            return Err(download(format!("HTTP {}", response.status)));
+        }
+        Ok(response.body)
+    }
+
     fn secrets(&self) -> Vec<&Secret> {
         self.credentials
             .api_key
@@ -514,6 +547,28 @@ impl<T: Transport, C: Clock> Client<T, C> {
             operation: op.id.clone(),
             reason: reason.to_owned(),
         })
+    }
+}
+
+const UNKNOWN_HOST: &str = "(unknown host)";
+
+/// The host of a URL, without scheme, credentials, port, path or query.
+fn url_host(url: &str) -> String {
+    let rest = url.split_once("://").map_or(url, |(_, rest)| rest);
+    let authority = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let authority = authority.rsplit('@').next().unwrap_or("");
+    let host = if authority.starts_with('[') {
+        authority
+            .split_once(']')
+            .map_or(authority, |(h, _)| h)
+            .trim_start_matches('[')
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() || host.contains(char::is_whitespace) {
+        UNKNOWN_HOST.to_owned()
+    } else {
+        host.to_owned()
     }
 }
 
