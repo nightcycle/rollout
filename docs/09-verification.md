@@ -346,7 +346,25 @@ All nine were fixed in a third commit.
 | E | Two runs that read the same expired lock can both take it: the takeover deletes whatever lock is there. Older than this review. |
 | | A property that must be written with another under a mask, when the other is neither set nor readable, is offered by every plan and skipped by every apply. |
 
-Its judgement: not yet fit for a first supervised write, because of A, E and B. All six were fixed in a fourth commit, and the reviewer reads again.
+Its judgement: not yet fit for a first supervised write, because of A, E and B. All six were fixed in a fourth commit.
+
+**The fourth reading.** B, C, D and the known gap it judged fixed; A and E partly. Its two judgements, in its words:
+
+> Yes: the engine is fit for a first supervised live write to the sandbox on your stated terms. The remaining ownership defects require competing runs; the deadline and refused-retry cases require delays that the supervised script stops to investigate; and the `state mv` bypass is outside that script. [...] This is permission to test the documented behavior under supervision, not evidence that Roblox accepts the writes.
+
+and that it is **not ready for unattended use**. The stated terms were: one person, one environment, local state or a data store nobody else is using, one step at a time with the plan read before each apply, and the steps of `docs/15-first-live-writes.md` as the script.
+
+What stands between it and unattended use, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | The local store's lock is not exclusive between processes: its comparison and its rename are two steps under a mutex only one process holds. |
+| 2 | A call can still be sent after the lease has ended: the lease's end is turned into a time on another clock too generously, and a wait is not followed by a check. |
+| 3 | `rollout state mv` moves a binding and leaves the record of a create in progress behind, so the moved item can be replaced again. |
+| 4 | A run's lock owner is its process ID and the second it started, which two CI containers can share. |
+| 5 | A call that ran out of time is taken for a lost lock, so the record of a create known not to have been made is never cleared in the stored state. |
+
+Being fixed in a fifth round; the reviewer reads again after it, for unattended use.
 
 ## Tests
 

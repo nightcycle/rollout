@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 13:02
+Last updated: 2026-12-01 13:13
 
 ## Progress
 
@@ -47,11 +47,13 @@ The live results are in `docs/09-verification.md`.
 
 ## In progress
 
-**No live write until the reviewer finds nothing of weight.** The write engine has been reviewed three times: twelve findings, nine, then six. All are fixed, in commits at 11:24, 11:43, 12:20 and 13:02, each finding first as a failing test. `docs/09-verification.md` lists all three sets.
+**A first live write may now be made under supervision, once the owner allows it. Not unattended.** The write engine has been reviewed four times by Codex: twelve findings, nine, six, then five. The fourth reading, finished 13:12, judges it fit for a first live write to the sandbox by one person, one step at a time with the plan read before each apply, and not fit for unattended use. `docs/09-verification.md` has every finding and the judgement in the reviewer's words.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The reviewer's fourth reading: the six fixes checked; the conditional lock, the time by which a call may be sent, and the settling of pending creates read for bugs of their own; and two plain judgements, one on a first supervised write to the sandbox, one on unattended use. Read-only. | Codex | M5 | 13:02 |
+| What stands between the engine and unattended use: a lock owner two runs can share; a local-store lock that is not exclusive between processes; a call that can still be sent after the lease has ended; a call out of time taken for a lost lock; `rollout state mv` leaving a pending create behind | Claude Sonnet | M5 | 13:13 |
+
+After it: the reviewer reads a fifth time, for unattended use.
 
 ## Next
 
@@ -63,7 +65,7 @@ The live results are in `docs/09-verification.md`.
 
 | Question | Blocks | Where |
 |---|---|---|
-| May the director write to the sandbox experience? It now also settles whether thumbnails and the icon work at all for the source language. | The live check of state, then every write check in M5, and the reads of twelve kinds the sandbox has nothing of. `docs/15-first-live-writes.md` lists every step, what it changes and what is left behind. | `AGENTS.md` says to ask first |
+| May the director write to the sandbox experience? The write engine has now been reviewed four times and is judged fit for it, one step at a time. It also settles whether thumbnails and the icon work at all for the source language. | The live check of state, then every write check in M5, and the reads of twelve kinds the sandbox has nothing of. `docs/15-first-live-writes.md` lists every step, what it changes and what is left behind. | `AGENTS.md` says to ask first |
 | Push `dev`, or merge it to `main`? | CI has never run, and the watcher cannot run until its workflow is on the default branch | |
 | Add the `universe.localization:read` scope to the API key | Checking the localization reads, and now the experience's source language and icon, which are skipped with that reason until then | "Live check through the binary" in `docs/09-verification.md` |
 | May Antigravity run with `--dangerously-skip-permissions`? | Nothing; it only affects how much the director re-runs | "Known problems" below |
@@ -84,7 +86,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01,
 
 ## Known problems
 
-- **The write engine's reviewed bugs are fixed, and the reviewer is reading it a fourth time.** See "In progress". Until it finds nothing of weight, do not apply to a real experience.
+- **Do not run `rollout apply` unattended.** Four reviews of the write engine leave five known faults, being fixed, that need two runs at once or a long wait on a rate limit. See "In progress". A single supervised run is judged safe to try.
 - **The save of state is not timed inside the store.** Every write to Roblox carries the time by which it may still be sent; a save of state to a data store is checked against the lease before it starts, and may then retry inside the store's own client.
 - **Roblox's document says the writes of the source language's icon and thumbnails will be refused.** rollout sends them through the per-language calls, each of which lists the error "You can't update translations for source language". The reads are sound, and were seen live. The document has one other thumbnail upload, with no language and a cookie only, and nothing else for ordering, deleting or the icon; Mantle used calls that are not in the document. Nothing has been changed on that evidence alone: the writes are marked as in doubt, and one live upload settles it. `docs/09-verification.md` has the record, and `docs/15-first-live-writes.md` the steps.
 - **Antigravity cannot run commands in one-shot mode.** `agy -p` denies every shell command, and a `command(cargo)` allow rule passed with `--settings` did not change that. It still writes code and tests, so the director runs them and feeds back failures. Its last three pieces compiled first time; two had one wrong test each, which the director fixed. `--dangerously-skip-permissions` would lift the limit; it has not been used, and needs the project owner's say-so.
