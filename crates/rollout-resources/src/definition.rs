@@ -5,8 +5,8 @@ use thiserror::Error;
 
 use crate::desired::{canonical_json, normalize_desired};
 use crate::writes::{
-    OrderDef, RemoveDef, TargetDef, Targets, WriteRef, parse_create, parse_order, parse_remove,
-    parse_update, parse_write, parse_write_ref, parse_write_when,
+    BodyKind, OrderDef, RemoveDef, TargetDef, Targets, WriteRef, parse_create, parse_order,
+    parse_remove, parse_update, parse_write, parse_write_ref, parse_write_when,
 };
 
 /// One resource kind, as written in a file under `resources/`.
@@ -157,12 +157,16 @@ pub struct EnumValue {
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct ImportSource {
+    /// The operation that is called. Empty for an entry that gives `url`, which makes no call.
     pub op: String,
     pub params: Vec<(String, ParamValue)>,
     pub anonymous: bool,
     pub location: Option<String>,
     pub body: bool,
     pub lossy: bool,
+    /// A URL the listed item (or a source) already carries: download it directly, with no call.
+    /// Set instead of `op`.
+    pub url: Option<ReadRef>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
@@ -511,14 +515,13 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
             }
         }
     } else {
-        for (key, present) in [
-            ("section", section.is_some()),
-            ("list", list_value.is_some()),
-            ("label", label_value.is_some()),
-        ] {
-            if !present {
-                return invalid(key, "required unless `singleton` is true");
-            }
+        // A kind without a `list` cannot be enumerated: rollout manages only the items in its
+        // state, so it needs no `label` rules either.
+        if section.is_none() {
+            return invalid("section", "required unless `singleton` is true");
+        }
+        if list_value.is_some() && label_value.is_none() {
+            return invalid("label", "required for a kind with a `list`");
         }
     }
 
@@ -924,6 +927,23 @@ fn parse_property(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Pro
         Some(v) => parse_write(v, &write_loc, targets)?,
         None => Vec::new(),
     };
+    if matches!(kind, PropertyKind::File { .. }) {
+        for reference in &write {
+            let nested = reference
+                .pointer
+                .get(1..)
+                .is_some_and(|rest| rest.contains('/'));
+            if nested && targets.body(&reference.target) == Some(BodyKind::Multipart) {
+                return invalid(
+                    write_loc,
+                    format!(
+                        "a file is one form field, so its pointer has one segment, found \"{}\"",
+                        reference.pointer
+                    ),
+                );
+            }
+        }
+    }
     let write_when = match write_when_value {
         Some(v) => parse_write_when(v, &write_when_loc)?,
         None => Vec::new(),
@@ -1060,13 +1080,51 @@ fn parse_imports(value: &Value, loc: &str) -> Parsed<Vec<ImportSource>> {
     for (i, item) in items.iter().enumerate() {
         let here = format!("{loc}[{i}]");
         let mut o = Obj::new(item, &here)?;
-        let op = o.required_string("op")?;
-        let params = parse_params(o.raw("params"), &o.at("params"))?;
-        let anonymous = o.boolean("anonymous")?.unwrap_or(false);
+        let url_loc = o.at("url");
+        let url_value = o.raw("url");
+        let op_loc = o.at("op");
+        let op = o.string("op")?;
+        let params_loc = o.at("params");
+        let params_value = o.raw("params");
+        let anonymous_loc = o.at("anonymous");
+        let anonymous_value = o.boolean("anonymous")?;
+        let location_loc = o.at("location");
         let location = o.pointer_selecting("location")?;
-        let body = o.boolean("body")?.unwrap_or(false);
+        let body_loc = o.at("body");
+        let body = o.boolean("body")?;
         let lossy = o.boolean("lossy")?.unwrap_or(false);
         o.finish()?;
+        if let Some(url_value) = url_value {
+            if op.is_some() {
+                return invalid(here, "has either `op` or `url`, not both");
+            }
+            for (loc, present) in [
+                (params_loc, params_value.is_some()),
+                (anonymous_loc, anonymous_value.is_some()),
+                (location_loc, location.is_some()),
+                (body_loc, body.is_some()),
+            ] {
+                if present {
+                    return invalid(loc, "not allowed with `url`, which makes no call");
+                }
+            }
+            out.push(ImportSource {
+                op: String::new(),
+                params: Vec::new(),
+                anonymous: false,
+                location: None,
+                body: false,
+                lossy,
+                url: Some(read_ref_value(url_value, &url_loc, true)?),
+            });
+            continue;
+        }
+        let Some(op) = op else {
+            return invalid(op_loc, "required key is missing (or give `url` instead)");
+        };
+        let params = parse_params(params_value, &params_loc)?;
+        let anonymous = anonymous_value.unwrap_or(false);
+        let body = body.unwrap_or(false);
         if location.is_some() == body {
             return invalid(here, "needs exactly one of `location` and `body: true`");
         }
@@ -1077,6 +1135,7 @@ fn parse_imports(value: &Value, loc: &str) -> Parsed<Vec<ImportSource>> {
             location,
             body,
             lossy,
+            url: None,
         });
     }
     Ok(out)

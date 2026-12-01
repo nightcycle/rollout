@@ -23,7 +23,7 @@ pub struct TargetDef {
     pub op: String,
     pub params: Vec<(String, ParamValue)>,
     pub body: BodyKind,
-    /// The query parameter that lists the fields written (`json` bodies only).
+    /// The query parameter that lists the fields written (`json` and `multipart` bodies).
     pub mask: Option<String>,
     /// Pointer to the new resource's ID in the response (`create` only).
     pub id: Option<String>,
@@ -32,6 +32,25 @@ pub struct TargetDef {
     pub costs_robux: bool,
     /// Body fields sent on every call: pointer to value, in file order.
     pub fixed: Vec<(String, FixedValue)>,
+    /// How to wait for the operation this call starts ("Waiting for an operation" in `docs/13`).
+    /// Only `create` and update targets have one.
+    pub wait: Option<Box<WaitDef>>,
+}
+
+/// How to wait for an operation that a write call started.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaitDef {
+    /// The operation that reports progress. A GET.
+    pub op: String,
+    pub params: Vec<(String, ParamValue)>,
+    /// Pointer, in the write's own response, to the ID of the operation to wait for.
+    pub operation: String,
+    /// The parameter of `op` that takes that ID.
+    pub param: String,
+    /// Pointer that reads `true` when the operation has finished.
+    pub done: String,
+    /// Pointer to the reason, present when the operation finished by failing.
+    pub failed: Option<String>,
 }
 
 /// A body field sent on every call: a constant, or an ID taken from the context.
@@ -81,7 +100,7 @@ pub(crate) struct Targets<'a> {
 }
 
 impl Targets<'_> {
-    fn body(&self, name: &str) -> Option<BodyKind> {
+    pub(crate) fn body(&self, name: &str) -> Option<BodyKind> {
         if name == "create" {
             self.create.map(|t| t.body)
         } else {
@@ -119,10 +138,6 @@ fn check_write_pointer(pointer: &str, body: BodyKind, loc: &str) -> Parsed<()> {
         BodyKind::Multipart if pointer.is_empty() => invalid(
             loc,
             "a pointer into a multipart body must name a form field",
-        ),
-        BodyKind::Multipart if pointer.get(1..).is_some_and(|rest| rest.contains('/')) => invalid(
-            loc,
-            format!("a multipart pointer is a single form field name, found \"{pointer}\""),
         ),
         _ => Ok(()),
     }
@@ -266,7 +281,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         return invalid(body_loc, "a `remove` call has `body: none` or `body: json`");
     }
     if role == TargetRole::Remove {
-        for key in ["mask", "id", "identity", "costs-robux"] {
+        for key in ["mask", "id", "identity", "costs-robux", "wait"] {
             if o.raw(key).is_some() {
                 return invalid(o.at(key), format!("`{key}` is not allowed on `remove`"));
             }
@@ -274,8 +289,11 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     }
     let mask_loc = o.at("mask");
     let mask = o.string("mask")?;
-    if mask.is_some() && body != BodyKind::Json {
-        return invalid(mask_loc, "`mask` is only allowed with `body: json`");
+    if mask.is_some() && !matches!(body, BodyKind::Json | BodyKind::Multipart) {
+        return invalid(
+            mask_loc,
+            "`mask` is only allowed with `body: json` or `body: multipart`",
+        );
     }
     let id_loc = o.at("id");
     let id = o.pointer("id")?;
@@ -286,8 +304,13 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     let costs_robux = o.boolean("costs-robux")?.unwrap_or(false);
     let fixed_loc = o.at("fixed");
     let fixed_value = o.raw("fixed");
+    let wait_loc = o.at("wait");
+    let wait_value = o.raw("wait");
     o.finish()?;
     let fixed = parse_fixed(fixed_value, &fixed_loc, body)?;
+    let wait = wait_value
+        .map(|v| parse_wait(v, &wait_loc).map(Box::new))
+        .transpose()?;
     Ok(TargetDef {
         op,
         params,
@@ -297,7 +320,44 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         identity,
         costs_robux,
         fixed,
+        wait,
     })
+}
+
+/// The `wait` key of `create` or an update target.
+fn parse_wait(value: &Value, loc: &str) -> Parsed<WaitDef> {
+    let mut o = Obj::new(value, loc)?;
+    let op = o.required_string("op")?;
+    let params = parse_params(o.raw("params"), &o.at("params"))?;
+    let operation_loc = o.at("operation");
+    let operation = non_empty_pointer(o.pointer("operation")?, operation_loc)?;
+    let param = o.required_string("param")?;
+    let done_loc = o.at("done");
+    let done = non_empty_pointer(o.pointer("done")?, done_loc)?;
+    let failed_loc = o.at("failed");
+    let failed = match o.pointer("failed")? {
+        Some(pointer) if pointer.is_empty() => {
+            return invalid(failed_loc, "a pointer here must name a field");
+        }
+        other => other,
+    };
+    o.finish()?;
+    Ok(WaitDef {
+        op,
+        params,
+        operation,
+        param,
+        done,
+        failed,
+    })
+}
+
+fn non_empty_pointer(pointer: Option<String>, loc: String) -> Parsed<String> {
+    match pointer {
+        None => invalid(loc, "required key is missing"),
+        Some(p) if p.is_empty() => invalid(loc, "a pointer here must name a field"),
+        Some(p) => Ok(p),
+    }
 }
 
 pub(crate) fn parse_create(value: &Value) -> Parsed<TargetDef> {

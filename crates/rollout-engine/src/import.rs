@@ -25,6 +25,9 @@ use crate::reader::{
     ContextRead, EngineError, LiveItem, ReadContext, list_items, read_context_full, read_sources,
 };
 
+/// Why import finds nothing of a kind that has no `list`.
+const CANNOT_LIST_REASON: &str = "Roblox cannot list these; rollout knows only the ones in its state. Adopt one with rollout state bind.";
+
 /// What to do with file properties.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct ImportOptions {
@@ -203,20 +206,44 @@ pub async fn import<T: Transport, C: Clock>(
         } else {
             ContextRead::default()
         };
-        let items = match list_items(client, definition, &context, &ctx, &mut result.warnings).await
-        {
-            Ok(items) => items,
-            Err(EngineError::List { message, .. }) => {
-                result.skipped.push(SkippedImport {
-                    address: section.to_owned(),
-                    property: None,
-                    reason: format!("could not be listed: {message}"),
-                });
-                continue;
+        // Each item with the label it must keep, when state already gives it one.
+        let mut found: Vec<(Option<String>, LiveItem)> = Vec::new();
+        if definition.list.is_none() {
+            // Roblox cannot list these, so nothing is discovered: only the items already bound
+            // in state are read, each by its ID.
+            for (address, bound) in &input.state.resources {
+                if let Some(label) = address.strip_prefix(&format!("{section}.")) {
+                    found.push((
+                        Some(label.to_owned()),
+                        LiveItem {
+                            id: bound.id.clone(),
+                            item: Value::Null,
+                        },
+                    ));
+                }
             }
-            Err(other) => return Err(other),
-        };
-        if items.is_empty() {
+            result.skipped.push(SkippedImport {
+                address: section.to_owned(),
+                property: None,
+                reason: CANNOT_LIST_REASON.to_owned(),
+            });
+        } else {
+            // A kind that cannot be listed is left out, with the reason: a key without that scope
+            // should not stop everything else from being imported.
+            match list_items(client, definition, &context, &ctx, &mut result.warnings).await {
+                Ok(items) => found.extend(items.into_iter().map(|item| (None, item))),
+                Err(EngineError::List { message, .. }) => {
+                    result.skipped.push(SkippedImport {
+                        address: section.to_owned(),
+                        property: None,
+                        reason: format!("could not be listed: {message}"),
+                    });
+                    continue;
+                }
+                Err(other) => return Err(other),
+            }
+        }
+        if found.is_empty() {
             continue;
         }
         let prefix = format!("{section}.");
@@ -228,7 +255,7 @@ pub async fn import<T: Transport, C: Clock>(
             .map(str::to_owned)
             .collect();
         let mut labelled = Map::new();
-        for LiveItem { id, item } in items {
+        for (kept, LiveItem { id, item }) in found {
             let sources = read_sources(
                 client,
                 definition,
@@ -240,8 +267,11 @@ pub async fn import<T: Transport, C: Clock>(
                 &mut result.warnings,
             )
             .await;
-            let label = bound_label(input.state, &prefix, &id)
-                .filter(|label| !labelled.contains_key(label))
+            let label = kept
+                .or_else(|| {
+                    bound_label(input.state, &prefix, &id)
+                        .filter(|label| !labelled.contains_key(label))
+                })
                 .unwrap_or_else(|| suggest_label(definition, &sources, &taken));
             taken.insert(label.clone());
             let address = format!("{prefix}{label}");
@@ -321,7 +351,7 @@ async fn import_resource<T: Transport, C: Clock>(
                     resource,
                     &name,
                     (extension.as_deref(), import),
-                    &known,
+                    (&known, sources),
                     result,
                 )
                 .await
@@ -354,8 +384,8 @@ async fn import_file<T: Transport, C: Clock>(
     input: &ImportInput<'_>,
     resource: &Resource<'_>,
     name: &str,
-    (extension, sources): (Option<&str>, &[ImportSource]),
-    identity: &Value,
+    (extension, entries): (Option<&str>, &[ImportSource]),
+    (identity, read): (&Value, &Sources),
     result: &mut ImportResult,
 ) -> Option<Value> {
     let Value::String(remote_id) = identity else {
@@ -389,13 +419,20 @@ async fn import_file<T: Transport, C: Clock>(
 
     let mut failures = Vec::new();
     let mut found = None;
-    for source in sources {
-        match fetch_source(client, resource, source, identity).await {
+    for source in entries {
+        match fetch_source(client, resource, source, identity, read).await {
             Ok(bytes) => {
                 found = Some((bytes, source.lossy));
                 break;
             }
-            Err(reason) => failures.push(format!("{}: {reason}", source.op)),
+            Err(reason) => {
+                let name = if source.url.is_some() {
+                    "url"
+                } else {
+                    source.op.as_str()
+                };
+                failures.push(format!("{name}: {reason}"));
+            }
         }
     }
     let Some((bytes, lossy)) = found else {
@@ -441,7 +478,28 @@ async fn fetch_source<T: Transport, C: Clock>(
     resource: &Resource<'_>,
     source: &ImportSource,
     identity: &Value,
+    read: &Sources,
 ) -> Result<Vec<u8>, String> {
+    // An entry that gives `url` makes no call: the item (or a source) already carries the URL.
+    if let Some(reference) = &source.url {
+        let resolved = resolve_pointer(&reference.pointer, &resource.ctx.values)?;
+        let mut scratch = Warnings::new();
+        let url = read
+            .get(&reference.source)
+            .and_then(|json| {
+                Reader::new(json, "import", &mut scratch)
+                    .value(&resolved)
+                    .known()
+            })
+            .and_then(Value::as_str)
+            .filter(|url| !url.is_empty())
+            .ok_or_else(|| format!("no URL at `{}:{}`", reference.source, reference.pointer))?;
+        let bytes = client.fetch_url(url).await.map_err(|e| e.to_string())?;
+        if bytes.is_empty() {
+            return Err("the download was empty".to_owned());
+        }
+        return Ok(bytes);
+    }
     let context = ParamContext {
         id: Some(resource.id),
         experience_id: Some(resource.context.experience_id),

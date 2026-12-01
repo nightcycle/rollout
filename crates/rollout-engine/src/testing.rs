@@ -61,6 +61,26 @@ pub fn routed_client() -> (RoutedClient, RoutedTransport) {
     (test_client(transport.clone()), transport)
 }
 
+/// Like [`routed_client`], and the clock the client waits and retries through, so a test can see
+/// how long it waited without really waiting.
+pub fn routed_client_with_clock() -> (RoutedClient, RoutedTransport, FakeClock) {
+    let transport = RoutedTransport::new();
+    let clock = FakeClock::new();
+    let sender = Sender::new(
+        transport.clone(),
+        clock.clone(),
+        RetryPolicy {
+            max_attempts: 1,
+            base_delay: Duration::ZERO,
+            max_delay: Duration::ZERO,
+            max_retry_after: Duration::ZERO,
+        },
+    );
+    let client =
+        Client::new(spec(), sender, both_credentials()).with_cookie_policy(CookiePolicy::Allow);
+    (client, transport, clock)
+}
+
 /// Like [`routed_client`], with a key and no cookie, or a key and a cookie the policy forbids.
 pub fn routed_client_without_cookie(
     with_cookie_but_key_only: bool,

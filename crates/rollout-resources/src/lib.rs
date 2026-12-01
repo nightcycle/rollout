@@ -28,11 +28,13 @@ pub use helpers::{
 };
 pub use observe::{Observed, Sources, observe, observe_property};
 pub use plan::{
-    FilePart, WriteBody, WriteCall, plan_create, plan_order, plan_remove, plan_update, wire_value,
-    written_together,
+    FilePart, WaitCall, WriteBody, WriteCall, plan_create, plan_order, plan_remove, plan_update,
+    wire_value, written_together,
 };
-pub use writes::{BodyKind, FixedValue, OrderDef, RemoveDef, TargetDef, WriteRef};
+pub use writes::{BodyKind, FixedValue, OrderDef, RemoveDef, TargetDef, WaitDef, WriteRef};
 
+#[cfg(test)]
+mod asset_tests;
 #[cfg(test)]
 mod builtin_tests;
 #[cfg(test)]

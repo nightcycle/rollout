@@ -877,3 +877,83 @@ fn the_import_flags_are_part_of_the_help() {
     assert_eq!(missing.code, 2);
     assert!(router.requests().is_empty());
 }
+
+// ------------------------------------------------ a kind Roblox cannot list
+
+#[test]
+fn the_report_shows_the_items_read_from_state_for_a_kind_that_cannot_be_listed() {
+    use rollout_engine::{Binding, Environment, ImportResult, SkippedImport};
+    use rollout_resources::Definition;
+
+    let definition = Definition::from_yaml_str(
+        "kind: asset
+section: assets
+read:
+  main: { op: 'GET apis/assets/v1/assets/{assetId}' }
+properties: {}
+",
+    )
+    .unwrap();
+    let environment = Environment {
+        name: "production".to_owned(),
+        universe: "5".to_owned(),
+        branches: Vec::new(),
+        overrides: None,
+    };
+    let skip = SkippedImport {
+        address: "assets".to_owned(),
+        property: None,
+        reason: "Roblox cannot list these; rollout knows only the ones in its state. Adopt one with rollout state bind.".to_owned(),
+    };
+    let report = |bindings: Vec<Binding>| {
+        let result = ImportResult {
+            sections: serde_json::Map::new(),
+            bindings,
+            files: Vec::new(),
+            skipped: vec![skip.clone()],
+            warnings: Default::default(),
+        };
+        let mut out = Vec::new();
+        super::print_report(
+            &super::Report {
+                environment: &environment,
+                definitions: std::slice::from_ref(&definition),
+                result: &result,
+                added: 0,
+                yml_written: false,
+            },
+            &mut out,
+        );
+        String::from_utf8(out).unwrap()
+    };
+    // Nothing in state: the kind is skipped, with the reason.
+    let text = report(Vec::new());
+    assert!(
+        text.contains(
+            "assets: skipped
+"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("  assets: Roblox cannot list these;"),
+        "{text}"
+    );
+    assert!(text.contains("rollout state bind"), "{text}");
+    // Items in state are listed, and the reason is still given.
+    let text = report(vec![Binding {
+        address: "assets.logo".to_owned(),
+        id: "9".to_owned(),
+    }]);
+    assert!(
+        text.contains(
+            "assets: 1 (logo)
+"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("  assets: Roblox cannot list these;"),
+        "{text}"
+    );
+}

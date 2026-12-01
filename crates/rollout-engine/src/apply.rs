@@ -5,15 +5,16 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
+use std::time::Duration;
 
 use rollout_client::{
     CallBody, CallOptions, CallOutcome, Client, ClientError, FormFile, content_type_for,
 };
 use rollout_http::{Clock, Transport};
-use rollout_lenient::{Reader, Warning, Warnings};
+use rollout_lenient::{Presence, Reader, Warning, Warnings};
 use rollout_resources::{
-    Definition, Difference, Observed, ParamContext, PropertyKind, RemoveDef, Sources, WriteBody,
-    WriteCall, compare, listing_uses_context, observe_property, plan_create, plan_order,
+    Definition, Difference, Observed, ParamContext, PropertyKind, RemoveDef, Sources, WaitCall,
+    WriteBody, WriteCall, compare, listing_uses_context, observe_property, plan_create, plan_order,
     plan_remove, plan_update, read_failure, reading_uses_context, reads_item, sources_needed,
     writing_uses_context, written_together,
 };
@@ -34,6 +35,12 @@ const NO_IDENTITY_REASON: &str = "uploaded, but its new identity could not be re
 /// The `name` of a skip that concerns the whole resource, not one property.
 const RESOURCE_CREATE: &str = "(create)";
 const RESOURCE_REMOVE: &str = "(remove)";
+/// How long to wait before each progress call on an operation: 1, 2, 4 and 8 seconds, then every
+/// 15, until `WAIT_LIMIT` of waiting has passed in total ("Waiting for an operation" in
+/// `docs/13`).
+const WAIT_STEPS: [u64; 4] = [1, 2, 4, 8];
+const WAIT_EVERY: u64 = 15;
+const WAIT_LIMIT: u64 = 5 * 60;
 
 /// What apply may do beyond the ordinary.
 pub struct ApplyOptions<'a> {
@@ -986,6 +993,15 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             .await
         {
             Ok(outcome) => {
+                // With `wait`, what the write returned is only a receipt: the ID and the identity
+                // are read from the response of the finished operation.
+                let outcome = match &call.wait {
+                    Some(wait) => match self.wait_for(call, wait, outcome).await {
+                        Ok(finished) => finished,
+                        Err(message) => return Sent::Failed(message, None),
+                    },
+                    None => outcome,
+                };
                 let identity = match (&call.identity_pointer, &outcome.json) {
                     (Some(pointer), Some(json)) => {
                         Reader::new(json, call.op.clone(), &mut self.warnings)
@@ -1012,6 +1028,100 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     _ => None,
                 };
                 Sent::Failed(error.to_string(), status)
+            }
+        }
+    }
+
+    /// Wait for the operation a write started, and return the response of the finished operation.
+    /// `Err` is why the write failed: the operation said so, a progress call failed for good, or
+    /// the operation had not finished in time.
+    async fn wait_for(
+        &mut self,
+        call: &WriteCall,
+        wait: &WaitCall,
+        written: CallOutcome,
+    ) -> Result<CallOutcome, String> {
+        let mut finished = written;
+        let mut operation: Option<String> = None;
+        if !self.is_done(&finished, &call.op, wait) {
+            let named = finished.json.as_ref().and_then(|json| {
+                Reader::new(json, call.op.clone(), &mut self.warnings)
+                    .id(&wait.operation)
+                    .known()
+            });
+            let Some(named) = named else {
+                return Err(format!(
+                    "{}: the response named no operation at `{}`, so there is nothing to wait for",
+                    call.op, wait.operation
+                ));
+            };
+            finished = self.poll(wait, &named).await?;
+            operation = Some(named);
+        }
+        let reason = match (&wait.failed, &finished.json) {
+            (Some(pointer), Some(json)) => {
+                let mut reader = Reader::new(json, wait.op.clone(), &mut self.warnings);
+                if reader.presence(pointer) == Presence::Present {
+                    reader.value(pointer).known().map(text_of)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            return Err(match operation {
+                Some(id) => format!("{}: operation {id} failed: {reason}", call.op),
+                None => format!("{}: the operation failed: {reason}", call.op),
+            });
+        }
+        Ok(finished)
+    }
+
+    /// Whether a response reads `true` at the wait's `done` pointer.
+    fn is_done(&mut self, outcome: &CallOutcome, context: &str, wait: &WaitCall) -> bool {
+        let Some(json) = &outcome.json else {
+            return false;
+        };
+        let mut reader = Reader::new(json, context.to_owned(), &mut self.warnings);
+        reader.presence(&wait.done) == Presence::Present
+            && reader.boolean(&wait.done).known() == Some(true)
+    }
+
+    /// Ask the wait's operation until it is done: after 1 second, then 2, 4, 8, then every 15,
+    /// sleeping through the client's clock, for at most five minutes of waiting in all. A progress
+    /// call that fails in a way that could pass (429, 5xx, no answer) is asked again.
+    async fn poll(&mut self, wait: &WaitCall, operation: &str) -> Result<CallOutcome, String> {
+        let mut waited: u64 = 0;
+        let mut step = 0;
+        loop {
+            let delay = WAIT_STEPS.get(step).copied().unwrap_or(WAIT_EVERY);
+            if waited + delay > WAIT_LIMIT {
+                return Err(format!(
+                    "operation {operation} had not finished after {} minutes. The item may still appear on Roblox; if it does, `rollout state bind` can adopt it",
+                    WAIT_LIMIT / 60
+                ));
+            }
+            self.client.sleep(Duration::from_secs(delay)).await;
+            waited += delay;
+            step += 1;
+            let mut params = wait.params.clone();
+            params.insert(wait.param.clone(), Value::String(operation.to_owned()));
+            match self
+                .client
+                .call(&wait.op, &params, CallBody::None, &CallOptions::default())
+                .await
+            {
+                Ok(outcome) => {
+                    if self.is_done(&outcome, &wait.op, wait) {
+                        return Ok(outcome);
+                    }
+                }
+                Err(ClientError::Http { status, .. }) if status == 429 || status >= 500 => {}
+                Err(ClientError::Transport { .. }) => {}
+                Err(error) => {
+                    return Err(format!("waiting for operation {operation} failed: {error}"));
+                }
             }
         }
     }
@@ -1274,6 +1384,14 @@ fn with_companions(
         }
     }
     values
+}
+
+/// A value as text for a message: a string by itself, anything else as JSON.
+fn text_of(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
 }
 
 fn parent_id<'u>(definition: &Definition, universe: &'u str) -> Option<&'u str> {

@@ -1102,3 +1102,188 @@ fn mv_needs_both_addresses_and_an_environment_and_validates_the_environment() {
         unknown.err
     );
 }
+
+// -------------------------------------------------------------- bind and unbind
+
+fn assert_refused(project: &Project, subcommand: &str, args: &[&str], expected_error: &str) {
+    let before = directory_listing(&project.state_dir("production"));
+    let result = project.state_at(subcommand, args, DEC_2026);
+    assert_eq!(result.code, 1, "{args:?}: {}", result.err);
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert_eq!(result.problems(), expected_error, "{args:?}");
+    assert!(result.requests().is_empty());
+    assert_eq!(
+        directory_listing(&project.state_dir("production")),
+        before,
+        "{args:?} changed the state"
+    );
+}
+
+#[test]
+fn bind_records_the_id_and_says_what_to_do_next() {
+    let project = project_with_sample_state();
+    let result = project.state_at(
+        "bind",
+        &["assets.logo", "123456", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "Bound assets.logo to 123456 in state for production. Add it to rollout.yml, then run rollout plan to see how it differs.\n"
+    );
+    assert!(result.requests().is_empty());
+
+    let store = project.store("production");
+    let current = runtime().block_on(store.read()).unwrap().unwrap().value;
+    assert_eq!(current.resource("assets.logo").unwrap().id, "123456");
+    assert!(current.resource("assets.logo").unwrap().files.is_empty());
+    // Everything else is as it was.
+    assert_eq!(
+        current.resource("passes.vip"),
+        sample_state().resource("passes.vip")
+    );
+    assert_eq!(current.serial, 8);
+    assert_eq!(runtime().block_on(store.history()).unwrap().len(), 2);
+    assert_eq!(runtime().block_on(store.read_lock()).unwrap(), None);
+}
+
+#[test]
+fn bind_with_no_state_yet_starts_one() {
+    let project = Project::with_yml(BASE);
+    let result = project.state_at(
+        "bind",
+        &["assets.logo", "42", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    let current = runtime()
+        .block_on(project.store("production").read())
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(current.resource("assets.logo").unwrap().id, "42");
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn bind_refuses_a_bound_address_a_singleton_and_an_empty_id() {
+    let project = project_with_sample_state();
+    assert_refused(
+        &project,
+        "bind",
+        &["passes.vip", "999", "--env", "production"],
+        "error: `passes.vip` is already bound to 123456; run `rollout state unbind passes.vip` first if it should stand for something else\n",
+    );
+    assert_refused(
+        &project,
+        "bind",
+        &["experience", "999", "--env", "production"],
+        "error: `experience` cannot be bound or unbound by hand: only labelled resources, such as assets.logo, can\n",
+    );
+    assert_refused(
+        &project,
+        "bind",
+        &["assets.logo", "", "--env", "production"],
+        "error: the ID to bind must not be empty\n",
+    );
+}
+
+#[test]
+fn bind_and_unbind_with_a_live_lock_name_the_holder_and_leave_everything() {
+    let project = project_with_sample_state();
+    let store = project.store("production");
+    let lock = LockRecord {
+        owner: "ci-runner".to_owned(),
+        acquired_at: DEC_2026 - 300,
+        expires_at: DEC_2026 + 600,
+        note: Some("apply".to_owned()),
+    };
+    assert!(runtime().block_on(store.create_lock(&lock)).unwrap());
+    let before = directory_listing(&project.state_dir("production"));
+    for (subcommand, args) in [
+        ("bind", vec!["assets.logo", "1", "--env", "production"]),
+        ("unbind", vec!["passes.vip", "--env", "production"]),
+    ] {
+        let result = project.state_at(subcommand, &args, DEC_2026);
+        assert_eq!(result.code, 1, "{subcommand}");
+        assert_eq!(
+            result.problems(),
+            "error: another apply holds the lock on production (owner ci-runner, expires 2026-12-01T10:10:00Z). If that run is dead, run rollout state unlock --env production.\n"
+        );
+        assert!(result.requests().is_empty());
+    }
+    assert_eq!(runtime().block_on(store.read_lock()).unwrap(), Some(lock));
+    assert_eq!(directory_listing(&project.state_dir("production")), before);
+}
+
+#[test]
+fn unbind_forgets_the_binding_and_says_nothing_on_roblox_changed() {
+    let project = project_with_sample_state();
+    let result = project.state_at("unbind", &["passes.vip", "--env", "production"], DEC_2026);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "Forgot passes.vip (was 123456) in state for production. Nothing on Roblox was changed.\n"
+    );
+    assert!(result.requests().is_empty());
+
+    let store = project.store("production");
+    let current = runtime().block_on(store.read()).unwrap().unwrap().value;
+    assert!(current.resource("passes.vip").is_none());
+    assert_eq!(current.resource("experience").unwrap().id, "2345678901");
+    assert_eq!(current.resource("places.start").unwrap().id, "508693446");
+    assert_eq!(current.serial, 8);
+    assert_eq!(runtime().block_on(store.history()).unwrap().len(), 2);
+    assert_eq!(runtime().block_on(store.read_lock()).unwrap(), None);
+}
+
+#[test]
+fn unbind_refuses_an_unbound_address_a_singleton_and_no_state_at_all() {
+    let project = project_with_sample_state();
+    assert_refused(
+        &project,
+        "unbind",
+        &["passes.nope", "--env", "production"],
+        "error: `passes.nope` is not bound in state, so there is nothing to forget\n",
+    );
+    assert_refused(
+        &project,
+        "unbind",
+        &["experience", "--env", "production"],
+        "error: `experience` cannot be bound or unbound by hand: only labelled resources, such as assets.logo, can\n",
+    );
+    let empty = Project::with_yml(BASE);
+    let result = empty.state_at("unbind", &["passes.vip", "--env", "production"], DEC_2026);
+    assert_eq!(result.code, 1);
+    assert_eq!(
+        result.problems(),
+        "error: `passes.vip` is not bound in state, so there is nothing to forget\n"
+    );
+    assert!(!empty.state_dir("production").join("state.json").exists());
+}
+
+#[test]
+fn bind_and_unbind_need_their_arguments_and_a_known_environment() {
+    let project = project_with_sample_state();
+    let no_env = project.state("bind", &["assets.logo", "1"]);
+    assert_eq!(no_env.code, 2, "{}", no_env.err);
+    assert!(no_env.err.contains("--env"), "{}", no_env.err);
+    let no_id = project.state("bind", &["assets.logo", "--env", "production"]);
+    assert_eq!(no_id.code, 2, "{}", no_id.err);
+    let no_address = project.state("unbind", &["--env", "production"]);
+    assert_eq!(no_address.code, 2, "{}", no_address.err);
+    for (subcommand, args) in [
+        ("bind", vec!["assets.logo", "1", "--env", "qa"]),
+        ("unbind", vec!["passes.vip", "--env", "qa"]),
+    ] {
+        let unknown = project.state(subcommand, &args);
+        assert_eq!(unknown.code, 1, "{subcommand}");
+        assert!(
+            unknown.err.contains("unknown environment `qa`"),
+            "{}",
+            unknown.err
+        );
+        assert!(unknown.requests().is_empty());
+    }
+}

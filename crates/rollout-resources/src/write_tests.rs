@@ -340,8 +340,8 @@ fn target_parse_errors_have_locations() {
         "update.m.fixed.name"
     );
     assert_eq!(
-        at("update:\n  m: { op: POST x, body: multipart, fixed: { /a/b: 1 } }\n"),
-        "update.m.fixed./a/b"
+        at("update:\n  m: { op: POST x, body: multipart, fixed: { \"\": 1 } }\n"),
+        "update.m.fixed."
     );
     assert_eq!(
         at("create: { op: POST x, body: json, id: name }\n"),
@@ -402,7 +402,7 @@ fn property_write_parse_errors_have_locations() {
         "properties.a.write"
     );
     assert_eq!(
-        err("  a: { type: string, write: 'form:/a/b' }\n"),
+        err("  a: { type: file, write: 'form:/a/b' }\n"),
         "properties.a.write"
     );
     assert_eq!(
@@ -438,7 +438,7 @@ fn property_write_parse_errors_have_locations() {
         "properties.a.members.x.read"
     );
     assert_eq!(
-        err("  a: { type: flags, members: { x: { read: main:/x, write: 'form:/y/z' } } }\n"),
+        err("  a: { type: flags, members: { x: { read: main:/x, write: 'form:' } } }\n"),
         "properties.a.members.x.write"
     );
     assert_eq!(

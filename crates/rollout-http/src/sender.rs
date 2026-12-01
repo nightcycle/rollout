@@ -100,6 +100,12 @@ impl<T: Transport, C: Clock> Sender<T, C> {
         &self.inner.rate_limiter
     }
 
+    /// Sleep for `duration` through the sender's clock, so a caller that waits (for an operation
+    /// to finish, say) is as testable as the sender's own retries.
+    pub async fn sleep(&self, duration: Duration) {
+        self.inner.rate_limiter.clock().sleep(duration).await;
+    }
+
     /// Send a request according to the retry policy, rate limits, and options.
     pub async fn send(
         &self,

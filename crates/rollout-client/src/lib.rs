@@ -433,6 +433,12 @@ impl<T: Transport, C: Clock> Client<T, C> {
         })
     }
 
+    /// Sleep for `duration` through the client's clock. Anything that waits goes through this, so
+    /// tests that use a fake clock never really sleep.
+    pub async fn sleep(&self, duration: Duration) {
+        self.sender.sleep(duration).await;
+    }
+
     /// Plan, send and decode.
     pub async fn call(
         &self,

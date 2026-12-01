@@ -402,9 +402,10 @@ fn error_rules_report_locations() {
         "section"
     );
     assert_eq!(parse_err(&base("")).0, "section");
+    // A kind with a list needs label rules; one without a list does not (see `docs/13`).
     assert_eq!(
-        parse_err(&base("section: s\nlabel: { from: \"m:/n\" }\n")).0,
-        "list"
+        parse_err(&base("section: s\nlist: { op: x, items: /a, id: /b }\n")).0,
+        "label"
     );
     assert_eq!(
         parse_err(&base("singleton: true\nlabel: { from: \"m:/n\" }\n")).0,

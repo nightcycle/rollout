@@ -125,6 +125,35 @@ The binding keeps its Roblox ID and its file bindings. The move is saved as a ne
 - `--project <dir>` and `--env <name>` work as for the other `state` commands. `--env` is required.
 - If someone else holds the lock, the command stops, as `rollback` does.
 
+## `rollout state bind` and `rollout state unbind`
+
+Some things already exist on Roblox, and some kinds cannot be listed at all: an uploaded asset belongs to its creator, and Roblox offers no dependable list of them. To manage an item that already exists, tell rollout which label stands for it:
+
+```
+rollout state bind assets.logo 123456 --env production
+```
+
+```
+Bound assets.logo to 123456 in state for production. Add it to rollout.yml, then run rollout plan to see how it differs.
+```
+
+From then on rollout manages `assets.logo` without creating it. Add the label to `rollout.yml`, then run `rollout plan`: it reads the item by its ID and shows how it differs from what you wrote.
+
+To forget a label without touching Roblox:
+
+```
+rollout state unbind assets.logo --env production
+```
+
+```
+Forgot assets.logo (was 123456) in state for production. Nothing on Roblox was changed.
+```
+
+- The address needs a section and a label, such as `assets.logo`. `experience` and the other single resources cannot be bound or unbound by hand.
+- `bind` refuses an address that is already bound, and says what it is bound to. Run `unbind` first if the label should stand for something else. It also refuses an empty ID.
+- `unbind` refuses an address that is not bound. If the label is still in `rollout.yml`, the next plan offers to create it again.
+- Both are saved as a new revision under the state lock, and neither makes a request to Roblox. `--project <dir>` and `--env <name>` work as for the other `state` commands. If someone else holds the lock, the command stops, as `rollback` does.
+
 ## `rollout state unlock`
 
 While an apply runs, it holds a lock for that environment, so two applies cannot write state at once. The lock expires after ten minutes. If an apply was killed, the lock can stay behind, and the next apply stops with:

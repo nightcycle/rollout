@@ -253,17 +253,18 @@ fn print_report(report: &Report<'_>, out: &mut dyn Write) {
             .iter()
             .filter_map(|binding| binding.address.strip_prefix(&prefix))
             .collect();
-        // A kind that could not be listed is not the same as a kind with nothing in it.
+        // A kind that could not be listed is not the same as a kind with nothing in it. A kind
+        // Roblox cannot list still has the items state already holds, which import reads.
         let not_listed = result
             .skipped
             .iter()
             .any(|skipped| skipped.property.is_none() && skipped.address == section);
-        if not_listed {
-            let _ = writeln!(out, "{section}: skipped");
-        } else if labels.is_empty() {
-            let _ = writeln!(out, "{section}: none");
-        } else {
+        if !labels.is_empty() {
             let _ = writeln!(out, "{section}: {} ({})", labels.len(), labels.join(", "));
+        } else if not_listed {
+            let _ = writeln!(out, "{section}: skipped");
+        } else {
+            let _ = writeln!(out, "{section}: none");
         }
     }
     let _ = writeln!(out);

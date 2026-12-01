@@ -10,6 +10,8 @@ pub mod project;
 pub mod reader;
 
 #[cfg(test)]
+mod asset_tests;
+#[cfg(test)]
 mod context_tests;
 #[cfg(test)]
 mod json_map_tests;

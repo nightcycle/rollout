@@ -1,6 +1,6 @@
 //! `rollout state`: inspect stored state, list revision history, remove
-//! stale locks, roll back to an earlier revision, and move a binding to a new label. Touches only the local
-//! state store; makes no network requests.
+//! stale locks, roll back to an earlier revision, move a binding to a new label, and bind or
+//! unbind a label by hand. Touches only the local state store; makes no network requests.
 
 use std::collections::BTreeSet;
 use std::io::Write;
@@ -10,7 +10,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::{Args, Subcommand};
 use rollout_engine::select_environment;
 use rollout_state::{
-    FileStore, MoveError, RollbackError, RollbackOptions, State, StateStore, StoreError,
+    BindError, FileStore, MoveError, RollbackError, RollbackOptions, State, StateStore, StoreError,
 };
 use serde_json::{Value, json};
 
@@ -35,6 +35,10 @@ enum StateCommand {
     Rollback(RollbackArgs),
     /// Record that a label was renamed, so its resource is kept and not removed and recreated.
     Mv(MvArgs),
+    /// Record that a label stands for an existing Roblox item, so rollout manages it from then on.
+    Bind(BindArgs),
+    /// Forget a label's binding, without touching anything on Roblox.
+    Unbind(UnbindArgs),
 }
 
 #[derive(Debug, Args)]
@@ -90,6 +94,27 @@ struct MvArgs {
 }
 
 #[derive(Debug, Args)]
+struct BindArgs {
+    /// The label to bind, such as assets.logo.
+    #[arg(value_name = "ADDRESS")]
+    address: String,
+    /// The ID of the item on Roblox that the label stands for.
+    #[arg(value_name = "ID")]
+    id: String,
+    #[command(flatten)]
+    target: TargetArgs,
+}
+
+#[derive(Debug, Args)]
+struct UnbindArgs {
+    /// The label to forget, such as assets.logo.
+    #[arg(value_name = "ADDRESS")]
+    address: String,
+    #[command(flatten)]
+    target: TargetArgs,
+}
+
+#[derive(Debug, Args)]
 struct RollbackArgs {
     /// The revision to restore, as printed by `rollout state history`.
     #[arg(value_name = "REVISION")]
@@ -117,6 +142,8 @@ pub(crate) async fn run_at(
         StateCommand::Unlock(args) => run_unlock(args, now, out, err).await,
         StateCommand::Rollback(args) => return run_rollback(args, now, out, err).await,
         StateCommand::Mv(args) => return run_mv(args, now, out, err).await,
+        StateCommand::Bind(args) => return run_bind(args, now, out, err).await,
+        StateCommand::Unbind(args) => return run_unbind(args, now, out, err).await,
     };
     match result {
         Ok(()) => 0,
@@ -495,6 +522,96 @@ async fn run_mv(args: MvArgs, now: u64, out: &mut dyn Write, err: &mut dyn Write
             let _ = writeln!(err, "error: {other}");
             1
         }
+    }
+}
+
+/// What the options of a state change that is written now look like.
+fn write_options<'a>(
+    now: u64,
+    written_by: &'a str,
+    written_at: &'a str,
+    lock_owner: &'a str,
+) -> RollbackOptions<'a> {
+    RollbackOptions {
+        lock_owner,
+        now,
+        lock_seconds: 600,
+        written_by,
+        written_at,
+    }
+}
+
+/// Say why a bind or an unbind did not happen. Always exit code 1.
+fn report_bind_error(error: BindError, env: &str, err: &mut dyn Write) -> i32 {
+    match error {
+        BindError::Store(StoreError::Locked { holder }) => {
+            let _ = writeln!(
+                err,
+                "error: another apply holds the lock on {env} (owner {}, expires {}). If that run is dead, run rollout state unlock --env {env}.",
+                holder.owner,
+                rfc3339_utc(holder.expires_at)
+            );
+        }
+        BindError::Store(StoreError::Conflict { .. }) => {
+            let _ = writeln!(
+                err,
+                "error: the state changed while it was being saved; nothing was written. Try again."
+            );
+        }
+        other => {
+            let _ = writeln!(err, "error: {other}");
+        }
+    }
+    1
+}
+
+async fn run_bind(args: BindArgs, now: u64, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let (env, store) = match open_environment_store(&args.target.project, &args.target.env, err) {
+        Ok(opened) => opened,
+        Err(message) => {
+            let _ = writeln!(err, "error: {message}");
+            return 1;
+        }
+    };
+    let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
+    let written_at = rfc3339_utc(now);
+    let lock_owner = format!("rollout-{}-{now}", std::process::id());
+    let options = write_options(now, &written_by, &written_at, &lock_owner);
+    match rollout_state::bind_binding(&store, &args.address, &args.id, &options).await {
+        Ok(bound) => {
+            let _ = writeln!(
+                out,
+                "Bound {} to {} in state for {env}. Add it to rollout.yml, then run rollout plan to see how it differs.",
+                args.address, bound.id
+            );
+            0
+        }
+        Err(error) => report_bind_error(error, &env, err),
+    }
+}
+
+async fn run_unbind(args: UnbindArgs, now: u64, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let (env, store) = match open_environment_store(&args.target.project, &args.target.env, err) {
+        Ok(opened) => opened,
+        Err(message) => {
+            let _ = writeln!(err, "error: {message}");
+            return 1;
+        }
+    };
+    let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
+    let written_at = rfc3339_utc(now);
+    let lock_owner = format!("rollout-{}-{now}", std::process::id());
+    let options = write_options(now, &written_by, &written_at, &lock_owner);
+    match rollout_state::unbind_binding(&store, &args.address, &options).await {
+        Ok(forgot) => {
+            let _ = writeln!(
+                out,
+                "Forgot {} (was {}) in state for {env}. Nothing on Roblox was changed.",
+                args.address, forgot.id
+            );
+            0
+        }
+        Err(error) => report_bind_error(error, &env, err),
     }
 }
 

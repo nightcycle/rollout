@@ -270,6 +270,16 @@ A `file` property's `read` gives an identity: an asset ID or a version number. I
 | `body` | `true` when the response itself is the file. Use this or `location`. |
 | `lossy` | `true` when the download is a re-rendered copy, such as a thumbnail. |
 
+An entry may instead name a URL that a source already returned, with no further call:
+
+```yaml
+import:
+  - url: item:/mediaAssetUrl
+    lossy: true
+```
+
+`url` is written as a property's `read` is: `item` or a source under `read`, then a pointer, which may use a selection step. rollout downloads what it reads there, with no credential. An entry has `op` or `url`, not both. When the URL is not there, or the download fails, the next entry is tried.
+
 `extension` is the file extension import uses when the download does not say.
 
 ## Labels
@@ -424,8 +434,6 @@ Roblox has no call that changes a thumbnail's image: a new image is a new thumbn
 
 ### Waiting for an operation
 
-*Specified, not built yet.*
-
 Some writes are not finished when the call returns. Uploading an asset returns an operation; the asset's ID exists only once the operation is done. A target says how to wait:
 
 ```yaml
@@ -453,11 +461,9 @@ create:
 - If the write's own response already reads as done, no progress call is made.
 - rollout asks after 1 second, then 2, 4, 8, and every 15 from then on, for at most 5 minutes. If the operation has not finished by then, the resource is reported as failed, with the operation's ID in the message, and nothing is recorded in state for it: the item may yet appear on Roblox, and `rollout state bind` can adopt it.
 - A failed operation is a failed write, with the reason Roblox gave.
-- `wait` is allowed on `create` and on update targets.
+- `wait` is allowed on `create` and on update targets. Its `params` are resolved when the write is prepared, so on `create` they cannot use `$id`: the item has none yet.
 
 ### A JSON document in a form field
-
-*Specified, not built yet.*
 
 Some forms carry their settings as one field holding a JSON document, beside the file: an asset upload has a `request` field and a `fileContent` field. In a `multipart` target, a write pointer with more than one segment means this: the first segment names the form field, and the rest is a pointer inside the JSON document sent as that field.
 
@@ -476,13 +482,11 @@ properties:
 
 ### Kinds rollout cannot list
 
-*Specified, not built yet.*
-
 Some resources cannot be enumerated for an experience: an asset belongs to its creator, and Roblox offers no dependable list of them. Such a kind has no `list`.
 
 - rollout manages only the items of that kind recorded in its state: the ones it created, and the ones adopted with `rollout state bind <address> <id>`.
 - `rollout import` cannot discover them and says so for the kind. It still reads the ones already in state.
-- `label` is not needed, since nothing is found that needs a name.
+- `label` is not needed, since nothing is found that needs a name. `rollout state unbind <address>` forgets an item without touching Roblox.
 - No property of such a kind may read from `item`.
 
 ### More contract rules
@@ -500,7 +504,7 @@ Some resources cannot be enumerated for an experience: an asset belongs to its c
 - a property marked `recreate` is written to `create`, and its kind has one;
 - a `wait`'s `op` is a GET that exists, its `param` is one of its parameters, and its `done` and `failed` pointers are in its response schema; with `wait`, the target's `id` and `identity` are checked against that response;
 - in a `multipart` target no form field is written both as a plain field and as a document;
-- a kind with no `list` is not a singleton only by having `section`, has no read from `item`, and has no `order`;
+- a kind with a `section` and no `list` is valid; it has no read from `item` and no `order`;
 - nothing but `write-when` writes to a `body: none` target, apart from the one property of a target that takes `$value`;
 - a `remove` target's `op`, `params` and `fixed` pointers exist in the spec, as for any target;
 - a `fixed` value written with `type: integer` goes to a field the request schema types as an integer, and a plain ID goes to one it types as a string;

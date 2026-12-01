@@ -2,6 +2,7 @@
 //!
 //! See `docs/06-state.md`.
 
+mod bind;
 mod datastore;
 mod file;
 mod format;
@@ -12,6 +13,8 @@ mod rollback;
 mod store;
 
 #[cfg(test)]
+mod bind_tests;
+#[cfg(test)]
 mod datastore_tests;
 #[cfg(test)]
 mod mv_tests;
@@ -20,6 +23,7 @@ mod rollback_tests;
 #[cfg(test)]
 mod tests;
 
+pub use bind::{BindError, Rebound, bind_binding, unbind_binding};
 pub use datastore::{DataStoreBackend, DataStoreNames};
 pub use file::FileStore;
 pub use format::{FORMAT, FileBinding, LoadWarning, ResourceState, State, StateError};

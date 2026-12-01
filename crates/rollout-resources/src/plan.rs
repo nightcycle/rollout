@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 
 use crate::definition::{Definition, ParamValue, PropertyDef, PropertyKind};
 use crate::helpers::{ParamContext, resolve_params};
-use crate::writes::{BodyKind, FixedValue, RemoveDef, TargetDef, WriteRef};
+use crate::writes::{BodyKind, FixedValue, RemoveDef, TargetDef, WaitDef, WriteRef};
 
 /// One call an apply would make.
 #[derive(Debug, Clone, PartialEq)]
@@ -20,6 +20,25 @@ pub struct WriteCall {
     pub costs_robux: bool,
     pub id_pointer: Option<String>,
     pub identity_pointer: Option<String>,
+    /// How to wait for the operation this call starts, with its parameters resolved.
+    pub wait: Option<WaitCall>,
+}
+
+/// How to wait for the operation a write call started ("Waiting for an operation" in `docs/13`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaitCall {
+    /// The operation that reports progress. A GET.
+    pub op: String,
+    /// Its resolved parameters, except the one that takes the operation's ID.
+    pub params: Map<String, Value>,
+    /// Pointer, in the write's response, to the operation's ID.
+    pub operation: String,
+    /// The parameter of `op` that takes that ID.
+    pub param: String,
+    /// Pointer that reads `true` when the operation has finished.
+    pub done: String,
+    /// Pointer to the reason, when the operation finished by failing.
+    pub failed: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -73,15 +92,20 @@ fn segments(pointer: &str) -> Vec<String> {
 }
 
 fn set_at(root: &mut Value, pointer: &str, value: Value) {
+    set_in(root, &segments(pointer), value);
+}
+
+/// Set a value at a path of already unescaped segments, creating parents as needed.
+fn set_in(root: &mut Value, path: &[String], value: Value) {
     let mut current = root;
-    for segment in segments(pointer) {
+    for segment in path {
         if !current.is_object() {
             *current = Value::Object(Map::new());
         }
         let Value::Object(map) = current else {
             return;
         };
-        current = map.entry(segment).or_insert(Value::Null);
+        current = map.entry(segment.clone()).or_insert(Value::Null);
     }
     *current = value;
 }
@@ -253,33 +277,49 @@ fn build_call(
             WriteBody::Json(root)
         }
         BodyKind::Multipart => {
-            let field_of = |pointer: &str| segments(pointer).into_iter().next().unwrap_or_default();
-            let mut fields: Vec<(String, String)> = Vec::new();
+            let mut form = Form::default();
             for (pointer, fixed) in &target.fixed {
-                let value = resolve_fixed(pointer, fixed, context, true)
+                let path = segments(pointer);
+                // Inside a JSON document a value keeps its type; a plain field is text.
+                let value = resolve_fixed(pointer, fixed, context, path.len() < 2)
                     .map_err(|e| format!("target `{name}`: {e}"))?;
                 if !value.is_null() {
-                    fields.push((field_of(pointer), scalar_text(&value)));
+                    form.put(&path, value, name)?;
                 }
             }
             let mut files = Vec::new();
+            let mut mask: Vec<String> = Vec::new();
             for entry in entries {
                 if entry.value.is_null() {
                     continue;
                 }
+                let path = segments(entry.pointer);
+                let field = path.first().cloned().unwrap_or_default();
                 if matches!(entry.definition.kind, PropertyKind::File { .. }) {
-                    if let Value::String(path) = &entry.value {
+                    if let Value::String(file_path) = &entry.value {
                         files.push(FilePart {
-                            field: field_of(entry.pointer),
+                            field,
                             property: entry.property.to_owned(),
-                            path: path.clone(),
+                            path: file_path.clone(),
                         });
                     }
-                } else {
-                    fields.push((field_of(entry.pointer), scalar_text(&entry.value)));
+                    continue;
+                }
+                form.put(&path, entry.value.clone(), name)?;
+                if path.len() > 1 {
+                    let inner = path[1..].join(".");
+                    if !mask.contains(&inner) {
+                        mask.push(inner);
+                    }
                 }
             }
-            WriteBody::Multipart { fields, files }
+            if let Some(param) = &target.mask {
+                params.insert(param.clone(), Value::String(mask.join(",")));
+            }
+            WriteBody::Multipart {
+                fields: form.finish(),
+                files,
+            }
         }
         BodyKind::Raw => {
             let found = entries.iter().find_map(|e| match &e.value {
@@ -306,7 +346,89 @@ fn build_call(
         costs_robux: target.costs_robux,
         id_pointer: target.id.clone(),
         identity_pointer: target.identity.clone(),
+        wait: match &target.wait {
+            Some(wait) => Some(resolve_wait(name, wait, context)?),
+            None => None,
+        },
     })
+}
+
+fn resolve_wait(
+    name: &str,
+    wait: &WaitDef,
+    context: &ParamContext<'_>,
+) -> Result<WaitCall, String> {
+    let params =
+        resolve_params(&wait.params, context).map_err(|e| format!("target `{name}`, wait: {e}"))?;
+    Ok(WaitCall {
+        op: wait.op.clone(),
+        params,
+        operation: wait.operation.clone(),
+        param: wait.param.clone(),
+        done: wait.done.clone(),
+        failed: wait.failed.clone(),
+    })
+}
+
+/// The text fields of a form being built. A field is plain text, or a JSON document built from
+/// every value whose pointer starts with the field's name and goes deeper.
+#[derive(Default)]
+struct Form {
+    slots: Vec<(String, Slot)>,
+}
+
+enum Slot {
+    Text(String),
+    Document(Value),
+}
+
+impl Form {
+    fn put(&mut self, path: &[String], value: Value, target: &str) -> Result<(), String> {
+        let field = path.first().cloned().unwrap_or_default();
+        let found = self.slots.iter().position(|(name, _)| *name == field);
+        if path.len() < 2 {
+            return match found {
+                Some(i) if matches!(self.slots[i].1, Slot::Document(_)) => {
+                    Err(clash(target, &field))
+                }
+                _ => {
+                    self.slots.push((field, Slot::Text(scalar_text(&value))));
+                    Ok(())
+                }
+            };
+        }
+        let index = match found {
+            Some(i) => i,
+            None => {
+                self.slots
+                    .push((field.clone(), Slot::Document(Value::Object(Map::new()))));
+                self.slots.len() - 1
+            }
+        };
+        match &mut self.slots[index].1 {
+            Slot::Document(root) => {
+                set_in(root, &path[1..], value);
+                Ok(())
+            }
+            Slot::Text(_) => Err(clash(target, &field)),
+        }
+    }
+
+    fn finish(self) -> Vec<(String, String)> {
+        self.slots
+            .into_iter()
+            .map(|(name, slot)| match slot {
+                Slot::Text(text) => (name, text),
+                Slot::Document(value) => (name, value.to_string()),
+            })
+            .collect()
+    }
+}
+
+fn clash(target: &str, field: &str) -> String {
+    format!(
+        "target `{target}`: the form field `{field}` is written both as a plain field and as a JSON document"
+    )
 }
 
 fn check_names(definition: &Definition, values: &[(String, Value)]) -> Result<(), String> {
@@ -409,6 +531,7 @@ pub fn plan_order(
         costs_robux: false,
         id_pointer: None,
         identity_pointer: None,
+        wait: None,
     }))
 }
 

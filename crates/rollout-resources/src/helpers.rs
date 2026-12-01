@@ -124,6 +124,10 @@ fn pointer_uses_context(pointer: &str) -> bool {
 fn target_uses_context(target: &crate::writes::TargetDef) -> bool {
     params_use_context(&target.params)
         || target
+            .wait
+            .as_ref()
+            .is_some_and(|w| params_use_context(&w.params))
+        || target
             .fixed
             .iter()
             .any(|(_, f)| matches!(f.value, ParamValue::Context(_)))
@@ -181,6 +185,9 @@ pub fn importing_uses_context(definition: &Definition, names: Option<&[&str]>) -
             crate::definition::PropertyKind::File { import, .. } => import.iter().any(|i| {
                 params_use_context(&i.params)
                     || i.location.as_deref().is_some_and(pointer_uses_context)
+                    || i.url
+                        .as_ref()
+                        .is_some_and(|u| pointer_uses_context(&u.pointer))
             }),
             _ => false,
         })

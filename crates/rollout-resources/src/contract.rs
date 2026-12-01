@@ -2,10 +2,10 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rollout_spec::{Spec, request_fields, response_fields};
+use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{Definition, ParamValue, PropertyKind, ReadRef};
-use crate::writes::{BodyKind, FixedValue, RemoveDef, TargetDef, WriteRef};
+use crate::writes::{BodyKind, FixedValue, RemoveDef, TargetDef, WaitDef, WriteRef};
 
 /// One thing wrong between a definition and the spec.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -13,7 +13,7 @@ pub struct ContractProblem {
     /// `unknown-operation`, `unknown-parameter`, `unknown-pointer`, `unknown-source`,
     /// `bad-expression`, `duplicate-enum-value`, `flag-not-boolean`, `unknown-target`,
     /// `unknown-write-pointer`, `bad-raw-target`, `bad-write`, `bad-context`,
-    /// `unknown-context`, `bad-label` or `bad-order`.
+    /// `unknown-context`, `bad-label`, `bad-order` or `bad-wait`.
     pub kind: String,
     /// Where in the definition, such as `properties.icon.import[1].op`.
     pub location: String,
@@ -22,6 +22,7 @@ pub struct ContractProblem {
 
 /// What the spec says about one operation.
 struct OpInfo {
+    is_get: bool,
     params: BTreeSet<String>,
     /// Lower-cased response field paths with `[]` for array items, to their kinds.
     fields: BTreeMap<String, String>,
@@ -90,6 +91,7 @@ fn op_info(spec: &Spec, id: &str) -> Option<OpInfo> {
         .map(|(path, kind)| (path.to_lowercase(), kind))
         .collect();
     Some(OpInfo {
+        is_get: op.method == Method::Get,
         params,
         fields,
         request,
@@ -111,6 +113,14 @@ pub fn validate(definition: &Definition, spec: &Spec) -> Vec<ContractProblem> {
     ops.extend(definition.read.iter().map(|(_, s)| s.op.as_str()));
     ops.extend(definition.create.iter().map(|t| t.op.as_str()));
     ops.extend(definition.update.iter().map(|(_, t)| t.op.as_str()));
+    ops.extend(
+        definition
+            .create
+            .iter()
+            .chain(definition.update.iter().map(|(_, t)| t))
+            .filter_map(|t| t.wait.as_ref())
+            .map(|w| w.op.as_str()),
+    );
     if let RemoveDef::Call(target) = &definition.remove {
         ops.push(&target.op);
     }
@@ -119,7 +129,12 @@ pub fn validate(definition: &Definition, spec: &Spec) -> Vec<ContractProblem> {
     }
     for (_, property) in &definition.properties {
         if let PropertyKind::File { import, .. } = &property.kind {
-            ops.extend(import.iter().map(|i| i.op.as_str()));
+            ops.extend(
+                import
+                    .iter()
+                    .filter(|i| i.url.is_none())
+                    .map(|i| i.op.as_str()),
+            );
         }
     }
     let infos = ops
@@ -189,6 +204,7 @@ impl Checker<'_> {
             }
         }
         self.check_targets();
+        self.check_forms();
         self.check_order();
         for (name, property) in &definition.properties {
             let loc = format!("properties.{name}");
@@ -217,6 +233,10 @@ impl Checker<'_> {
                 PropertyKind::File { import, .. } => {
                     for (i, entry) in import.iter().enumerate() {
                         let here = format!("{loc}.import[{i}]");
+                        if let Some(url) = &entry.url {
+                            self.check_ref(url, &format!("{here}.url"), property.undocumented);
+                            continue;
+                        }
                         self.check_op(&entry.op, &here);
                         self.check_params(&entry.op, &entry.params, &here, true);
                         if let Some(location) = &entry.location {
@@ -413,10 +433,15 @@ impl Checker<'_> {
             if let Some(mask) = &target.mask {
                 self.check_param_name(&target.op, mask, &format!("{loc}.mask"));
             }
+            // With `wait`, the new ID and identity are read from the final progress response.
+            let response_op = target.wait.as_ref().map_or(&target.op, |w| &w.op);
             for (key, pointer) in [("id", &target.id), ("identity", &target.identity)] {
                 if let Some(pointer) = pointer {
-                    self.check_pointer(&target.op, "", pointer, &format!("{loc}.{key}"), false);
+                    self.check_pointer(response_op, "", pointer, &format!("{loc}.{key}"), false);
                 }
+            }
+            if let Some(wait) = &target.wait {
+                self.check_wait(&loc, &target.op, wait);
             }
             for (pointer, fixed) in &target.fixed {
                 let here = format!("{loc}.fixed.{pointer}");
@@ -457,6 +482,133 @@ impl Checker<'_> {
                     &format!("remove.set.{name}"),
                     format!("no update target writes `{name}`"),
                 );
+            }
+        }
+    }
+
+    /// A `wait`: a GET that exists, a parameter it has, and pointers in the responses.
+    fn check_wait(&mut self, loc: &str, write_op: &str, wait: &WaitDef) {
+        let here = format!("{loc}.wait");
+        self.check_op(&wait.op, &here);
+        self.check_params(&wait.op, &wait.params, &here, false);
+        if self.info(&wait.op).is_some_and(|info| !info.is_get) {
+            self.problem(
+                "bad-wait",
+                &format!("{here}.op"),
+                format!("`{}` must be a GET: waiting only reads", wait.op),
+            );
+        }
+        if self
+            .info(&wait.op)
+            .is_some_and(|info| !info.params.contains(&param_key(&wait.param)))
+        {
+            self.problem(
+                "bad-wait",
+                &format!("{here}.param"),
+                format!("`{}` has no parameter `{}`", wait.op, wait.param),
+            );
+        }
+        if self.lookup(write_op, "", &wait.operation) == Some(None) {
+            self.problem(
+                "bad-wait",
+                &format!("{here}.operation"),
+                format!(
+                    "`{}` is not in the response of `{write_op}`, which should name the operation",
+                    wait.operation
+                ),
+            );
+        }
+        for (key, pointer) in [("done", Some(&wait.done)), ("failed", wait.failed.as_ref())] {
+            let Some(pointer) = pointer else {
+                continue;
+            };
+            if self.lookup(&wait.op, "", pointer) == Some(None) {
+                self.problem(
+                    "bad-wait",
+                    &format!("{here}.{key}"),
+                    format!("`{pointer}` is not in the response of `{}`", wait.op),
+                );
+            }
+        }
+    }
+
+    /// In a `multipart` target a form field is a plain field or a JSON document, not both.
+    /// Reported at the second use, taking `fixed` first and then the properties in order.
+    fn check_forms(&mut self) {
+        let definition = self.definition;
+        let mut targets: Vec<(String, String)> = Vec::new();
+        if definition
+            .create
+            .as_ref()
+            .is_some_and(|t| t.body == BodyKind::Multipart)
+        {
+            targets.push(("create".to_owned(), "create".to_owned()));
+        }
+        for (name, target) in &definition.update {
+            if target.body == BodyKind::Multipart {
+                targets.push((name.clone(), format!("update.{name}")));
+            }
+        }
+        for (name, loc) in targets {
+            let Some(target) = self.target_def(&name) else {
+                continue;
+            };
+            // (form field, is a document, where)
+            let mut uses: Vec<(String, bool, String)> = target
+                .fixed
+                .iter()
+                .map(|(pointer, _)| {
+                    (
+                        first_segment(pointer),
+                        is_document(pointer),
+                        format!("{loc}.fixed.{pointer}"),
+                    )
+                })
+                .collect();
+            for (property_name, property) in &definition.properties {
+                let base = format!("properties.{property_name}");
+                let many = property.write.len() > 1;
+                for (i, reference) in property.write.iter().enumerate() {
+                    if reference.target != name {
+                        continue;
+                    }
+                    let here = if many {
+                        format!("{base}.write[{i}]")
+                    } else {
+                        format!("{base}.write")
+                    };
+                    uses.push((
+                        first_segment(&reference.pointer),
+                        is_document(&reference.pointer),
+                        here,
+                    ));
+                }
+                for (member, reference) in &property.flag_writes {
+                    if reference.target == name {
+                        uses.push((
+                            first_segment(&reference.pointer),
+                            is_document(&reference.pointer),
+                            format!("{base}.members.{member}.write"),
+                        ));
+                    }
+                }
+            }
+            let mut seen: Vec<(String, bool)> = Vec::new();
+            let mut problems: Vec<(String, String)> = Vec::new();
+            for (field, document, here) in uses {
+                match seen.iter().find(|(f, _)| *f == field) {
+                    None => seen.push((field, document)),
+                    Some((_, earlier)) if *earlier != document => problems.push((
+                        here,
+                        format!(
+                            "the form field `{field}` of `{name}` is written both as a plain field and as a JSON document"
+                        ),
+                    )),
+                    Some(_) => {}
+                }
+            }
+            for (here, message) in problems {
+                self.problem("bad-write", &here, message);
             }
         }
     }
@@ -562,14 +714,16 @@ impl Checker<'_> {
                 format!("{loc}.write")
             };
             if is_json
-                && self
-                    .target_def(&reference.target)
-                    .is_some_and(|target| target.body != BodyKind::Json)
+                && self.target_def(&reference.target).is_some_and(|target| {
+                    target.body != BodyKind::Json
+                        && !(target.body == BodyKind::Multipart && is_document(&reference.pointer))
+                })
             {
                 self.problem(
                     "bad-write",
                     &here,
-                    "a json property can only be written into a json body".to_owned(),
+                    "a json property can only be written into a json body, or into a JSON document in a form field"
+                        .to_owned(),
                 );
             } else {
                 self.check_write(reference, &here, property.undocumented, is_file);
@@ -690,13 +844,27 @@ impl Checker<'_> {
         if info.request.is_empty() {
             return;
         }
-        if !info.request.contains_key(&normalize_pointer(pointer)) {
-            self.problem(
-                "unknown-write-pointer",
-                location,
-                format!("`{pointer}` is not in the request of `{op}`"),
-            );
+        let key = normalize_pointer(pointer);
+        if info.request.contains_key(&key) {
+            return;
         }
+        // A document in a form field is checked inside only when the spec describes the field's
+        // contents; a field with no described contents is left alone.
+        if body == BodyKind::Multipart && is_document(pointer) {
+            let field = key.split('/').take(2).collect::<Vec<_>>().join("/");
+            let described = info
+                .request
+                .keys()
+                .any(|k| k.starts_with(&format!("{field}/")));
+            if info.request.contains_key(&field) && !described {
+                return;
+            }
+        }
+        self.problem(
+            "unknown-write-pointer",
+            location,
+            format!("`{pointer}` is not in the request of `{op}`"),
+        );
     }
 
     fn check_op(&mut self, op: &str, location: &str) {
@@ -918,6 +1086,16 @@ impl Checker<'_> {
             }
         }
     }
+}
+
+/// The first segment of a pointer: the form field of a multipart write.
+fn first_segment(pointer: &str) -> String {
+    pointer.split('/').nth(1).unwrap_or_default().to_owned()
+}
+
+/// Whether a pointer into a multipart body goes inside a JSON document in a form field.
+fn is_document(pointer: &str) -> bool {
+    pointer.get(1..).is_some_and(|rest| rest.contains('/'))
 }
 
 /// Whether the target takes the new value of a property in its parameters.
