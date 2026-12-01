@@ -38,6 +38,9 @@ pub struct TargetDef {
     /// A call made straight after this one ("A follow-up call" in `docs/13`). Only `create` and
     /// update targets have one.
     pub then: Option<Box<ThenDef>>,
+    /// The call replaces everything this target can write, so every property written to it is
+    /// sent each time. Only update targets have it.
+    pub whole: bool,
 }
 
 /// The call made straight after a write. No property writes into it.
@@ -335,6 +338,17 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     }
     let identity = o.pointer("identity")?;
     let costs_robux = o.boolean("costs-robux")?.unwrap_or(false);
+    let whole_loc = o.at("whole");
+    let whole = o.boolean("whole")?.unwrap_or(false);
+    if whole && role != TargetRole::Update {
+        return invalid(whole_loc, "`whole` is only allowed on an update target");
+    }
+    if whole && mask.is_some() {
+        return invalid(
+            whole_loc,
+            "`whole` and `mask` cannot be used together: a mask says the call is partial",
+        );
+    }
     let fixed_loc = o.at("fixed");
     let fixed_value = o.raw("fixed");
     let wait_loc = o.at("wait");
@@ -360,6 +374,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         fixed,
         wait,
         then,
+        whole,
     })
 }
 

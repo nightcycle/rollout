@@ -178,7 +178,8 @@ fn target_refs<'a>(
 /// as a social link's title and address do, the field is replaced as a whole, so sending one
 /// property without the others could clear them. The companions of a property are the
 /// properties that share the first pointer segment with it on an update target that has a
-/// `mask`. Returned in definition order, without `name` itself.
+/// `mask`. On a target marked `whole`, which replaces everything it can write, they are every
+/// other property written to that target. Returned in definition order, without `name` itself.
 pub fn written_together(definition: &Definition, name: &str) -> Vec<String> {
     let Some(property) = definition.property(name) else {
         return Vec::new();
@@ -186,6 +187,20 @@ pub fn written_together(definition: &Definition, name: &str) -> Vec<String> {
     let first = |reference: &WriteRef| segments(&reference.pointer).into_iter().next();
     let mut out: Vec<String> = Vec::new();
     for (target_name, target) in &definition.update {
+        if target.whole {
+            if target_refs(property, target_name).next().is_none() {
+                continue;
+            }
+            for (other_name, other) in &definition.properties {
+                if other_name != name
+                    && !out.contains(other_name)
+                    && target_refs(other, target_name).next().is_some()
+                {
+                    out.push(other_name.clone());
+                }
+            }
+            continue;
+        }
         if target.mask.is_none() {
             continue;
         }

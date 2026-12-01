@@ -60,6 +60,8 @@ mod write_tests;
 #[cfg(test)]
 mod kinds_asset_tests;
 #[cfg(test)]
+mod kinds_config_tests;
+#[cfg(test)]
 mod kinds_events_tests;
 #[cfg(test)]
 mod kinds_media_tests;

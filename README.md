@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run.
 
-15 kinds, 153 properties: 123 documented, 30 probed, 0 verified.
+16 kinds, 157 properties: 127 documented, 30 probed, 0 verified.
 
 #### `experience`
 
@@ -302,6 +302,17 @@ Can be created and updated. rollout cannot list this kind. Removing one only dro
 | `file` | file | ✅ | ✅ | ✅ | documented |
 | `state` | enum | ✅ | ✅ | ✅ | documented |
 | `moderation` | enum | ❌ | ✅ | ❌ | documented |
+
+#### `configs`
+
+Can be created and updated. rollout cannot list this kind. Removing one only drops it from state.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `entries` | json | ✅ | ✅ | ✅ | documented |
+| `conditionalRules.rules` | json | ✅ | ✅ | ✅ | documented |
+| `conditionalRules.rulesOrder` | json | ✅ | ✅ | ✅ | documented |
+| `configVersion` | integer | ❌ | ✅ | ❌ | documented |
 
 <!-- coverage:end -->
 

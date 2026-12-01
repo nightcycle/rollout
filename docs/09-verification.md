@@ -195,6 +195,21 @@ The first run of the command that does this checking by itself. It makes GET req
 
 Nothing was missing or unreadable, and the command exited 0. Twelve of thirteen kinds could not be checked for want of something to read. Creating one of each in the sandbox, which needs the owner's go-ahead to write, is what would let this command prove their reads.
 
+### Live read of a config repository on 2026-12-01
+
+Read-only, with the API key.
+
+| Check | Result |
+|---|---|
+| The published read, the draft read, the full read and the revision list of `InExperienceConfig` on the sandbox, which has never published a config | Each answers 404 |
+| `rollout plan` for a project that names that repository | Plans its first publish as a create; nothing was written |
+
+What this settled:
+
+| Finding | Consequence |
+|---|---|
+| A repository with nothing published does not read as empty: it is not there at all. | The definition has a `create`: the same overwrite and publish as an update. Whether Roblox accepts that for a repository that has never had a draft is untested, as is whether the sandbox needs some enrolment for configs. |
+
 ## Tests
 
 ### Unit tests

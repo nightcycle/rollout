@@ -1792,3 +1792,67 @@ fn a_value_target_keeps_its_place_among_the_others() {
     ];
     assert_eq!(order_of(&def, &changed), ["lang", "on", "main"]);
 }
+
+// ------------------------------------------------------------ whole targets
+
+const WHOLE: &str = r#"
+kind: experience
+singleton: true
+read:
+  cloud:
+    op: GET apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+update:
+  replace:
+    op: PATCH develop/v2/universes/{universeId}/configuration
+    params: { universeId: $id }
+    body: json
+    whole: true
+  other:
+    op: PATCH apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+    body: json
+    mask: updateMask
+properties:
+  a:
+    type: string
+    read: cloud:/displayName
+    write: replace:/a
+  b:
+    type: string
+    read: cloud:/description
+    write: replace:/nested/b
+  c:
+    type: string
+    read: cloud:/visibility
+    write: other:/visibility
+"#;
+
+#[test]
+fn every_property_of_a_whole_target_goes_with_the_others() {
+    let definition = Definition::from_yaml_str(WHOLE).unwrap();
+    assert!(definition.update[0].1.whole);
+    assert!(!definition.update[1].1.whole);
+    assert_eq!(written_together(&definition, "a"), ["b"]);
+    assert_eq!(written_together(&definition, "b"), ["a"]);
+    assert!(written_together(&definition, "c").is_empty());
+}
+
+#[test]
+fn whole_is_refused_with_a_mask_and_outside_update() {
+    let with_mask = WHOLE.replace(
+        "    whole: true\n",
+        "    whole: true\n    mask: updateMask\n",
+    );
+    let error = Definition::from_yaml_str(&with_mask)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("update.replace.whole"), "{error}");
+    let on_create = format!(
+        "{WHOLE}create:\n  op: POST apis/cloud/v2/universes/{{universeId}}/places\n  body: json\n  whole: true\n"
+    );
+    let error = Definition::from_yaml_str(&on_create)
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("create.whole"), "{error}");
+}

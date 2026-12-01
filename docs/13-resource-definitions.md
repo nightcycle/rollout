@@ -369,6 +369,7 @@ properties:
 | `id` | `create` only. Pointer to the new resource's ID in the response. |
 | `identity` | Optional. Pointer in the response to the new identity of the file this target uploaded, such as a version number. |
 | `costs-robux` | `true` when the call can spend Robux. It is skipped unless `--allow-purchases` is given. |
+| `whole` | Update targets only. `true` when the call replaces everything it can write, as overwriting a config's draft does: a field left out is cleared. Every property written to the target is then sent on every call to it. Not allowed with `mask`. |
 | `fixed` | Optional. Body fields sent on every call to this target, as pointer to value. A value is a constant, or `$id`, `$experience.id` or `$parent.id` as in `params`. An ID is sent as text; written as `{ value: $experience.id, type: integer }` it is sent as a JSON number, for a field the spec types as an integer. |
 
 Body kinds:
@@ -390,7 +391,7 @@ Body kinds:
 - A property whose value selects the call, such as activating an experience, uses `write-when`: a map from value to target name. `write-when: { true: activate, false: deactivate }`. The target must have `body: none`. A key is matched against the desired value by its text, because YAML does not keep the difference between `true` and `"true"` in a map key. A property has `write` or `write-when`, never both.
 - For a `multipart` target the pointer is a single segment: the form field's name.
 - **A value in a parameter.** Some updates take the new value in the query or the path, with no body: setting an experience's source language is `PATCH .../source-language/games/{gameId}?languageCode=fr`. Give the target `body: none` and use `$value` in its `params`; the one property that writes to it says `write: target:/`. The value is sent in its wire form, as text.
-- **Properties written together.** A mask names top-level fields, so on a target with a `mask`, properties whose pointers share a first segment are one field to Roblox: a social link's title and its address both sit under `/twitchSocialLink`. Whenever one of them changes, apply sends all of them, taking the unchanged ones from the project. If the project does not set a companion, or its live value could not be read, the change is skipped with a reason, because sending one alone could clear the other. Whether Roblox would in fact clear it is not yet tested; this is the safe reading.
+- **Properties written together.** A mask names top-level fields, so on a target with a `mask`, properties whose pointers share a first segment are one field to Roblox: a social link's title and its address both sit under `/twitchSocialLink`. Whenever one of them changes, apply sends all of them, taking the unchanged ones from the project. If the project does not set a companion, or its live value could not be read, the change is skipped with a reason, because sending one alone could clear the other. Whether Roblox would in fact clear it is not yet tested; this is the safe reading. On a target marked `whole`, the same holds for every property written to it: change one, and all are sent, or the change is skipped when the project does not set them all.
 - Field names are matched as the spec spells them. The badge icon upload's field is `Files`, with a capital.
 
 ### What `apply` does with them

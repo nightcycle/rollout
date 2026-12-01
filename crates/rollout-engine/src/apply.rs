@@ -1643,7 +1643,7 @@ fn with_companions(
                 work,
                 &change.name,
                 format!(
-                    "set `{companion}` in the project too: the two are written as one field, and writing this alone could clear it"
+                    "set `{companion}` in the project too: the two are written together, and writing this alone could clear it"
                 ),
             ),
             None => {
