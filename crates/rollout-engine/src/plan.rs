@@ -10,7 +10,7 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::Warnings;
 use rollout_resources::{
     Definition, Difference, Observed, ParamContext, PropertyDef, PropertyKind, Sources, compare,
-    listing_uses_context, missing_required, normalize_desired, observe_property, read_failure,
+    listing_uses_context, missing_required, normalize_desired, observe_property,
     reading_uses_context, reads_item, sources_needed,
 };
 use rollout_state::{ResourceState, State};
@@ -20,6 +20,7 @@ use sha2::{Digest, Sha256};
 use crate::project::leaves_for;
 use crate::reader::{
     ContextCache, EngineError, ItemRead, LiveItem, ReadContext, list_items, read_sources_status,
+    unread_reason,
 };
 
 /// What `plan` needs.
@@ -331,7 +332,7 @@ fn check_file(
 }
 
 fn unknown_reason(property: &PropertyDef, sources: &Sources) -> String {
-    read_failure(property, sources).unwrap_or_else(|| "the live value could not be read".to_owned())
+    unread_reason(property, sources)
 }
 
 /// An item read as it is on Roblox, and whether the read that identifies it said it is not there.
@@ -606,7 +607,8 @@ fn parent_id<'a>(definition: &Definition, input: &PlanInput<'a>) -> Option<&'a s
 /// The call is built as apply will build it, with stand-ins where a value is not known yet: the ID
 /// of an item Roblox has not named, and the context values. A body only has a field or lacks it,
 /// so a stand-in changes nothing. When the call cannot be built here, nothing is found, and the
-/// check before the call is sent decides.
+/// check before the call is sent decides; but for an item named by the project (`id` is its label)
+/// the builder's reason is returned as the error, since nothing about the call is waiting on Roblox.
 fn missing_for_create<T: Transport, C: Clock>(
     client: &Client<T, C>,
     definition: &Definition,
@@ -614,7 +616,7 @@ fn missing_for_create<T: Transport, C: Clock>(
     desired: &Desired,
     input: &PlanInput<'_>,
     id: Option<&str>,
-) -> Vec<Skipped> {
+) -> Result<Vec<Skipped>, String> {
     let stand_ins: Vec<(String, Result<String, String>)> = definition
         .context
         .iter()
@@ -628,8 +630,10 @@ fn missing_for_create<T: Transport, C: Clock>(
         context: &stand_ins,
         fresh: &[],
     };
-    let Ok((call, _)) = rollout_resources::plan_create(definition, desired, &context) else {
-        return Vec::new();
+    let call = match rollout_resources::plan_create(definition, desired, &context) {
+        Ok((call, _)) => call,
+        Err(reason) if id.is_some() && definition.id_is_label() => return Err(reason),
+        Err(_) => return Ok(Vec::new()),
     };
     // What the project wrote into a json value is checked as the call is sent: an element it left
     // incomplete is not a field it "does not set".
@@ -643,7 +647,7 @@ fn missing_for_create<T: Transport, C: Clock>(
         .filter(|r| r.target == "create")
         .map(|r| format!("{}/", r.pointer.to_lowercase()))
         .collect();
-    missing_required(&call, client.spec())
+    Ok(missing_required(&call, client.spec())
         .into_iter()
         .filter(|m| {
             let at = m.pointer.to_lowercase();
@@ -668,7 +672,36 @@ fn missing_for_create<T: Transport, C: Clock>(
                 },
             }
         })
-        .collect()
+        .collect())
+}
+
+/// Why rollout cannot create a kind: apply's skip and the plan's carry the same text.
+pub(crate) fn cannot_create(definition: &Definition, address: &str) -> String {
+    let instead = if definition.list.is_some() {
+        "create it on Roblox, then run rollout import".to_owned()
+    } else {
+        format!("adopt an existing one with rollout state bind {address} <id>")
+    };
+    format!("rollout cannot create a {}: {instead}", definition.kind)
+}
+
+/// A resource that will not be changed, with one skip that says why.
+fn skipped_resource(
+    definition: &Definition,
+    address: &str,
+    id: Option<&str>,
+    desired: &Desired,
+    skipped: Vec<Skipped>,
+) -> ResourcePlan {
+    ResourcePlan {
+        address: address.to_owned(),
+        kind: definition.kind.clone(),
+        id: id.map(str::to_owned),
+        action: Action::None,
+        changes: Vec::new(),
+        skipped,
+        desired: desired.clone(),
+    }
 }
 
 /// Plan the creation of an item. `id` is its ID when that is known before it exists: the label of
@@ -681,6 +714,18 @@ fn plan_create<T: Transport, C: Clock>(
     input: &PlanInput<'_>,
     id: Option<&str>,
 ) -> Result<ResourcePlan, EngineError> {
+    if definition.create.is_none() {
+        return Ok(skipped_resource(
+            definition,
+            address,
+            id,
+            desired,
+            vec![Skipped {
+                name: "(create)".to_owned(),
+                reason: cannot_create(definition, address),
+            }],
+        ));
+    }
     let mut changes = Vec::new();
     for (name, value) in desired {
         let is_file_property = definition.property(name).is_some_and(is_file);
@@ -706,17 +751,25 @@ fn plan_create<T: Transport, C: Clock>(
         });
     }
     // A create that would lack a field Roblox requires is not planned: it would be refused.
-    let missing = missing_for_create(client, definition, address, desired, input, id);
+    // A call that cannot be built for an item whose ID is already known is refused here.
+    let missing = match missing_for_create(client, definition, address, desired, input, id) {
+        Ok(missing) => missing,
+        Err(reason) => {
+            let skip = Skipped {
+                name: "(create)".to_owned(),
+                reason,
+            };
+            return Ok(skipped_resource(
+                definition,
+                address,
+                id,
+                desired,
+                vec![skip],
+            ));
+        }
+    };
     if !missing.is_empty() {
-        return Ok(ResourcePlan {
-            address: address.to_owned(),
-            kind: definition.kind.clone(),
-            id: id.map(str::to_owned),
-            action: Action::None,
-            changes: Vec::new(),
-            skipped: missing,
-            desired: desired.clone(),
-        });
+        return Ok(skipped_resource(definition, address, id, desired, missing));
     }
     note_missing_credentials(client, definition, &mut changes, true);
     Ok(ResourcePlan {

@@ -325,3 +325,42 @@ async fn read_calls_only_the_named_sources() {
     assert_eq!(sources.failure("cloud"), None);
     assert_eq!(transport.requests().len(), 1);
 }
+
+#[test]
+fn a_fresh_value_whose_selection_matches_nothing_says_what_was_looked_for() {
+    let mut sources = Sources::new();
+    sources.insert("main", json!({"data": [{"id": 1, "name": "a"}]}));
+    let read = |pointer: &str| ReadRef {
+        source: "main".to_owned(),
+        pointer: pointer.to_owned(),
+    };
+    assert_eq!(
+        fresh_from(&sources, &read("/data/[id=1]/name")),
+        Ok(json!("a"))
+    );
+    assert_eq!(
+        fresh_from(&sources, &read("/data/[id=4242]/name")),
+        Err(
+            "the field `/data/[id=4242]/name` is not in the response: no element of /data has id 4242"
+                .to_owned()
+        )
+    );
+    // A plain missing field is said as before.
+    assert_eq!(
+        fresh_from(&sources, &read("/other")),
+        Err("the field `/other` is not in the response".to_owned())
+    );
+}
+
+#[test]
+fn an_unread_property_says_what_a_selection_looked_for() {
+    let definition = definition("pass");
+    let property = definition.property("name").unwrap();
+    let mut sources = Sources::new();
+    sources.insert("main", json!({}));
+    // `name` is read by a plain pointer: nothing to say about a selection.
+    assert_eq!(
+        unread_reason(property, &sources),
+        "the live value could not be read"
+    );
+}

@@ -201,6 +201,53 @@ fn walk<'v>(root: &'v Value, pointer: &str, base: &str) -> Walk<'v> {
     }
 }
 
+/// What a pointer was looking for when a selection step on its way matched no element, in words:
+/// `no element of /data has id 4242`. `None` when the pointer has no selection step that fails
+/// this way (the walk may still be absent for another reason, or find the value).
+fn selection_miss(root: &Value, pointer: &str, base: &str) -> Option<String> {
+    let rest = pointer.strip_prefix('/')?;
+    let mut current = root;
+    let mut prefix = base.to_owned();
+    for raw in rest.split('/') {
+        if raw.starts_with('[') {
+            let (name, wanted) = parse_selection(raw)?;
+            let Value::Array(items) = current else {
+                return None;
+            };
+            let found = items.iter().find(|item| {
+                item.as_object()
+                    .and_then(|map| map.get(&name))
+                    .and_then(selection_text)
+                    .is_some_and(|text| text == wanted)
+            });
+            match found {
+                Some(value) => current = value,
+                None => {
+                    let place = if prefix.is_empty() {
+                        "the response"
+                    } else {
+                        prefix.as_str()
+                    };
+                    return Some(format!("no element of {place} has {name} {wanted}"));
+                }
+            }
+        } else {
+            let token = unescape(raw);
+            let next = match current {
+                Value::Object(map) if !is_array_index(&token) => map.get(&token),
+                Value::Array(items) if is_array_index(&token) => {
+                    token.parse::<usize>().ok().and_then(|i| items.get(i))
+                }
+                _ => None,
+            };
+            current = next?;
+        }
+        prefix.push('/');
+        prefix.push_str(raw);
+    }
+    None
+}
+
 /// An integer-valued number or numeric string, as i128.
 fn whole_number(value: &Value, allow_string: bool) -> Option<i128> {
     fn from_f64(f: f64) -> Option<i128> {
@@ -349,6 +396,20 @@ impl<'v, 'w> Reader<'v, 'w> {
         } else {
             Presence::Missing
         }
+    }
+
+    /// When `pointer` is missing because a selection step on its way matched no element, say what
+    /// was looked for and where, such as `no element of /data has id 4242`. `None` otherwise.
+    /// Records no warning.
+    pub fn selection_miss(&self, pointer: &str) -> Option<String> {
+        selection_miss(self.root, pointer, "").or_else(|| {
+            self.fallbacks.iter().find_map(|fallback| {
+                let Walk::Found(inner) = walk(self.root, fallback, "") else {
+                    return None;
+                };
+                selection_miss(inner, pointer, fallback)
+            })
+        })
     }
 
     fn convert<T>(
@@ -1261,6 +1322,34 @@ mod tests {
         assert_eq!(r.presence("/data/[lang=fr]/lang"), Presence::Missing);
         assert_eq!(r.presence("/data/[lang=fr]"), Presence::Missing);
         assert!(ws.iter().next().is_none());
+    }
+
+    #[test]
+    fn a_selection_that_matches_nothing_says_what_was_looked_for_and_where() {
+        let v = json!({"data": [{"id": 1}, {"id": "2"}], "top": [{"id": 7}]});
+        let mut ws = Warnings::new();
+        let r = Reader::new(&v, "ctx", &mut ws);
+        assert_eq!(
+            r.selection_miss("/data/[id=4242]/name").as_deref(),
+            Some("no element of /data has id 4242")
+        );
+        assert_eq!(r.selection_miss("/data/[id=2]/name"), None);
+        assert_eq!(r.selection_miss("/data/0/name"), None);
+        assert_eq!(r.selection_miss("/missing/[id=1]"), None);
+        assert_eq!(r.selection_miss("/data/[id=1]/x/[k=v]"), None);
+        let top = json!([{"id": 1}]);
+        let r = Reader::new(&top, "ctx", &mut ws);
+        assert_eq!(
+            r.selection_miss("/[id=9]").as_deref(),
+            Some("no element of the response has id 9")
+        );
+        let nested = json!({"data": {"rows": [{"id": 1}]}});
+        let r = Reader::new(&nested, "ctx", &mut ws).with_fallback_roots(&["/data"]);
+        assert_eq!(
+            r.selection_miss("/rows/[id=5]").as_deref(),
+            Some("no element of /data/rows has id 5")
+        );
+        assert!(ws.is_empty());
     }
 
     #[test]

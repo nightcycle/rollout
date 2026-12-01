@@ -1280,7 +1280,10 @@ async fn a_language_that_has_no_row_in_a_list_cannot_be_compared_for_that_settin
     assert_eq!(es.action, Action::None);
     assert_eq!(es.skipped.len(), 1, "{:?}", es.skipped);
     assert_eq!(es.skipped[0].name, "nameTranslation");
-    assert_eq!(es.skipped[0].reason, "the live value could not be read");
+    assert_eq!(
+        es.skipped[0].reason,
+        "the live value could not be read: no element of /data has languageCode es"
+    );
     assert!(
         found.warnings.iter().any(|w| w.found == "no such field"
             && w.pointer

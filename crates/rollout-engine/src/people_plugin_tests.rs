@@ -609,12 +609,19 @@ async fn a_label_that_is_not_a_number_is_reported_and_nothing_is_sent() {
     let env = Env::new("label-plan");
     env.list(vec![]);
     let planned = run_plan(&env, &people(), project.clone(), &State::new()).await;
-    // The plan has no way to know the label will not do: it plans a create, and the apply says why
-    // it failed.
+    // The label is the ID, so the plan can tell the call cannot be built: it is a skip with the
+    // builder's reason, and nothing is planned.
     let alice = resource(&planned, "translators.alice");
-    assert_eq!(alice.action, Action::Create);
+    assert_eq!(alice.action, Action::None);
     assert_eq!(alice.id.as_deref(), Some("alice"));
-    assert!(alice.skipped.is_empty(), "{:?}", alice.skipped);
+    assert!(alice.changes.is_empty());
+    assert_eq!(alice.skipped.len(), 1, "{:?}", alice.skipped);
+    assert_eq!(alice.skipped[0].name, "(create)");
+    assert_eq!(
+        alice.skipped[0].reason,
+        "target `create`: fixed `/assigneeId`: expected an ID of digits to send as a number, found \"alice\""
+    );
+    assert!(!planned.has_changes());
     assert!(env.writes().is_empty());
     env.assert_matched();
 
@@ -622,15 +629,15 @@ async fn a_label_that_is_not_a_number_is_reported_and_nothing_is_sent() {
     env.list(vec![]);
     let applied = run_apply(&env, &people(), project, State::new()).await;
     let alice = result(&applied, "translators.alice");
-    assert_eq!(alice.outcome, Outcome::Failed);
+    assert_eq!(alice.outcome, Outcome::Unchanged);
     assert!(alice.written.is_empty());
+    assert!(alice.error.is_none());
+    assert_eq!(alice.skipped.len(), 1);
     assert_eq!(
-        alice.error.as_deref(),
-        Some(
-            "target `create`: fixed `/assigneeId`: expected an ID of digits to send as a number, found \"alice\""
-        )
+        alice.skipped[0].reason,
+        "target `create`: fixed `/assigneeId`: expected an ID of digits to send as a number, found \"alice\""
     );
-    assert!(!applied.report.succeeded());
+    assert!(applied.report.succeeded());
     assert!(applied.state.resource("translators.alice").is_none());
     env.assert_no_writes();
 }
@@ -860,7 +867,10 @@ async fn a_response_with_no_row_for_the_plugin_leaves_its_properties_unread_and_
     let names: Vec<&str> = editor.skipped.iter().map(|s| s.name.as_str()).collect();
     assert_eq!(names, ["name", "commentsEnabled"]);
     for skipped in &editor.skipped {
-        assert_eq!(skipped.reason, "the live value could not be read");
+        assert_eq!(
+            skipped.reason,
+            "the live value could not be read: no element of /data has id 4242"
+        );
     }
     assert!(!planned.has_changes());
     env.assert_no_writes();
@@ -877,21 +887,28 @@ async fn a_plugin_in_the_project_and_not_bound_cannot_be_created_and_nothing_is_
     let env = Env::new("plugin-unbound");
     let planned = run_plan(&env, &plugins(), editor_project(), &State::new()).await;
     let editor = resource(&planned, "plugins.editor");
-    // Documented: an unbound label of a kind with no `create` is planned as a create, and apply
-    // is what says rollout cannot.
-    assert_eq!(editor.action, Action::Create);
+    // An unbound label of a kind with no `create` is a skip in the plan, not a create. The plugin
+    // kind has no `list`, so the reason points at `state bind`.
+    assert_eq!(editor.action, Action::None);
     assert_eq!(editor.id, None);
-    assert_eq!(editor.changes.len(), 2);
-    assert!(env.transport.requests().is_empty());
-
-    let applied = run_apply(&env, &plugins(), editor_project(), State::new()).await;
-    let editor = result(&applied, "plugins.editor");
-    assert_eq!(editor.outcome, Outcome::Skipped);
+    assert!(editor.changes.is_empty());
+    assert!(!planned.has_changes());
     assert_eq!(editor.skipped.len(), 1);
     assert_eq!(editor.skipped[0].name, "(create)");
     assert_eq!(
         editor.skipped[0].reason,
-        "rollout cannot create a plugin; create it on Roblox, then run rollout import"
+        "rollout cannot create a plugin: adopt an existing one with rollout state bind plugins.editor <id>"
+    );
+    assert!(env.transport.requests().is_empty());
+
+    let applied = run_apply(&env, &plugins(), editor_project(), State::new()).await;
+    let editor = result(&applied, "plugins.editor");
+    assert_eq!(editor.outcome, Outcome::Unchanged);
+    assert_eq!(editor.skipped.len(), 1);
+    assert_eq!(editor.skipped[0].name, "(create)");
+    assert_eq!(
+        editor.skipped[0].reason,
+        "rollout cannot create a plugin: adopt an existing one with rollout state bind plugins.editor <id>"
     );
     assert!(applied.state.resource("plugins.editor").is_none());
     assert!(env.transport.requests().is_empty());

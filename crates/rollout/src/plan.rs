@@ -511,6 +511,54 @@ mod json_tests {
             )
         );
     }
+
+    #[test]
+    fn a_kind_rollout_cannot_create_is_shown_as_a_skip_and_is_no_change() {
+        let definition = Definition::from_yaml_str(
+            "kind: plugin\nsection: plugins\nread:\n  main: { op: GET x/ID }\nproperties:\n  name: { type: string, read: 'main:/name' }\n",
+        ).unwrap();
+        let reason = "rollout cannot create a plugin: adopt an existing one with rollout state bind plugins.editor <id>";
+        let plan = Plan {
+            universe: "100".to_owned(),
+            resources: vec![ResourcePlan {
+                address: "plugins.editor".to_owned(),
+                kind: "plugin".to_owned(),
+                id: None,
+                action: Action::None,
+                changes: vec![],
+                skipped: vec![rollout_engine::Skipped {
+                    name: "(create)".to_owned(),
+                    reason: reason.to_owned(),
+                }],
+                desired: vec![],
+            }],
+            orders: vec![],
+            warnings: Default::default(),
+        };
+        // Not a change: `--detailed-exitcode` has nothing to report, and the summary has no create.
+        assert!(!plan.has_changes());
+        assert_eq!(
+            Summary::of(&plan).line(),
+            "Plan: no changes. 1 property skipped."
+        );
+        let mut output = Vec::new();
+        print_text(
+            &plan,
+            "production",
+            &[definition],
+            &Undocumented::new(),
+            &mut output,
+        );
+        let text = String::from_utf8(output).unwrap();
+        assert!(
+            text.contains(&format!("? (create): skipped ({reason})")),
+            "{text}"
+        );
+        assert!(
+            text.ends_with("Plan: no changes. 1 property skipped.\n"),
+            "{text}"
+        );
+    }
 }
 
 #[cfg(test)]

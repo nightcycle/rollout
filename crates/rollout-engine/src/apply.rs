@@ -16,8 +16,8 @@ use rollout_resources::{
     Definition, Difference, FreshValue, Observed, ParamContext, PropertyKind, ReadRef, RemoveDef,
     Sources, WaitCall, WriteBody, WriteCall, compare, finish_then, fresh_reads,
     listing_uses_context, missing_required, observe_property, plan_create, plan_order, plan_remove,
-    plan_update_target, read_failure, reading_uses_context, reads_item, reported_failure,
-    sources_needed, then_reads, update_targets, writing_uses_context, written_together,
+    plan_update_target, reading_uses_context, reads_item, reported_failure, sources_needed,
+    then_reads, update_targets, writing_uses_context, written_together,
 };
 use rollout_state::{
     FileBinding, State, StateStore, StoreError, acquire_lock, release_lock, renew_lock,
@@ -28,7 +28,7 @@ use sha2::{Digest, Sha256};
 use crate::plan::{Action, OrderPlan, Plan, PlanInput, ResourcePlan, Skipped, plan};
 use crate::reader::{
     ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items,
-    read_fresh, read_sources,
+    read_fresh, read_sources, unread_reason,
 };
 
 const PURCHASE_REASON: &str = "creating this can cost Robux; pass --allow-purchases";
@@ -754,10 +754,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 result,
                 work,
                 RESOURCE_CREATE,
-                format!(
-                    "rollout cannot create a {}; create it on Roblox, then run rollout import",
-                    definition.kind
-                ),
+                crate::plan::cannot_create(definition, &rp.address),
             );
             return Ok(());
         }
@@ -1726,7 +1723,7 @@ fn parent_id<'u>(definition: &Definition, universe: &'u str) -> Option<&'u str> 
 fn unknown_reason(definition: &Definition, name: &str, sources: &Sources) -> String {
     definition
         .property(name)
-        .and_then(|p| read_failure(p, sources))
+        .map(|p| unread_reason(p, sources))
         .unwrap_or_else(|| "the live value could not be read".to_owned())
 }
 

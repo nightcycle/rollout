@@ -743,7 +743,7 @@ async fn create_then_update_with_the_new_id_for_a_property_only_an_update_carrie
 }
 
 #[tokio::test]
-async fn a_kind_with_no_create_is_skipped_with_a_reason_and_no_request() {
+async fn a_kind_with_no_create_is_a_skip_in_the_plan_and_apply_sends_nothing() {
     let mut h = Harness::new("no_create");
     let report = h
         .run(
@@ -754,19 +754,102 @@ async fn a_kind_with_no_create_is_skipped_with_a_reason_and_no_request() {
         )
         .await
         .unwrap();
+    // The plan holds no create, so apply has no change to carry out. The skip is the plan's own,
+    // carried through.
     let r = &report.resources[0];
-    assert_eq!(r.outcome, Outcome::Skipped);
+    assert_eq!(r.outcome, Outcome::Unchanged);
     assert_eq!(
         r.skipped[0].reason,
-        "rollout cannot create a pass; create it on Roblox, then run rollout import"
+        "rollout cannot create a pass: create it on Roblox, then run rollout import"
     );
     assert!(r.error.is_none());
     assert!(report.succeeded());
     assert!(h.transport.requests().is_empty());
     assert!(h.state.resources.is_empty());
     assert_eq!(report.state_saves, 0);
-    h.assert_unlocked().await;
     assert_clean(&report);
+}
+
+#[tokio::test]
+async fn apply_still_skips_a_create_of_a_kind_that_has_none_when_the_plan_asks_for_one() {
+    // The net under the plan: a plan made by hand, or by an older rollout, that asks for the
+    // create. The two texts match the plan's.
+    for (definition, address, reason) in [
+        (
+            pass("", ""),
+            "passes.vip",
+            "rollout cannot create a pass: create it on Roblox, then run rollout import",
+        ),
+        (
+            {
+                let mut no_list = pass("", "");
+                no_list.list = None;
+                no_list
+            },
+            "passes.vip",
+            "rollout cannot create a pass: adopt an existing one with rollout state bind passes.vip <id>",
+        ),
+    ] {
+        let mut h = Harness::new("no_create_net");
+        let definitions = [definition];
+        let sections = json!({"passes": {"vip": {"name": "VIP"}}})
+            .as_object()
+            .cloned()
+            .unwrap();
+        let planned = Plan {
+            universe: "100".to_owned(),
+            resources: vec![ResourcePlan {
+                address: address.to_owned(),
+                kind: "pass".to_owned(),
+                id: None,
+                action: Action::Create,
+                changes: vec![crate::plan::PropertyChange {
+                    name: "name".to_owned(),
+                    from: None,
+                    to: json!("VIP"),
+                    note: None,
+                }],
+                skipped: Vec::new(),
+                desired: vec![("name".to_owned(), json!("VIP"))],
+            }],
+            orders: Vec::new(),
+            warnings: Warnings::new(),
+        };
+        let input = ApplyInput {
+            definitions: &definitions,
+            sections: &sections,
+            universe: "100",
+            project_dir: &h.dir,
+            options: ApplyOptions {
+                allow_purchases: true,
+                publish: true,
+                written_by: "test",
+                written_at: "2026-12-01T00:00:00Z",
+                lock_owner: "me",
+                now: NOW,
+                lock_seconds: 600,
+            },
+        };
+        let report = apply_plan(
+            &h.client,
+            &input,
+            &planned,
+            &mut h.state,
+            &mut h.version,
+            &h.store,
+        )
+        .await
+        .unwrap();
+        let r = &report.resources[0];
+        assert_eq!(r.outcome, Outcome::Skipped);
+        assert_eq!(r.skipped[0].name, "(create)");
+        assert_eq!(r.skipped[0].reason, reason);
+        assert!(r.error.is_none());
+        assert!(h.transport.requests().is_empty());
+        assert!(h.state.resources.is_empty());
+        h.assert_unlocked().await;
+        assert_clean(&report);
+    }
 }
 
 #[tokio::test]

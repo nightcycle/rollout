@@ -14,8 +14,8 @@ use rollout_lenient::{Reader, Warnings};
 use rollout_resources::{
     Definition, Difference, ImportSource, Observed, ParamContext, PropertyKind, Sources, compare,
     importing_uses_context, labelling_uses_context, listing_uses_context, normalize_desired,
-    observe, read_failure, reading_uses_context, resolve_params, resolve_pointer,
-    resolve_pointer_for, suggest_label,
+    observe, reading_uses_context, resolve_params, resolve_pointer, resolve_pointer_for,
+    suggest_label,
 };
 use rollout_state::{FileBinding, State};
 use serde_json::{Map, Value};
@@ -25,7 +25,7 @@ use crate::plan::identifying_source;
 use crate::project::{Environment, Project, get_path, leaves_for, remove_path, set_path};
 use crate::reader::{
     ContextRead, EngineError, LiveItem, ReadContext, list_items, read_context_full, read_sources,
-    read_sources_status,
+    read_sources_status, unread_reason,
 };
 
 /// Why import finds nothing of a kind that has no `list`.
@@ -436,8 +436,7 @@ async fn import_resource<T: Transport, C: Clock>(
         let known = match observed {
             Observed::Absent => continue,
             Observed::Unknown => {
-                let reason = read_failure(property, sources)
-                    .unwrap_or_else(|| "the live value could not be read".to_owned());
+                let reason = unread_reason(property, sources);
                 result.skipped.push(SkippedImport {
                     address: resource.address.to_owned(),
                     property: Some(name),

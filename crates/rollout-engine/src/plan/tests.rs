@@ -466,6 +466,48 @@ async fn unbound_pass_is_created_without_a_call() {
 }
 
 #[tokio::test]
+async fn an_unbound_label_of_a_kind_with_no_create_is_a_skip_and_no_change() {
+    // With a `list`: create it on Roblox, then import. Without one: adopt an existing one.
+    let mut with_list = definition("pass");
+    with_list.create = None;
+    let mut without_list = with_list.clone();
+    without_list.list = None;
+    for (definition, reason) in [
+        (
+            with_list,
+            "rollout cannot create a pass: create it on Roblox, then run rollout import",
+        ),
+        (
+            without_list,
+            "rollout cannot create a pass: adopt an existing one with rollout state bind passes.vip <id>",
+        ),
+    ] {
+        let (client, transport) = client();
+        let project = sections(json!({"passes": {"vip": {"name": "VIP", "price": 100}}}));
+        let planned = plan(
+            &client,
+            &PlanInput {
+                definitions: &[definition],
+                sections: &project,
+                state: &State::new(),
+                universe: "100",
+                project_dir: &dir(),
+            },
+        )
+        .await
+        .unwrap();
+        assert!(transport.requests().is_empty());
+        let r = &planned.resources[0];
+        assert_eq!((r.address.as_str(), r.action), ("passes.vip", Action::None));
+        assert!(r.changes.is_empty());
+        assert_eq!(r.skipped.len(), 1);
+        assert_eq!(r.skipped[0].name, "(create)");
+        assert_eq!(r.skipped[0].reason, reason);
+        assert!(!planned.has_changes());
+    }
+}
+
+#[tokio::test]
 async fn bound_pass_equal_and_different() {
     let (client, transport) = client();
     let state = bound("passes.vip", "555");

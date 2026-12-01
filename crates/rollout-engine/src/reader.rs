@@ -9,9 +9,9 @@ use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
 use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use rollout_resources::{
-    ContextValues, Definition, FreshValue, ParamContext, ReadRef, SourceDef, Sources,
-    context_sources, list_filters_resolve, list_item_matches, resolve_context, resolve_params,
-    resolve_pointer,
+    ContextValues, Definition, FreshValue, ParamContext, PropertyDef, ReadRef, SourceDef, Sources,
+    context_sources, list_filters_resolve, list_item_matches, read_failure, resolve_context,
+    resolve_params, resolve_pointer,
 };
 use serde_json::{Map, Value};
 
@@ -557,6 +557,29 @@ pub async fn read_fresh<T: Transport, C: Clock>(
         .collect()
 }
 
+/// Why a property's live value is unknown: a source that failed, or a context value that could
+/// not be read, or a selection step that matched no element (said with what was looked for), or,
+/// failing those, the plain statement that it could not be read.
+pub(crate) fn unread_reason(property: &PropertyDef, sources: &Sources) -> String {
+    const PLAIN: &str = "the live value could not be read";
+    if let Some(reason) = read_failure(property, sources) {
+        return reason;
+    }
+    let mut scratch = Warnings::new();
+    for reference in property.read_refs() {
+        let (Some(root), Ok(pointer)) = (
+            sources.get(&reference.source),
+            sources.resolve(&reference.pointer),
+        ) else {
+            continue;
+        };
+        if let Some(detail) = Reader::new(root, "", &mut scratch).selection_miss(&pointer) {
+            return format!("{PLAIN}: {detail}");
+        }
+    }
+    PLAIN.to_owned()
+}
+
 fn fresh_from(sources: &Sources, read: &ReadRef) -> Result<Value, String> {
     if let Some(reason) = sources.failure(&read.source) {
         return Err(reason.to_owned());
@@ -572,6 +595,11 @@ fn fresh_from(sources: &Sources, read: &ReadRef) -> Result<Value, String> {
         Lookup::Absent => {
             if reader.presence(&read.pointer) == Presence::Null {
                 Err(format!("the field `{}` is null", read.pointer))
+            } else if let Some(detail) = reader.selection_miss(&read.pointer) {
+                Err(format!(
+                    "the field `{}` is not in the response: {detail}",
+                    read.pointer
+                ))
             } else {
                 Err(format!(
                     "the field `{}` is not in the response",
