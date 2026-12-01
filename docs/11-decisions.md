@@ -1,0 +1,120 @@
+# Decisions
+
+## Decided
+
+Stated by the project owner on 2026-11-30.
+
+| # | Decision |
+|---|---|
+| 1 | rollout is inspired by Mantle. |
+| 2 | The API translation layer must be forgiving. Mantle broke whenever Roblox changed a response's formatting. |
+| 3 | The workflow must allow patching within a project. |
+| 4 | State is stored in a Roblox data store, not with a third party. |
+| 5 | The goal is full coverage of the APIs at <https://create.roblox.com/docs/cloud>. |
+| 6 | Changes to that documentation should open an issue about the desync. |
+| 7 | "If we can't read it seamlessly, we don't write it seamlessly." |
+| 8 | Using a `.ROBLOSECURITY` cookie is acceptable, and anything that needs one must be clearly marked in the documentation. |
+| 9 | Downloads that are not byte-perfect are still worth supporting, because populating a new project does not need exact equality. |
+| 10 | The README tracks every property rollout attempts to cover, with import, read and write marks (✅, 🍪, ❌), including things the API cannot do but people will ask for. |
+| 11 | The build plan lives as a set of Markdown files in `docs/`. |
+| 12 | Claude's share of the build runs on Claude Opus 5.5. |
+| 13 | Codex and Antigravity (`agy`) join the build partway through. See [12-build-agents.md](12-build-agents.md). |
+| 14 | Claude may query Codex and Antigravity from the terminal when it has a question. |
+| 15 | The build uses a director: Claude Opus directs and reviews, and implementation is split roughly half to Claude Sonnet and half to Codex and Antigravity. Decided 2026-12-01; it replaces the milestone-by-milestone split first written in [12-build-agents.md](12-build-agents.md). |
+| 16 | Everything is unit tested. |
+| 17 | Live checks use credentials the project owner supplies locally in `.env`: an Open Cloud API key with every permission, and a `.ROBLOSECURITY` cookie. The director asks for them when they are first needed. |
+
+## Proposed
+
+Choices made while writing this plan. None has been confirmed. Each is small enough to change before its milestone.
+
+| Choice | Where | Why |
+|---|---|---|
+| One Cargo workspace of several crates | [02](02-architecture.md) | The repository holds a single Rust package today. Splitting it keeps the client free of any knowledge of resources. |
+| The spec is loaded as data at run time, with no generated Rust types | [03](03-spec-and-overlays.md) | It is the only approach that satisfies forgiveness, patching and full coverage together. |
+| Overlays use JSON Merge Patch written as YAML | [03](03-spec-and-overlays.md) | No JSONPath engine, and a patch reads like its target. |
+| Operation IDs are synthesized from method, service and path | [03](03-spec-and-overlays.md) | Only 270 of 1,029 operations have an `operationId`. |
+| Prefer the API key; send the cookie only to cookie-only operations | [04](04-api-client.md) | Limits how far the more dangerous credential travels. |
+| Three read grades: full, identity, none | [05](05-resources.md) | Files return an ID, not content. Two grades would force them into the wrong one. |
+| State holds only labels and file bindings | [06](06-state.md) | Live values come from Roblox, so state can be rebuilt by import. |
+| One state entry per experience, in a data store named `rollout` | [06](06-state.md) | Each environment is its own experience. |
+| Project file is `rollout.yml` | [07](07-project-and-cli.md) | Familiar to Mantle users. See the open question below. |
+| `plan` and `apply` replace Mantle's `diff` and `deploy`; no `destroy` | [07](07-project-and-cli.md) | The plan compares against live values, and Roblox cannot delete most resources. |
+| The watcher polls hourly | [08](08-spec-watcher.md) | A repository cannot subscribe to another's pushes. |
+| Marks carry a verification level: documented, probed or verified | [09](09-verification.md) | The document is wrong often enough that an untested mark should look different. |
+| Reads ship before writes for every resource | [10](10-roadmap.md) | Decision 7 applied to the schedule. |
+
+## Open
+
+These need an answer. Each lists the milestone it blocks and a recommendation.
+
+### 1. Does an identity-only read count as seamless?
+
+Icons, place files and asset files return an ID or a version, not content. rollout can still detect a change by keeping the local file's hash beside that ID in state.
+
+- **If yes:** `apply` uploads changed files automatically, and publishing a place is part of `apply`.
+- **If no:** files are only uploaded by an explicit command such as `rollout publish`.
+
+Recommendation: yes for icons and assets, with place publishing as a separate command by default and an option to include it in `apply`. A bad place publish reaches players; a bad icon does not.
+
+Blocks: M5.
+
+### 2. Adopt only, or create through an undocumented endpoint?
+
+Roblox publishes no operation to create an experience or a place. Mantle called an undocumented cookie endpoint. The `Universe` schema mentions a `CreateUniverse` method, so a published one may be coming.
+
+Recommendation: adopt by ID for now. If creation is wanted sooner, add it as an overlay that is clearly labelled undocumented, not as built-in behaviour.
+
+Blocks: nothing. It affects how a brand-new environment is set up.
+
+### 3. What is the project file format?
+
+Mantle used YAML. Other Roblox tools use TOML or JSON.
+
+Recommendation: YAML. The data is deeply nested, and Mantle users can carry their habits over.
+
+Blocks: M4.
+
+### 4. Where does the cookie come from?
+
+Mantle read it from a local Roblox Studio login when the environment variable was missing, and sometimes picked the wrong account (issue #240).
+
+Recommendation: the `ROBLOSECURITY` variable or `.env` only. Reading from Studio stays out unless asked for.
+
+Blocks: M6.
+
+### 5. What happens to a pass, product or badge removed from the project?
+
+Roblox cannot delete them. Mantle renamed them `zzz_DEPRECATED(<date>)`.
+
+Recommendation: take passes and products off sale, disable badges, drop them from state, and leave the name alone. A rename is harder to undo and shows up in purchase history.
+
+Blocks: M5.
+
+### 6. How far does "full coverage" go in the README table?
+
+The document has 958 distinct operations. A large share concern accounts, avatars, trades and friends.
+
+Recommendation: every operation is callable through `rollout api`, but the README table lists only experience infrastructure. The table says so.
+
+Blocks: M8.
+
+### 7. Should resources shared across environments exist?
+
+Assets belong to a user or group, not to an experience, so staging and production could share one upload. State is per experience, which has no place for that.
+
+Recommendation: upload per environment at first. Revisit if duplicate uploads become a cost; audio uploads are quota-limited.
+
+Blocks: the assets work in M8.
+
+## Not yet tested
+
+Statements this plan depends on that have only been read from the document:
+
+- Every write operation. None has been called.
+- Sending the etag on a Cloud v2 data store update.
+- Whether the first write to a new data store needs an extra scope on v2.
+- Whether asset delivery returns the bytes that were uploaded, and whether it serves place files.
+- Whether the legacy experience configuration read returns the avatar scale, asset override and permission fields the document omits.
+- Whether `ageRating` is writable.
+- Which asset types the Assets API accepts for upload.

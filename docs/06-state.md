@@ -1,0 +1,108 @@
+# State
+
+**Decided:** state is stored in a Roblox data store, not with a third party.
+
+Everything else in this file is **Proposed**.
+
+## Why state can be small
+
+Mantle stored every input and output of every resource, because it never read anything back from Roblox. rollout reads live values on every run, so its state only holds what Roblox cannot tell it:
+
+- **Labels.** Which Roblox ID belongs to which name in the project. Roblox has no idea that pass `123456` is the one the project calls `vip`.
+- **File bindings.** For each uploaded file, the local hash next to the ID or version Roblox returned for it.
+
+Property values are never stored. If state is lost, `rollout import` rebuilds the labels from the live experience. Only the file hashes are gone, and those files are treated as unknown until they are uploaded or imported again.
+
+## Where it lives
+
+State lives in the experience it describes.
+
+| Item | Value |
+|---|---|
+| Data store | `rollout` (configurable) |
+| State entry | `state` |
+| Lock entry | `lock` |
+
+Each environment is a different experience, so each has its own state. There is no shared file and nothing to merge across branches. Mantle kept every environment in one file.
+
+Because Roblox publishes no operation to create an experience, the experience always exists before rollout runs. That removes the bootstrapping problem of storing state inside the thing being created.
+
+## Format
+
+```json
+{
+  "format": 1,
+  "serial": 42,
+  "writtenBy": "rollout 0.1.0",
+  "writtenAt": "2026-12-01T10:00:00Z",
+  "resources": {
+    "places.start": {
+      "id": "508693446",
+      "files": {
+        "file": { "sha256": "9f2c…", "remoteId": "57" }
+      }
+    },
+    "passes.vip": {
+      "id": "123456",
+      "files": {
+        "icon": { "sha256": "41ab…", "remoteId": "987654", "lossy": false }
+      }
+    }
+  }
+}
+```
+
+- `format` is the schema version. A newer rollout migrates an older format on read. An older rollout refuses a newer format and says so.
+- `serial` goes up by one on every save.
+- Unknown keys are preserved on rewrite, so a newer version's additions survive an older version's save.
+- Nothing secret goes in state. Any server script in the experience can read this data store.
+
+## The API
+
+Cloud v2 data store entries, which Roblox marks STABLE:
+
+| Need | Operation |
+|---|---|
+| Read | `GET /cloud/v2/universes/{id}/data-stores/{store}/entries/{entry}` |
+| Create | `POST .../entries?id={entry}` |
+| Update | `PATCH .../entries/{entry}` |
+| History | `GET .../entries/{entry}:listRevisions` |
+
+Scopes the API key needs: `universe-datastores.objects:read`, `universe-datastores.objects:create` and `universe-datastores.objects:update`. The v1 documentation also lists `universe-datastores.control:create` for the first write to a data store that does not exist yet; whether v2 needs it is untested.
+
+## Concurrent runs
+
+Mantle had no protection against two deploys at once (issue #51). rollout uses two mechanisms.
+
+**Conditional writes.** Every entry carries an `etag`. The document says it "may be sent on update and delete requests to ensure the client has an up-to-date value." rollout reads the etag with the state and sends it back on every save. A mismatch means another run changed state, and rollout stops.
+
+**A lock for `apply`.** Before the first write, rollout creates the `lock` entry. Creation fails if the entry exists, which makes it a lock. The entry records who took it, when, and when it expires. rollout deletes it at the end. A lock past its expiry can be taken over, and `rollout state unlock` removes one by hand.
+
+Both need a spike before they are relied on:
+
+- How v2 expects the etag to be sent has not been tested. The v1 API offers the same guarantee through its `matchVersion` and `exclusiveCreate` parameters, and is the fallback.
+- A memory store would give the lock a real time-to-live, but the document flags that scope as first-party OAuth only, so it is not the plan.
+
+## History and recovery
+
+- `rollout state history` lists the entry's revisions.
+- `rollout state show --revision <id>` prints one.
+- `rollout state rollback <id>` writes an old revision back as a new one.
+- `rollout import --rebind` rebuilds labels from the live experience without touching the project file.
+
+## Limits and risks
+
+| Risk | Handling |
+|---|---|
+| Entry size limit | State is small: one short record per resource. Confirm Roblox's limit, believed to be about 4 MB, and warn at half of it. |
+| Game scripts share the data store | Use a reserved name and store nothing secret. A script that writes to it will fail the etag check, which is the right outcome. |
+| The data store is deleted | Recover with `rollout import --rebind`. |
+| The API key lacks data store scopes | `rollout doctor` checks the scopes and lists the missing ones before any run. |
+| Rate limits | A run makes a handful of state requests, far below the documented limits. |
+
+## Backends
+
+State is behind a trait with two implementations:
+
+- **Data store**: the default and the only one documented for users.
+- **Local file**: for tests and for running against recorded fixtures. It is reachable with an explicit flag and is not offered as a normal option.

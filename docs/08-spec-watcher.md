@@ -1,0 +1,100 @@
+# The spec watcher
+
+**Decided:** when Roblox's API documentation changes, an issue is opened describing the desync.
+
+Everything else in this file is **Proposed**.
+
+## What it watches
+
+The file `content/en-us/reference/cloud/openapi.json` in [`Roblox/creator-docs`](https://github.com/Roblox/creator-docs). Roblox renders its reference site from it. The folder it sits in received 15 commits between 2026-10-22 and 2026-11-25.
+
+The prose guides under `content/en-us/cloud/` are watched too, at lower priority. They hold details the document does not, such as throttling rules for data stores.
+
+## It has to poll
+
+rollout cannot subscribe to pushes in a repository it does not own. The watcher is a scheduled GitHub Actions workflow in the rollout repository:
+
+- It runs every hour, and can be started by hand.
+- Each run asks the GitHub API for the newest commit that touched the file and compares it with `spec/pin.json`.
+- If they match, the run ends. That is the common case and costs one API request.
+
+"Immediately" therefore means within about an hour. GitHub's scheduler can delay a run under load.
+
+## When the document has changed
+
+1. Download the pinned version and the new version.
+2. Run `cargo xtask spec-diff <old> <new>`. It compares the two documents structurally, ignoring key order and whitespace.
+3. Classify every change against rollout's resource definitions.
+4. Open or update one issue for the change.
+5. If nothing is breaking, also open a pull request that updates the snapshot, the pin and the README coverage table.
+
+### What the diff reports
+
+- Operations added and removed.
+- Parameters, request fields and response fields added, removed or retyped.
+- Auth requirements that changed.
+- Stability labels that changed.
+- New deprecations, with their dates and recommended alternatives.
+- Scopes and rate limits that changed.
+
+Description-only edits are counted but not listed.
+
+### Classification
+
+| Class | Meaning | Result |
+|---|---|---|
+| **Breaking** | An operation or field that a resource definition binds to was removed, renamed or retyped. | Issue labelled `spec-desync` and `breaking`. No automatic pull request. |
+| **Deprecation** | A bound operation gained a deprecation date. | Issue labelled `spec-desync` and `deprecation`, with the date in the title. |
+| **Opportunity** | A new operation or field on a resource rollout covers, or a new resource. A cookie-only property gained an API key path. | Issue labelled `spec-desync` and `opportunity`, plus the pin-bump pull request. |
+| **Stale patch** | One of rollout's own overlays no longer changes anything. | Listed in the issue as a patch to delete. |
+| **Unrelated** | A change to an operation no resource uses. | Counted in the issue, then the pin-bump pull request. |
+
+### The issue
+
+One issue per upstream change, found again by a hidden marker holding the new commit hash, so a re-run updates it instead of opening a second one.
+
+```
+Title: Spec desync: 3 breaking, 12 new (creator-docs 47ec857 → a1b2c3d)
+
+Upstream: <compare link>
+
+## Breaking (3)
+- badge.enabled: `enabled` removed from `GET badges/v1/badges/{badgeId}`.
+  Bound by: resources/badge.yml → properties.enabled.read
+  Likely rename: `isEnabled` (new boolean field in the same response)
+
+## Deprecations (1)
+…
+## New on covered resources (12)
+…
+## Stale patches (1)
+…
+## Everything else
+41 operations changed that no resource uses.
+```
+
+The "likely rename" hint is a simple heuristic: a field removed and a field of the same type added in the same response.
+
+## AI drafting
+
+**Proposed, and optional.** After a breaking or opportunity issue is opened, a second job can ask an AI coding agent to draft the fix: an edit to a resource definition, or a new overlay. It opens a draft pull request linked to the issue.
+
+Rules for that job:
+
+- It only edits data files under `resources/` and `patches/`, never Rust code.
+- Its pull request is always a draft and always needs human review.
+- It runs the contract tests from [09-verification.md](09-verification.md) and reports the result in the pull request.
+- It is off unless the repository has the secret it needs.
+
+## The other desync: the document against reality
+
+The document can be wrong, so watching it is not enough. A second scheduled job runs the live probes described in [09-verification.md](09-verification.md) against a sandbox experience every night. A probe that starts failing opens an issue labelled `live-desync`. This job targets the failure that prompted rollout: Roblox changing a response's format and Mantle breaking on it.
+
+## For projects
+
+A project can check its own pin with `rollout spec status`. Nothing else is needed: an out-of-date pin is safe, because the forgiving client handles a changed response and reports it.
+
+## Failure handling
+
+- A failed download or diff fails the workflow run. The pin does not move, so the next run tries again.
+- A diff so large that classification is unreliable, for example a restructured document, opens a single `breaking` issue that says so.

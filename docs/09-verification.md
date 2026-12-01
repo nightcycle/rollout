@@ -1,0 +1,143 @@
+# Verification
+
+This file covers how the README coverage table is produced, how each mark is checked, and how rollout is tested. Everything here is **Proposed** unless marked.
+
+## The coverage table
+
+**Decided:** the root README lists every property rollout attempts to cover, with three marks each for import, read and write. The marks are ✅, 🍪 and ❌. Properties Roblox cannot support but people will ask for are included.
+
+### How a mark is derived
+
+| Column | Rule |
+|---|---|
+| **Read** | The best operation that returns the property. ✅ if it accepts an API key or needs no credentials, 🍪 if it is cookie-only, ❌ if there is none. |
+| **Write** | The same rule, for the best operation that sets it. |
+| **Import** | For a value, the same as Read. For a file, whether any download source exists. |
+
+A property with an identity-grade read is marked ✅ for Read and carries the note "ID only".
+
+### Where it comes from
+
+Today the table is written by hand from the document. From milestone M8 it is generated:
+
+- `cargo xtask coverage` reads the resource definitions and the spec, and rewrites the section of the README between two marker comments.
+- Rows for things Roblox cannot do live in `resources/unsupported.yml`, each with the reason and the Mantle issue that asked for it, so they survive regeneration.
+- CI fails if the README is out of date.
+
+### Verification levels
+
+Every mark has a level, recorded in the resource definition:
+
+| Level | Meaning |
+|---|---|
+| `documented` | Taken from Roblox's document. Not called. |
+| `probed` | An anonymous request returned the expected status. |
+| `verified` | A real round trip succeeded in the sandbox experience: write, read back, compare. |
+
+On 2026-11-30 every mark is `documented`, except these reads, which are `probed` and answered without credentials despite a cookie label in the document:
+
+- `GET badges/v1/badges/{id}` and `GET badges/v1/universes/{id}/badges`
+- `GET games/v2/games/{id}/media`
+- `GET thumbnails/v1/games/icons`, `games/multiget/thumbnails` and `developer-products/icons`
+
+These were confirmed to need credentials: the legacy experience configuration, legacy place configuration, playtesters, Team Create settings, and the experience icon list.
+
+The generated table will show the level, so a reader can tell a tested ✅ from an assumed one.
+
+### Live reads on 2026-12-01
+
+The project owner supplied an API key and a cookie for a sandbox experience. These read-only calls were made with a throwaway script, before the client existed. Only status codes and field names were recorded.
+
+Answered 200 with the API key:
+
+- Cloud v2 experience and place
+- data store list, secret list, user restriction list
+- game pass list and developer product list (the `/creator` reads)
+- experience icon list
+- Team Create settings, and the caller's permissions
+- place version history
+- matchmaking scoring configurations and player attributes
+- homepage thumbnails, server restart list, game event list
+- asset delivery for the place's asset ID
+
+Answered 200 with the cookie: the authenticated user, the legacy experience configuration, the legacy place configuration, and private server settings.
+
+What this settled:
+
+| Finding | Consequence |
+|---|---|
+| Asset delivery returns a download location for a place file. | Place import has a source. Whether the bytes match what was published is still untested. |
+| The legacy experience configuration read does not return avatar scale limits, avatar asset overrides, the third-party permission flags, or region opt-in. | Those rows stay ❌ for read and import. Mantle's reads of them no longer apply. |
+| The Cloud v2 experience omits fields that are unset, such as social links and the private server price. | A missing field must read as absent, not as an error. `rollout-lenient` does this. |
+| An empty list can come back as `{}` with no array key at all. | List reads must treat a missing array as empty. |
+| The notification string list answers 400 without a `Count` parameter between 1 and 100. | The resource definition must send it. |
+
+Not settled: the localized name, source language, supported languages and thumbnail list with an API key. The script called them on the wrong host, which is the kind of mistake the spec-driven client exists to prevent. They are re-checked when the client lands.
+
+### Cookie labels
+
+**Decided:** anything that needs a cookie is clearly marked.
+
+The document over-reports cookie requirements, so a 🍪 taken from the document is only a starting point. A 🍪 becomes `verified` when the sandbox run shows the operation failing with an API key and succeeding with a cookie.
+
+## Tests
+
+### Unit tests
+
+- Spec loading, overlay merging and operation identity.
+- Diffing two specs.
+- State format, migration, and preservation of unknown keys.
+
+### Forgiveness tests
+
+These are the tests for requirement 1. Take a recorded response and damage it in every way Roblox has been seen to:
+
+- remove a field;
+- rename a field;
+- change a number to a string and back;
+- change an enum from a name to a number;
+- add unknown fields;
+- wrap the body in an extra object;
+- return an HTML error page instead of JSON.
+
+For each case the test asserts three things: nothing panics, only the affected property becomes unknown, and the warning names the operation and the field.
+
+A property-based version generates the damage randomly.
+
+### Contract tests
+
+For every resource definition, check against the pinned spec that:
+
+- every operation it names exists;
+- every field path it reads exists in the response schema, unless the binding is flagged as undocumented;
+- every field it writes exists in the request schema;
+- every overlay still changes something.
+
+These run on every pull request. They are what turns a spec change into a failing check instead of a failing deploy.
+
+### Recorded tests
+
+The client and the engine run against recorded HTTP exchanges. Recordings are scrubbed of credentials and IDs before they are committed.
+
+### Live tests
+
+A sandbox experience, owned by a test account, is the target for a nightly run:
+
+- every read binding is called and its fields are checked;
+- every write binding does a round trip where that is free and reversible;
+- operations that cost Robux, or that cannot be undone, are excluded by a flag in the definition.
+
+A failure opens a `live-desync` issue; see [08-spec-watcher.md](08-spec-watcher.md). The credentials are repository secrets and the job does not run on pull requests from forks.
+
+## CI
+
+| Check | When |
+|---|---|
+| Format, Clippy with `unwrap` and `panic` denied, unit and forgiveness tests | Every pull request |
+| Contract tests against the pinned spec | Every pull request |
+| README coverage table is up to date | Every pull request, from M8 |
+| Spec watcher | Hourly |
+| Live tests | Nightly |
+| Release builds for Windows, macOS, Linux x86-64 and Linux aarch64 | On tag |
+
+Mantle users asked for Linux aarch64 builds in issue #248.

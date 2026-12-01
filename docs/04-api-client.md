@@ -1,0 +1,78 @@
+# The API client
+
+`rollout-client` calls any operation in the spec. It has no knowledge of resources. Everything here is **Proposed** unless marked.
+
+## Interface
+
+```rust
+client.call("GET apis/cloud/v2/universes/{universeId}", params, body).await
+    -> Result<Response, ClientError>
+```
+
+- `params` is a JSON object. The client sorts each entry into the path, the query or a header by looking the name up in the spec.
+- `body` is JSON, a file, or a multipart form described as JSON plus file paths.
+- `Response` carries the status, the headers and the body as `serde_json::Value` or raw bytes.
+
+The same call is exposed on the command line as `rollout api`, which gives every operation in the document a working command on day one (requirement 4).
+
+## Auth
+
+| Credential | Source | Used for |
+|---|---|---|
+| API key | `ROLLOUT_API_KEY` | Any operation that accepts `x-api-key`. |
+| Cookie | `ROBLOSECURITY` | Operations that only accept the cookie. |
+| None | | Operations with no auth requirement. |
+
+Rules:
+
+- **Prefer the key.** If an operation has an API key transport, use it, even when a cookie is available.
+- **Never send the cookie where it is not needed.** The cookie goes only to cookie-only operations.
+- **Fail early and say why.** If a plan needs a cookie and none is set, stop before any write and name the properties that need it.
+- **Cookie auth needs a CSRF token.** On a 403 that carries an `x-csrf-token` header, store the token and retry once.
+- **Do not trust the document's cookie labels.** Some reads labelled cookie-only work anonymously. Corrections live in rollout's overlays and are confirmed by the probes in [09-verification.md](09-verification.md).
+- **Redact.** The key and the cookie never appear in logs, errors or debug dumps.
+
+Both variables can come from a `.env` file. Whether rollout should also read the cookie from a local Roblox Studio login, as Mantle did, is **Open**; Mantle's issue #240 reports that it sometimes picked the wrong account.
+
+## Scopes
+
+The spec lists the scopes each operation needs in `x-roblox-scopes`. Before applying a plan, the client collects the scopes for every operation in it and prints them, so a missing scope is reported as a list to add to the key, not as a string of 403 errors.
+
+## Rate limits and retries
+
+- `x-roblox-rate-limits` gives a per-operation limit. The client keeps a token bucket per operation and waits instead of sending a request it expects to be refused.
+- A 429 is retried after the `retry-after` delay, or with exponential backoff if there is none.
+- A 5xx or a network error on a read is retried up to three times.
+- A failed write is retried only if the operation is idempotent: `PUT`, `DELETE`, or a `PATCH` to a fixed path. A failed `POST` that creates something is never retried automatically, because it may have succeeded.
+
+Mantle had no retries (issue #158) and hit Roblox's throttling when creating many products (issue #126).
+
+## Long-running operations
+
+Some operations return an operation handle instead of a result; asset upload is the main one. The resource definition names the polling operation, and the client polls it with backoff until it finishes or a timeout passes.
+
+## Pagination
+
+The document uses at least two styles: `pageToken` and `nextPageToken` on Cloud v2, and `cursor` and `nextPageCursor` on legacy endpoints. The style and the field names are declared per binding in the resource definition, so a third style is a data change.
+
+## Uploads
+
+- Multipart forms are described in the spec. The client builds them from a JSON description plus file paths.
+- The content type comes from the file extension.
+- Place files are sent as `application/octet-stream` for `.rbxl` and `application/xml` for `.rbxlx`.
+
+## Forgiving decode
+
+These rules are the core of requirement 1.
+
+1. **No response structs.** Bodies are `serde_json::Value`.
+2. **Read by path.** A property is extracted with a JSON pointer from its binding. A missing path yields "unknown" plus a warning. It is not an error.
+3. **Coerce the obvious.** A number where a string was expected, or the reverse, is converted. An ID is accepted as either. An enum is accepted by name or by number; several legacy endpoints use numbers.
+4. **Keep what is not understood.** Fields with no binding stay in the raw value and can be printed with `--raw`.
+5. **Validate, but only warn.** Requests and responses are checked against the spec's schemas. A mismatch is a warning by default and an error with `--strict`.
+6. **Errors are decoded loosely too.** Roblox's error bodies vary: `message`, `title`, or an `errors` array. Take whichever is present, and fall back to the raw text.
+7. **An unknown value blocks only its own property.** The engine leaves that property out of the plan and reports it.
+
+## Warnings
+
+Every warning carries the operation, the field path, what was expected and what arrived. At the end of a run, rollout groups them and prints one line per distinct problem with a suggested patch file. `rollout patch new` can write that file.
