@@ -168,7 +168,20 @@ pub async fn import<T: Transport, C: Clock>(
                 _ => None,
             },
         };
-        let items = list_items(client, definition, &context, &mut result.warnings).await?;
+        // A kind that cannot be listed is left out, with the reason: a key without that scope
+        // should not stop everything else from being imported.
+        let items = match list_items(client, definition, &context, &mut result.warnings).await {
+            Ok(items) => items,
+            Err(EngineError::List { message, .. }) => {
+                result.skipped.push(SkippedImport {
+                    address: section.to_owned(),
+                    property: None,
+                    reason: format!("could not be listed: {message}"),
+                });
+                continue;
+            }
+            Err(other) => return Err(other),
+        };
         if items.is_empty() {
             continue;
         }

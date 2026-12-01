@@ -152,8 +152,10 @@ pub async fn list_items<T: Transport, C: Clock>(
         };
 
         let array = Reader::new(&body, read_context.clone(), warnings).array(&list.items);
+        let mut page_was_empty = true;
         match array {
             Lookup::Known(array) => {
+                page_was_empty = array.is_empty();
                 for item in array {
                     let id = Reader::new(item, read_context.clone(), warnings).id(&list.id);
                     match id {
@@ -190,6 +192,13 @@ pub async fn list_items<T: Transport, C: Clock>(
             return Ok(items);
         };
         if !seen_cursors.insert(next.clone()) {
+            // Some lists hand back a cursor even on their last page, and the same one again
+            // when it is followed: the secrets list answers `"nextPageCursor": "n"` with no
+            // items. An empty page at a cursor already seen is the end. A page with items at
+            // one is a loop.
+            if page_was_empty {
+                return Ok(items);
+            }
             return Err(list_error(format!(
                 "the page cursor `{next}` came back twice"
             )));

@@ -99,6 +99,34 @@ async fn list_stops_on_a_repeated_cursor() {
 }
 
 #[tokio::test]
+async fn an_empty_page_at_a_cursor_already_seen_ends_the_list() {
+    // The secrets list does this with no secrets: every page is empty and carries the cursor "n".
+    let (client, transport) = client();
+    transport.push_json(200, pass_page(&[], Some("n")));
+    transport.push_json(200, pass_page(&[], Some("n")));
+    let mut warnings = Warnings::new();
+    let items = list_items(&client, &definition("pass"), &CONTEXT, &mut warnings)
+        .await
+        .unwrap();
+    assert!(items.is_empty());
+    assert_eq!(transport.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn items_then_an_empty_page_at_the_same_cursor_keeps_the_items() {
+    let (client, transport) = client();
+    transport.push_json(200, pass_page(&[1, 2], Some("n")));
+    transport.push_json(200, pass_page(&[], Some("n")));
+    let mut warnings = Warnings::new();
+    let items = list_items(&client, &definition("pass"), &CONTEXT, &mut warnings)
+        .await
+        .unwrap();
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["1", "2"]);
+    assert_eq!(transport.requests().len(), 2);
+}
+
+#[tokio::test]
 async fn list_failure_is_an_error() {
     let (client, transport) = client();
     transport.push_json(500, json!({"code": "INTERNAL", "message": "boom"}));

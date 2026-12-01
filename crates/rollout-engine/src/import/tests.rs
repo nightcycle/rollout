@@ -416,10 +416,10 @@ async fn a_failing_source_skips_its_properties_and_import_continues() {
 }
 
 #[tokio::test]
-async fn a_failed_list_is_an_error() {
+async fn a_kind_that_cannot_be_listed_is_skipped_with_the_reason() {
     let (client, transport) = client();
-    transport.push_json(500, json!({"message": "broken"}));
-    let error = run(
+    transport.push_json(403, json!({"message": "Scope not authorized."}));
+    let result = run(
         &client,
         &["pass"],
         &State::new(),
@@ -427,8 +427,48 @@ async fn a_failed_list_is_an_error() {
         &dir("list-fail"),
     )
     .await
-    .unwrap_err();
-    assert!(matches!(error, EngineError::List { .. }), "{error}");
+    .unwrap();
+    assert!(result.sections.get("passes").is_none());
+    assert!(result.bindings.is_empty());
+    assert_eq!(result.skipped.len(), 1, "{:?}", result.skipped);
+    let skipped = &result.skipped[0];
+    assert_eq!(skipped.address, "passes");
+    assert_eq!(skipped.property, None);
+    assert!(
+        skipped.reason.contains("could not be listed") && skipped.reason.contains("403"),
+        "{}",
+        skipped.reason
+    );
+}
+
+#[tokio::test]
+async fn a_kind_that_cannot_be_listed_does_not_stop_the_others() {
+    let (client, transport) = routed_client();
+    // Passes are forbidden; badges are not routed at all and answer 404.
+    transport.route_json(
+        Method::Get,
+        "game-passes/v1/universes/100/game-passes/creator",
+        403,
+        json!({"message": "Scope not authorized."}),
+    );
+    route_experience(&transport);
+    let result = run(
+        &client,
+        &["experience", "pass", "badge"],
+        &State::new(),
+        OPTIONS,
+        &dir("list-fail-others"),
+    )
+    .await
+    .unwrap();
+    assert!(result.sections.contains_key("experience"));
+    let whole: Vec<&str> = result
+        .skipped
+        .iter()
+        .filter(|s| s.property.is_none())
+        .map(|s| s.address.as_str())
+        .collect();
+    assert_eq!(whole, ["passes", "badges"]);
 }
 
 // ---------------------------------------------------------------- files
