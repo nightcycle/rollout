@@ -8,7 +8,9 @@
 //! See `docs/04-api-client.md`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fmt;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -102,6 +104,15 @@ pub enum AuthOverride {
     Anonymous,
 }
 
+/// One uploaded file in a multipart form.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FormFile {
+    pub field: String,
+    pub file_name: String,
+    pub content_type: String,
+    pub data: Vec<u8>,
+}
+
 /// A request body.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum CallBody {
@@ -111,6 +122,10 @@ pub enum CallBody {
     Bytes {
         content_type: String,
         data: Vec<u8>,
+    },
+    Multipart {
+        fields: Vec<(String, String)>,
+        files: Vec<FormFile>,
     },
 }
 
@@ -173,6 +188,9 @@ pub enum ClientError {
     /// No usable way to authenticate. `reason` says what would make it work.
     #[error("{operation}: no usable credential: {reason}")]
     NeedsCredential { operation: String, reason: String },
+    /// Building the request body failed.
+    #[error("{operation}: could not build the request body: {message}")]
+    Body { operation: String, message: String },
     /// The server answered with a non-2xx status.
     #[error("{operation}: HTTP {status}: {message}")]
     Http {
@@ -365,11 +383,25 @@ impl<T: Transport, C: Clock> Client<T, C> {
 
         let mut request = HttpRequest::new(convert_method(op.method), url);
         request.headers = headers;
-        request.body = match body {
-            CallBody::None => None,
-            CallBody::Json(value) => Some(Body::Json(value)),
-            CallBody::Bytes { content_type, data } => Some(Body::Bytes { content_type, data }),
-        };
+        request.body =
+            match body {
+                CallBody::None => None,
+                CallBody::Json(value) => Some(Body::Json(value)),
+                CallBody::Bytes { content_type, data } => Some(Body::Bytes { content_type, data }),
+                CallBody::Multipart { fields, files } => {
+                    let boundary =
+                        choose_boundary(&fields, &files).map_err(|message| ClientError::Body {
+                            operation: op.id.clone(),
+                            message,
+                        })?;
+                    let (content_type, data) = encode_multipart(&fields, &files, &boundary)
+                        .map_err(|message| ClientError::Body {
+                            operation: op.id.clone(),
+                            message,
+                        })?;
+                    Some(Body::Bytes { content_type, data })
+                }
+            };
         request.idempotent = op.method == rollout_spec::Method::Patch;
         if transport.rate_limit.is_some() {
             request.rate_limit_key = Some(op.id.clone());
@@ -671,6 +703,127 @@ fn header_text(value: &Value) -> Option<String> {
         ),
         other => Some(scalar_text(other)),
     }
+}
+
+const MAX_BOUNDARY_ATTEMPTS: usize = 1_000;
+
+/// Encode a multipart/form-data body. Returns the value for the content-type header and the bytes.
+/// `boundary` must be 1 to 70 characters of ASCII letters, digits, `-` or `_`; anything else is Err.
+pub fn encode_multipart(
+    fields: &[(String, String)],
+    files: &[FormFile],
+    boundary: &str,
+) -> Result<(String, Vec<u8>), String> {
+    if boundary.is_empty() || boundary.len() > 70 {
+        return Err("multipart boundary must be 1 to 70 characters".to_owned());
+    }
+    if !boundary
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+    {
+        return Err(
+            "multipart boundary may only contain ASCII letters, digits, '-' or '_'".to_owned(),
+        );
+    }
+
+    let mut out = Vec::new();
+    for (name, value) in fields {
+        out.extend_from_slice(b"--");
+        out.extend_from_slice(boundary.as_bytes());
+        out.extend_from_slice(b"\r\nContent-Disposition: form-data; name=\"");
+        push_escaped_param(&mut out, name);
+        out.extend_from_slice(b"\"\r\n\r\n");
+        out.extend_from_slice(value.as_bytes());
+        out.extend_from_slice(b"\r\n");
+    }
+    for file in files {
+        if file.content_type.contains(['\r', '\n']) {
+            return Err("multipart file content-type must not contain CR or LF".to_owned());
+        }
+        out.extend_from_slice(b"--");
+        out.extend_from_slice(boundary.as_bytes());
+        out.extend_from_slice(b"\r\nContent-Disposition: form-data; name=\"");
+        push_escaped_param(&mut out, &file.field);
+        out.extend_from_slice(b"\"; filename=\"");
+        push_escaped_param(&mut out, &file.file_name);
+        out.extend_from_slice(b"\"\r\nContent-Type: ");
+        out.extend_from_slice(file.content_type.as_bytes());
+        out.extend_from_slice(b"\r\n\r\n");
+        out.extend_from_slice(&file.data);
+        out.extend_from_slice(b"\r\n");
+    }
+    out.extend_from_slice(b"--");
+    out.extend_from_slice(boundary.as_bytes());
+    out.extend_from_slice(b"--\r\n");
+
+    Ok((format!("multipart/form-data; boundary={boundary}"), out))
+}
+
+/// A content type for a file name, from its extension, ignoring case.
+pub fn content_type_for(file_name: &str) -> &'static str {
+    let Some(ext) = Path::new(file_name).extension().and_then(OsStr::to_str) else {
+        return "application/octet-stream";
+    };
+    match ext.to_ascii_lowercase().as_str() {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "gif" => "image/gif",
+        "bmp" => "image/bmp",
+        "tga" => "image/x-tga",
+        "webp" => "image/webp",
+        "mp3" => "audio/mpeg",
+        "ogg" => "audio/ogg",
+        "wav" => "audio/wav",
+        "flac" => "audio/flac",
+        "fbx" => "model/fbx",
+        "rbxmx" | "rbxlx" => "application/xml",
+        "mp4" => "video/mp4",
+        "mov" => "video/quicktime",
+        "json" => "application/json",
+        // Includes rbxm, rbxl and any unknown extension.
+        _ => "application/octet-stream",
+    }
+}
+
+fn push_escaped_param(out: &mut Vec<u8>, value: &str) {
+    for &byte in value.as_bytes() {
+        match byte {
+            b'"' => out.extend_from_slice(b"%22"),
+            b'\r' => out.extend_from_slice(b"%0D"),
+            b'\n' => out.extend_from_slice(b"%0A"),
+            _ => out.push(byte),
+        }
+    }
+}
+
+fn choose_boundary(fields: &[(String, String)], files: &[FormFile]) -> Result<String, String> {
+    for attempt in 0..MAX_BOUNDARY_ATTEMPTS {
+        let candidate = format!("rollout-form-{attempt}");
+        let needle = candidate.as_bytes();
+        let collision = fields.iter().any(|(name, value)| {
+            contains_bytes(name.as_bytes(), needle) || contains_bytes(value.as_bytes(), needle)
+        }) || files.iter().any(|file| {
+            contains_bytes(file.field.as_bytes(), needle)
+                || contains_bytes(file.file_name.as_bytes(), needle)
+                || contains_bytes(file.content_type.as_bytes(), needle)
+                || contains_bytes(&file.data, needle)
+        });
+        if !collision {
+            return Ok(candidate);
+        }
+    }
+    Err(format!(
+        "could not choose a multipart boundary after {MAX_BOUNDARY_ATTEMPTS} attempts"
+    ))
+}
+
+fn contains_bytes(haystack: &[u8], needle: &[u8]) -> bool {
+    if needle.is_empty() {
+        return true;
+    }
+    haystack
+        .windows(needle.len())
+        .any(|window| window == needle)
 }
 
 #[cfg(test)]

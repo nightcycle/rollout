@@ -771,3 +771,455 @@ fn url_host_strips_credentials_port_and_path() {
     assert_eq!(url_host("https://h.example.com#frag"), "h.example.com");
     assert_eq!(url_host("https://"), UNKNOWN_HOST);
 }
+
+// ---------------------------------------------------------------- multipart
+
+fn split_bytes<'a>(mut haystack: &'a [u8], needle: &[u8]) -> Vec<&'a [u8]> {
+    let mut parts = Vec::new();
+    while let Some(pos) = haystack.windows(needle.len()).position(|w| w == needle) {
+        parts.push(&haystack[..pos]);
+        haystack = &haystack[pos + needle.len()..];
+    }
+    parts.push(haystack);
+    parts
+}
+
+#[test]
+fn encode_multipart_one_field_and_one_file_exact_bytes() {
+    let fields = vec![("name".to_owned(), "Super Pass".to_owned())];
+    let files = vec![FormFile {
+        field: "imageFile".to_owned(),
+        file_name: "icon.png".to_owned(),
+        content_type: "image/png".to_owned(),
+        data: b"PNG!".to_vec(),
+    }];
+    let (content_type, bytes) = encode_multipart(&fields, &files, "test-boundary_1").unwrap();
+    assert_eq!(
+        content_type,
+        "multipart/form-data; boundary=test-boundary_1"
+    );
+    let expected = concat!(
+        "--test-boundary_1\r\n",
+        "Content-Disposition: form-data; name=\"name\"\r\n",
+        "\r\n",
+        "Super Pass\r\n",
+        "--test-boundary_1\r\n",
+        "Content-Disposition: form-data; name=\"imageFile\"; filename=\"icon.png\"\r\n",
+        "Content-Type: image/png\r\n",
+        "\r\n",
+        "PNG!\r\n",
+        "--test-boundary_1--\r\n",
+    )
+    .as_bytes();
+    assert_eq!(bytes, expected);
+}
+
+#[test]
+fn encode_multipart_several_fields_and_files_in_order() {
+    let fields = vec![
+        ("first".to_owned(), "1".to_owned()),
+        ("second".to_owned(), "2".to_owned()),
+    ];
+    let files = vec![
+        FormFile {
+            field: "f1".to_owned(),
+            file_name: "one.txt".to_owned(),
+            content_type: "text/plain".to_owned(),
+            data: b"alpha".to_vec(),
+        },
+        FormFile {
+            field: "f2".to_owned(),
+            file_name: "two.bin".to_owned(),
+            content_type: "application/octet-stream".to_owned(),
+            data: b"beta".to_vec(),
+        },
+    ];
+    let (content_type, bytes) = encode_multipart(&fields, &files, "B").unwrap();
+    assert_eq!(content_type, "multipart/form-data; boundary=B");
+    let expected = concat!(
+        "--B\r\n",
+        "Content-Disposition: form-data; name=\"first\"\r\n",
+        "\r\n",
+        "1\r\n",
+        "--B\r\n",
+        "Content-Disposition: form-data; name=\"second\"\r\n",
+        "\r\n",
+        "2\r\n",
+        "--B\r\n",
+        "Content-Disposition: form-data; name=\"f1\"; filename=\"one.txt\"\r\n",
+        "Content-Type: text/plain\r\n",
+        "\r\n",
+        "alpha\r\n",
+        "--B\r\n",
+        "Content-Disposition: form-data; name=\"f2\"; filename=\"two.bin\"\r\n",
+        "Content-Type: application/octet-stream\r\n",
+        "\r\n",
+        "beta\r\n",
+        "--B--\r\n",
+    )
+    .as_bytes();
+    assert_eq!(bytes, expected);
+}
+
+#[test]
+fn encode_multipart_empty_form() {
+    let (content_type, bytes) = encode_multipart(&[], &[], "empty").unwrap();
+    assert_eq!(content_type, "multipart/form-data; boundary=empty");
+    assert_eq!(bytes, b"--empty--\r\n");
+}
+
+#[test]
+fn encode_multipart_non_ascii_field_value() {
+    let fields = vec![("title".to_owned(), "Épée ⚔️ 日本語".to_owned())];
+    let (_, bytes) = encode_multipart(&fields, &[], "utf8").unwrap();
+    let expected = concat!(
+        "--utf8\r\n",
+        "Content-Disposition: form-data; name=\"title\"\r\n",
+        "\r\n",
+        "Épée ⚔️ 日本語\r\n",
+        "--utf8--\r\n",
+    );
+    assert_eq!(bytes, expected.as_bytes());
+}
+
+#[test]
+fn encode_multipart_non_utf8_file_bytes() {
+    let raw = vec![
+        0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A, 0x00, 0xFF, 0xFE, 0x80,
+    ];
+    assert!(std::str::from_utf8(&raw).is_err());
+    let files = vec![FormFile {
+        field: "imageFile".to_owned(),
+        file_name: "icon.png".to_owned(),
+        content_type: "image/png".to_owned(),
+        data: raw.clone(),
+    }];
+    let (_, bytes) = encode_multipart(&[], &files, "bin").unwrap();
+    let mut expected = Vec::new();
+    expected.extend_from_slice(b"--bin\r\n");
+    expected.extend_from_slice(
+        b"Content-Disposition: form-data; name=\"imageFile\"; filename=\"icon.png\"\r\n",
+    );
+    expected.extend_from_slice(b"Content-Type: image/png\r\n\r\n");
+    expected.extend_from_slice(&raw);
+    expected.extend_from_slice(b"\r\n--bin--\r\n");
+    assert_eq!(bytes, expected);
+}
+
+#[test]
+fn encode_multipart_escapes_header_parameters() {
+    let fields = vec![("a\"b\rc\nd".to_owned(), "v".to_owned())];
+    let files = vec![FormFile {
+        field: "f\"1\r\n".to_owned(),
+        file_name: "n\"2\r\n.png".to_owned(),
+        content_type: "image/png".to_owned(),
+        data: vec![1],
+    }];
+    let (_, bytes) = encode_multipart(&fields, &files, "esc").unwrap();
+    let expected = concat!(
+        "--esc\r\n",
+        "Content-Disposition: form-data; name=\"a%22b%0Dc%0Ad\"\r\n",
+        "\r\n",
+        "v\r\n",
+        "--esc\r\n",
+        "Content-Disposition: form-data; name=\"f%221%0D%0A\"; filename=\"n%222%0D%0A.png\"\r\n",
+        "Content-Type: image/png\r\n",
+        "\r\n",
+        "\x01\r\n",
+        "--esc--\r\n",
+    )
+    .as_bytes();
+    assert_eq!(bytes, expected);
+}
+
+#[test]
+fn encode_multipart_boundary_validation() {
+    assert!(encode_multipart(&[], &[], "").is_err());
+    assert!(encode_multipart(&[], &[], &"a".repeat(71)).is_err());
+    assert!(encode_multipart(&[], &[], "has space").is_err());
+    assert!(encode_multipart(&[], &[], "bad;char").is_err());
+    assert!(encode_multipart(&[], &[], "é").is_err());
+
+    assert!(encode_multipart(&[], &[], "a").is_ok());
+    assert!(encode_multipart(&[], &[], &"a".repeat(70)).is_ok());
+    assert!(encode_multipart(&[], &[], "Az09-_").is_ok());
+}
+
+#[test]
+fn encode_multipart_rejects_content_type_line_break() {
+    for bad in ["image/png\r\nX-Extra: 1", "image/png\n", "image/png\r"] {
+        let files = vec![FormFile {
+            field: "file".to_owned(),
+            file_name: "icon.png".to_owned(),
+            content_type: bad.to_owned(),
+            data: vec![1],
+        }];
+        assert!(encode_multipart(&[], &files, "b").is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn content_type_for_extensions() {
+    let cases = [
+        ("ICON.PNG", "image/png"),
+        ("Photo.JpG", "image/jpeg"),
+        ("photo.JPEG", "image/jpeg"),
+        ("anim.Gif", "image/gif"),
+        ("pic.BMP", "image/bmp"),
+        ("tex.TgA", "image/x-tga"),
+        ("img.WebP", "image/webp"),
+        ("track.Mp3", "audio/mpeg"),
+        ("sfx.OGG", "audio/ogg"),
+        ("clip.Wav", "audio/wav"),
+        ("lossless.FLAC", "audio/flac"),
+        ("mesh.FbX", "model/fbx"),
+        ("model.RBXM", "application/octet-stream"),
+        ("place.Rbxl", "application/octet-stream"),
+        ("model.RbxmX", "application/xml"),
+        ("place.RBXLX", "application/xml"),
+        ("vid.Mp4", "video/mp4"),
+        ("vid.MOV", "video/quicktime"),
+        ("cfg.JsOn", "application/json"),
+        ("README", "application/octet-stream"),
+        ("notes.xyz", "application/octet-stream"),
+        ("my.cool.badge.v2.Png", "image/png"),
+        ("archive.tar.gz", "application/octet-stream"),
+    ];
+    for (name, expected) in cases {
+        assert_eq!(content_type_for(name), expected, "{name}");
+    }
+}
+
+#[test]
+fn plan_multipart_skips_colliding_boundary() {
+    let spec = spec_from(json!({"/v1/upload/{id}": {"post": {}}}));
+    let (client, _, _) = client_for(spec, Credentials::none());
+    let op = "POST svc/v1/upload/{id}";
+    let p = params(json!({"id": 1}));
+
+    let plan = client
+        .plan(
+            op,
+            &p,
+            CallBody::Multipart {
+                fields: vec![("name".to_owned(), "Pass".to_owned())],
+                files: vec![FormFile {
+                    field: "imageFile".to_owned(),
+                    file_name: "icon.png".to_owned(),
+                    content_type: "image/png".to_owned(),
+                    data: b"prefix rollout-form-0 suffix".to_vec(),
+                }],
+            },
+            &CallOptions::default(),
+        )
+        .unwrap();
+    match plan.request.body.unwrap() {
+        Body::Bytes { content_type, data } => {
+            assert_eq!(content_type, "multipart/form-data; boundary=rollout-form-1");
+            assert!(data.starts_with(b"--rollout-form-1\r\n"));
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let plan = client
+        .plan(
+            op,
+            &p,
+            CallBody::Multipart {
+                fields: vec![("desc".to_owned(), "has rollout-form-0".to_owned())],
+                files: vec![FormFile {
+                    field: "imageFile".to_owned(),
+                    file_name: "icon.png".to_owned(),
+                    content_type: "image/png".to_owned(),
+                    data: b"has rollout-form-1".to_vec(),
+                }],
+            },
+            &CallOptions::default(),
+        )
+        .unwrap();
+    match plan.request.body.unwrap() {
+        Body::Bytes { content_type, .. } => {
+            assert_eq!(content_type, "multipart/form-data; boundary=rollout-form-2");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn plan_multipart_decodes_fields_and_file() {
+    let spec = spec_from(json!({"/v1/badges/{universeId}": {"post": {}}}));
+    let (client, _, _) = client_for(spec, Credentials::none());
+    let icon = vec![0x89, b'P', b'N', b'G', 0xFF];
+    let plan = client
+        .plan(
+            "POST svc/v1/badges/{universeId}",
+            &params(json!({"universeId": 7})),
+            CallBody::Multipart {
+                fields: vec![
+                    ("name".to_owned(), "Gold Medal".to_owned()),
+                    ("description".to_owned(), "Awarded for winning".to_owned()),
+                ],
+                files: vec![FormFile {
+                    field: "files".to_owned(),
+                    file_name: "icon.png".to_owned(),
+                    content_type: content_type_for("icon.png").to_owned(),
+                    data: icon.clone(),
+                }],
+            },
+            &CallOptions::default(),
+        )
+        .unwrap();
+
+    assert!(header(&plan, "content-type").is_none());
+    let (content_type, data) = match plan.request.body.unwrap() {
+        Body::Bytes { content_type, data } => (content_type, data),
+        other => panic!("{other:?}"),
+    };
+    let boundary = content_type
+        .strip_prefix("multipart/form-data; boundary=")
+        .unwrap();
+    let delim = format!("--{boundary}").into_bytes();
+    let sections = split_bytes(&data, &delim);
+    assert_eq!(sections.len(), 5);
+    assert!(sections[0].is_empty());
+    assert_eq!(sections[4], b"--\r\n");
+
+    let mut decoded: Vec<(&str, &[u8])> = Vec::new();
+    for section in &sections[1..4] {
+        let part = section
+            .strip_prefix(b"\r\n")
+            .unwrap()
+            .strip_suffix(b"\r\n")
+            .unwrap();
+        let sep = part.windows(4).position(|w| w == b"\r\n\r\n").unwrap();
+        let headers = std::str::from_utf8(&part[..sep]).unwrap();
+        decoded.push((headers, &part[sep + 4..]));
+    }
+    assert_eq!(
+        decoded[0],
+        (
+            "Content-Disposition: form-data; name=\"name\"",
+            b"Gold Medal".as_slice()
+        )
+    );
+    assert_eq!(
+        decoded[1],
+        (
+            "Content-Disposition: form-data; name=\"description\"",
+            b"Awarded for winning".as_slice()
+        )
+    );
+    assert_eq!(
+        decoded[2],
+        (
+            concat!(
+                "Content-Disposition: form-data; name=\"files\"; filename=\"icon.png\"\r\n",
+                "Content-Type: image/png",
+            ),
+            icon.as_slice()
+        )
+    );
+}
+
+#[test]
+fn plan_multipart_preserves_path_query_and_credentials() {
+    let spec = spec_from(json!({
+        "/v1/universes/{universeId}/passes": {
+            "post": {
+                "security": [{"roblox-api-key": []}],
+                "parameters": [
+                    {"name": "universeId", "in": "path", "required": true},
+                    {"name": "dryRun", "in": "query"}
+                ]
+            }
+        }
+    }));
+    let (client, _, _) = client_for(spec, creds(true, true));
+    let op = "POST svc/v1/universes/{universeId}/passes";
+    let p = params(json!({"universeId": 42, "dryRun": true}));
+
+    let json_plan = client
+        .plan(
+            op,
+            &p,
+            CallBody::Json(json!({"name": "VIP"})),
+            &CallOptions::default(),
+        )
+        .unwrap();
+    let form_plan = client
+        .plan(
+            op,
+            &p,
+            CallBody::Multipart {
+                fields: vec![("name".to_owned(), "VIP".to_owned())],
+                files: vec![],
+            },
+            &CallOptions::default(),
+        )
+        .unwrap();
+
+    assert_eq!(
+        form_plan.request.url,
+        "https://svc.roblox.com/v1/universes/42/passes?dryRun=true"
+    );
+    assert_eq!(form_plan.request.url, json_plan.request.url);
+    assert_eq!(form_plan.request.headers, json_plan.request.headers);
+    assert_eq!(header(&form_plan, "x-api-key"), Some(KEY));
+    assert_eq!(form_plan.auth, AuthUsed::ApiKey);
+    assert_eq!(form_plan.csrf, json_plan.csrf);
+}
+
+#[test]
+fn plan_multipart_body_error_reports_operation_and_reason() {
+    let spec = spec_from(json!({"/v1/upload/{id}": {"post": {}}}));
+    let (client, _, _) = client_for(spec, Credentials::none());
+    let op = "POST svc/v1/upload/{id}";
+    let p = params(json!({"id": 1}));
+
+    let err = client
+        .plan(
+            op,
+            &p,
+            CallBody::Multipart {
+                fields: vec![],
+                files: vec![FormFile {
+                    field: "imageFile".to_owned(),
+                    file_name: "icon.png".to_owned(),
+                    content_type: "image/png\r\nBad: 1".to_owned(),
+                    data: vec![1],
+                }],
+            },
+            &CallOptions::default(),
+        )
+        .unwrap_err();
+    match &err {
+        ClientError::Body { operation, message } => {
+            assert_eq!(operation, op);
+            assert_eq!(
+                err.to_string(),
+                format!("{op}: could not build the request body: {message}")
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+
+    let all_boundaries: String = (0..MAX_BOUNDARY_ATTEMPTS)
+        .map(|n| format!("rollout-form-{n} "))
+        .collect();
+    let err = client
+        .plan(
+            op,
+            &p,
+            CallBody::Multipart {
+                fields: vec![("blob".to_owned(), all_boundaries)],
+                files: vec![],
+            },
+            &CallOptions::default(),
+        )
+        .unwrap_err();
+    assert!(matches!(err, ClientError::Body { .. }), "{err:?}");
+    assert!(
+        err.to_string()
+            .starts_with(&format!("{op}: could not build the request body: "))
+    );
+}
