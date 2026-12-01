@@ -34,8 +34,8 @@ Steps 16 to 18 need the `universe.localization:read` scope on the key, which it 
 
 | # | What is run | What it changes in the sandbox | How it is undone | What it proves |
 |---|---|---|---|---|
-| 16 | The experience's icon uploaded | The sandbox's icon | Not undone | Reading a value first and using it to address a write |
-| 17 | Two thumbnails uploaded, reordered, one replaced, both removed | Thumbnails, then none | The removal | Order, replacement, and whether a thumbnail's ID is an asset ID |
+| 16 | The experience's icon uploaded through the per-language call, for the source language | The sandbox's icon, if Roblox accepts it. **The document says it will refuse** (error 26) | Not undone | Whether the document is right. If it is, rollout has no documented way to upload the source language's icon |
+| 17 | Two thumbnails uploaded, reordered, one replaced, both removed, through the per-language calls for the source language. **The document says each will be refused** (errors 26 and 23). If so: one thumbnail uploaded through the documented upload that takes no language (`POST publish/v1/games/{gameId}/thumbnail/image`, cookie only) | Thumbnails, then none; or, by the second route, one thumbnail that rollout cannot yet remove | The removal, or by hand | Which call the source language's thumbnails go through, what ID the upload returns, and whether a thumbnail's ID is an asset ID |
 | 18 | A supported language added; the experience's name and description translated into it, changed, then blanked; the language removed | One language and its translation, then neither | The removal | A request body that is a list, a failure reported inside a success, whether a language with nothing translated has a row, whether Roblox accepts an empty name, and whether removing a language deletes its translations |
 
 Steps 19 to 21 cover the kinds added last. Two of them need something from the owner first:
@@ -45,6 +45,8 @@ Steps 19 to 21 cover the kinds added last. Two of them need something from the o
 | 19 | A custom analytics dashboard: created with a small document, renamed, pinned, its document changed, then removed | One dashboard, then deleted. Deletion is soft, and the spec gives no way to restore one | The removal | A fresh etag quoted in each write, the publish, and which fields this API leaves out when they are unset |
 | 20 | A user granted the translator role, then revoked. **The owner names the user**: a second account, since the spec does not say whether an owner can be their own translator | One translator, then none | The removal | A numeric label sent as a number, and the list confirming a create that returns nothing |
 | 21 | A plugin's description changed and changed back. **Only if the owner names a plugin** the test account owns; rollout does not create one | The description, twice | The second apply | The cookie-only update, and reading a plugin from the batch read by its ID |
+
+If the document is right about steps 16 and 17, ordering and deleting the source language's thumbnails, and uploading its icon, have no call in Roblox's document. Mantle used three that are not in it (`docs/09-verification.md` lists them). Trying those is a separate question for the owner: they are undocumented, and rollout would label them so.
 
 ## What is left behind
 

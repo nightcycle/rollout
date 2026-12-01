@@ -258,6 +258,29 @@ Read-only, with the API key: one GET of the sandbox's custom dashboards. It answ
 | With no dashboards, the list leaves the `dashboards` field out altogether. | rollout already reads a missing list as no items. It suggests that this API leaves out any field at its default, so an unpinned dashboard's `isPinned` or an empty description may read as unknown. Which fields is not known until a dashboard exists; nothing in the definition is marked `omitted-when-unset` yet. |
 | The API key has the scope the list needs. | Dashboards can be checked live as soon as writes are allowed. |
 
+### The source language in the per-language icon and thumbnail calls (2026-12-01)
+
+Found by Codex while writing the kind for icons in other languages, from the document alone; then checked by the director against the spec, Mantle's source and the sandbox (read-only).
+
+| Source | What it says |
+|---|---|
+| The pinned spec | Every per-language write for an icon or a thumbnail lists a refusal for the source language among its errors. The uploads, the thumbnail order and the alt text: `26: You can't update translations for source language`. The two deletes: `23: You can't delete translations for source language`. |
+| The pinned spec | It has one other upload: `POST publish/v1/games/{gameId}/thumbnail/image`, which takes no language and accepts only a cookie. It has no other call that orders or deletes a thumbnail, sets alt text, or uploads an experience's icon. |
+| Mantle's source (`rbx_api/src/thumbnails/mod.rs`) | Mantle uploaded the icon to `publish.roblox.com/v1/games/{id}/icon` and thumbnails to `publish.roblox.com/v1/games/{id}/thumbnail/image`, ordered them with `develop.roblox.com/v1/universes/{id}/thumbnails/order` and deleted them with `develop.roblox.com/v1/universes/{id}/thumbnails/{thumbnailId}`. Only the thumbnail upload is in the pinned spec. |
+| The sandbox, read-only with the cookie | The per-language thumbnail list has an entry for the source language (`en`), with no images. The per-language icon list has a row for it too, with a null `imageId`, an `imageUrl` and a state. So the reads rollout uses do cover the source language. |
+| The sandbox, read-only | A GET of a route that only accepts POST answers 404, for the documented thumbnail upload as for the routes Mantle used, so a read cannot tell which of them still exist. |
+
+What follows from it:
+
+| Finding | Consequence |
+|---|---|
+| rollout writes the experience's icon, and every thumbnail, through the per-language calls **for the source language**, which the document says they refuse. | Those writes are expected to fail at the first live attempt. They are marked as in doubt (the `doubt` key), which the plan, the README table and the reference page show. Nothing harmful is sent: Roblox refuses the call. |
+| The reads are sound. | Import, plan and check of the icon and the thumbnails are unaffected. |
+| Icons for the other languages go through the same calls, for a language that is not the source. | The `icon` kind is consistent with the document. |
+| Thumbnails for the other languages are not built: a thumbnail of one language needs its language beside its ID. | Listed in `docs/14` as needing more of the format. |
+
+What a live write will settle, in this order: whether the per-language upload really refuses the source language; if it does, whether the documented upload without a language is the source language's, and what ID it returns; and then, only with the owner's agreement since they are not in Roblox's document, whether the calls Mantle used to order and delete thumbnails and to upload the icon still work.
+
 ## Tests
 
 ### Unit tests
