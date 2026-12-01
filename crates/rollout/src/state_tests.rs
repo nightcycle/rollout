@@ -1511,3 +1511,76 @@ fn unbind_clears_a_pending_address_that_is_not_bound() {
         "error: `passes.new` is not bound in state, so there is nothing to forget\n"
     );
 }
+
+// -------------------------------------------------------------- lock owners
+
+#[test]
+fn a_lock_held_under_the_name_an_older_command_would_have_had_is_not_taken() {
+    // The same mistake as in apply: `rollout-<pid>-<second>` is a name another machine's run can
+    // have, and a matching owner used to replace a live lock.
+    let project = project_with_sample_state();
+    let store = project.store("production");
+    let other = format!("rollout-{}-{DEC_2026}", std::process::id());
+    let lock = LockRecord {
+        owner: other,
+        acquired_at: DEC_2026,
+        expires_at: DEC_2026 + 600,
+        note: Some("apply".to_owned()),
+    };
+    assert!(runtime().block_on(store.create_lock(&lock)).unwrap());
+    let before = directory_listing(&project.state_dir("production"));
+    for (subcommand, args) in [
+        ("bind", vec!["assets.logo", "1", "--env", "production"]),
+        ("unbind", vec!["passes.vip", "--env", "production"]),
+        (
+            "mv",
+            vec!["passes.vip", "passes.founder", "--env", "production"],
+        ),
+    ] {
+        let result = project.state_at(subcommand, &args, DEC_2026);
+        assert_eq!(result.code, 1, "{subcommand}: {}", result.err);
+        assert!(
+            result.problems().contains("holds the lock on production"),
+            "{subcommand}: {}",
+            result.err
+        );
+    }
+    assert_eq!(runtime().block_on(store.read_lock()).unwrap(), Some(lock));
+    assert_eq!(directory_listing(&project.state_dir("production")), before);
+}
+
+#[test]
+fn no_command_makes_its_lock_owner_by_hand() {
+    // Every command that takes the lock gets its owner from `rollout_state::new_lock_owner`.
+    let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+    for entry in std::fs::read_dir(dir).unwrap() {
+        let path = entry.unwrap().path();
+        if path.extension().is_none_or(|e| e != "rs") {
+            continue;
+        }
+        let name = path.file_name().unwrap().to_string_lossy().into_owned();
+        if name.ends_with("tests.rs") {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).unwrap();
+        assert!(
+            !text.contains("format!(\"rollout-{}"),
+            "{name} makes a lock owner by hand"
+        );
+    }
+}
+
+#[test]
+fn mv_refuses_an_address_with_a_pending_create_and_says_how_to_settle_it() {
+    let project = Project::with_yml(BASE);
+    let mut state = sample_state();
+    state.add_pending("passes.vip", "2026-12-01T11:00:00Z");
+    runtime()
+        .block_on(project.store("production").write(&state, None))
+        .unwrap();
+    assert_mv_refused(
+        &project,
+        &["passes.vip", "passes.founder", "--env", "production"],
+        "error: `passes.vip` has a create whose outcome is not recorded, so it cannot be moved or moved onto. Settle it first: `rollout state bind passes.vip <id>` if the item exists on Roblox, or `rollout state unbind passes.vip` if it does not.\n",
+    );
+}

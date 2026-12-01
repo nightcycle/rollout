@@ -1,11 +1,50 @@
+use std::hash::{BuildHasher, Hasher, RandomState};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use crate::store::{LockRecord, StateStore, StoreError};
 
 const MAX_RACE_ATTEMPTS: usize = 3;
 
+/// A name for one run of a command that takes the lock: `rollout-<pid>-<unix second>-<32 hex
+/// digits>`. No other run has it, however many machines run at once.
+///
+/// The readable prefix says which process and when, for a person reading `lock.json`. The last
+/// part is 128 bits that differ for every call: it is two hashes from `std`'s `RandomState`,
+/// whose keys the standard library takes from the operating system's random number generator
+/// when the process first needs them (`getrandom`, `BCryptGenRandom` or the platform's
+/// equivalent), over a counter, the clock in nanoseconds and the process ID. Nothing in the name
+/// can be guessed from outside the process, and two processes with the same PID started in the
+/// same second still draw different keys. No dependency is needed.
+///
+/// A matching owner is treated as the same run ([`acquire_lock`]), so this is the one place
+/// every command makes its owner.
+pub fn new_lock_owner(now: u64) -> String {
+    static CALLS: AtomicU64 = AtomicU64::new(0);
+    let call = CALLS.fetch_add(1, Ordering::Relaxed);
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |elapsed| elapsed.as_nanos());
+    let pid = std::process::id();
+    let draw = |salt: u8| -> u64 {
+        let mut hasher = RandomState::new().build_hasher();
+        hasher.write_u8(salt);
+        hasher.write_u64(call);
+        hasher.write_u128(nanos);
+        hasher.write_u32(pid);
+        hasher.finish()
+    };
+    format!("rollout-{pid}-{now}-{:016x}{:016x}", draw(1), draw(2))
+}
+
 /// Take the lock for `owner` until `now + ttl_seconds`.
 ///
 /// - No lock: create it.
-/// - A lock held by the same owner: replace it, extending the expiry.
+/// - A live lock held by the same owner: refresh it. Owners are unique to a run
+///   ([`new_lock_owner`]), so a match is the same run asking again (a retried call whose first
+///   answer was lost, say), never another run. The refresh
+///   never shortens the expiry, so a repeated request cannot turn a lease into a shorter one.
+///   Renewing a lease on purpose is [`renew_lock`].
 /// - A lock whose `expires_at` is at or before `now`: take it over.
 /// - Anything else: [`StoreError::Locked`].
 ///
@@ -37,8 +76,16 @@ pub async fn acquire_lock<S: StateStore>(
                 if existing.owner != owner && existing.expires_at > now {
                     return Err(StoreError::Locked { holder: existing });
                 }
-                if store.replace_lock(&desired, &existing).await? {
-                    return Ok(desired);
+                let replacement = if existing.owner == owner && existing.expires_at > now {
+                    LockRecord {
+                        expires_at: existing.expires_at.max(desired.expires_at),
+                        ..desired.clone()
+                    }
+                } else {
+                    desired.clone()
+                };
+                if store.replace_lock(&replacement, &existing).await? {
+                    return Ok(replacement);
                 }
                 // The lock changed after it was read. Read it again: it is now someone's live
                 // lock (reported as the holder), or it is gone, or it is expired again.

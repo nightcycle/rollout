@@ -50,8 +50,10 @@ pub struct SendOptions {
     /// The time, on the sender's clock ([`Sender::now`]), by which the request may still be
     /// dispatched: it is not dispatched at or after it. The sender looks at its clock before every
     /// attempt, including the wait for a rate limit, and before it sleeps for a retry checks that
-    /// the attempt after the sleep would still be in time. Past it, nothing more is dispatched and
-    /// the result is [`SendError::TooLate`]. A request already dispatched is not interrupted.
+    /// the attempt after the sleep would still be in time. It looks once more immediately before
+    /// it dispatches, after any wait, rate-limit reservation and preparation of the request, since
+    /// a sleep can end late. Past it, nothing more is dispatched and the result is
+    /// [`SendError::TooLate`]. A request already dispatched is not interrupted.
     /// `None` is no limit.
     pub dispatch_by: Option<Duration>,
 }
@@ -182,6 +184,12 @@ impl<T: Transport, C: Clock> Sender<T, C> {
                 None
             };
 
+            // A wait can end late, and preparing the request takes time. Look at the clock once
+            // more, immediately before the request leaves: this is the check that counts, the
+            // earlier ones only avoid sleeping for nothing.
+            if self.late(options.dispatch_by, Duration::ZERO) {
+                return Err(too_late(dispatched, unsure));
+            }
             dispatched += 1;
             match self.inner.transport.send(&outgoing).await {
                 Err(source) => {

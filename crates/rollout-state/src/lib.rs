@@ -17,6 +17,8 @@ mod bind_tests;
 #[cfg(test)]
 mod datastore_tests;
 #[cfg(test)]
+mod file_exclusion_tests;
+#[cfg(test)]
 mod lock_tests;
 #[cfg(test)]
 mod mv_tests;
@@ -33,7 +35,7 @@ pub use file::FileStore;
 pub use format::{
     FORMAT, FileBinding, LoadWarning, PendingCreate, ResourceState, State, StateError,
 };
-pub use lock::{acquire_lock, release_lock, renew_lock};
+pub use lock::{acquire_lock, new_lock_owner, release_lock, renew_lock};
 pub use memory::MemoryStore;
 pub use mv::{MoveError, Moved, move_binding};
 pub use rollback::{RollbackError, RollbackOptions, RolledBack, rollback};

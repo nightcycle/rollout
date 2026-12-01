@@ -252,7 +252,7 @@ async fn copy_state<S: StateStore, D: StateStore>(
         .map_err(|error| error.to_string())?
         .ok_or_else(|| "the source holds no state; nothing was copied".to_owned())?
         .value;
-    let owner = format!("rollout-{}-{now}", std::process::id());
+    let owner = rollout_state::new_lock_owner(now);
     rollout_state::acquire_lock(destination, &owner, now, 600, Some("state copy"))
         .await
         .map_err(|error| error.to_string())?;
@@ -574,7 +574,7 @@ async fn run_rollback(
 
     let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
     let written_at = rfc3339_utc(now);
-    let lock_owner = format!("rollout-{}-{now}", std::process::id());
+    let lock_owner = rollout_state::new_lock_owner(now);
     let options = RollbackOptions {
         lock_owner: &lock_owner,
         now,
@@ -683,7 +683,7 @@ async fn run_mv(
     }
     let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
     let written_at = rfc3339_utc(now);
-    let lock_owner = format!("rollout-{}-{now}", std::process::id());
+    let lock_owner = rollout_state::new_lock_owner(now);
     let options = RollbackOptions {
         lock_owner: &lock_owner,
         now,
@@ -784,7 +784,7 @@ async fn run_bind(
     }
     let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
     let written_at = rfc3339_utc(now);
-    let lock_owner = format!("rollout-{}-{now}", std::process::id());
+    let lock_owner = rollout_state::new_lock_owner(now);
     let options = write_options(now, &written_by, &written_at, &lock_owner);
     match rollout_state::bind_binding(store, &args.address, &args.id, &options).await {
         Ok(bound) => {
@@ -816,7 +816,7 @@ async fn run_unbind(
 ) -> i32 {
     let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
     let written_at = rfc3339_utc(now);
-    let lock_owner = format!("rollout-{}-{now}", std::process::id());
+    let lock_owner = rollout_state::new_lock_owner(now);
     let options = write_options(now, &written_by, &written_at, &lock_owner);
     match rollout_state::unbind_binding(store, &args.address, &options).await {
         Ok(forgot) if forgot.id.is_empty() && forgot.cleared_pending => {

@@ -18,7 +18,7 @@ use tokio::sync::Notify;
 
 use crate::{
     DataStoreBackend, DataStoreNames, FileStore, LockRecord, MemoryStore, Revision, State,
-    StateStore, StoreError, Versioned, acquire_lock, release_lock, renew_lock,
+    StateStore, StoreError, Versioned, acquire_lock, new_lock_owner, release_lock, renew_lock,
 };
 
 /// Pauses the first `read_lock` after it has read: it says so on `seen`, then waits for `resume`.
@@ -345,4 +345,58 @@ fn entries_backend() -> (DataStoreBackend<Entries, FakeClock>, Entries) {
         DataStoreBackend::new(client, "123456789", DataStoreNames::default()),
         entries,
     )
+}
+
+// Finding 4 (fourth review): an owner no other run can have.
+
+#[test]
+fn every_owner_is_different_and_keeps_its_readable_prefix() {
+    let owners: Vec<String> = (0..2000).map(|_| new_lock_owner(1000)).collect();
+    let distinct: std::collections::BTreeSet<&String> = owners.iter().collect();
+    assert_eq!(distinct.len(), owners.len(), "two runs got one owner");
+    let prefix = format!("rollout-{}-1000-", std::process::id());
+    for owner in &owners {
+        let random = owner
+            .strip_prefix(&prefix)
+            .unwrap_or_else(|| panic!("{owner}"));
+        // At least 64 random bits: here 128, as 32 hex digits.
+        assert_eq!(random.len(), 32, "{owner}");
+        assert!(random.bytes().all(|b| b.is_ascii_hexdigit()), "{owner}");
+    }
+}
+
+#[tokio::test]
+async fn two_runs_that_start_together_cannot_both_hold_the_lock_or_release_each_others() {
+    let (store, _) = entries_backend();
+    // The same process ID and the same second, as in two CI containers started together.
+    let first_owner = new_lock_owner(1000);
+    let second_owner = new_lock_owner(1000);
+    assert_ne!(first_owner, second_owner);
+    let first = acquire_lock(&store, &first_owner, 1000, 600, None)
+        .await
+        .unwrap();
+    match acquire_lock(&store, &second_owner, 1000, 600, None).await {
+        Err(StoreError::Locked { holder }) => assert_eq!(holder, first),
+        other => panic!("the second run must be refused: {other:?}"),
+    }
+    // The refused run releasing leaves the first run's lock alone.
+    assert!(!release_lock(&store, &second_owner).await.unwrap());
+    assert_eq!(store.read_lock().await.unwrap(), Some(first));
+    assert!(release_lock(&store, &first_owner).await.unwrap());
+    assert!(store.read_lock().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_live_lock_of_the_same_owner_is_refreshed_and_never_shortened() {
+    // A matching owner is the same run asking again, so it may refresh its own live lock; a
+    // repeated request cannot shorten the lease.
+    let store = MemoryStore::new();
+    acquire_lock(&store, "run", 1000, 600, Some("apply"))
+        .await
+        .unwrap();
+    let again = acquire_lock(&store, "run", 1100, 100, None).await.unwrap();
+    assert_eq!(again.expires_at, 1600);
+    let longer = acquire_lock(&store, "run", 1200, 900, None).await.unwrap();
+    assert_eq!(longer.expires_at, 2100);
+    assert_eq!(store.read_lock().await.unwrap(), Some(longer));
 }

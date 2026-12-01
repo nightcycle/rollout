@@ -1051,3 +1051,89 @@ async fn a_request_with_no_time_limit_waits_as_before() {
     assert_eq!(resp.status, 200);
     assert_eq!(clock.sleeps(), vec![Duration::from_secs(120)]);
 }
+
+// A wait that ends late is followed by a check, immediately before the request is dispatched.
+
+/// A clock whose sleeps end `extra` late, as a real sleep can on a busy or suspended machine.
+#[derive(Clone)]
+struct Oversleeping {
+    clock: FakeClock,
+    extra: Duration,
+}
+
+impl Clock for Oversleeping {
+    fn now(&self) -> Duration {
+        self.clock.now()
+    }
+
+    async fn sleep(&self, duration: Duration) {
+        self.clock.advance(duration + self.extra);
+    }
+}
+
+#[tokio::test]
+async fn a_rate_limit_wait_that_ends_late_is_followed_by_a_check_before_the_dispatch() {
+    let transport = FakeTransport::new();
+    let clock = Oversleeping {
+        clock: FakeClock::new(),
+        extra: Duration::from_secs(10),
+    };
+    transport.push_response(200, vec![], "ok");
+    transport.push_response(200, vec![], "ok");
+    let sender = Sender::new(transport.clone(), clock.clone(), RetryPolicy::default());
+    sender.rate_limiter().set_limit(
+        "op",
+        RateLimit {
+            max: 1,
+            per: Duration::from_secs(1),
+        },
+    );
+    let mut request = post_request("https://example.test/w");
+    request.rate_limit_key = Some("op".to_owned());
+    sender
+        .send(request.clone(), SendOptions::default())
+        .await
+        .unwrap();
+    // One second of waiting fits under the two seconds allowed; the sleep ends at eleven.
+    let error = sender.send(request, by(2)).await.unwrap_err();
+    assert_eq!(
+        error,
+        SendError::TooLate {
+            attempts: 0,
+            outcome_unknown: false
+        }
+    );
+    assert_eq!(
+        transport.requests().len(),
+        1,
+        "a request left after the deadline"
+    );
+}
+
+#[tokio::test]
+async fn a_retry_wait_that_ends_late_is_followed_by_a_check_before_the_dispatch() {
+    let transport = FakeTransport::new();
+    let clock = Oversleeping {
+        clock: FakeClock::new(),
+        extra: Duration::from_secs(10),
+    };
+    transport.push_response(429, vec![("retry-after".to_owned(), "1".to_owned())], "");
+    transport.push_response(200, vec![], "ok");
+    let sender = Sender::new(transport.clone(), clock, RetryPolicy::default());
+    let error = sender
+        .send(post_request("https://example.test/w"), by(2))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        SendError::TooLate {
+            attempts: 1,
+            outcome_unknown: false
+        }
+    );
+    assert_eq!(
+        transport.requests().len(),
+        1,
+        "a request left after the deadline"
+    );
+}

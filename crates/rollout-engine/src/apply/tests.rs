@@ -2,9 +2,11 @@
 //! every store is a `MemoryStore`: nothing in this file can open a connection.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
-use rollout_http::testing::RoutedTransport;
+use rollout_http::testing::{FakeClock, RoutedTransport};
 use rollout_http::{Body, HttpRequest, Method};
 use rollout_state::{
     LockRecord, MemoryStore, Revision, StoreError, Versioned, acquire_lock, release_lock,
@@ -13,7 +15,9 @@ use serde_json::json;
 
 use super::*;
 use crate::file_sha256;
-use crate::testing::{COOKIE, KEY, RoutedClient, routed_client, routed_client_without_cookie};
+use crate::testing::{
+    COOKIE, KEY, RoutedClient, routed_client_with_clock, routed_client_without_cookie,
+};
 
 const NOW: u64 = 1_000;
 
@@ -172,11 +176,17 @@ struct SpyStore {
     steal_after_write: Arc<Mutex<Option<LockRecord>>>,
     /// How many writes pass before `steal_after_write` takes effect.
     writes_before_steal: Arc<Mutex<usize>>,
+    /// The clock the client runs on, and the seconds a state write takes on it: a run that lasts
+    /// is made by a store that is slow.
+    clock: FakeClock,
+    write_takes: Arc<AtomicU64>,
 }
 
 impl SpyStore {
-    fn new(transport: &RoutedTransport) -> Self {
+    fn new(transport: &RoutedTransport, clock: FakeClock) -> Self {
         Self {
+            clock,
+            write_takes: Arc::default(),
             inner: MemoryStore::new(),
             transport: transport.clone(),
             log: Arc::default(),
@@ -208,6 +218,9 @@ impl StateStore for SpyStore {
 
     async fn write(&self, state: &State, expected: Option<&str>) -> Result<String, StoreError> {
         self.note("write");
+        self.clock.advance(Duration::from_secs(
+            self.write_takes.load(AtomicOrdering::SeqCst),
+        ));
         let result = self.inner.write(state, expected).await;
         if result.is_ok() {
             self.writes
@@ -278,6 +291,7 @@ impl StateStore for SpyStore {
 struct Harness {
     client: RoutedClient,
     transport: RoutedTransport,
+    clock: FakeClock,
     store: SpyStore,
     dir: PathBuf,
     state: State,
@@ -287,8 +301,8 @@ struct Harness {
 impl Harness {
     /// `name` picks a directory of its own for the test's files.
     fn new(name: &str) -> Self {
-        let (client, transport) = routed_client();
-        let store = SpyStore::new(&transport);
+        let (client, transport, clock) = routed_client_with_clock();
+        let store = SpyStore::new(&transport, clock.clone());
         let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../target/w-engine-apply-tests")
             .join(name);
@@ -297,6 +311,7 @@ impl Harness {
         Self {
             client,
             transport,
+            clock,
             store,
             dir,
             state: State::new(),
@@ -308,7 +323,7 @@ impl Harness {
     /// project's `auth: key-only` forbids.
     fn without_cookie(mut self, forbidden_by_project: bool) -> Self {
         let (client, transport) = routed_client_without_cookie(forbidden_by_project);
-        self.store = SpyStore::new(&transport);
+        self.store = SpyStore::new(&transport, self.clock.clone());
         self.client = client;
         self.transport = transport;
         self
@@ -355,13 +370,17 @@ impl Harness {
         .await
     }
 
-    /// As `run`, with the time the lock is measured against given by `time`.
-    async fn run_timed(
+    /// As `run`, with every state write taking `seconds` on the client's clock, which the lease is
+    /// measured on.
+    async fn run_stepping(
         &mut self,
         definitions: &[Definition],
         project: Value,
-        time: &(dyn Fn() -> u64 + Send + Sync),
+        seconds: u64,
     ) -> Result<ApplyReport, EngineError> {
+        self.store
+            .write_takes
+            .store(seconds, AtomicOrdering::SeqCst);
         let sections = project.as_object().cloned().unwrap();
         let input = ApplyInput {
             definitions,
@@ -378,13 +397,12 @@ impl Harness {
                 lock_seconds: 600,
             },
         };
-        apply_timed(
+        apply(
             &self.client,
             &input,
             &mut self.state,
             &mut self.version,
             &self.store,
-            time,
         )
         .await
     }
@@ -2105,19 +2123,13 @@ fn route_pass_creates(h: &Harness, ids: &[&str]) {
 const THREE_PASSES: &str =
     r#"{"passes": {"a": {"name": "X"}, "b": {"name": "X"}, "c": {"name": "X"}}}"#;
 
-/// A clock that moves forward by `step` seconds each time it is read.
-fn stepping(step: u64) -> impl Fn() -> u64 + Send + Sync {
-    let now = std::sync::atomic::AtomicU64::new(0);
-    move || now.fetch_add(step, std::sync::atomic::Ordering::SeqCst)
-}
-
 #[tokio::test]
 async fn a_long_apply_renews_its_lock_and_finishes() {
     let mut h = Harness::new("lock_renewed");
     route_pass_creates(&h, &["555", "556", "557"]);
     let project: Value = serde_json::from_str(THREE_PASSES).unwrap();
     let report = h
-        .run_timed(&[pass(CREATE, "")], project, &stepping(250))
+        .run_stepping(&[pass(CREATE, "")], project, 250)
         .await
         .unwrap();
     assert!(report.succeeded(), "{report:?}");
@@ -2135,10 +2147,13 @@ async fn a_long_apply_renews_its_lock_and_finishes() {
         .iter()
         .map(|l| l.clone().unwrap().expires_at)
         .collect();
-    assert!(expiries[0] > NOW + 600, "{expiries:?}");
-    assert!(expiries[1] > expiries[0], "{expiries:?}");
+    // Each state write takes 250 seconds on the clock the lease is measured on. The first two
+    // saves are made with the first lease, which has 99 seconds left when the third resource's
+    // turn comes: it renews, and the last two saves are made under the renewed lock.
+    assert_eq!(expiries[0], NOW + 600, "{expiries:?}");
+    assert_eq!(expiries[1], NOW + 600, "{expiries:?}");
     assert!(expiries[2] > expiries[1], "{expiries:?}");
-    assert!(expiries[3] > expiries[2], "{expiries:?}");
+    assert!(expiries[3] >= expiries[2], "{expiries:?}");
     let log = h.store.log();
     let renewals = log.iter().filter(|l| *l == "replace_lock").count();
     assert!(renewals > 0, "no renewal was made: {log:?}");
@@ -2163,7 +2178,7 @@ async fn a_short_apply_makes_no_renewal() {
     route_pass_creates(&h, &["555", "556", "557"]);
     let project: Value = serde_json::from_str(THREE_PASSES).unwrap();
     let report = h
-        .run_timed(&[pass(CREATE, "")], project, &stepping(1))
+        .run_stepping(&[pass(CREATE, "")], project, 1)
         .await
         .unwrap();
     assert!(report.succeeded(), "{report:?}");
@@ -2193,7 +2208,7 @@ async fn a_lock_taken_away_mid_run_stops_before_the_next_write() {
     });
     let project: Value = serde_json::from_str(THREE_PASSES).unwrap();
     let report = h
-        .run_timed(&[pass(CREATE, "")], project, &stepping(250))
+        .run_stepping(&[pass(CREATE, "")], project, 250)
         .await
         .unwrap();
     assert!(!report.succeeded());

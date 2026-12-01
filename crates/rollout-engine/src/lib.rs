@@ -45,7 +45,7 @@ mod words_tests;
 
 pub use apply::{
     ApplyInput, ApplyOptions, ApplyReport, OrderOutcome, OrderResult, Outcome, ResourceResult,
-    STALE_PLAN_MESSAGE, apply, apply_plan, apply_plan_timed, apply_timed,
+    STALE_PLAN_MESSAGE, apply, apply_plan,
 };
 pub use companions::sent_along;
 pub use doctor::{

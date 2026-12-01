@@ -195,3 +195,82 @@ async fn a_lock_that_has_expired_is_taken_over_and_released() {
     assert!(moved.state.resource("passes.founder").is_some());
     assert_eq!(store.read_lock().await.unwrap(), None);
 }
+
+// Finding 3 (fourth review): a pending create and its binding are not separated.
+
+/// The stored state of `stored()` with a create started and not recorded at each address given.
+async fn stored_with_pending(addresses: &[&str]) -> (MemoryStore, String, State) {
+    let store = MemoryStore::new();
+    let mut state = State::new();
+    state.bind("passes.vip", "555");
+    state.bind("passes.other", "556");
+    for address in addresses {
+        state.add_pending(address, "2026-12-01T09:00:00Z");
+    }
+    state.stamp("rollout 0.1.0", "2026-12-01T10:00:00Z");
+    let version = store.write(&state, None).await.unwrap();
+    (store, version, state)
+}
+
+#[tokio::test]
+async fn an_address_with_a_pending_create_cannot_be_moved() {
+    // `passes.vip` is bound to the old item and a replacement may have made another: moving the
+    // binding would leave the entry that guards against a second replacement at the old address.
+    let (store, v1, before) = stored_with_pending(&["passes.vip"]).await;
+    let error = move_binding(&store, "passes.vip", "passes.founder", &options())
+        .await
+        .unwrap_err();
+    assert_eq!(error, MoveError::Pending("passes.vip".to_owned()));
+    let text = error.to_string();
+    assert!(text.contains("`passes.vip`"), "{text}");
+    assert!(text.contains("outcome is not recorded"), "{text}");
+    assert!(text.contains("rollout state bind passes.vip"), "{text}");
+    assert!(text.contains("rollout state unbind passes.vip"), "{text}");
+    assert_unchanged(&store, &v1, &before).await;
+}
+
+#[tokio::test]
+async fn nothing_can_be_moved_onto_an_address_with_a_pending_create() {
+    // `passes.founder` is not bound, but a create for it was started and its outcome is not
+    // recorded: the moved binding would sit beside an entry that says another item may exist.
+    let (store, v1, before) = stored_with_pending(&["passes.founder"]).await;
+    let error = move_binding(&store, "passes.vip", "passes.founder", &options())
+        .await
+        .unwrap_err();
+    assert_eq!(error, MoveError::Pending("passes.founder".to_owned()));
+    assert!(error.to_string().contains("`passes.founder`"));
+    assert_unchanged(&store, &v1, &before).await;
+}
+
+#[tokio::test]
+async fn a_pending_create_with_no_binding_is_named_as_pending_not_as_unbound() {
+    let (store, v1, before) = stored_with_pending(&["passes.ghost"]).await;
+    let error = move_binding(&store, "passes.ghost", "passes.founder", &options())
+        .await
+        .unwrap_err();
+    assert_eq!(error, MoveError::Pending("passes.ghost".to_owned()));
+    assert_unchanged(&store, &v1, &before).await;
+}
+
+#[tokio::test]
+async fn other_pending_creates_do_not_stop_a_move_and_stay_where_they_are() {
+    let (store, _, _) = stored_with_pending(&["passes.other"]).await;
+    let moved = move_binding(&store, "passes.vip", "passes.founder", &options())
+        .await
+        .unwrap();
+    assert!(moved.state.is_pending("passes.other"));
+    assert!(!moved.state.is_pending("passes.founder"));
+    assert_eq!(moved.state.resource("passes.founder").unwrap().id, "555");
+}
+
+#[test]
+fn renaming_in_a_state_refuses_a_pending_address_on_either_side() {
+    for pending in ["passes.vip", "passes.founder"] {
+        let mut state = State::new();
+        state.bind("passes.vip", "555");
+        state.add_pending(pending, "t");
+        let before = state.clone();
+        assert!(!state.rename("passes.vip", "passes.founder"), "{pending}");
+        assert_eq!(state, before, "{pending}");
+    }
+}

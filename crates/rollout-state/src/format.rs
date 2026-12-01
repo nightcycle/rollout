@@ -450,9 +450,11 @@ impl State {
     }
 
     /// Move the binding of `from` to the label `to`, with its ID, file bindings and anything else
-    /// recorded for it. Returns `false`, and changes nothing, if `from` is not bound or `to` is.
+    /// recorded for it. Returns `false`, and changes nothing, if `from` is not bound or `to` is,
+    /// or if either address has a pending create: the entry stays at its address, so moving the
+    /// binding would separate the two.
     pub fn rename(&mut self, from: &str, to: &str) -> bool {
-        if self.resources.contains_key(to) {
+        if self.resources.contains_key(to) || self.is_pending(from) || self.is_pending(to) {
             return false;
         }
         let Some(resource) = self.resources.remove(from) else {

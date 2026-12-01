@@ -192,6 +192,8 @@ The binding keeps its Roblox ID and its file bindings. The move is saved as a ne
 - `--project <dir>` and `--env <name>` work as for the other `state` commands. `--env` is required.
 - If someone else holds the lock, the command stops, as `rollback` does.
 
+An address that has a create whose outcome was never recorded cannot be moved, and nothing can be moved onto it: settle it first with `rollout state bind` or `unbind`, as the message says.
+
 This is not a way to rename a config repository or a language code. Their labels are Roblox names; moving a binding does not rename anything on Roblox.
 
 ## `rollout state bind` and `rollout state unbind`

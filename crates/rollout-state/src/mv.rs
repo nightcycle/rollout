@@ -23,6 +23,12 @@ pub enum MoveError {
     /// State already has a binding for the address to move to.
     #[error("`{0}` is already bound in state; it would be overwritten")]
     AlreadyBound(String),
+    /// A create for the address was started and its outcome is not recorded. Its entry stays at
+    /// the address, so moving the binding would separate the two.
+    #[error(
+        "`{0}` has a create whose outcome is not recorded, so it cannot be moved or moved onto. Settle it first: `rollout state bind {0} <id>` if the item exists on Roblox, or `rollout state unbind {0}` if it does not."
+    )]
+    Pending(String),
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -67,7 +73,10 @@ fn check_addresses(from: &str, to: &str) -> Result<(), MoveError> {
 
 /// Move the binding of `from` to `to`, keeping its ID and its file bindings, and save the result
 /// as a new revision. Changes nothing on Roblox. The two addresses must be in the same section,
-/// `from` must be bound and `to` must not be.
+/// `from` must be bound and `to` must not be, and neither may have a pending create (a create
+/// whose outcome was never recorded): the entry would stay behind at the old address, and the
+/// next plan would offer to create the item again. The person settles it first, with `rollout
+/// state bind` or `unbind`.
 ///
 /// The state is read and written under the lock, so a rename cannot slip between an apply's read
 /// and its save. The lock is released whatever the result.
@@ -102,6 +111,13 @@ async fn move_locked<S: StateStore>(
         return Err(MoveError::NotBound(from.to_owned()));
     };
     let mut state = current.value;
+    // A pending create stays at its address when a binding moves, which would leave the entry
+    // that guards against a second create beside the wrong binding, or none. Either address.
+    for address in [from, to] {
+        if state.is_pending(address) {
+            return Err(MoveError::Pending(address.to_owned()));
+        }
+    }
     if state.resource(from).is_none() {
         return Err(MoveError::NotBound(from.to_owned()));
     }

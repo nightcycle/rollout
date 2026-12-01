@@ -1327,17 +1327,17 @@ async fn a_property_that_nothing_can_write_is_a_skip_in_the_plan() {
 use std::sync::Arc;
 use std::sync::atomic::AtomicU64;
 
-use crate::apply::apply_plan_timed;
-
 const PASS_CREATE: &str = "game-passes/v1/universes/100/game-passes";
 
 /// A store that can be made to misbehave at a chosen state write or state read, to see what a run
 /// does when the lock runs out, or when it is cut off.
 struct ClockStore {
     inner: MemoryStore,
-    time: Arc<AtomicU64>,
+    /// The clock the client runs on, which the lease is measured on.
+    clock: FakeClock,
     writes: AtomicUsize,
-    /// The next state read moves the clock to this time and gives the lock to another owner.
+    /// The next state read moves the clock on by this many seconds and gives the lock to another
+    /// owner.
     steal_on_read: AtomicU64,
     /// This state write (counting from 1) never returns.
     hang_on_write: usize,
@@ -1346,9 +1346,13 @@ struct ClockStore {
 
 impl ClockStore {
     fn new() -> Self {
+        Self::on(FakeClock::new())
+    }
+
+    fn on(clock: FakeClock) -> Self {
         Self {
             inner: MemoryStore::new(),
-            time: Arc::new(AtomicU64::new(1000)),
+            clock,
             writes: AtomicUsize::new(0),
             steal_on_read: AtomicU64::new(0),
             hang_on_write: 0,
@@ -1361,8 +1365,9 @@ impl StateStore for ClockStore {
     async fn read(&self) -> Result<Option<Versioned<State>>, StoreError> {
         let steal = self.steal_on_read.swap(0, Ordering::SeqCst);
         if steal != 0 {
-            self.time.store(steal, Ordering::SeqCst);
-            rollout_state::acquire_lock(&self.inner, "other", steal, 600, None).await?;
+            self.clock.advance(Duration::from_secs(steal));
+            let now = 1000 + self.clock.now().as_secs();
+            rollout_state::acquire_lock(&self.inner, "other", now, 600, None).await?;
         }
         self.inner.read().await
     }
@@ -1435,18 +1440,18 @@ async fn a_state_read_that_outlasts_the_lease_is_not_followed_by_a_write() {
     );
     let mut state = State::new();
     let planned = env.plan(&defs, project.clone(), &state).await;
-    let store = ClockStore::new();
+    let clock = FakeClock::new();
+    let client = timing_client(env.transport.clone(), clock.clone());
+    let store = ClockStore::on(clock);
     // The read that checks the state stalls past the lease, and another run takes the lock.
-    store.steal_on_read.store(2000, Ordering::SeqCst);
-    let time = store.time.clone();
-    let report = apply_plan_timed(
-        &env.client,
+    store.steal_on_read.store(1000, Ordering::SeqCst);
+    let report = apply_plan(
+        &client,
         &input(&env, &defs, &project),
         &planned,
         &mut state,
         &mut None,
         &store,
-        &move || time.load(Ordering::SeqCst),
     )
     .await
     .unwrap();
@@ -1476,24 +1481,23 @@ async fn a_state_save_after_the_lease_ran_out_is_not_made() {
     );
     let mut state = State::new();
     let planned = env.plan(&defs, project.clone(), &state).await;
-    let store = ClockStore::new();
-    // The lease runs out while the create is on its way: the clock is late once it was sent.
-    let transport = env.transport.clone();
-    let clock = move || {
-        let sent = transport
-            .requests()
-            .iter()
-            .any(|r| r.method == Method::Post && r.url.contains("game-passes/v1/universes"));
-        if sent { 1700 } else { 1000 }
+    // The lease runs out while the create is on its way: the clock is 700 seconds on once it was
+    // sent.
+    let clock = FakeClock::new();
+    let late = PostTakes {
+        inner: env.transport.clone(),
+        clock: clock.clone(),
+        by: Duration::from_secs(700),
     };
-    let error = apply_plan_timed(
-        &env.client,
+    let client = timing_client(late, clock.clone());
+    let store = ClockStore::on(clock);
+    let error = apply_plan(
+        &client,
         &input(&env, &defs, &project),
         &planned,
         &mut state,
         &mut None,
         &store,
-        &clock,
     )
     .await
     .unwrap_err();
@@ -1505,6 +1509,24 @@ async fn a_state_save_after_the_lease_ran_out_is_not_made() {
     let stored = store.inner.read().await.unwrap().unwrap().value;
     assert!(stored.resource("passes.vip").is_none());
     env.assert_writes_are_among(&[(Method::Post, PASS_CREATE)]);
+}
+
+/// A transport over routes whose every POST takes `by` on the shared clock.
+#[derive(Clone)]
+struct PostTakes {
+    inner: RoutedTransport,
+    clock: FakeClock,
+    by: Duration,
+}
+
+impl Transport for PostTakes {
+    async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        let response = self.inner.send(request).await;
+        if request.method == Method::Post {
+            self.clock.advance(self.by);
+        }
+        response
+    }
 }
 
 // Finding 2 (second review): a run cut off between a create and the save of its ID.
@@ -2395,11 +2417,12 @@ impl Transport for TimingTransport {
     }
 }
 
-type TimingClient = rollout_client::Client<TimingTransport, FakeClock>;
-
 /// A client with the default retry policy, so it waits and retries as it does for real, on a fake
-/// clock that the store and the engine's time share.
-fn timing_client(transport: TimingTransport, clock: FakeClock) -> TimingClient {
+/// clock that the store shares: the lease is measured on it.
+fn timing_client<T: Transport>(
+    transport: T,
+    clock: FakeClock,
+) -> rollout_client::Client<T, FakeClock> {
     let spec = Arc::new(rollout_spec::Spec::embedded().unwrap());
     rollout_client::Client::new(
         spec,
@@ -2417,6 +2440,8 @@ struct LeaseStore {
     inner: Arc<MemoryStore>,
     clock: FakeClock,
     read_advance: AtomicU64,
+    /// As `read_advance`, in milliseconds.
+    read_advance_millis: AtomicU64,
     renew_advance: u64,
     steal_on_renew: bool,
 }
@@ -2427,6 +2452,7 @@ impl LeaseStore {
             inner,
             clock,
             read_advance: AtomicU64::new(0),
+            read_advance_millis: AtomicU64::new(0),
             renew_advance: 0,
             steal_on_renew: false,
         }
@@ -2437,6 +2463,9 @@ impl StateStore for LeaseStore {
     async fn read(&self) -> Result<Option<Versioned<State>>, StoreError> {
         self.clock.advance(Duration::from_secs(
             self.read_advance.swap(0, Ordering::SeqCst),
+        ));
+        self.clock.advance(Duration::from_millis(
+            self.read_advance_millis.swap(0, Ordering::SeqCst),
         ));
         self.inner.read().await
     }
@@ -2539,15 +2568,13 @@ async fn a_renewal_that_returns_after_the_new_lease_ran_out_is_not_followed_by_a
     let mut store = LeaseStore::new(memory.clone(), clock.clone());
     store.renew_advance = 700;
     store.steal_on_renew = true;
-    let time_clock = clock.clone();
-    let report = apply_plan_timed(
+    let report = apply_plan(
         &client,
         &input(&env, &defs, &project),
         &planned,
         &mut state,
         &mut None,
         &store,
-        &move || 1000 + time_clock.now().as_secs(),
     )
     .await
     .unwrap();
@@ -2599,15 +2626,13 @@ async fn a_create_whose_retries_would_pass_the_lease_is_not_sent_again() {
     env.transport
         .route_json_times(Method::Post, PASS_CREATE, 429, json!({}), 3);
     env.route(Method::Post, PASS_CREATE, 200, json!({"gamePassId":11}));
-    let time_clock = clock.clone();
-    let report = apply_plan_timed(
+    let report = apply_plan(
         &client,
         &input(&env, &defs, &project),
         &planned,
         &mut state,
         &mut None,
         &store,
-        &move || 1000 + time_clock.now().as_secs(),
     )
     .await
     .unwrap();
@@ -2624,20 +2649,27 @@ async fn a_create_whose_retries_would_pass_the_lease_is_not_sent_again() {
         error.contains("time allowed ran out before the request could be sent"),
         "{error}"
     );
-    // Nothing was made by those requests (429 refuses), and the run stops: it is a lost lease.
+    // Nothing was made by those requests (429 refuses), and the run stops sending writes. The
+    // lease itself still holds, so it is not a lost lock (finding 5 of the fourth review): the
+    // cleared pending entry is saved, and the lock is released.
     assert!(
         !state.is_pending("passes.vip"),
         "a create that was never made is not pending"
     );
     assert!(state.resource("passes.vip").is_none());
     assert!(
+        error.contains("the time allowed for the call ran out") && !error.contains("lock was lost"),
+        "{error}"
+    );
+    assert!(
         report
             .warnings
             .iter()
-            .any(|w| w.found.contains("the lock was lost")),
+            .all(|w| !w.found.contains("the lock was lost")),
         "{:?}",
         report.warnings
     );
+    assert!(memory.read_lock().await.unwrap().is_none());
 }
 
 #[tokio::test]
@@ -2674,12 +2706,11 @@ async fn a_progress_call_of_a_wait_is_held_to_the_lease_too() {
     // sent.
     env.route(Method::Get, "operations/abc", 429, json!({}));
     let store = LeaseStore::new(memory.clone(), clock.clone());
-    let time_clock = clock.clone();
     let mut options = options();
     options.allow_purchases = true;
     // A short lease: a progress call can be sent with less time left than its retries take.
     options.lock_seconds = 200;
-    let report = apply_plan_timed(
+    let report = apply_plan(
         &client,
         &ApplyInput {
             definitions: &defs,
@@ -2692,7 +2723,6 @@ async fn a_progress_call_of_a_wait_is_held_to_the_lease_too() {
         &mut state,
         &mut None,
         &store,
-        &move || 1000 + time_clock.now().as_secs(),
     )
     .await
     .unwrap();
@@ -2918,4 +2948,271 @@ properties:
     assert_eq!(env.writes().len(), 1);
     assert_eq!(body(&env.writes()[0]), json!({"visibility":"PUBLIC"}));
     assert_eq!(report.resources[0].outcome, Outcome::Updated, "{report:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// The fifth round: the findings of the fourth review.
+// ---------------------------------------------------------------------------------------------
+
+/// A write: when it was dispatched, and the expiry of the lock the store held then.
+type DispatchedWrite = (Duration, Option<u64>);
+
+/// A transport over routes that records the time on the shared clock at which each write was
+/// dispatched, and the end of the lease the store held then, and makes every 429 take `takes` on
+/// that clock and ask for `retry_after` seconds.
+#[derive(Clone)]
+struct Refusing {
+    inner: RoutedTransport,
+    clock: FakeClock,
+    takes: Duration,
+    retry_after: &'static str,
+    /// The store the run keeps its lock in.
+    locks: Arc<MemoryStore>,
+    /// Each write: when it was dispatched, and the expiry of the lock the store held then.
+    writes: Arc<Mutex<Vec<DispatchedWrite>>>,
+}
+
+impl Refusing {
+    fn new(
+        inner: RoutedTransport,
+        clock: FakeClock,
+        takes: Duration,
+        retry_after: &'static str,
+        locks: Arc<MemoryStore>,
+    ) -> Self {
+        Self {
+            inner,
+            clock,
+            takes,
+            retry_after,
+            locks,
+            writes: Arc::default(),
+        }
+    }
+
+    fn writes_at(&self) -> Vec<Duration> {
+        self.writes.lock().unwrap().iter().map(|w| w.0).collect()
+    }
+
+    /// The writes dispatched when the lease the store held had ended, taking the wall clock to
+    /// have read 1000 exactly when the clock read 0 (the case most favourable to a late write).
+    fn writes_after_the_lease(&self) -> Vec<Duration> {
+        self.writes
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(at, end)| {
+                end.is_some_and(|end| Duration::from_secs(end) <= *at + Duration::from_secs(1000))
+            })
+            .map(|(at, _)| *at)
+            .collect()
+    }
+}
+
+impl Transport for Refusing {
+    async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        if request.method != Method::Get {
+            let end = self
+                .locks
+                .read_lock()
+                .await
+                .unwrap()
+                .map(|lock| lock.expires_at);
+            self.writes.lock().unwrap().push((self.clock.now(), end));
+        }
+        let mut response = self.inner.send(request).await?;
+        if response.status == 429 {
+            self.clock.advance(self.takes);
+            response
+                .headers
+                .push(("retry-after".to_owned(), self.retry_after.to_owned()));
+        }
+        Ok(response)
+    }
+}
+
+// Finding 2 (fourth review): the lease's end on the client's clock is never later than its real end.
+
+#[tokio::test]
+async fn no_request_is_dispatched_after_the_end_of_a_lease_counted_in_fractions_of_a_second() {
+    let env = Env::new("lease-fractions");
+    let defs = [definition("pass")];
+    let project = json!({"passes":{"vip":{"name":"VIP"}}});
+    let clock = FakeClock::new();
+    let memory = Arc::new(MemoryStore::new());
+    let transport = Refusing::new(
+        env.transport.clone(),
+        clock.clone(),
+        Duration::from_millis(133),
+        "100",
+        memory.clone(),
+    );
+    let client = timing_client(transport.clone(), clock.clone());
+    // The check of the state ends at 299.900 seconds into a lease of 600 (whole seconds said 299,
+    // so 301 left, and no renewal). Roblox refuses every create, each answer taking 133 ms and
+    // asking for 100 seconds, so the fourth request would be dispatched at 600.299: after the
+    // lease's end at 600.000 if the lease was not renewed.
+    let store = LeaseStore::new(memory.clone(), clock.clone());
+    store.read_advance_millis.store(299_900, Ordering::SeqCst);
+    env.route(Method::Post, PASS_CREATE, 429, json!({}));
+    let mut state = State::new();
+    apply(
+        &client,
+        &input(&env, &defs, &project),
+        &mut state,
+        &mut None,
+        &store,
+    )
+    .await
+    .unwrap();
+    let sent = transport.writes_at();
+    assert!(
+        transport.writes_after_the_lease().is_empty(),
+        "a request was dispatched after the lease ended: {:?} (all: {sent:?})",
+        transport.writes_after_the_lease()
+    );
+    // The first request is the one at 299.900; precision was kept.
+    assert_eq!(sent[0], Duration::from_millis(299_900));
+}
+
+#[test]
+fn the_lease_on_the_clients_clock_is_never_later_than_its_real_end() {
+    use crate::apply::lease_end;
+    // The run began 0.5 seconds into the client's clock, at wall time 1000.xxx cut to 1000, and
+    // holds a lock that expires at Unix second 1600. The real wall time at the start was anywhere
+    // in [1000, 1001), so the real end is at most 600 seconds on, and at least 599.
+    let end = lease_end(Duration::from_millis(500), 1000, 1600);
+    assert_eq!(end, Duration::from_millis(599_500));
+    for start_millis in [0u64, 1, 500, 999] {
+        let real_end = Duration::from_millis(500) + Duration::from_millis(600_000 - start_millis);
+        assert!(end <= real_end, "{end:?} is after {real_end:?}");
+    }
+    // A lease already over, or shorter than the rounding, is never in the future.
+    assert_eq!(
+        lease_end(Duration::from_secs(5), 1000, 1000),
+        Duration::from_secs(4)
+    );
+    assert_eq!(lease_end(Duration::ZERO, 1000, 900), Duration::ZERO);
+}
+
+// Finding 5 (fourth review): a call that ran out of time is not a lost lock.
+
+#[tokio::test]
+async fn a_create_refused_until_the_time_ran_out_is_cleared_and_the_clearing_is_saved() {
+    let env = Env::new("out-of-time-saved");
+    let defs = [definition("pass")];
+    let project = json!({"passes":{"vip":{"name":"VIP"},"plus":{"name":"Plus"}}});
+    let clock = FakeClock::new();
+    let memory = Arc::new(MemoryStore::new());
+    let transport = Refusing::new(
+        env.transport.clone(),
+        clock.clone(),
+        Duration::ZERO,
+        "120",
+        memory.clone(),
+    );
+    let client = timing_client(transport.clone(), clock.clone());
+    // Requests at 299, 419 and 539 are refused; the next would be at 659, after the lease.
+    let store = LeaseStore::new(memory.clone(), clock.clone());
+    store.read_advance.store(299, Ordering::SeqCst);
+    env.route(Method::Post, PASS_CREATE, 429, json!({}));
+    let mut state = State::new();
+    let report = apply(
+        &client,
+        &input(&env, &defs, &project),
+        &mut state,
+        &mut None,
+        &store,
+    )
+    .await
+    .unwrap();
+    assert_eq!(clock.now(), Duration::from_secs(539));
+    assert_eq!(
+        transport.writes_at().len(),
+        3,
+        "{:?}",
+        transport.writes_at()
+    );
+    assert!(transport.writes_after_the_lease().is_empty());
+    // What was stored, not what is in memory: nothing is pending, and nothing was bound.
+    let stored = memory.read().await.unwrap().unwrap().value;
+    assert!(stored.pending.is_empty(), "{:?}", stored.pending);
+    assert!(stored.resources.is_empty());
+    assert!(state.pending.is_empty());
+    // The run says what happened: the time ran out, not that the lock was lost.
+    let first = &report.resources[0];
+    assert_eq!(first.outcome, Outcome::Failed);
+    let error = first.error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains("the time allowed for the call ran out"),
+        "{error}"
+    );
+    assert!(!error.contains("lock was lost"), "{error}");
+    // The next resource is not attempted: the run stops, as it does for a lost lock.
+    assert_eq!(report.resources[1].outcome, Outcome::Failed);
+    assert!(
+        report.resources[1]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("the time allowed for the call ran out")),
+        "{:?}",
+        report.resources[1]
+    );
+    assert_eq!(transport.writes_at().len(), 3);
+    assert!(
+        report
+            .warnings
+            .iter()
+            .all(|w| !w.found.contains("could not save") && !w.found.contains("the lock was lost")),
+        "{:?}",
+        report.warnings
+    );
+    // The lock was held to the end, so it is released.
+    assert!(memory.read_lock().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_create_that_ran_out_of_time_after_the_lease_ended_saves_nothing() {
+    let env = Env::new("out-of-time-lost");
+    let defs = [definition("pass")];
+    let project = json!({"passes":{"vip":{"name":"VIP"}}});
+    let clock = FakeClock::new();
+    let memory = Arc::new(MemoryStore::new());
+    // The one refusal takes 301 seconds to come back, so the lease has run out when the sender
+    // decides there is no time for another attempt.
+    let transport = Refusing::new(
+        env.transport.clone(),
+        clock.clone(),
+        Duration::from_secs(301),
+        "1",
+        memory.clone(),
+    );
+    let client = timing_client(transport.clone(), clock.clone());
+    let store = LeaseStore::new(memory.clone(), clock.clone());
+    store.read_advance.store(299, Ordering::SeqCst);
+    env.route(Method::Post, PASS_CREATE, 429, json!({}));
+    let mut state = State::new();
+    let report = apply(
+        &client,
+        &input(&env, &defs, &project),
+        &mut state,
+        &mut None,
+        &store,
+    )
+    .await
+    .unwrap();
+    assert_eq!(transport.writes_at().len(), 1);
+    let error = report.resources[0].error.as_deref().unwrap_or_default();
+    assert!(error.contains("lock was lost"), "{error}");
+    // Nothing was saved after the lease ended: the pending entry from before is what is stored.
+    let stored = memory.read().await.unwrap().unwrap().value;
+    assert!(stored.is_pending("passes.vip"));
+    // The lock is left as it is, for whoever has it now.
+    assert_eq!(memory.read_lock().await.unwrap().unwrap().owner, "review");
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.found.contains("the lock was lost"))
+    );
 }

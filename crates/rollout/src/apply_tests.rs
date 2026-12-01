@@ -1043,3 +1043,27 @@ fn a_translator_the_list_does_not_show_after_the_write_is_created_with_a_note() 
         result.out
     );
 }
+
+// Finding 4 (fourth review): an owner another machine's run could also have.
+
+#[test]
+fn a_lock_held_under_the_name_an_older_run_would_have_had_is_not_taken() {
+    // Two CI containers started in the same second with the same process ID used to share the
+    // owner `rollout-<pid>-<second>`, and a matching owner replaced a live lock. This lock is the
+    // other container's, under exactly that name.
+    let p = Project::with("experience:\n  visibility: public\n");
+    let other = format!("rollout-{}-{NOW}", std::process::id());
+    runtime()
+        .block_on(acquire_lock(&p.store(), &other, NOW, 600, None))
+        .unwrap();
+    let result = p.apply(&["--env", "production", "--yes"], "", &transport(), &[]);
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert!(
+        result.err.contains("another apply holds the lock"),
+        "{}",
+        result.err
+    );
+    let held = runtime().block_on(p.store().read_lock()).unwrap().unwrap();
+    assert_eq!(held.owner, other);
+    assert_eq!(held.expires_at, NOW + 600);
+}

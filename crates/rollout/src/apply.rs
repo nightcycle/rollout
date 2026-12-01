@@ -181,7 +181,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     let now = now();
     let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
     let written_at = rfc3339_utc(now);
-    let lock_owner = format!("rollout-{}-{now}", std::process::id());
+    let lock_owner = rollout_state::new_lock_owner(now);
     let input = ApplyInput {
         definitions: &context.definitions,
         sections: &context.sections,
