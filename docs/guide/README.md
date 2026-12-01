@@ -14,12 +14,13 @@ rollout is infrastructure-as-code for Roblox experiences. You describe an experi
 | Page | What it covers |
 |---|---|
 | [Getting started](getting-started.md) | Build rollout, set credentials, import an experience, read a plan, change a value, apply it. |
+| [Moving from Mantle](migrating-from-mantle.md) | Import a deployed Mantle experience, compare every configuration field, and account for differences in environments, state and commands. |
 | [The project file](project-file.md) | Everything `rollout.yml` accepts: environments, overrides, sections, labels, files, and what removing something does. |
 | [Authentication](authentication.md) | The API key and the cookie: which is used when, `auth: key-only`, and keeping both out of your repository. |
 | [When Roblox changes](when-roblox-changes.md) | What rollout does when a field is renamed or removed, and how to fix it with `rollout patch new`. |
 | [State](state.md) | Which Roblox ID each label stands for, `rollout state`, `rollout outputs` for game scripts, and recovering lost state. |
 
-There are no pages yet for continuous deployment or for moving a project over from Mantle. Both wait on things that are not built or not verified.
+There is no page yet for continuous deployment. It waits on things that are not built or not verified.
 
 ## What has been tested
 
