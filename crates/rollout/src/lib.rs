@@ -7,6 +7,7 @@
 
 mod api;
 mod context;
+mod doctor;
 mod import;
 mod patch;
 mod plan;
@@ -45,6 +46,8 @@ enum Command {
     Import(import::ImportArgs),
     /// Compare the project with the live experience and print the changes. Writes nothing.
     Plan(plan::PlanArgs),
+    /// Check what the project needs and whether its credentials work. Writes nothing.
+    Doctor(doctor::DoctorArgs),
 }
 
 /// The text printed by `--version`.
@@ -114,8 +117,19 @@ async fn run_with_patches<T: Transport, C: Clock>(
         }
     };
     let (version, command) = (cli.version, cli.command);
-    // `plan` loads overlays from its own project directory, not from the working directory.
+    // Project commands load overlays from their own project directory.
     let command = match command {
+        Some(Command::Doctor(args)) if !version => {
+            return doctor::run(
+                args,
+                Credentials::from_lookup(env),
+                transport,
+                clock,
+                out,
+                err,
+            )
+            .await;
+        }
         Some(Command::Plan(args)) if !version => {
             return plan::run(
                 args,
@@ -165,7 +179,7 @@ async fn run_with_patches<T: Transport, C: Clock>(
             .await
         }
         Some(Command::Patch(args)) => patch::run(args, &loaded, out),
-        Some(Command::Plan(_) | Command::Import(_)) => 2,
+        Some(Command::Plan(_) | Command::Import(_) | Command::Doctor(_)) => 2,
         None => {
             let _ = write!(err, "{}", Cli::command().render_help());
             2

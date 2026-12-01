@@ -145,7 +145,9 @@ fn load_project(dir: &Path) -> Result<Project, String> {
 }
 
 /// The built-in definitions with every overlay's resource patches applied.
-fn definitions(overlays: &[rollout_overlay::Overlay]) -> Result<Vec<Definition>, String> {
+pub(crate) fn definitions(
+    overlays: &[rollout_overlay::Overlay],
+) -> Result<Vec<Definition>, String> {
     let kinds: Vec<String> = rollout_resources::builtin()
         .map_err(|error| error.to_string())?
         .into_iter()
