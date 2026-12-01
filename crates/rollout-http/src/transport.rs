@@ -16,17 +16,54 @@ pub trait Transport: Send + Sync {
     ) -> impl Future<Output = Result<HttpResponse, TransportError>> + Send;
 }
 
-/// The real transport. Sets the user agent and a per-request timeout.
+/// Redirect policy for [`ReqwestTransport`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Redirects {
+    /// Follow redirects that stay on the same host; stop at one that leaves it. The default.
+    SameHost,
+    /// Follow none. A 3xx response is returned to the caller as it is.
+    None,
+}
+
+/// The real transport. Sets the user agent, a per-request timeout, and a redirect policy.
 /// Never follows a redirect to a different host with the original headers.
 #[derive(Debug, Clone)]
 pub struct ReqwestTransport {
     client: reqwest::Client,
+    redirects: Redirects,
 }
 
 impl ReqwestTransport {
     /// Build a `ReqwestTransport` with the given user agent and per-request timeout.
     pub fn new(user_agent: &str, timeout: Duration) -> Result<Self, TransportError> {
-        let redirect_policy = Policy::custom(|attempt| {
+        Self::with_redirects(user_agent, timeout, Redirects::SameHost)
+    }
+
+    /// Build a `ReqwestTransport` with the given user agent, per-request timeout, and redirect policy.
+    pub fn with_redirects(
+        user_agent: &str,
+        timeout: Duration,
+        redirects: Redirects,
+    ) -> Result<Self, TransportError> {
+        let client = reqwest::Client::builder()
+            .user_agent(user_agent)
+            .timeout(timeout)
+            .redirect(redirect_policy(redirects))
+            .build()
+            .map_err(|err| TransportError::Other(format!("failed to build HTTP client: {err}")))?;
+
+        Ok(Self { client, redirects })
+    }
+
+    /// Return the redirect policy this transport was built with.
+    pub fn redirects(&self) -> Redirects {
+        self.redirects
+    }
+}
+
+fn redirect_policy(redirects: Redirects) -> Policy {
+    match redirects {
+        Redirects::SameHost => Policy::custom(|attempt| {
             if attempt.previous().len() >= MAX_SAME_HOST_REDIRECTS {
                 return attempt.error("too many redirects");
             }
@@ -49,16 +86,8 @@ impl ReqwestTransport {
             } else {
                 attempt.follow()
             }
-        });
-
-        let client = reqwest::Client::builder()
-            .user_agent(user_agent)
-            .timeout(timeout)
-            .redirect(redirect_policy)
-            .build()
-            .map_err(|err| TransportError::Other(format!("failed to build HTTP client: {err}")))?;
-
-        Ok(Self { client })
+        }),
+        Redirects::None => Policy::none(),
     }
 }
 

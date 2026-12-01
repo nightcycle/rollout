@@ -3,9 +3,9 @@ use std::time::Duration;
 
 use rollout_http::testing::{FakeClock, FakeTransport};
 use rollout_http::{
-    Body, Clock, HttpRequest, HttpResponse, Method, RateLimit, RateLimiter, ReqwestTransport,
-    RetryPolicy, Secret, SendError, SendOptions, Sender, SystemClock, Transport, TransportError,
-    redact,
+    Body, Clock, HttpRequest, HttpResponse, Method, RateLimit, RateLimiter, Redirects,
+    ReqwestTransport, RetryPolicy, Secret, SendError, SendOptions, Sender, SystemClock, Transport,
+    TransportError, redact,
 };
 use serde_json::json;
 
@@ -802,6 +802,43 @@ fn reqwest_transport_constructs_without_network() {
 
     let invalid = ReqwestTransport::new("bad\nuser-agent", Duration::from_secs(10));
     assert!(matches!(invalid, Err(TransportError::Other(_))));
+}
+
+// The redirect policy's effect on the wire is not tested here because that needs a server.
+#[test]
+fn reqwest_transport_default_redirects_is_same_host() {
+    let transport = ReqwestTransport::new("rollout-test/0.1", Duration::from_secs(10)).unwrap();
+    assert_eq!(transport.redirects(), Redirects::SameHost);
+}
+
+#[test]
+fn reqwest_transport_with_redirects_reports_configured_policy() {
+    let ua = "rollout-test/0.1";
+    let timeout = Duration::from_secs(10);
+
+    let none = ReqwestTransport::with_redirects(ua, timeout, Redirects::None).unwrap();
+    assert_eq!(none.redirects(), Redirects::None);
+
+    let same_host = ReqwestTransport::with_redirects(ua, timeout, Redirects::SameHost).unwrap();
+    assert_eq!(same_host.redirects(), Redirects::SameHost);
+}
+
+#[test]
+fn redirects_traits() {
+    fn check<T: Copy + std::fmt::Debug + PartialEq + Eq>(value: T) -> (T, T, String) {
+        let copy = value;
+        assert_eq!(value, copy);
+        (value, copy, format!("{value:?}"))
+    }
+
+    let (a1, a2, a_dbg) = check(Redirects::SameHost);
+    let (b1, b2, b_dbg) = check(Redirects::None);
+
+    assert_eq!(a1, a2);
+    assert_eq!(b1, b2);
+    assert_ne!(a1, b1);
+    assert_eq!(a_dbg, "SameHost");
+    assert_eq!(b_dbg, "None");
 }
 
 #[tokio::test]
