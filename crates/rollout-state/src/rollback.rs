@@ -1,0 +1,92 @@
+use crate::format::State;
+use crate::lock::{acquire_lock, release_lock};
+use crate::store::{StateStore, StoreError};
+
+/// Why a rollback did not happen.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum RollbackError {
+    /// The store has no such revision, or no longer keeps it.
+    #[error("there is no revision `{0}`")]
+    NoSuchRevision(String),
+    /// The revision is already the current state.
+    #[error("revision `{0}` is already the current state")]
+    AlreadyCurrent(String),
+    #[error(transparent)]
+    Store(#[from] StoreError),
+}
+
+/// What a rollback did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct RolledBack {
+    /// The version that was current before, if there was any state.
+    pub replaced: Option<String>,
+    /// The revision whose contents were restored.
+    pub restored: String,
+    /// The version the restored state was saved as.
+    pub version: String,
+    /// The state as saved.
+    pub state: State,
+}
+
+/// What a rollback needs besides the store and the revision.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct RollbackOptions<'a> {
+    pub lock_owner: &'a str,
+    /// The current Unix time in seconds, and how long the lock lasts.
+    pub now: u64,
+    pub lock_seconds: u64,
+    pub written_by: &'a str,
+    pub written_at: &'a str,
+}
+
+/// Write an old revision back as a new one. History is kept: nothing is deleted, and the
+/// rollback is itself a new revision that can be rolled back.
+pub async fn rollback<S: StateStore>(
+    store: &S,
+    revision: &str,
+    options: &RollbackOptions<'_>,
+) -> Result<RolledBack, RollbackError> {
+    acquire_lock(
+        store,
+        options.lock_owner,
+        options.now,
+        options.lock_seconds,
+        Some("rollback"),
+    )
+    .await?;
+
+    let result = rollback_locked(store, revision, options).await;
+    let _ = release_lock(store, options.lock_owner).await;
+    result
+}
+
+async fn rollback_locked<S: StateStore>(
+    store: &S,
+    revision: &str,
+    options: &RollbackOptions<'_>,
+) -> Result<RolledBack, RollbackError> {
+    let current = store.read().await?;
+
+    let Some(mut target) = store.read_version(revision).await? else {
+        return Err(RollbackError::NoSuchRevision(revision.to_owned()));
+    };
+
+    if let Some(existing) = &current
+        && target.resources == existing.value.resources
+    {
+        return Err(RollbackError::AlreadyCurrent(revision.to_owned()));
+    }
+
+    target.serial = current.as_ref().map_or(0, |v| v.value.serial);
+    target.stamp(options.written_by, options.written_at);
+
+    let replaced = current.map(|v| v.version);
+    let version = store.write(&target, replaced.as_deref()).await?;
+
+    Ok(RolledBack {
+        replaced,
+        restored: revision.to_owned(),
+        version,
+        state: target,
+    })
+}
