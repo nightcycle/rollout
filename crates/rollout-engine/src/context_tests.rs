@@ -4,6 +4,7 @@
 //! that is not a GET is one it expected.
 
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
 use rollout_http::testing::RoutedTransport;
 use rollout_http::{HttpRequest, Method};
@@ -102,11 +103,18 @@ fn definitions(texts: &[&str]) -> Vec<Definition> {
         .collect()
 }
 
+/// A directory of its own for each call. Tests run in parallel and several share a helper, so
+/// a directory named only after the helper would be removed by one test while another made it.
 fn dir(name: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let unique = format!(
+        "{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
     let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/w-engine-context-tests")
-        .join(name);
-    let _ = std::fs::remove_dir_all(&dir);
+        .join(unique);
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
