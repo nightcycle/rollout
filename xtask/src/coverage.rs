@@ -43,6 +43,11 @@ pub(crate) fn run(args: &[String]) -> Result<TaskOutput, String> {
 }
 
 fn builtin_block() -> Result<String, String> {
+    let (definitions, spec) = builtin_inputs("coverage")?;
+    Ok(render(&definitions, &spec))
+}
+
+pub(super) fn builtin_inputs(task: &str) -> Result<(Vec<Definition>, Spec), String> {
     let mut spec =
         Spec::embedded().map_err(|error| format!("Could not load pinned spec: {error}"))?;
     let overlays = rollout_overlay::builtin().map_err(|error| error.to_string())?;
@@ -50,15 +55,15 @@ fn builtin_block() -> Result<String, String> {
     let contract = contract::check(spec.clone(), &overlays)?;
     if !contract.problems.is_empty() {
         return Err(format!(
-            "Cannot generate coverage: {} contract problems; run cargo xtask contract",
+            "Cannot generate {task}: {} contract problems; run cargo xtask contract",
             contract.problems.len()
         ));
     }
     rollout_overlay::apply_to_spec(&mut spec, &overlays).map_err(|error| error.to_string())?;
-    Ok(render(&contract.definitions, &spec))
+    Ok((contract.definitions, spec))
 }
 
-fn section(definition: &Definition) -> &str {
+pub(super) fn section(definition: &Definition) -> &str {
     if definition.singleton {
         &definition.kind
     } else {
@@ -115,7 +120,7 @@ fn join_words(words: &[&str]) -> String {
     }
 }
 
-fn type_name(kind: &PropertyKind) -> &'static str {
+pub(super) fn type_name(kind: &PropertyKind) -> &'static str {
     match kind {
         PropertyKind::String => "string",
         PropertyKind::Integer => "integer",
@@ -136,8 +141,8 @@ fn checked(level: &Verified) -> &'static str {
     }
 }
 
-fn write_mark(kind: &str, name: &str, property: &PropertyDef, cookies: &[CookieWrite]) -> String {
-    let targets: Vec<_> = property
+pub(super) fn write_targets(property: &PropertyDef) -> Vec<&str> {
+    property
         .write
         .iter()
         .map(|write| write.target.as_str())
@@ -153,15 +158,29 @@ fn write_mark(kind: &str, name: &str, property: &PropertyDef, cookies: &[CookieW
                 .iter()
                 .map(|(_, write)| write.target.as_str()),
         )
-        .collect();
+        .collect()
+}
+
+pub(super) fn cookie_only_write(
+    kind: &str,
+    name: &str,
+    targets: &[&str],
+    cookies: &[CookieWrite],
+) -> bool {
+    !targets.is_empty()
+        && targets.iter().all(|target| {
+            cookies.iter().any(|cookie| {
+                cookie.kind == kind && cookie.property == name && cookie.target == *target
+            })
+        })
+}
+
+fn write_mark(kind: &str, name: &str, property: &PropertyDef, cookies: &[CookieWrite]) -> String {
+    let targets = write_targets(property);
     if property.read_only || targets.is_empty() {
         return "❌".to_owned();
     }
-    let cookie_only = targets.iter().all(|target| {
-        cookies.iter().any(|cookie| {
-            cookie.kind == kind && cookie.property == name && cookie.target == *target
-        })
-    });
+    let cookie_only = cookie_only_write(kind, name, &targets, cookies);
     let mark = if cookie_only { "🍪" } else { "✅" };
     if targets.iter().all(|target| *target == "create") {
         format!("{mark} (at creation)")

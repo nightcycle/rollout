@@ -36,3 +36,5 @@ jobs:
         run: cargo xtask contract
       - name: README coverage table is up to date
         run: cargo xtask coverage --check
+      - name: Project-file resource reference is up to date
+        run: cargo xtask reference --check

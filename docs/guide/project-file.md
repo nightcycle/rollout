@@ -123,7 +123,7 @@ Changing the setting does not move existing state. Run `rollout state push --env
 
 ## Sections and properties
 
-Each section holds one kind of resource. The set of sections, and every property in each with its type and whether it can be imported, read and written, is the table in the [README](../../README.md#what-rollout-implements-today). It is generated from the definitions in `resources/`, so it is always what this build does. Those YAML files also list the allowed names for each enum (`values:`) and flag (`members:`).
+Each section holds one kind of resource. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`, so it is always what this build does. The [README coverage table](../../README.md#what-rollout-implements-today) shows what has been proven live.
 
 There are two shapes of section.
 
