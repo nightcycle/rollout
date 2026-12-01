@@ -917,9 +917,16 @@ dependencies = [
 name = "rollout-engine"
 version = "0.1.0"
 dependencies = [
+ "rollout-client",
+ "rollout-http",
+ "rollout-lenient",
+ "rollout-resources",
+ "rollout-spec",
+ "rollout-state",
  "serde",
  "serde_json",
  "serde_yaml_ng",
+ "sha2",
  "thiserror",
  "tokio",
 ]
@@ -975,6 +982,9 @@ dependencies = [
 name = "rollout-state"
 version = "0.1.0"
 dependencies = [
+ "rollout-client",
+ "rollout-http",
+ "rollout-spec",
  "serde",
  "serde_json",
  "thiserror",

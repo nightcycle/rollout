@@ -8,11 +8,14 @@ license.workspace = true
 repository.workspace = true
 
 [dependencies]
+rollout-client.workspace = true
+rollout-http.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 thiserror.workspace = true
 
 [dev-dependencies]
+rollout-spec.workspace = true
 tokio.workspace = true
 
 [lints]
