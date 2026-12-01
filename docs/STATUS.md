@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 17:50
+Last updated: 2026-12-01 17:58
 
 ## Progress
 
@@ -18,7 +18,7 @@ Each milestone's weight is its share of the estimated work, taken from the token
 | M5 Writes for the core resources | 15% | 95% | **Proven live on 2026-12-01**, through the real binary against the sandbox: experience settings through the key and the cookie, place settings, a place published, and a pass, a product and a badge each created, changed and removed. 55 properties are marked `verified`. Seven reviews; the seventh's five findings are in round 8. Left: round 8, and an eighth reading. |
 | M6 Cookie auth and legacy settings | 8% | 94% | Cookie auth, the cookie-only settings, `auth: key-only`, skips with a reason, `rollout doctor`. **The cookie-only writes ran live**: genre, an avatar setting and reserved slots, with the CSRF handshake. A read the key is refused for is now retried with the cookie, and says so; seen live. Left: where the cookie comes from (open question 4), and one setting the test account may not change. |
 | M7 Patching in projects | 5% | 100% | Overlays for the spec and for definitions, eight built-in ones, `rollout patch check` and `rollout patch new`, the worked example in the user guide, and the plan labelling anything that rests on a field or operation Roblox does not document. Pass-through `extra` fields are dropped by decision and rejected with a pointer to patches. |
-| M8 The rest of the coverage table | 28% | 73% | Nineteen kinds beyond the core five are built in. **Live on 2026-12-01**: notification strings, events, assets, configs, supported languages, translations, translators, secrets, and matchmaking attributes, server attributes and scoring configurations passed a round trip. Roblox refuses the source language's icon and thumbnails, as its document says; the owner decided against the undocumented calls that could do it, so those are read and import only. A dashboard needs a real document. Not run: plugins (needs an ID from the owner), translator groups and roles, analytics alerts and log rules (the sandbox is not enrolled). Left besides: the Creator Store listing, and the runtime-data rows the owner has not decided on. |
+| M8 The rest of the coverage table | 28% | 74% | Nineteen kinds beyond the core five are built in. **Live on 2026-12-01**: notification strings, events, assets, configs, supported languages, translations, translators, secrets, plugins, and matchmaking attributes, server attributes and scoring configurations passed a round trip. All 21 steps of `docs/15` have been run. Roblox refuses the source language's icon and thumbnails, as its document says; the owner decided against the undocumented calls that could do it, so those are read and import only. A dashboard needs a real document. Not run: translator groups and roles, analytics alerts and log rules (the sandbox is not enrolled). Left besides: the Creator Store listing, and the runtime-data rows the owner has not decided on. |
 | M9 Hardening and release | 9% | 72% | A user guide of nine pages, written from the code or generated from the definitions: getting started, the project file, a reference of every kind and property, authentication, what to do when Roblox changes, state, continuous deployment, and moving from Mantle. `rollout check` and a nightly workflow for it. A release workflow for five targets. CI runs the contract, coverage and reference checks. Three rounds of fixes found by writing the guide and by reviewing unattended runs: a lock that lasts as long as an apply and is replaced in one step, a refusal to wait on an input nobody is typing into, exit 64 for a command used wrongly. A forgiveness sweep of 3,041 damaged responses over every definition. Importing a second environment into its own overrides. The guide, the README's hand-written tables and `docs/07` were reread against the code at 18 kinds and corrected. No workflow has run: the repository is not pushed. Left: a first real release. CI ran for the first time on 2026-12-01, on pull request 1: format, lint and the tests on Linux, macOS and Windows. |
 
 Work in progress counts as zero until the director has reviewed and committed it.
@@ -59,7 +59,7 @@ The live results are in `docs/09-verification.md`.
 1. Round 8, then an eighth reading by Codex.
 2. See pull request 1's checks green on all three systems.
 3. Make the data store the default for state, and drop its warning.
-4. Step 21, when the owner names a plugin. A dashboard, when one made in Creator Hub exists on the sandbox to import.
+4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 5. The Creator Store listing of an asset, and the owner's decision on runtime data.
 
 ## Waiting on the project owner

@@ -520,7 +520,19 @@ At 17:08, with a binary built from `005058a`, for a second account the owner nam
 | An import into a throwaway project | Found the translator and wrote it under its user ID. |
 | The account taken out of the project | **Passed.** The role was revoked, the list was empty, and the plan had no changes. |
 
-Step 21, a plugin, has not been run: it needs the ID of a plugin the test account owns.
+### Step 21, a plugin, on 2026-12-01
+
+At 17:57, with a binary built from `b32a5c5`, for a plugin the owner named.
+
+| What was run | Result |
+|---|---|
+| `rollout state bind` with the plugin's ID, then an import | **Passed.** A plugin cannot be listed, so it is adopted by ID; the import read its name, description and whether comments are on from the batch read, and wrote them into the project. |
+| The description changed, then changed back | **Passed.** Each went through the cookie-only update, alone, and was confirmed by its read-back and a plan with no changes. The plugin is as it was. |
+| The plugin taken out of the project | The binding is forgotten; nothing on Roblox is touched. |
+
+With this, all 21 steps of `docs/15-first-live-writes.md` have been run.
+
+**Drift, seen by accident.** The plan made after that import offered one change that had nothing to do with the plugin: `places.start` `file: 7 → assets/places/start/file.rbxl  (changed on Roblox since the last apply)`. rollout had published the place once, as version 5, and recorded that. Something else has published it since, twice. rollout noticed, said so, and would have needed `--publish` to overwrite it; it was not applied, and the place file was taken out of the test project.
 
 ### After round 7, on 2026-12-01
 

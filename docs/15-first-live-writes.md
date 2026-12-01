@@ -1,6 +1,6 @@
 # The first live writes
 
-**Run on 2026-12-01**, with the owner's go-ahead: steps 1 to 19. What happened at each is in [09-verification.md](09-verification.md), under "First live writes on 2026-12-01". Step 20 was run at 17:08 the same day. Step 21 waits for the owner: the ID of a plugin the test account owns. The owner has also decided that rollout stays away from undocumented calls, so the question in the last paragraph of "The steps, in order" is answered: they will not be tried. The rest of this page is the plan as it was agreed, kept for the record.
+**Run on 2026-12-01**, with the owner's go-ahead: steps 1 to 19. What happened at each is in [09-verification.md](09-verification.md), under "First live writes on 2026-12-01". Step 20 was run at 17:08 the same day and step 21 at 17:57, once the owner had named an account and a plugin: all 21 steps have been run. The owner has also decided that rollout stays away from undocumented calls, so the question in the last paragraph of "The steps, in order" is answered: they will not be tried. The rest of this page is the plan as it was agreed, kept for the record.
 
 When this was written, nothing rollout writes had been run against Roblox. Every write is built and passes its tests against a simulated Roblox, and every written field exists in Roblox's published document, but that is not the same as working. This page says exactly what the director will do in the sandbox experience once the project owner allows it, so the owner can see what they are agreeing to.
 
