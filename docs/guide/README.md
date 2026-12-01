@@ -19,8 +19,9 @@ rollout is infrastructure-as-code for Roblox experiences. You describe an experi
 | [Authentication](authentication.md) | The API key and the cookie: which is used when, `auth: key-only`, and keeping both out of your repository. |
 | [When Roblox changes](when-roblox-changes.md) | What rollout does when a field is renamed or removed, and how to fix it with `rollout patch new`. |
 | [State](state.md) | Which Roblox ID each label stands for, `rollout state`, `rollout outputs` for game scripts, and recovering lost state. |
+| [Continuous deployment](continuous-deployment.md) | Run plans, deploys and nightly checks from CI, share state between runs, and recover an interrupted deploy. |
 
-There is no page yet for continuous deployment. It waits on things that are not built or not verified.
+The continuous deployment page includes a GitHub Actions example and explains the limits of the data store state backend.
 
 ## What has been tested
 

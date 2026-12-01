@@ -1,0 +1,422 @@
+# Continuous deployment
+
+Run a plan for review, then apply from the branch you deploy. Give every project command an explicit environment and keep its state somewhere the next run can read.
+
+## Before you start
+
+Reads have run against Roblox for the experience and its places; no write has run against Roblox yet. The data store state backend has not been run against Roblox either. Use this on a test experience first, and keep a copy of the state before deploying; the live results are recorded in [Verification](../09-verification.md).
+
+```
+rollout state show --env staging --json > rollout-state-before.json
+```
+
+The examples use an invented environment named `staging` and invented IDs. Substitute your environment and universe ID.
+
+## What CI needs
+
+**The binary.** There are no release downloads yet. Build from source with `cargo` and Rust 1.90 or later, as in [Getting started](getting-started.md#1-build-rollout). In the rollout source checkout:
+
+```
+cargo build --locked --release -p rollout
+```
+
+The binary is `target/release/rollout`, or `rollout.exe` on Windows. The repository has a [release workflow](../../.github/workflows/release.yml) for building archives and publishing a draft release from a version tag, but that workflow has not been run. Pin the source revision your CI builds so a tool update is a separate decision from a project change.
+
+**An API key.** Store it as a CI secret and pass it through the `ROLLOUT_API_KEY` environment variable. In the project folder, check what the environment needs:
+
+```
+rollout doctor --env staging
+```
+
+Read both `Scopes the API key needs (N)` and `Scopes the API key needs to apply (N)`. The second heading, when present, lists additional write scopes; grant those to the deploy key as well. The first list covers the definitions' reads and, with data store state, its state operations. Doctor checks whether credentials work, but does not test every listed scope: `Result: ok` is not proof that every planned write is permitted. To list requirements without credential requests:
+
+```
+rollout doctor --env staging --offline
+```
+
+**A cookie, only where needed.** Doctor's `Needs a cookie` and `Needs a cookie to write` sections name the properties your project sets that need one. If required, pass a separate secret through `ROBLOSECURITY`. Prefer the key, use `auth: key-only` when the project needs no cookie, and keep this full account login out of shared CI settings unless you must; see [Authentication](authentication.md#the-cookie-is-a-full-login).
+
+**Persistent state and the project files.** Check out `rollout.yml`, its `patches/`, and every file it references, or build those files before planning. Paths are relative to the project folder. State needs one of the two arrangements below.
+
+## State in CI
+
+### Keep state in the experience
+
+Add a top-level setting to `rollout.yml`:
+
+```yaml
+state: datastore
+```
+
+Each environment uses its `universe` to open the data store named `rollout`, with entries named `state` and `lock`. There is no local state to commit: commands using this backend do not read or write `.rollout/state/`. Two environment names pointing at the same universe share state, so use separate experiences for separate deployment targets.
+
+The backend has not been checked against Roblox; commands that use it print a warning on standard error telling you to keep a copy of the state.
+
+Every machine needs `ROLLOUT_API_KEY`, including for state inspection; a cookie alone is not enough. With this setting, doctor adds these scopes from the pinned spec:
+
+```
+universe-datastores.objects:read
+universe-datastores.objects:create
+universe-datastores.objects:update
+universe-datastores.objects:delete
+universe-datastores.versions:list
+```
+
+The delete scope is used to release the lock. This setting applies to all environments in the file.
+
+### Commit the local folder
+
+Local state works today and is the default. Leave out `state`, or select it explicitly:
+
+```yaml
+state: local
+```
+
+Commit `.rollout/state/<env>/state.json` and its `history/` folder so a fresh checkout has the bindings. Keep the temporary `lock.json` out of version control. If you used init, adjust the `.rollout/` rule it added to `.gitignore` so these state files can be tracked.
+
+Every apply that changes bindings or file records produces state changes to commit. The job must commit and push them back, including changes saved before a partial failure, and the next deploy must start with that latest state. An apply with no changes, or only ordinary property updates, need not change state.
+
+This is awkward: CI needs repository write permission, has to handle a branch moving while it runs, and must preserve state even when deployment fails. A cancelled job can lose state that was saved only in its checkout. Separate checkouts also have separate local locks, so those locks do not coordinate jobs. Arrange serialization outside rollout if you choose this option.
+
+### Move an existing snapshot
+
+Changing the setting does not copy state. While the current local copy is available, push it first:
+
+```
+rollout state push --env staging
+```
+
+After it succeeds, select `state: datastore`. To return to local state:
+
+```
+rollout state pull --env staging
+```
+
+Then select `state: local` and commit the local snapshot and history. Both commands require the API key and always copy in these directions, whatever the current setting says. They copy the current snapshot, including file bindings, keep the source, and neither copy its history nor edit `rollout.yml`.
+
+An empty source or an occupied destination is an error with exit code 1. After comparing the copies, add `--force` if you intend to replace the destination. That still takes its lock and checks its version; the copy becomes a new destination revision. See [State](state.md#rollout-state-push-and-rollout-state-pull) for the transfer and recovery commands.
+
+## Choose the environment
+
+Pass `--env` explicitly in every CI command that uses the project, even if it has only one environment:
+
+```
+rollout plan --env staging
+rollout apply --env staging --yes
+```
+
+Without the flag, plan and apply ask git for the branch in the project folder:
+
+| Checkout | What plan and apply do without `--env` | Exit code |
+|---|---|---|
+| A named branch that matches no environment | Print the branch and known environments, say there is nothing to do, and make no deployment. | 0 |
+| Outside a git repository, or git cannot run | Report that rollout cannot tell which environment to use and ask for `--env`. | 1 |
+| Detached HEAD | Report that there is no branch to look up and ask for `--env`. | 1 |
+
+A detached HEAD is common in CI. A named branch with no match is easier to overlook because it succeeds without doing anything:
+
+```
+No environment deploys from branch `scratch-branch` (environments: production, staging). Nothing to do. Pass --env to choose one.
+```
+
+As an alternative to naming the environment, configure `branches` and ensure the checkout is on the intended named branch:
+
+```yaml
+environments:
+  staging:
+    universe: 6789012345
+    branches: [main]
+```
+
+The first matching environment in file order wins. Patterns match the whole branch name: `*` matches any number of characters, including `/`, and `?` matches one character. Other characters are literal. This cannot select an environment from a detached HEAD, and it does not use CI event variables to recover a branch name. An explicit environment takes precedence over `branches`; it is not restricted to those branches. Import and state commands require `--env` regardless.
+
+## A pull request job
+
+Run this in the project folder, with `staging` replaced by your environment name:
+
+```
+rollout plan --env staging --detailed-exitcode
+```
+
+| Exit code | Meaning |
+|---|---|
+| 0 | The completed plan has no changes. It may still contain skipped properties. |
+| 1 | The command failed, for example because the project or state could not be loaded. |
+| 2 | The completed plan has changes. Argument parsing errors also exit 2, so check that a plan was produced before treating this as success. |
+
+Without the detailed flag, a completed plan exits 0 whether it has changes or not. Save standard output as the plan and standard error as its diagnostics, and upload both as CI artifacts for reviewers. The example below also prints both in the job log. If another program needs the report, JSON is available:
+
+```
+rollout plan --env staging --detailed-exitcode --json
+```
+
+Plan reads live values and state, and writes neither. It compares the properties you set, so a clean plan does not check omitted settings or properties it skipped. It does not try writes, prove write permissions, or guarantee the result of applying. Missing write credentials can appear as an `apply will skip this` note rather than an error. Review the changes, skips and warnings together.
+
+The report is for review, not an input to a later apply. The deploy command makes its own plan from the then-current project, state and live values. There is no flag to apply a saved plan file.
+
+## A deploy job
+
+```
+rollout apply --env staging --yes
+```
+
+Apply prints a plan and carries out that plan. Use `--yes` because, when changes exist, apply otherwise reads a confirmation line from standard input. It does not detect the absence of a terminal and approve automatically: end of input or anything other than lower-case `yes` prints `Cancelled. Nothing was changed.` and exits 1. An open input stream can leave it waiting. With no changes it exits 0 without asking.
+
+A successful property update ends like this:
+
+```
+experience: updated
+    wrote: visibility
+Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.
+```
+
+Exit 0 means no resource or order write was reported as failed. Skips and `unconfirmed` values still allow exit 0; read them before declaring a deployment complete. Exit 1 covers a failed resource or order write, setup or state errors, a held lock, and declined confirmation. Usage errors exit 2; requesting JSON without `--yes` also exits 2. To keep a machine-readable report, use both flags:
+
+```
+rollout apply --env staging --yes --json
+```
+
+After a plan has been produced, this writes one JSON object with `plan` and `apply` on standard output, with readable output on standard error. `apply` is null when no apply report was produced, including when there were no changes. An earlier setup or planning error can leave standard output empty.
+
+Leave `--publish` and `--allow-purchases` out of a default job. The first includes changed place files and publishes them as live versions; without it they are skipped with `file - needs --publish`. The second permits creates marked as potentially costing Robux, currently badge creation; without it they are skipped with `creating this can cost Robux; pass --allow-purchases`. Add either flag only when that action is intended.
+
+### Locks and interrupted runs
+
+Run one deploy at a time per environment: rollout rejects a second writer while an unexpired lock is held in the same state store. A held lock gives exit 1 and an error shaped like this:
+
+```
+error: another apply holds the lock on staging (owner other-run, expires 2027-01-15T08:10:00Z). If that run is dead, run rollout state unlock --env staging.
+Some changes may have been made before this error. Run rollout plan to see where things stand.
+```
+
+The lock lasts ten minutes and is not renewed during apply. Keep CI concurrency control as well, including for long jobs; the example does not cancel a running deploy when a newer push arrives.
+
+A killed run can leave its lock behind. Once you know the run has stopped:
+
+```
+rollout state unlock --env staging
+```
+
+With no lock this succeeds and says so. It removes an expired lock, but refuses a live one with exit 1. Only when the holder is dead, remove a lock that has not expired:
+
+```
+rollout state unlock --env staging --force
+```
+
+Apply saves changed state after each resource, and saves a newly created ID before attempting the resource's remaining writes. It does not wait until the whole deploy succeeds. Completed writes stay on Roblox after failure or cancellation; there is no automatic undo. A process killed between a successful create and its state save can still leave an item without a binding, so inspect the next plan before rerunning:
+
+```
+rollout plan --env staging
+rollout apply --env staging --yes
+```
+
+The new plan reads current values and the saved bindings. If it offers to create an item that already exists, repair state first, as below.
+
+## A nightly check
+
+Use the check command to find API fields that no longer match rollout's definitions:
+
+```
+rollout check --env staging
+```
+
+It sends GET requests only, uses the project's patches, and neither reads nor writes state. It checks definitions rather than comparing live values with your desired settings. By default it visits every kind and reads up to five items per non-singleton kind, in list order. Use `--kind` to select kinds, `--limit` to change that count, and `--json` for a JSON report.
+
+The report counts `ok`, `unset`, `missing`, `unreadable` and `unavailable` properties. Missing or unreadable fields make it exit 1. No such mismatch means exit 0, even when reads were unavailable, a list was empty, or Roblox cannot list a kind; read the final count of kinds that could not be checked. Setup errors also exit 1, without a report; argument parsing errors exit 2.
+
+The repository's [live.yml](../../.github/workflows/live.yml) is an example of scheduling this nightly and opening or updating a `live-desync` issue. It checks that its secrets exist, builds from source, runs outside the checkout with an explicit universe, uploads reports, and validates that a JSON report exists before opening an issue for exit 1. It needs `issues: write` for that step. A project check can use `--env` as above; the repository's standalone check uses `--universe` because it needs no project.
+
+## Example: GitHub Actions
+
+This example has not been run. Save it as `.github/workflows/rollout.yml` in your game repository after preparing the test experience and its state.
+
+It assumes:
+
+- Your imported project is at the repository root, selects `state: datastore` and `auth: key-only`, and has an environment called `staging`. Keep the imported resource sections and bindings.
+- Files referenced by the project are committed. If they are generated, add your game's build step before plan and apply.
+- The repository variable `ROLLOUT_SOURCE_REF` names a reviewed commit of the rollout source repository. Both jobs build that revision.
+- Repository secrets `ROLLOUT_PLAN_API_KEY` and `ROLLOUT_DEPLOY_API_KEY` hold the keys for this test experience. Give the plan key the required reads, including reading state, and the deploy key the apply and state scopes doctor lists.
+- Pull requests from this repository are trusted to use the plan key. The plan job below excludes forks; it uses `pull_request`, not `pull_request_target`.
+
+The workflow needs only `contents: read`: state is in the experience, reports are artifacts, and it posts no comments or issues. Use the same deploy concurrency group in any other workflow that deploys this environment.
+
+```yaml
+name: Rollout staging
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+jobs:
+  plan:
+    if: github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Require a rollout source revision
+        shell: bash
+        env:
+          SOURCE_REF: ${{ vars.ROLLOUT_SOURCE_REF }}
+        run: test -n "$SOURCE_REF"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: nightcycle/rollout
+          ref: ${{ vars.ROLLOUT_SOURCE_REF }}
+          path: rollout-source
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rollout-source
+
+      - name: Build rollout
+        working-directory: rollout-source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p rollout
+          printf '%s\n' "$GITHUB_WORKSPACE/rollout-source/target/release" >> "$GITHUB_PATH"
+
+      - name: Plan
+        shell: bash
+        env:
+          ROLLOUT_API_KEY: ${{ secrets.ROLLOUT_PLAN_API_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$ROLLOUT_API_KEY"
+          status=0
+          rollout plan --env staging --detailed-exitcode > "$RUNNER_TEMP/rollout-plan.txt" 2> "$RUNNER_TEMP/rollout-plan-errors.txt" || status=$?
+          cat "$RUNNER_TEMP/rollout-plan.txt"
+          cat "$RUNNER_TEMP/rollout-plan-errors.txt" >&2
+          case "$status" in
+            0|2)
+              # Usage errors also exit 2; accept it only with a completed plan.
+              grep -q '^rollout plan: staging (universe ' "$RUNNER_TEMP/rollout-plan.txt"
+              grep -q '^Plan: ' "$RUNNER_TEMP/rollout-plan.txt"
+              ;;
+            *) exit "$status" ;;
+          esac
+
+      - name: Upload plan for review
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: rollout-staging-plan
+          path: |
+            ${{ runner.temp }}/rollout-plan.txt
+            ${{ runner.temp }}/rollout-plan-errors.txt
+          if-no-files-found: ignore
+
+  apply:
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    concurrency:
+      group: rollout-deploy-staging
+      cancel-in-progress: false
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Require a rollout source revision
+        shell: bash
+        env:
+          SOURCE_REF: ${{ vars.ROLLOUT_SOURCE_REF }}
+        run: test -n "$SOURCE_REF"
+
+      - uses: actions/checkout@v4
+        with:
+          repository: nightcycle/rollout
+          ref: ${{ vars.ROLLOUT_SOURCE_REF }}
+          path: rollout-source
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: rollout-source
+
+      - name: Build rollout
+        working-directory: rollout-source
+        shell: bash
+        run: |
+          set -euo pipefail
+          cargo build --locked --release -p rollout
+          printf '%s\n' "$GITHUB_WORKSPACE/rollout-source/target/release" >> "$GITHUB_PATH"
+
+      - name: Save state before applying
+        shell: bash
+        env:
+          ROLLOUT_API_KEY: ${{ secrets.ROLLOUT_DEPLOY_API_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$ROLLOUT_API_KEY"
+          rollout state show --env staging --json > "$RUNNER_TEMP/rollout-state-before.json"
+
+      - name: Upload state copy
+        uses: actions/upload-artifact@v4
+        with:
+          name: rollout-staging-state-before
+          path: ${{ runner.temp }}/rollout-state-before.json
+          if-no-files-found: error
+
+      - name: Apply
+        shell: bash
+        env:
+          ROLLOUT_API_KEY: ${{ secrets.ROLLOUT_DEPLOY_API_KEY }}
+        run: rollout apply --env staging --yes
+```
+
+Reviewers can read the plan step's log or download `rollout-staging-plan`. A changed plan passes the job after producing its report; changes are expected in a pull request. A passing job still needs review of skips and warnings.
+
+## When something goes wrong
+
+**The plan shows skipped properties.** Read each `?` line and standard error. Missing scopes, missing cookies and unreadable fields do not fail the plan. Run doctor for the same environment, fix the reason, and plan again:
+
+```
+rollout doctor --env staging
+rollout plan --env staging
+```
+
+**Apply fails partway.** Read `wrote:`, `unconfirmed:`, `skipped:` and `error:` in the report. Some writes may have succeeded. Preserve any changed local state, correct the failure, and review a new plan before applying again. A state-save error needs particular care: a write may exist on Roblox without its new binding being saved.
+
+**A lock is left behind.** Confirm that its owner has stopped, then follow the unlock commands above. Do not force-unlock a running deployment.
+
+**State does not match Roblox.** If existing items appear as creates, stop before applying. Import again to rebuild discoverable bindings, then review the resulting project and plan:
+
+```
+rollout import --env staging
+rollout plan --env staging
+```
+
+For a known item, especially a kind Roblox cannot list, bind its ID explicitly:
+
+```
+rollout state bind assets.logo 123456 --env staging
+rollout plan --env staging
+```
+
+Bind refuses an address that is already bound; inspect it before using unbind to change the mapping. If a previous revision has the right bindings, inspect history and preview a rollback:
+
+```
+rollout state history --env staging
+rollout state rollback <revision> --env staging
+```
+
+Use a revision printed by history. If the preview is right, confirm and plan again:
+
+```
+rollout state rollback <revision> --env staging --yes
+rollout plan --env staging
+```
+
+Rollback restores rollout's records as a new revision. It does not undo changes to the managed Roblox resources. See [State](state.md) for the consequences of lost or changed bindings.
+
+**Roblox changed a field.** Follow [When Roblox changes](when-roblox-changes.md) to inspect the warning and add a project patch. Commit that patch so the next CI run uses it.
