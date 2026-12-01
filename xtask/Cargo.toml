@@ -1,0 +1,16 @@
+[package]
+name = "xtask"
+description = "Developer tasks for rollout. Run with `cargo xtask <task>`."
+publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rollout-spec.workspace = true
+serde_json.workspace = true
+
+[lints]
+workspace = true

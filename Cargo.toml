@@ -1,6 +1,6 @@
 [workspace]
 resolver = "3"
-members = ["crates/*"]
+members = ["crates/*", "xtask"]
 
 [workspace.package]
 version = "0.1.0"
@@ -14,6 +14,8 @@ repository = "https://github.com/nightcycle/rollout"
 rollout-spec = { path = "crates/rollout-spec" }
 rollout-lenient = { path = "crates/rollout-lenient" }
 rollout-http = { path = "crates/rollout-http" }
+rollout-client = { path = "crates/rollout-client" }
+rollout-state = { path = "crates/rollout-state" }
 
 # External crates. Add new ones here, then reference them with `workspace = true`.
 serde = { version = "1", features = ["derive"] }

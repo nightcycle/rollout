@@ -717,6 +717,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "rollout-client"
+version = "0.1.0"
+dependencies = [
+ "percent-encoding",
+ "rollout-http",
+ "rollout-lenient",
+ "rollout-spec",
+ "serde_json",
+ "thiserror",
+ "tokio",
+]
+
+[[package]]
 name = "rollout-http"
 version = "0.1.0"
 dependencies = [
@@ -739,6 +752,16 @@ version = "0.1.0"
 dependencies = [
  "serde_json",
  "thiserror",
+]
+
+[[package]]
+name = "rollout-state"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+ "tokio",
 ]
 
 [[package]]
@@ -801,6 +824,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "4148590afebada386688f18773da617792bf2ef03ffc1e4cbd2b1d45b023e0ba"
 dependencies = [
  "serde_core",
+ "serde_derive",
 ]
 
 [[package]]
@@ -1318,6 +1342,14 @@ name = "writeable"
 version = "0.6.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3ad82d2a33cdc9674dc7465672f271e096168fcdbe0f799d9e6db8c5892679dc"
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
+dependencies = [
+ "rollout-spec",
+ "serde_json",
+]
 
 [[package]]
 name = "yoke"
