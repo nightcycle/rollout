@@ -753,7 +753,11 @@ fn invalid_inputs_fail_before_any_requests() {
     // a branch it is "no universe selected", and with a detached HEAD, as in a pull request's
     // checkout, it is another error.
     let init = std::process::Command::new("git")
-        .args(["init", "--quiet", "--initial-branch=a-branch-nothing-deploys-from"])
+        .args([
+            "init",
+            "--quiet",
+            "--initial-branch=a-branch-nothing-deploys-from",
+        ])
         .current_dir(&project.0)
         .output()
         .unwrap();
