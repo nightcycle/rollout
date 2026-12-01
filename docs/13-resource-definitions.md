@@ -75,7 +75,7 @@ properties:
 | `create`, `update`, `remove` | no | How the resource is written. See "Writes". |
 | `order` | no | How the order of the kind's items is written. See "Order". |
 | `id` | no | `label` when an item's Roblox ID is the name it has in the project. See "Items named by the project". |
-| `example-label` | no | *Specified, not built yet.* For a kind named by the project: a label that is valid for it, such as `es` for a language or `156` for a translator. The generated reference uses it in the kind's example. It changes nothing rollout does. |
+| `example-label` | no | For a kind named by the project: a label that is valid for it, such as `es` for a language or `156` for a translator. The generated reference uses it in the kind's example. It changes nothing rollout does. |
 
 Unknown keys anywhere in a definition are an error, so a typo is caught. So are a `default` that does not fit its property's type, a `default` on a `file` property, and an empty list where one or more entries are needed.
 
@@ -154,7 +154,7 @@ properties:
 ```
 
 - A selection step may appear in a property's `read`, a `flags` member's read, a label rule, `list.items` and an `import` entry's `location`. It may not appear in a `write` or a `fixed` pointer, or in a context value's own read.
-- When no element matches, the field is missing, as any other missing field is; a selection on a non-null value that is not an array is unknown, with a warning naming that value's pointer and saying an array was expected. An icon that was never uploaded for a language has no element, which is why the example says `omitted-when-unset`.
+- When no element matches, the field is missing, as any other missing field is, and the reason a property is skipped for it says what was looked for: `no element of /data has id 4242`; a selection on a non-null value that is not an array is unknown, with a warning naming that value's pointer and saying an array was expected. An icon that was never uploaded for a language has no element, which is why the example says `omitted-when-unset`.
 - `$id` is the item's own ID. Use it to pick the item's row from what a source returns for the whole experience: the automatic translation settings of every language come in one list, and a language reads its own with `translation:/data/[languageCode=$id]/isAutomaticTranslationEnabled`. It is allowed in a property's `read`, a `flags` member's read and an `import` entry's `location`; not in `list.items` or a label rule, where the item has no ID yet, not in an `import` entry's `url`, and not for a singleton. When no row matches, the field is missing, as for any selection: the setting is skipped as unreadable, and is not taken to be unset.
 - A segment that begins with `[` is always a selection step. A member whose real name begins with `[` cannot be named.
 - Everything else about pointers is RFC 6901.

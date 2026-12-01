@@ -4,6 +4,7 @@ kind: translatorGroupRole
 section: translatorGroupRoles
 parent: experience
 id: label
+example-label: 156
 
 # The label is the role's ID, such as 156.
 # Assignee IDs can collide across types; see translators and translatorGroups.

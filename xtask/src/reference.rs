@@ -169,14 +169,29 @@ impl Comments {
     }
 }
 
+fn example_label<'a>(definition: &'a Definition, comments: &'a Comments) -> Option<&'a str> {
+    if definition.id_is_label() {
+        definition
+            .example_label
+            .as_deref()
+            .or_else(|| comments.names.first().map(String::as_str))
+    } else {
+        None
+    }
+}
+
 fn naming(definition: &Definition, comments: &Comments) -> String {
     if definition.singleton {
         return "This is a singleton: it has no label, and its properties go directly under the section.".to_owned();
     }
     if definition.id_is_label() {
         let mut text =
-            "The label **is** the item's name on Roblox, exactly as written in the project."
+            "The label **is** the item's name or ID on Roblox, exactly as written in the project"
                 .to_owned();
+        if let Some(label) = example_label(definition, comments) {
+            text.push_str(&format!(", such as {}", code(label)));
+        }
+        text.push('.');
         if !comments.names.is_empty() {
             text.push_str(&format!(
                 " Valid names: {}.",
@@ -436,41 +451,40 @@ fn example(definition: &Definition, comments: &Comments) -> Result<String, Strin
             ));
         }
     }
-    let mut items = Map::new();
-    if definition.singleton {
-        items.insert(coverage::section(definition).to_owned(), properties);
-    } else {
-        let label = if definition.id_is_label() {
-            comments
-                .names
-                .first()
-                .map(String::as_str)
-                .unwrap_or("example")
-        } else {
-            "example"
-        };
-        let mut labelled = Map::new();
-        labelled.insert(label.to_owned(), properties);
-        items.insert(
-            coverage::section(definition).to_owned(),
-            Value::Object(labelled),
-        );
-    }
     let mut output = String::new();
-    yaml_map(&items, 0, &mut output);
+    let section = yaml_string(coverage::section(definition));
+    if definition.singleton {
+        yaml_entry(&section, &properties, 0, &mut output);
+    } else {
+        let label = example_label(definition, comments).unwrap_or("example");
+        // Project labels accept integer YAML keys as their digits. Keep that spelling only
+        // here: numeric strings in property values still need quotes.
+        let label = if !label.is_empty() && label.bytes().all(|byte| byte.is_ascii_digit()) {
+            label.to_owned()
+        } else {
+            yaml_string(label)
+        };
+        output.push_str(&format!("{section}:\n"));
+        yaml_entry(&label, &properties, 2, &mut output);
+    }
     Ok(output)
+}
+
+/// Write one entry with an already formatted YAML key.
+fn yaml_entry(key: &str, value: &Value, indent: usize, out: &mut String) {
+    out.push_str(&format!("{}{key}:", " ".repeat(indent)));
+    match value {
+        Value::Object(children) if !children.is_empty() => {
+            out.push('\n');
+            yaml_map(children, indent + 2, out);
+        }
+        _ => out.push_str(&format!(" {}\n", yaml_value(value))),
+    }
 }
 
 fn yaml_map(map: &Map<String, Value>, indent: usize, out: &mut String) {
     for (name, value) in map {
-        out.push_str(&format!("{}{}:", " ".repeat(indent), yaml_string(name)));
-        match value {
-            Value::Object(children) if !children.is_empty() => {
-                out.push('\n');
-                yaml_map(children, indent + 2, out);
-            }
-            _ => out.push_str(&format!(" {}\n", yaml_value(value))),
-        }
+        yaml_entry(&yaml_string(name), value, indent, out);
     }
 }
 

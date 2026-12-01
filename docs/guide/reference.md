@@ -600,7 +600,7 @@ assets:
 
 A named config repository whose published runtime settings are replaced through a draft.
 
-The label **is** the item's name on Roblox, exactly as written in the project. Valid names: `InExperienceConfig`, `RecommendationServicesConfig`, `DataStoresConfig`, `ExtendedServicesConfig`, `LeaderboardsConfig`, `ExperienceUserConfig`, `JourneysConfig`, `AntiCheatConfig`, `DataCaptureConfig`.
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `InExperienceConfig`. Valid names: `InExperienceConfig`, `RecommendationServicesConfig`, `DataStoresConfig`, `ExtendedServicesConfig`, `LeaderboardsConfig`, `ExperienceUserConfig`, `JourneysConfig`, `AntiCheatConfig`, `DataCaptureConfig`.
 
 `rollout import` cannot discover items of this kind.
 rollout can create one.
@@ -627,7 +627,7 @@ configs:
 
 A language the experience is offered in, beside its source language.
 
-The label **is** the item's name on Roblox, exactly as written in the project.
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `es`.
 
 `rollout import` can discover items of this kind.
 rollout can create one.
@@ -637,7 +637,7 @@ It needs the experience's source language; with an API key this needs the `unive
 
 ```yaml
 languages:
-  example:
+  es:
     automaticTranslation: true
     imageTranslation: true
     nameTranslation: true
@@ -654,7 +654,7 @@ languages:
 
 The experience's name and description in one of its other languages.
 
-The label **is** the item's name on Roblox, exactly as written in the project.
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `es`.
 
 `rollout import` can discover items of this kind.
 rollout can create one.
@@ -664,7 +664,7 @@ It needs the experience's source language; with an API key this needs the `unive
 
 ```yaml
 translations:
-  example:
+  es:
     name: "..."
     description: "..."
 ```
@@ -678,7 +678,7 @@ translations:
 
 A user who may translate the experience.
 
-The label **is** the item's name on Roblox, exactly as written in the project.
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `156`.
 
 `rollout import` can discover items of this kind.
 rollout can create one.
@@ -687,7 +687,7 @@ rollout does not manage the order of items.
 
 ```yaml
 translators:
-  example: {}
+  156: {}
 ```
 
 | Property | Type | Values | Default | Notes |
@@ -698,7 +698,7 @@ translators:
 
 A group whose members may translate the experience.
 
-The label **is** the item's name on Roblox, exactly as written in the project.
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `156`.
 
 `rollout import` can discover items of this kind.
 rollout can create one.
@@ -707,7 +707,7 @@ rollout does not manage the order of items.
 
 ```yaml
 translatorGroups:
-  example: {}
+  156: {}
 ```
 
 | Property | Type | Values | Default | Notes |
@@ -718,7 +718,7 @@ translatorGroups:
 
 A role within a group whose holders may translate the experience.
 
-The label **is** the item's name on Roblox, exactly as written in the project.
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `156`.
 
 `rollout import` can discover items of this kind.
 rollout can create one.
@@ -727,7 +727,7 @@ rollout does not manage the order of items.
 
 ```yaml
 translatorGroupRoles:
-  example: {}
+  156: {}
 ```
 
 | Property | Type | Values | Default | Notes |

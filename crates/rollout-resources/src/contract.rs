@@ -4,7 +4,9 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rollout_spec::{Method, Spec, request_fields, response_fields};
 
-use crate::definition::{Definition, ParamValue, PropertyKind, ReadRef, context_name};
+use crate::definition::{
+    Definition, ParamValue, PropertyKind, ReadRef, context_name, example_label_problem,
+};
 use crate::required::{request_schema, unwritten_required};
 use crate::writes::{
     BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WHOLE_BODY, WaitDef, WriteRef,
@@ -379,6 +381,12 @@ impl Checker<'_> {
     /// no `id` pointer.
     fn check_id(&mut self) {
         let definition = self.definition;
+        if let Some(message) = example_label_problem(
+            definition.id.as_deref(),
+            definition.example_label.as_deref(),
+        ) {
+            self.problem("bad-label", "example-label", message.to_owned());
+        }
         let Some(id) = &definition.id else {
             return;
         };

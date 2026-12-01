@@ -4,6 +4,7 @@ kind: language
 section: languages
 parent: experience
 id: label
+example-label: es
 
 # The label is the language's code as Roblox writes it, such as es.
 # Roblox lists the source language among the supported ones (seen live on 2026-12-01). It is left

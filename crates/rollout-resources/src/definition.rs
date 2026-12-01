@@ -38,6 +38,9 @@ pub struct Definition {
     /// The top-level `id` key as written. `label` means an item's Roblox ID is its label. Any
     /// other value is kept so the contract check can say what is wrong with it.
     pub id: Option<String>,
+    /// A valid label for the generated reference, only for a kind with `id: label`.
+    /// Whole numbers in YAML are stored as text. This does not affect resource behaviour.
+    pub example_label: Option<String>,
 }
 
 impl Definition {
@@ -624,6 +627,19 @@ fn parse_read(text: &str, loc: &str) -> Parsed<ParamValue> {
     Ok(ParamValue::Read(reference))
 }
 
+pub(crate) fn example_label_problem(id: Option<&str>, label: Option<&str>) -> Option<&'static str> {
+    let label = label?;
+    if id != Some("label") {
+        Some(
+            "the label of this kind is the developer's choice; `example-label` requires `id: label`",
+        )
+    } else if label.is_empty() {
+        Some("must not be empty")
+    } else {
+        None
+    }
+}
+
 fn parse_definition(value: &Value) -> Parsed<Definition> {
     let mut o = Obj::new(value, "")?;
     let kind = o.required_string("kind")?;
@@ -640,7 +656,26 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let remove_value = o.raw("remove");
     let order_value = o.raw("order");
     let id_value = o.raw("id");
+    let example_label = match o.raw("example-label") {
+        None => None,
+        Some(Value::String(text)) => Some(text.clone()),
+        Some(Value::Number(number)) if number.is_i64() || number.is_u64() => {
+            Some(number.to_string())
+        }
+        Some(other) => {
+            return invalid(
+                "example-label",
+                format!("expected text or a whole number, found {}", describe(other)),
+            );
+        }
+    };
     o.finish()?;
+
+    if let Some(message) =
+        example_label_problem(id_value.and_then(Value::as_str), example_label.as_deref())
+    {
+        return invalid("example-label", message);
+    }
 
     if singleton {
         for (key, present) in [
@@ -730,6 +765,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         remove,
         order,
         id,
+        example_label,
     })
 }
 

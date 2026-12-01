@@ -1,0 +1,55 @@
+# The experience's icon in one of its other supported languages.
+kind: icon
+section: icons
+parent: experience
+id: label
+example-label: es
+
+label:
+  from: item:/languageCode
+
+list:
+  op: GET gameinternationalization/v1/game-icon/games/{gameId}
+  params: { gameId: $experience.id }
+  items: /data
+  id: /languageCode
+  except: { /languageCode: $context.language }
+
+read:
+  language:
+    op: GET gameinternationalization/v1/source-language/games/{gameId}
+    params: { gameId: $experience.id }
+
+context:
+  language: language:/languageCode
+
+# The same upload sets a first icon or replaces one; its empty response supplies no ID.
+create:
+  op: POST gameinternationalization/v1/game-icon/games/{gameId}/language-codes/{languageCode}
+  params: { gameId: $experience.id, languageCode: $id }
+  body: multipart
+
+update:
+  icon:
+    op: POST gameinternationalization/v1/game-icon/games/{gameId}/language-codes/{languageCode}
+    params: { gameId: $experience.id, languageCode: $id }
+    body: multipart
+
+# The spec does not say whether deleting a localized icon can be undone.
+remove:
+  op: DELETE gameinternationalization/v1/game-icon/games/{gameId}/language-codes/{languageCode}
+  params: { gameId: $experience.id, languageCode: $id }
+  body: none
+
+properties:
+  image:
+    type: file
+    read: item:/imageId
+    write: [create:/Files, icon:/Files]
+    extension: png
+    import:
+      - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
+        params: { assetId: $value }
+        location: /location
+      - url: item:/imageUrl
+        lossy: true

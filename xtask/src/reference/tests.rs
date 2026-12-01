@@ -181,7 +181,7 @@ fn project_named_kind_without_a_list_uses_a_valid_name_and_empty_item() {
 
 A project-named repository.
 
-The label **is** the item's name on Roblox, exactly as written in the project. Valid names: `Alpha`, `Beta`.
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `Alpha`. Valid names: `Alpha`, `Beta`.
 
 `rollout import` cannot discover items of this kind.
 rollout cannot create one.
@@ -262,7 +262,7 @@ fn whole_json_values_and_written_together_companions_are_exact() {
 
 A repository of whole values.
 
-The label **is** the item's name on Roblox, exactly as written in the project.
+The label **is** the item's name or ID on Roblox, exactly as written in the project.
 
 `rollout import` cannot discover items of this kind.
 rollout can create one.
@@ -284,6 +284,86 @@ documents:
 | `rules.order` | json |  | `[]` | written together with `entries`, `title`; a whole value: lists and maps are compared and written as one piece |
 | `title` | string |  |  | written together with `entries`, `rules.order` |
 ");
+}
+
+#[test]
+fn an_explicit_example_label_precedes_listed_names_in_both_example_and_sentence() {
+    for source in [
+        NAMED.to_owned(),
+        NAMED.replace("# Repository labels: Alpha, Beta.\n", ""),
+    ] {
+        let source = source.replace("id: label\n", "id: label\nexample-label: es\n");
+        let definition = Definition::from_yaml_str(&source).unwrap();
+        let comments = Comments::from_text(&source);
+        let yaml = example(&definition, &comments).unwrap();
+        assert_eq!(yaml, "repositories:\n  es: {}\n");
+        assert_example(&definition, &yaml);
+        let names = if comments.names.is_empty() {
+            ""
+        } else {
+            " Valid names: `Alpha`, `Beta`."
+        };
+        assert_eq!(
+            naming(&definition, &comments),
+            format!(
+                "The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `es`.{names}"
+            )
+        );
+    }
+}
+
+#[test]
+fn digits_labels_are_unquoted_yaml_keys_that_the_project_reads_as_text() {
+    for label in ["156", "'156'", "0", "18446744073709551615"] {
+        let source = NAMED.replace(
+            "id: label\n",
+            &format!("id: label\nexample-label: {label}\n"),
+        );
+        let definition = Definition::from_yaml_str(&source).unwrap();
+        let comments = Comments::from_text(&source);
+        let label = definition.example_label.as_deref().unwrap();
+        let yaml = example(&definition, &comments).unwrap();
+        assert_eq!(yaml, format!("repositories:\n  {label}: {{}}\n"));
+        let project = Project::from_yaml_str(&format!(
+            "environments: {{ test: {{ universe: 1 }} }}\n{yaml}"
+        ))
+        .unwrap();
+        assert_eq!(project.sections["repositories"], json!({label: {}}));
+        assert_eq!(
+            naming(&definition, &comments),
+            format!(
+                "The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `{label}`. Valid names: `Alpha`, `Beta`."
+            )
+        );
+        assert_example(&definition, &yaml);
+    }
+    // The same rendering rule applies to a numeric name listed in the opening comment.
+    let source = NAMED.replace("Alpha, Beta", "156, 157");
+    let definition = Definition::from_yaml_str(&source).unwrap();
+    let comments = Comments::from_text(&source);
+    assert_eq!(
+        example(&definition, &comments).unwrap(),
+        "repositories:\n  156: {}\n"
+    );
+    assert_eq!(yaml_value(&json!("156")), "\"156\"");
+}
+
+#[test]
+fn config_uses_its_first_listed_name_in_both_example_and_sentence() {
+    let source = include_str!("../../../resources/config.yml");
+    let definition = Definition::from_yaml_str(source).unwrap();
+    assert_eq!(definition.example_label, None);
+    let comments = Comments::from_text(source);
+    let yaml = example(&definition, &comments).unwrap();
+    assert_eq!(
+        yaml,
+        "configs:\n  InExperienceConfig:\n    entries: {}\n    conditionalRules:\n      rules: {}\n      rulesOrder: {}\n"
+    );
+    assert_example(&definition, &yaml);
+    assert_eq!(
+        naming(&definition, &comments),
+        "The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `InExperienceConfig`. Valid names: `InExperienceConfig`, `RecommendationServicesConfig`, `DataStoresConfig`, `ExtendedServicesConfig`, `LeaderboardsConfig`, `ExperienceUserConfig`, `JourneysConfig`, `AntiCheatConfig`, `DataCaptureConfig`."
+    );
 }
 
 fn assert_example(definition: &Definition, yaml: &str) {
@@ -692,6 +772,20 @@ fn builtins_generate_in_order_every_example_parses_and_repository_page_is_curren
     }
     for (definition, yaml) in definitions.iter().zip(examples) {
         assert_example(definition, yaml);
+        if definition.id_is_label() {
+            let project = Project::from_yaml_str(&format!(
+                "environments: {{ test: {{ universe: 1 }} }}\n{yaml}"
+            ))
+            .unwrap();
+            let labels = project.sections[coverage::section(definition)]
+                .as_object()
+                .unwrap();
+            assert!(
+                !labels.contains_key("example"),
+                "{}: {yaml}",
+                definition.kind
+            );
+        }
     }
     let output = crate::run(&args(&["reference", "--check"])).unwrap();
     assert_eq!(output.exit_code, 0, "{}", output.text);

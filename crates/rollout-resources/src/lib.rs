@@ -46,6 +46,8 @@ mod builtin_tests;
 #[cfg(test)]
 mod context_tests;
 #[cfg(test)]
+mod example_label_tests;
+#[cfg(test)]
 mod filter_element_tests;
 #[cfg(test)]
 mod forgiveness_sweep_tests;
@@ -77,6 +79,8 @@ mod kinds_config_tests;
 mod kinds_dashboard_tests;
 #[cfg(test)]
 mod kinds_events_tests;
+#[cfg(test)]
+mod kinds_icon_tests;
 #[cfg(test)]
 mod kinds_l10n_tests;
 #[cfg(test)]
