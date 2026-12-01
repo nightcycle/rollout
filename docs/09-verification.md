@@ -366,6 +366,31 @@ What stands between it and unattended use, each reproduced:
 
 Being fixed in a fifth round; the reviewer reads again after it, for unattended use.
 
+### First live writes on 2026-12-01
+
+With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`.
+
+| Step | What was run | Result |
+|---|---|---|
+| 1 | `rollout state push`, then `state show` and a plan from a project with `state: datastore` | **Passed.** The first write rollout ever made. State was created in the data store, read back, and a plan made from it showed no changes. `state unbind` and `state bind` later saved through the lock and the conditional write, and the serial rose with each save. |
+| 2 | The `vr` device flag taken off the experience and put back | **Passed.** The Cloud v2 update and its field mask work; each apply was confirmed by its read-back and a plan with no changes. |
+| 3 | A Twitch link added with a title and an address; then only the title changed; then the link unset | **Partly.** Adding and changing work. Two things did not: see below. |
+| 4 | The genre changed and changed back; then an avatar setting | **Passed.** The cookie-only legacy update works, with its CSRF handshake. Roblox accepts the names: the document, which types these as numbers, is wrong for the write as for the read. |
+| 5 | A place's maximum players (API key) and whether it may be copied (cookie) | **Passed for both routes.** The maximum went through the Cloud v2 place update; the reserved slots went through the legacy place update when it was put back. Allowing copies was refused by Roblox for the test account: `You are ineligible to unlock this place for copying`, which is a rule about the account. |
+| 6 | The place file published unchanged, with `--publish` | **Passed.** Without the flag the file was skipped with `needs --publish`. With it, the place went from version 4 to 5, the version returned was the one read back, and it was recorded as the file's identity. |
+| 7 | A game pass created with a name, a description, a price and an icon; its price and icon changed; then removed from the project | **Passed.** The create with its form and file, the update, and the removal, which took it off sale and dropped it from state. The pass is left on the sandbox, off sale. |
+
+What the live API contradicted or added:
+
+| Finding | Consequence |
+|---|---|
+| Roblox rewrites a social link's address: `https://www.twitch.tv/roblox` was stored as `https://twitch.tv/roblox`. | The write is reported as unconfirmed with "the live value did not change", which is not what happened, and the plan offers the same change on every run until the project is written the way Roblox stores it. To fix: say what Roblox stored. |
+| A social link cannot be unset by writing nulls for its title and address: `HTTP 400: twitchSocialLink uri must be between 1 and 256 characters`. | rollout cannot yet remove a social link. The sandbox still has the test link. To fix: unset the whole link, not its two parts. |
+| Changing a place's maximum players changed its reserved slots on Roblox. | The next plan saw it and put it back. Worth a `caution`. |
+| The genre and the avatar settings are written as names. | Five of the nine doubts are settled, in rollout's favour. |
+| `rollout state history`, against the data store, lists one revision and shows its serial as 0, after several saves. | The history of state kept in Roblox is not read correctly yet. To investigate with read-only calls. |
+| Roblox's catalog of the scopes a key can be given (a public read) has 99 entries and none named `universe.localization`, the scope the document asks for on twelve localization reads and six writes. | No key can make those calls. They need the cookie; see "Prefer the API key" in `docs/11-decisions.md`. |
+
 ## Tests
 
 ### Unit tests
