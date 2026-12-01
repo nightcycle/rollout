@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 11:11
+Last updated: 2026-12-01 11:24
 
 ## Progress
 
@@ -47,13 +47,11 @@ The live results are in `docs/09-verification.md`.
 
 ## In progress
 
-**No live write until both rounds below are committed.** A review of the write engine found twelve bugs where its rules meet, eight of them with the built-in definitions; `docs/09-verification.md` lists them.
+**No live write until the round below is committed.** A review of the write engine found twelve bugs where its rules meet, eight of them with the built-in definitions; `docs/09-verification.md` lists them. Six were fixed at 11:24.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Six of the review's twelve findings: a stale plan that creates an item twice; a replacement that removes the old item though the new one is incomplete; state claiming an item before a write succeeds; an unconfirmed removal forgotten; order for kinds named by the project; a create-only property shown as an update | Claude Sonnet | M5 | 11:11 |
-
-Queued behind it, briefed: the other six (companions added to every call; a file's identity never used as a path; context values kept for the whole apply; the plan and the apply agreeing about `sent-with`; a file's identity brought up to date only on evidence; an unchanged identity not taken as confirmation of an upload).
+| The other six of the review's findings, and two leftovers: companions added to every call; a file's identity never used as a path; context values kept for the whole apply; the plan and the apply agreeing about `sent-with`; a file's identity brought up to date only on evidence; an unchanged identity not taken as confirmation of an upload; a replacement confirming the old item's removal; a property nothing can write shown as a skip | Claude Sonnet | M5 | 11:24 |
 
 ## Next
 
