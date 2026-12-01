@@ -217,55 +217,6 @@ fn event_prose_requirements_pass_contract_and_apply_only_to_create() {
 }
 
 #[test]
-fn asset_metadata_read_resolves_the_documented_mask_and_passes_contract() {
-    let definition = rollout_resources::builtin_definition("asset")
-        .unwrap()
-        .unwrap();
-    let spec = rollout_overlay::load_spec(None).unwrap().spec;
-    assert_eq!(validate(&definition, &spec), []);
-    let (_, source) = definition
-        .read
-        .iter()
-        .find(|(name, _)| name == "main")
-        .unwrap();
-    let params = rollout_resources::resolve_params(&source.params, &prose_context()).unwrap();
-    // The document uses an array with explode: false. A literal comma-separated value
-    // preserves that wire form; the client sends a literal array as repeated query keys.
-    assert_eq!(
-        Value::Object(params),
-        json!({"assetId": "123", "readMask": "description,displayName"})
-    );
-    for transport in &spec.operation(&source.op).unwrap().transports {
-        let operation = spec.pointer(&transport.pointer).unwrap();
-        assert!(
-            operation["summary"]
-                .as_str()
-                .unwrap()
-                .contains("Include the `readMask` parameter for additional asset metadata.")
-        );
-        let mask = operation["parameters"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .find(|parameter| parameter["name"] == "readMask")
-            .unwrap();
-        assert_eq!(mask["in"], "query");
-        assert_eq!(
-            mask["schema"],
-            json!({"type": "array", "items": {"type": "string"}})
-        );
-        assert_eq!(mask["style"], "form");
-        assert_eq!(mask["explode"], false);
-        assert!(
-            mask["description"]
-                .as_str()
-                .unwrap()
-                .contains("`description%2CdisplayName`")
-        );
-    }
-}
-
-#[test]
 fn place_list_overlay_is_active_and_preserves_the_referenced_response_fields() {
     let mut spec = pinned();
     let operation = spec.operation(PLACE_LIST).unwrap();

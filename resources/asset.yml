@@ -10,8 +10,9 @@ section: assets
 read:
   main:
     op: GET apis/assets/v1/assets/{assetId}
-    # "Include the `readMask` parameter for additional asset metadata."
-    params: { assetId: $id, readMask: "description,displayName" }
+    # No readMask: sent live on 2026-12-01, it returned only the fields it names, and without it
+    # every field comes back, whatever the document's summary suggests.
+    params: { assetId: $id }
 
 create:
   op: POST apis/assets/v1/assets

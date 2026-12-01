@@ -1116,9 +1116,11 @@ fn state_bound_asset_is_read_by_id_with_exact_text() {
         "rollout check: production (universe 100)\n\nassets (1 read): 6 ok, 2 unset\n\nResult: 0 kinds have fields that do not match (0 missing, 0 unreadable). 0 kinds could not be checked.\n"
     );
     assert_eq!(result.requests.len(), 1);
-    assert!(result.requests[0].url.ends_with(&format!(
-        "/assets/v1/assets/{ITEM_ID}?readMask=description%2CdisplayName"
-    )));
+    assert!(
+        result.requests[0]
+            .url
+            .ends_with(&format!("/assets/v1/assets/{ITEM_ID}"))
+    );
 }
 
 #[test]
@@ -1140,9 +1142,11 @@ fn state_bound_assets_respect_limit_and_environment() {
     assert_eq!(result.code, 0);
     assert!(result.out.contains("assets (1 of 2 read): 6 ok, 2 unset\n"));
     assert_eq!(result.requests.len(), 1);
-    assert!(result.requests[0].url.ends_with(&format!(
-        "/assets/v1/assets/{ITEM_ID}?readMask=description%2CdisplayName"
-    )));
+    assert!(
+        result.requests[0]
+            .url
+            .ends_with(&format!("/assets/v1/assets/{ITEM_ID}"))
+    );
 }
 
 #[test]
