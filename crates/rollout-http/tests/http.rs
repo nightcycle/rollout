@@ -1,0 +1,814 @@
+use std::str::FromStr;
+use std::time::Duration;
+
+use rollout_http::testing::{FakeClock, FakeTransport};
+use rollout_http::{
+    Body, Clock, HttpRequest, HttpResponse, Method, RateLimit, RateLimiter, ReqwestTransport,
+    RetryPolicy, Secret, SendError, SendOptions, Sender, SystemClock, Transport, TransportError,
+    redact,
+};
+use serde_json::json;
+
+fn get_request(url: &str) -> HttpRequest {
+    HttpRequest::new(Method::Get, url)
+}
+
+fn post_request(url: &str) -> HttpRequest {
+    HttpRequest::new(Method::Post, url)
+}
+
+#[test]
+fn secret_debug_display_and_redact() {
+    let api_key = Secret::new("super-secret-api-key");
+    let cookie = Secret::new("_|WARNING:-DO-NOT-SHARE-THIS|--cookie-value");
+    let empty = Secret::new("");
+
+    assert_eq!(api_key.expose(), "super-secret-api-key");
+    assert!(!api_key.is_empty());
+    assert!(empty.is_empty());
+
+    assert_eq!(format!("{api_key}"), "[redacted]");
+    assert_eq!(format!("{api_key:?}"), "[redacted]");
+    assert!(!format!("{cookie}").contains("cookie-value"));
+    assert!(!format!("{cookie:?}").contains("cookie-value"));
+
+    let text = "key=super-secret-api-key cookie=_|WARNING:-DO-NOT-SHARE-THIS|--cookie-value again=super-secret-api-key";
+    let redacted = redact(text, &[&api_key, &empty, &cookie]);
+    assert_eq!(
+        redacted,
+        "key=[redacted] cookie=[redacted] again=[redacted]"
+    );
+
+    // Empty secrets alone leave text unchanged.
+    assert_eq!(redact("unchanged", &[&empty]), "unchanged");
+
+    // Overlapping secrets redact the longer match first and never re-redact "[redacted]".
+    let short = Secret::new("abc");
+    let long = Secret::new("abcdef");
+    let word = Secret::new("redacted");
+    assert_eq!(
+        redact("value=abcdef and redacted", &[&short, &long, &word]),
+        "value=[redacted] and [redacted]"
+    );
+}
+
+#[test]
+fn method_formatting_and_case_insensitive_parsing() {
+    let cases = [
+        (Method::Get, "GET"),
+        (Method::Post, "POST"),
+        (Method::Put, "PUT"),
+        (Method::Patch, "PATCH"),
+        (Method::Delete, "DELETE"),
+    ];
+
+    for (method, expected) in cases {
+        assert_eq!(method.as_str(), expected);
+        assert_eq!(method.to_string(), expected);
+        assert_eq!(Method::from_str(expected).unwrap(), method);
+        assert_eq!(Method::from_str(&expected.to_lowercase()).unwrap(), method);
+    }
+    assert_eq!(Method::from_str("PaTcH").unwrap(), Method::Patch);
+    assert!(Method::from_str("OPTIONS").is_err());
+    assert!(Method::from_str("").is_err());
+}
+
+#[test]
+fn http_response_helpers() {
+    let response = HttpResponse {
+        status: 201,
+        headers: vec![
+            ("Content-Type".to_owned(), "application/json".to_owned()),
+            ("X-Custom-Header".to_owned(), "hello".to_owned()),
+        ],
+        body: br#"{"id":42,"name":"place"}"#.to_vec(),
+    };
+
+    assert!(response.is_success());
+    assert_eq!(response.header("content-type"), Some("application/json"));
+    assert_eq!(response.header("X-CUSTOM-HEADER"), Some("hello"));
+    assert_eq!(response.header("missing"), None);
+    assert_eq!(response.text(), r#"{"id":42,"name":"place"}"#);
+    assert_eq!(response.json().unwrap(), json!({"id": 42, "name": "place"}));
+
+    let non_utf8 = HttpResponse {
+        status: 404,
+        headers: vec![],
+        body: vec![0xff, b'o', b'k'],
+    };
+    assert!(!non_utf8.is_success());
+    assert_eq!(non_utf8.text(), "\u{fffd}ok");
+    assert!(non_utf8.json().is_err());
+}
+
+#[tokio::test]
+async fn returns_200_after_one_attempt_with_no_sleep() {
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    transport.push_json(200, json!({"ok": true}));
+
+    let sender = Sender::new(transport.clone(), clock.clone(), RetryPolicy::default());
+    let resp = sender
+        .send(
+            get_request("https://example.test/v1"),
+            SendOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.json().unwrap(), json!({"ok": true}));
+    assert_eq!(transport.requests().len(), 1);
+    assert_eq!(transport.remaining(), 0);
+    assert!(clock.sleeps().is_empty());
+}
+
+#[tokio::test]
+async fn get_retried_on_503_with_exact_backoff_until_success() {
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    transport.push_response(503, vec![], "unavailable 1");
+    transport.push_response(503, vec![], "unavailable 2");
+    transport.push_response(503, vec![], "unavailable 3");
+    transport.push_response(200, vec![], "recovered");
+
+    let sender = Sender::new(transport.clone(), clock.clone(), RetryPolicy::default());
+    let resp = sender
+        .send(
+            get_request("https://example.test/item"),
+            SendOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status, 200);
+    assert_eq!(resp.text(), "recovered");
+    assert_eq!(transport.requests().len(), 4);
+    assert_eq!(
+        clock.sleeps(),
+        vec![
+            Duration::from_millis(500),
+            Duration::from_millis(1000),
+            Duration::from_millis(2000),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn get_retried_on_500_502_504_and_stops_at_max_attempts() {
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    transport.push_response(500, vec![], "err 1");
+    transport.push_response(502, vec![], "err 2");
+    transport.push_response(504, vec![], "err 3");
+    transport.push_response(503, vec![], "final 503");
+    // Extra response that must not be consumed.
+    transport.push_response(200, vec![], "unreachable");
+
+    let policy = RetryPolicy {
+        max_attempts: 4,
+        ..RetryPolicy::default()
+    };
+    let sender = Sender::new(transport.clone(), clock.clone(), policy);
+    let resp = sender
+        .send(
+            get_request("https://example.test/flaky"),
+            SendOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status, 503);
+    assert_eq!(resp.text(), "final 503");
+    assert_eq!(transport.requests().len(), 4);
+    assert_eq!(transport.remaining(), 1);
+    assert_eq!(
+        clock.sleeps(),
+        vec![
+            Duration::from_millis(500),
+            Duration::from_millis(1000),
+            Duration::from_millis(2000),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn post_not_retried_on_503_unless_idempotent() {
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    transport.push_response(503, vec![], "busy");
+    transport.push_response(200, vec![], "later");
+
+    let sender = Sender::new(transport.clone(), clock.clone(), RetryPolicy::default());
+    let resp = sender
+        .send(
+            post_request("https://example.test/create"),
+            SendOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status, 503);
+    assert_eq!(transport.requests().len(), 1);
+    assert_eq!(transport.remaining(), 1);
+    assert!(clock.sleeps().is_empty());
+
+    // Now mark POST as idempotent: it retries on 503.
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    transport.push_response(503, vec![], "busy");
+    transport.push_response(200, vec![], "created");
+
+    let sender = Sender::new(transport.clone(), clock.clone(), RetryPolicy::default());
+    let mut req = post_request("https://example.test/idempotent");
+    req.idempotent = true;
+
+    let resp = sender.send(req, SendOptions::default()).await.unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(transport.requests().len(), 2);
+    assert_eq!(clock.sleeps(), vec![Duration::from_millis(500)]);
+}
+
+#[tokio::test]
+async fn put_and_delete_are_always_repeatable() {
+    for method in [Method::Put, Method::Delete] {
+        let transport = FakeTransport::new();
+        let clock = FakeClock::new();
+        transport.push_response(503, vec![], "retry");
+        transport.push_response(204, vec![], vec![]);
+
+        let sender = Sender::new(transport.clone(), clock.clone(), RetryPolicy::default());
+        let resp = sender
+            .send(
+                HttpRequest::new(method, "https://example.test/resource"),
+                SendOptions::default(),
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status, 204);
+        assert_eq!(transport.requests().len(), 2);
+        assert_eq!(clock.sleeps(), vec![Duration::from_millis(500)]);
+    }
+}
+
+#[tokio::test]
+async fn post_retried_on_429_honouring_retry_after_and_cap() {
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    transport.push_response(
+        429,
+        vec![("Retry-After".to_owned(), "7".to_owned())],
+        "slow down",
+    );
+    transport.push_response(
+        429,
+        vec![("retry-after".to_owned(), "999".to_owned())],
+        "way too fast",
+    );
+    transport.push_response(
+        429,
+        vec![("retry-after".to_owned(), "not-a-number".to_owned())],
+        "fallback to backoff",
+    );
+    transport.push_response(201, vec![], "accepted");
+
+    let policy = RetryPolicy {
+        max_attempts: 4,
+        base_delay: Duration::from_millis(500),
+        max_delay: Duration::from_secs(30),
+        max_retry_after: Duration::from_secs(60),
+    };
+    let sender = Sender::new(transport.clone(), clock.clone(), policy);
+
+    let resp = sender
+        .send(
+            post_request("https://example.test/write"),
+            SendOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status, 201);
+    assert_eq!(transport.requests().len(), 4);
+    assert_eq!(
+        clock.sleeps(),
+        vec![
+            Duration::from_secs(7),
+            Duration::from_secs(60), // capped at max_retry_after
+            Duration::from_secs(2),  // backoff for retry index 2: 500ms * 2^2
+        ]
+    );
+}
+
+#[tokio::test]
+async fn returns_429_when_attempts_exhausted() {
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    transport.push_response(429, vec![("retry-after".to_owned(), "1".to_owned())], "1");
+    transport.push_response(429, vec![("retry-after".to_owned(), "1".to_owned())], "2");
+
+    let policy = RetryPolicy {
+        max_attempts: 2,
+        ..RetryPolicy::default()
+    };
+    let sender = Sender::new(transport.clone(), clock.clone(), policy);
+
+    let resp = sender
+        .send(
+            post_request("https://example.test/write"),
+            SendOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status, 429);
+    assert_eq!(resp.text(), "2");
+    assert_eq!(transport.requests().len(), 2);
+    assert_eq!(clock.sleeps(), vec![Duration::from_secs(1)]);
+}
+
+#[tokio::test]
+async fn network_failure_retried_for_get_and_not_for_post() {
+    // GET retries until max_attempts and reports total attempts.
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    transport.push_error(TransportError::Timeout);
+    transport.push_error(TransportError::Connect("dns failed".to_owned()));
+    transport.push_error(TransportError::Timeout);
+
+    let policy = RetryPolicy {
+        max_attempts: 3,
+        ..RetryPolicy::default()
+    };
+    let sender = Sender::new(transport.clone(), clock.clone(), policy.clone());
+    let err = sender
+        .send(
+            get_request("https://example.test/down"),
+            SendOptions::default(),
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        err,
+        SendError::Transport {
+            attempts: 3,
+            source: TransportError::Timeout,
+        }
+    );
+    assert_eq!(transport.requests().len(), 3);
+    assert_eq!(
+        clock.sleeps(),
+        vec![Duration::from_millis(500), Duration::from_millis(1000)]
+    );
+
+    // Non-idempotent POST does not retry network failure and reports 1 attempt.
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    transport.push_error(TransportError::Connect("reset".to_owned()));
+    transport.push_response(200, vec![], "should not be sent");
+
+    let sender = Sender::new(transport.clone(), clock.clone(), policy);
+    let err = sender
+        .send(
+            post_request("https://example.test/mutate"),
+            SendOptions::default(),
+        )
+        .await
+        .unwrap_err();
+
+    assert_eq!(
+        err,
+        SendError::Transport {
+            attempts: 1,
+            source: TransportError::Connect("reset".to_owned()),
+        }
+    );
+    assert_eq!(transport.requests().len(), 1);
+    assert_eq!(transport.remaining(), 1);
+    assert!(clock.sleeps().is_empty());
+}
+
+#[tokio::test]
+async fn csrf_handshake_reuses_token_and_avoids_infinite_loops() {
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+
+    // First call: 403 with token, then immediate resend succeeds.
+    transport.push_response(
+        403,
+        vec![("X-CSRF-Token".to_owned(), "tok-1".to_owned())],
+        "csrf required",
+    );
+    transport.push_response(200, vec![], "first ok");
+    // Second call: carries stored token immediately.
+    transport.push_response(200, vec![], "second ok");
+
+    let sender = Sender::new(transport.clone(), clock.clone(), RetryPolicy::default());
+
+    let first = sender
+        .send(
+            post_request("https://example.test/a"),
+            SendOptions { csrf: true },
+        )
+        .await
+        .unwrap();
+    assert_eq!(first.status, 200);
+    assert_eq!(first.text(), "first ok");
+
+    let second = sender
+        .send(
+            post_request("https://example.test/b"),
+            SendOptions { csrf: true },
+        )
+        .await
+        .unwrap();
+    assert_eq!(second.status, 200);
+    assert_eq!(second.text(), "second ok");
+
+    // No sleeps during CSRF handshake.
+    assert!(clock.sleeps().is_empty());
+
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 3);
+    assert!(
+        !requests[0]
+            .headers
+            .iter()
+            .any(|(k, _)| k.eq_ignore_ascii_case("x-csrf-token"))
+    );
+    assert_eq!(
+        requests[1].headers,
+        vec![("x-csrf-token".to_owned(), "tok-1".to_owned())]
+    );
+    assert_eq!(
+        requests[2].headers,
+        vec![("x-csrf-token".to_owned(), "tok-1".to_owned())]
+    );
+
+    // No infinite loop if the server keeps returning 403 with a new token.
+    transport.push_response(
+        403,
+        vec![("x-csrf-token".to_owned(), "tok-2".to_owned())],
+        "still 403 #1",
+    );
+    transport.push_response(
+        403,
+        vec![("x-csrf-token".to_owned(), "tok-3".to_owned())],
+        "still 403 #2",
+    );
+    transport.push_response(200, vec![], "must not reach");
+
+    let third = sender
+        .send(
+            post_request("https://example.test/c"),
+            SendOptions { csrf: true },
+        )
+        .await
+        .unwrap();
+    assert_eq!(third.status, 403);
+    assert_eq!(third.text(), "still 403 #2");
+    assert_eq!(transport.remaining(), 1);
+    assert_eq!(transport.requests().len(), 5);
+    assert_eq!(
+        transport.requests()[3].headers,
+        vec![("x-csrf-token".to_owned(), "tok-1".to_owned())]
+    );
+    assert_eq!(
+        transport.requests()[4].headers,
+        vec![("x-csrf-token".to_owned(), "tok-2".to_owned())]
+    );
+
+    // Use up the response the loop guard left in the queue, so the next part starts clean.
+    let drained = sender
+        .send(
+            post_request("https://example.test/drain"),
+            SendOptions { csrf: false },
+        )
+        .await
+        .unwrap();
+    assert_eq!(drained.text(), "must not reach");
+    assert_eq!(transport.remaining(), 0);
+
+    // If the server returns 403 with the exact same token we sent ("tok-3"), do not resend.
+    transport.push_response(
+        403,
+        vec![("x-csrf-token".to_owned(), "tok-3".to_owned())],
+        "forbidden even with tok-3",
+    );
+    let fourth = sender
+        .send(
+            post_request("https://example.test/d"),
+            SendOptions { csrf: true },
+        )
+        .await
+        .unwrap();
+    assert_eq!(fourth.status, 403);
+    assert_eq!(fourth.text(), "forbidden even with tok-3");
+    assert_eq!(transport.requests().len(), 7);
+    assert_eq!(
+        transport.requests()[6].headers,
+        vec![("x-csrf-token".to_owned(), "tok-3".to_owned())]
+    );
+}
+
+#[tokio::test]
+async fn csrf_handshake_skipped_when_disabled_and_does_not_count_as_attempt() {
+    // Disabled when options.csrf is false.
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    transport.push_response(
+        403,
+        vec![("x-csrf-token".to_owned(), "ignored-token".to_owned())],
+        "no csrf",
+    );
+
+    let sender = Sender::new(transport.clone(), clock.clone(), RetryPolicy::default());
+    let resp = sender
+        .send(
+            post_request("https://example.test/no-csrf"),
+            SendOptions { csrf: false },
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status, 403);
+    assert_eq!(transport.requests().len(), 1);
+    assert!(clock.sleeps().is_empty());
+
+    // CSRF resend does not count as an attempt against max_attempts.
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    transport.push_response(
+        403,
+        vec![("x-csrf-token".to_owned(), "fresh".to_owned())],
+        "need csrf",
+    );
+    transport.push_response(503, vec![], "attempt 1 fails");
+    transport.push_response(200, vec![], "attempt 2 succeeds");
+
+    let policy = RetryPolicy {
+        max_attempts: 2,
+        ..RetryPolicy::default()
+    };
+    let sender = Sender::new(transport.clone(), clock.clone(), policy);
+    let resp = sender
+        .send(
+            get_request("https://example.test/csrf-then-503"),
+            SendOptions { csrf: true },
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(transport.requests().len(), 3);
+    assert_eq!(clock.sleeps(), vec![Duration::from_millis(500)]);
+}
+
+#[tokio::test]
+async fn non_retryable_4xx_returned_immediately() {
+    for status in [400, 401, 403, 404] {
+        let transport = FakeTransport::new();
+        let clock = FakeClock::new();
+        transport.push_response(status, vec![], "client error");
+
+        let sender = Sender::new(transport.clone(), clock.clone(), RetryPolicy::default());
+        let resp = sender
+            .send(
+                get_request("https://example.test/err"),
+                SendOptions { csrf: true },
+            )
+            .await
+            .unwrap();
+
+        assert_eq!(resp.status, status);
+        assert_eq!(transport.requests().len(), 1);
+        assert!(clock.sleeps().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn rate_limiter_bucket_behaviour() {
+    let clock = FakeClock::new();
+    let limiter = RateLimiter::new(clock.clone());
+
+    // Unknown key never waits.
+    limiter.acquire("unknown").await;
+    limiter.acquire("unknown").await;
+    assert!(clock.sleeps().is_empty());
+
+    // Key "a": 2 tokens per 1 second -> 1 token every 500ms.
+    limiter.set_limit(
+        "a",
+        RateLimit {
+            max: 2,
+            per: Duration::from_secs(1),
+        },
+    );
+    // Independent key "b": 1 token per 2 seconds.
+    limiter.set_limit(
+        "b",
+        RateLimit {
+            max: 1,
+            per: Duration::from_secs(2),
+        },
+    );
+
+    // Under the limit: no wait.
+    limiter.acquire("a").await;
+    limiter.acquire("a").await;
+    assert!(clock.sleeps().is_empty());
+
+    // Bucket "a" empty: waits exactly 500ms.
+    limiter.acquire("a").await;
+    assert_eq!(clock.sleeps(), vec![Duration::from_millis(500)]);
+
+    // Key "b" is independent and still has its initial token.
+    limiter.acquire("b").await;
+    assert_eq!(clock.sleeps(), vec![Duration::from_millis(500)]);
+
+    // Partial refill over time for "a": advance 200ms -> needs 300ms more.
+    clock.advance(Duration::from_millis(200));
+    limiter.acquire("a").await;
+    assert_eq!(
+        clock.sleeps(),
+        vec![Duration::from_millis(500), Duration::from_millis(300)]
+    );
+
+    // Full refill over time: advance 10s -> capped at max (2 tokens).
+    clock.advance(Duration::from_secs(10));
+    limiter.acquire("a").await;
+    limiter.acquire("a").await;
+    assert_eq!(clock.sleeps().len(), 2);
+    limiter.acquire("a").await;
+    assert_eq!(
+        clock.sleeps(),
+        vec![
+            Duration::from_millis(500),
+            Duration::from_millis(300),
+            Duration::from_millis(500),
+        ]
+    );
+
+    // Replacing a limit resets the bucket to full with the new rate.
+    limiter.set_limit(
+        "a",
+        RateLimit {
+            max: 1,
+            per: Duration::from_millis(100),
+        },
+    );
+    limiter.acquire("a").await;
+    assert_eq!(clock.sleeps().len(), 3);
+    limiter.acquire("a").await;
+    assert_eq!(clock.sleeps().last(), Some(&Duration::from_millis(100)));
+}
+
+#[tokio::test]
+async fn sender_applies_rate_limiter_before_every_attempt_including_retries() {
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    transport.push_response(503, vec![], "fail");
+    transport.push_response(200, vec![], "ok");
+
+    let policy = RetryPolicy {
+        max_attempts: 3,
+        base_delay: Duration::from_millis(100),
+        max_delay: Duration::from_secs(1),
+        max_retry_after: Duration::from_secs(10),
+    };
+    let sender = Sender::new(transport.clone(), clock.clone(), policy);
+    sender.rate_limiter().set_limit(
+        "op",
+        RateLimit {
+            max: 1,
+            per: Duration::from_millis(400),
+        },
+    );
+
+    let mut req = get_request("https://example.test/limited");
+    req.rate_limit_key = Some("op".to_owned());
+
+    let resp = sender.send(req, SendOptions::default()).await.unwrap();
+    assert_eq!(resp.status, 200);
+    // Attempt 1 takes the initial token (0ms wait), gets 503, sleeps backoff 100ms.
+    // Attempt 2 acquires from "op": 100ms elapsed of 400ms needed -> waits 300ms more.
+    assert_eq!(
+        clock.sleeps(),
+        vec![Duration::from_millis(100), Duration::from_millis(300)]
+    );
+}
+
+#[tokio::test]
+async fn backoff_is_capped_at_max_delay() {
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    for _ in 0..6 {
+        transport.push_response(503, vec![], "busy");
+    }
+
+    let policy = RetryPolicy {
+        max_attempts: 6,
+        base_delay: Duration::from_secs(1),
+        max_delay: Duration::from_secs(5),
+        max_retry_after: Duration::from_secs(10),
+    };
+    let sender = Sender::new(transport.clone(), clock.clone(), policy);
+    let resp = sender
+        .send(
+            get_request("https://example.test/cap"),
+            SendOptions::default(),
+        )
+        .await
+        .unwrap();
+
+    assert_eq!(resp.status, 503);
+    assert_eq!(
+        clock.sleeps(),
+        vec![
+            Duration::from_secs(1), // 1 * 2^0
+            Duration::from_secs(2), // 1 * 2^1
+            Duration::from_secs(4), // 1 * 2^2
+            Duration::from_secs(5), // 1 * 2^3 = 8 -> capped at 5
+            Duration::from_secs(5), // 1 * 2^4 = 16 -> capped at 5
+        ]
+    );
+}
+
+#[tokio::test]
+async fn fake_transport_records_requests_and_errors_when_empty() {
+    let transport = FakeTransport::new();
+    transport.push_response(200, vec![], "done");
+    assert_eq!(transport.remaining(), 1);
+
+    let req = HttpRequest {
+        method: Method::Patch,
+        url: "https://example.test/universes/1".to_owned(),
+        headers: vec![("x-custom".to_owned(), "val".to_owned())],
+        body: Some(Body::Json(json!({"name": "My Game"}))),
+        idempotent: true,
+        rate_limit_key: Some("universes.patch".to_owned()),
+    };
+
+    let resp = transport.send(&req).await.unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(transport.remaining(), 0);
+
+    let err = transport.send(&req).await.unwrap_err();
+    match err {
+        TransportError::Other(msg) => assert!(msg.contains("empty"), "unexpected message: {msg}"),
+        other => panic!("expected TransportError::Other, got {other:?}"),
+    }
+
+    let recorded = transport.requests();
+    assert_eq!(recorded.len(), 2);
+    assert_eq!(recorded[0], req);
+    assert_eq!(recorded[1], req);
+}
+
+#[tokio::test]
+async fn sender_can_be_shared_across_concurrent_tasks() {
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    for i in 0..4 {
+        transport.push_json(200, json!({"n": i}));
+    }
+
+    let sender = Sender::new(transport.clone(), clock.clone(), RetryPolicy::default());
+    let mut handles = Vec::new();
+    for i in 0..4 {
+        let sender = sender.clone();
+        handles.push(tokio::spawn(async move {
+            sender
+                .send(
+                    get_request(&format!("https://example.test/{i}")),
+                    SendOptions::default(),
+                )
+                .await
+        }));
+    }
+
+    for handle in handles {
+        let resp = handle.await.unwrap().unwrap();
+        assert_eq!(resp.status, 200);
+    }
+    assert_eq!(transport.requests().len(), 4);
+    assert_eq!(transport.remaining(), 0);
+}
+
+#[test]
+fn reqwest_transport_constructs_without_network() {
+    let transport = ReqwestTransport::new("rollout-test/0.1", Duration::from_secs(10));
+    assert!(transport.is_ok());
+
+    let invalid = ReqwestTransport::new("bad\nuser-agent", Duration::from_secs(10));
+    assert!(matches!(invalid, Err(TransportError::Other(_))));
+}
+
+#[tokio::test]
+async fn system_clock_basic() {
+    let clock = SystemClock::new();
+    let t0 = clock.now();
+    clock.sleep(Duration::ZERO).await;
+    let t1 = clock.now();
+    assert!(t1 >= t0);
+}
