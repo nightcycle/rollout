@@ -82,4 +82,6 @@ mod kinds_media_tests;
 #[cfg(test)]
 mod kinds_ops_tests;
 #[cfg(test)]
+mod kinds_plugin_tests;
+#[cfg(test)]
 mod new_kinds_tests;
