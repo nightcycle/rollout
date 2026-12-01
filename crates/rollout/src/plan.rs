@@ -7,7 +7,7 @@ use std::path::PathBuf;
 
 use clap::Args;
 use rollout_client::Credentials;
-use rollout_engine::{Action, EngineError, OrderPlan, Plan, PlanInput, ResourcePlan};
+use rollout_engine::{Action, EngineError, OrderPlan, Plan, PlanInput, ResourcePlan, sent_along};
 use rollout_http::{Clock, Transport};
 use rollout_resources::{Definition, PropertyKind, RemoveDef};
 use rollout_spec::Spec;
@@ -341,6 +341,16 @@ pub(crate) fn add_cautions(value: &mut Value, plan: &Plan, definitions: &[Defini
     }
 }
 
+/// The properties a change sends along that are not changes themselves, by the position of the
+/// change in its resource's `changes`.
+fn sent_with_of(definitions: &[Definition], resource: &ResourcePlan) -> Vec<(usize, Vec<String>)> {
+    definitions
+        .iter()
+        .find(|d| d.kind == resource.kind)
+        .map(|d| sent_along(d, resource))
+        .unwrap_or_default()
+}
+
 const DOUBT_NOTE: &str =
     "Some of these writes are in doubt and have not been tried against Roblox; each says why.";
 
@@ -426,7 +436,8 @@ fn print_resource(
         let _ = writeln!(out, "    caution: {caution}");
     }
     let definition = definitions.iter().find(|d| d.kind == resource.kind);
-    for change in &resource.changes {
+    let along = sent_with_of(definitions, resource);
+    for (index, change) in resource.changes.iter().enumerate() {
         let kind = definition
             .and_then(|d| d.property(&change.name))
             .map(|p| &p.kind);
@@ -447,6 +458,9 @@ fn print_resource(
             line.push_str(&format!("  ({note})"));
         }
         let _ = writeln!(out, "{line}");
+        if let Some((_, names)) = along.iter().find(|(at, _)| *at == index) {
+            let _ = writeln!(out, "        sent with it: {}", names.join(", "));
+        }
         if let Some(doubt) = doubt_of(definitions, &resource.kind, &change.name) {
             let _ = writeln!(out, "        in doubt: {doubt}");
         }
@@ -594,6 +608,7 @@ mod json_tests {
             }],
             orders: vec![],
             warnings: Default::default(),
+            contexts: Vec::new(),
         };
         let mut output = Vec::new();
         print_text(
@@ -637,6 +652,7 @@ mod json_tests {
             }],
             orders: vec![],
             warnings: Default::default(),
+            contexts: Vec::new(),
         };
         // Not a change: `--detailed-exitcode` has nothing to report, and the summary has no create.
         assert!(!plan.has_changes());
@@ -722,6 +738,7 @@ mod order_text_tests {
             resources: vec![replacement()],
             orders: vec![order(&["second", "hero"], &["hero", "second"])],
             warnings: Default::default(),
+            contexts: Vec::new(),
         };
         assert_eq!(
             text(&plan),
@@ -743,6 +760,7 @@ mod order_text_tests {
             resources: vec![],
             orders: vec![order(&["a", "b"], &["b", "a"])],
             warnings: Default::default(),
+            contexts: Vec::new(),
         };
         assert!(plan.has_changes());
         assert_eq!(
@@ -760,6 +778,7 @@ mod order_text_tests {
             resources: vec![],
             orders: vec![skipped],
             warnings: Default::default(),
+            contexts: Vec::new(),
         };
         assert!(!plan.has_changes());
         assert_eq!(
@@ -777,6 +796,7 @@ mod order_text_tests {
             resources: vec![],
             orders: vec![first],
             warnings: Default::default(),
+            contexts: Vec::new(),
         };
         assert_eq!(
             text(&plan),
@@ -791,6 +811,7 @@ mod order_text_tests {
             resources: vec![replacement()],
             orders: vec![order(&["second", "hero"], &["hero", "second"])],
             warnings: Default::default(),
+            contexts: Vec::new(),
         };
         let value = plan_json(&plan, "production", &Undocumented::new());
         assert_eq!(value["resources"][0]["action"], "replace");
@@ -863,6 +884,7 @@ mod doubt_tests {
             resources,
             orders: vec![],
             warnings: Default::default(),
+            contexts: Vec::new(),
         }
     }
 
@@ -1023,6 +1045,7 @@ mod caution_tests {
             resources,
             orders: vec![],
             warnings: Default::default(),
+            contexts: Vec::new(),
         }
     }
 

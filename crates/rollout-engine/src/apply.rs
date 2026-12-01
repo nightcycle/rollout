@@ -17,7 +17,7 @@ use rollout_resources::{
     Sources, WaitCall, WriteBody, WriteCall, compare, create_carries_nothing, finish_then,
     fresh_reads, listing_uses_context, missing_required, observe_property, plan_create, plan_order,
     plan_remove, plan_update_target, reading_uses_context, reads_item, reported_failure, sent_with,
-    sources_needed, then_reads, update_targets, writing_uses_context, written_together,
+    sources_needed, then_reads, update_targets, writing_uses_context,
 };
 use rollout_state::{
     FileBinding, State, StateStore, StoreError, acquire_lock, release_lock, renew_lock,
@@ -25,6 +25,7 @@ use rollout_state::{
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::companions::{Known, together, unread_names};
 use crate::plan::{Action, OrderPlan, Plan, PlanInput, ResourcePlan, Skipped, plan};
 use crate::reader::{
     ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items,
@@ -381,7 +382,12 @@ pub async fn apply_plan_timed<T: Transport, C: Clock, S: StateStore>(
         version,
         saves: 0,
         warnings: planned.warnings.clone(),
-        caches: BTreeMap::new(),
+        // The context values the plan read stand for the whole run.
+        caches: planned
+            .contexts
+            .iter()
+            .map(|(kind, values)| (kind.clone(), ContextCache::seeded(values.clone())))
+            .collect(),
         deleted: BTreeSet::new(),
         changed: BTreeSet::new(),
         time,
@@ -459,6 +465,9 @@ struct PendingFile {
     hash: String,
     /// From the write call's response, when the call has an `identity` pointer.
     identity: Option<String>,
+    /// The identity state held for the file before this upload, if any. A read-back that gives
+    /// the same one is no evidence that the upload took.
+    previous: Option<String>,
 }
 
 /// What one write call came to.
@@ -479,6 +488,10 @@ struct Work {
     /// be found.
     desired: Vec<(String, Value)>,
     pending: Vec<PendingFile>,
+    /// The file properties whose live identity the plan read and found equal to the one state
+    /// holds: the only ones whose stored identity a call that did not upload them may bring up to
+    /// date.
+    current: Vec<String>,
     /// Calls that succeeded, creating included.
     made: usize,
     created: bool,
@@ -498,7 +511,8 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     version: &'a mut Option<String>,
     saves: u32,
     warnings: Warnings,
-    /// Each kind's context values, read the first time one of its resources needs them.
+    /// Each kind's context values: the ones the plan read, or else read before the first write
+    /// ("Context values" in `docs/13`).
     caches: BTreeMap<String, ContextCache>,
     /// The kind and ID of every item a `remove` call took off Roblox, so a later order write
     /// does not send it.
@@ -579,6 +593,29 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             .clone()
     }
 
+    /// Read, before anything is written, the context values the plan did not carry and the run
+    /// will need, so that a write that changes the property one is read from (the source
+    /// language) cannot change what the calls after it are addressed by.
+    async fn read_contexts(&mut self, planned: &Plan) {
+        let input = self.input;
+        for rp in planned
+            .resources
+            .iter()
+            .filter(|r| r.action != Action::None)
+        {
+            if let Some(definition) = input.definitions.iter().find(|d| d.kind == rp.kind)
+                && needs_context(definition, rp)
+            {
+                self.context_for(definition, rp).await;
+            }
+        }
+        for order in planned.orders.iter().filter(|o| o.is_change()) {
+            if let Some(definition) = input.definitions.iter().find(|d| d.kind == order.kind) {
+                self.context_for_kind(definition, None).await;
+            }
+        }
+    }
+
     async fn run(
         &mut self,
         planned: &Plan,
@@ -586,6 +623,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let mut out: Vec<ResourceResult> = Vec::with_capacity(planned.resources.len());
         let mut orders: Vec<OrderResult> = Vec::new();
         let mut written = vec![false; planned.orders.len()];
+        self.read_contexts(planned).await;
         for (index, rp) in planned.resources.iter().enumerate() {
             if rp.action == Action::None {
                 out.push(unchanged(rp));
@@ -697,6 +735,25 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             ..Work::default()
         };
         let input = self.input;
+        if rp.action == Action::Update
+            && let Some(definition) = input.definitions.iter().find(|d| d.kind == rp.kind)
+        {
+            // A file the project sets that is neither a change nor skipped was read by the plan
+            // and found to be what state says it is.
+            work.current = rp
+                .desired
+                .iter()
+                .map(|(name, _)| name)
+                .filter(|name| {
+                    definition
+                        .property(name)
+                        .is_some_and(|p| matches!(p.kind, PropertyKind::File { .. }))
+                        && !rp.changes.iter().any(|c| c.name == **name)
+                        && !rp.skipped.iter().any(|s| s.name == **name)
+                })
+                .cloned()
+                .collect();
+        }
         let Some(definition) = input.definitions.iter().find(|d| d.kind == rp.kind) else {
             fail(
                 &mut result,
@@ -707,25 +764,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return Ok(result);
         };
 
-        let mut names: Vec<&str> = rp.changes.iter().map(|c| c.name.as_str()).collect();
-        if let (Action::Remove | Action::Replace, RemoveDef::Set(values)) =
-            (rp.action, &definition.remove)
-        {
-            names.extend(values.iter().map(|(n, _)| n.as_str()));
-        }
-        let needs_context = writing_uses_context(
-            definition,
-            &names,
-            matches!(rp.action, Action::Create | Action::Replace),
-            matches!(rp.action, Action::Remove | Action::Replace),
-        ) || reading_uses_context(definition, Some(&names))
-            || (reads_item(definition, Some(&names)) && listing_uses_context(definition))
-            // A create of an item named by the project is confirmed by its kind's list.
-            || (matches!(rp.action, Action::Create | Action::Replace)
-                && definition.id_is_label()
-                && definition.list.is_some()
-                && listing_uses_context(definition));
-        let ctx = if needs_context {
+        let ctx = if needs_context(definition, rp) {
             self.context_for(definition, rp).await
         } else {
             ContextRead::default()
@@ -743,13 +782,30 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     .await?;
             }
             Action::Update => {
-                work.values = with_companions(definition, rp, &mut result, &mut work);
                 match rp.id.as_deref() {
-                    Some(_) if work.values.is_empty() => {}
+                    Some(_) if rp.changes.is_empty() => {}
                     Some(id) => {
-                        let values = work.values.clone();
-                        self.update_calls(definition, id, ctx, &values, &mut result, &mut work)
-                            .await;
+                        let values: Vec<(String, Value)> = rp
+                            .changes
+                            .iter()
+                            .map(|c| (c.name.clone(), c.to.clone()))
+                            .collect();
+                        let unread = unread_names(&rp.skipped);
+                        let known = Known {
+                            desired: &rp.desired,
+                            live: &rp.live,
+                            unread: &unread,
+                        };
+                        self.update_calls(
+                            definition,
+                            id,
+                            ctx,
+                            &values,
+                            known,
+                            &mut result,
+                            &mut work,
+                        )
+                        .await;
                         // An item named by the project is bound once a write for it has
                         // succeeded, so that taking it out of the project is noticed later. One
                         // that no call reached is not rollout's yet.
@@ -766,9 +822,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
             Action::Remove => match (&definition.remove, rp.id.as_deref()) {
                 (RemoveDef::Set(values), Some(id)) => {
-                    work.values = values.clone();
-                    self.update_calls(definition, id, ctx, values, &mut result, &mut work)
-                        .await;
+                    self.update_calls(
+                        definition,
+                        id,
+                        ctx,
+                        values,
+                        Known::default(),
+                        &mut result,
+                        &mut work,
+                    )
+                    .await;
                 }
                 (RemoveDef::Call(_), Some(id)) => {
                     self.remove_call(definition, id, ctx, &mut result, &mut work)
@@ -841,9 +904,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .collect()
         };
         // A property listed under `sent-with` goes in the create call too, with the project's
-        // value. A new item has no live value to take.
+        // value, and so does whatever it lists in turn. A new item has no live value to take.
         let mut desired = desired;
-        for (name, _) in desired.clone() {
+        let mut next = 0;
+        while let Some((name, _)) = desired.get(next).cloned() {
+            next += 1;
             for listed in sent_with(definition, &name, true) {
                 if desired.iter().any(|(n, _)| *n == listed) {
                     continue;
@@ -893,7 +958,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             // it, so the update calls that stand in for the create are the evidence.
             let before = result.id.replace(new_id.clone());
             if !desired.is_empty() {
-                self.update_calls(definition, &new_id, ctx, &desired, result, work)
+                let known = Known {
+                    desired: &rp.desired,
+                    ..Known::default()
+                };
+                self.update_calls(definition, &new_id, ctx, &desired, known, result, work)
                     .await;
             }
             if work.made > 0 {
@@ -983,7 +1052,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             .filter(|(name, _)| left.contains(name))
             .collect();
         if !left_values.is_empty() {
-            self.update_calls(definition, &new_id, ctx, &left_values, result, work)
+            // The values the create already carried count as the project's for the companions of
+            // what is left: an overwrite that follows must carry everything.
+            let known = Known {
+                desired: &rp.desired,
+                ..Known::default()
+            };
+            self.update_calls(definition, &new_id, ctx, &left_values, known, result, work)
                 .await;
         }
         Ok(())
@@ -1044,16 +1119,33 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     .await;
             }
             RemoveDef::Set(values) => {
-                gone_work.values = values.clone();
-                self.update_calls(definition, &old_id, ctx, values, &mut gone, &mut gone_work)
-                    .await;
+                self.update_calls(
+                    definition,
+                    &old_id,
+                    ctx,
+                    values,
+                    Known::default(),
+                    &mut gone,
+                    &mut gone_work,
+                )
+                .await;
+                // Removing by setting values is evidenced by reading them back, as it is for an
+                // item that is only removed.
+                if !gone_work.failed && !gone_work.blocked {
+                    self.confirm(definition, &old_id, ctx, &mut gone, &mut gone_work)
+                        .await;
+                }
             }
         }
-        if gone_work.failed || gone_work.blocked {
-            let why = match (&gone.error, gone.skipped.first()) {
-                (Some(error), _) => error.clone(),
-                (None, Some(skipped)) => skipped.reason.clone(),
-                (None, None) => "it was not attempted".to_owned(),
+        if gone_work.failed || gone_work.blocked || !gone.unconfirmed.is_empty() {
+            let why = match (&gone.error, gone.skipped.first(), gone.unconfirmed.first()) {
+                (Some(error), _, _) => error.clone(),
+                (None, Some(skipped), _) => skipped.reason.clone(),
+                (None, None, Some(unconfirmed)) => format!(
+                    "the values that remove it were written, but reading them back did not show them set ({}: {})",
+                    unconfirmed.name, unconfirmed.reason
+                ),
+                (None, None, None) => "it was not attempted".to_owned(),
             };
             fail(
                 result,
@@ -1067,15 +1159,45 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     }
 
     /// Write these properties to an existing resource through its update targets.
+    ///
+    /// Each property goes with the ones that must be written with it, and those with theirs
+    /// ("Properties written together" and `sent-with` in `docs/13`), whoever asked for it: a
+    /// change, a property left over from a create, a value that removes an item. `known` says
+    /// where their values come from. A property whose companions cannot be found is skipped, and
+    /// the rest are written.
+    #[allow(clippy::too_many_arguments)]
     async fn update_calls(
         &mut self,
         definition: &Definition,
         id: &str,
         ctx: &ContextRead,
-        values: &[(String, Value)],
+        wanted: &[(String, Value)],
+        known: Known<'_>,
         result: &mut ResourceResult,
         work: &mut Work,
     ) {
+        let mut values: Vec<(String, Value)> = Vec::new();
+        for (name, value) in wanted {
+            match together(definition, name, value, known) {
+                Ok(group) => {
+                    for (n, v) in group {
+                        if !values.iter().any(|(have, _)| *have == n) {
+                            values.push((n, v));
+                        }
+                    }
+                }
+                Err(refused) => skip(result, work, name, refused.reason),
+            }
+        }
+        for (n, v) in &values {
+            if !work.values.iter().any(|(have, _)| have == n) {
+                work.values.push((n.clone(), v.clone()));
+            }
+        }
+        let values = &values[..];
+        if values.is_empty() {
+            return;
+        }
         let (targets, left) = match update_targets(definition, values) {
             Ok(found) => found,
             Err(message) => {
@@ -1474,6 +1596,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         property,
                         hash,
                         identity: identity.clone(),
+                        previous: None,
                     })
                     .collect();
                 Sent::Made(outcome, files, identity)
@@ -1630,9 +1753,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
     /// After a call to a target with an `identity`, bring the stored identity of each file written
     /// to that target up to date, also when the file was not part of the call: some identities
-    /// move when anything about the item changes (an asset's revision). Only while the local file
-    /// is still the one that was uploaded; if it has changed, the binding is left alone so the
-    /// next plan still sees the file as changed.
+    /// move when anything about the item changes (an asset's revision). Only when the plan read
+    /// the file's identity and found it equal to the stored one, and while the local file is
+    /// still the one that was uploaded. Otherwise the binding is left alone, so the next plan
+    /// still sees the file as it would have: the file could differ on Roblox, and a revision that
+    /// followed some other change says nothing about it.
     fn refresh_identities(
         &mut self,
         definition: &Definition,
@@ -1649,6 +1774,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             if !matches!(property.kind, PropertyKind::File { .. })
                 || !property.write.iter().any(|r| r.target == call.target)
                 || uploaded.iter().any(|f| f.property == *name)
+                || !work.current.contains(name)
             {
                 continue;
             }
@@ -1698,7 +1824,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let address = result.address.clone();
         let pending = std::mem::take(&mut work.pending);
         let mut waiting = Vec::new();
-        for file in pending {
+        for mut file in pending {
+            file.previous = self
+                .state
+                .resource(&address)
+                .and_then(|r| r.files.get(&file.property))
+                .map(|binding| binding.remote_id.clone());
             match file.identity {
                 Some(_) => self.bind_file(&address, file, result, work),
                 None if definition
@@ -1859,6 +1990,20 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 &mut self.warnings,
             );
             match observed {
+                // The identity Roblox still reports is the one from before the upload: there is
+                // no evidence the new file reached it, so nothing is recorded for it.
+                Observed::Known(Value::String(identity))
+                    if !identity.is_empty()
+                        && file.previous.as_deref() == Some(identity.as_str()) =>
+                {
+                    unconfirmed(
+                        result,
+                        &file.property,
+                        format!(
+                            "uploaded, but Roblox still reports the previous file (identity {identity}), so the upload was not recorded"
+                        ),
+                    );
+                }
                 Observed::Known(Value::String(identity)) if !identity.is_empty() => {
                     file.identity = Some(identity);
                     let address = result.address.clone();
@@ -1870,86 +2015,26 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     }
 }
 
-/// The values an update writes: the plan's changes, plus the unchanged properties that must be
-/// sent with them (see `written_together`).
-///
-/// A companion's value comes from the project. When the project does not set it, or the plan
-/// could not read it, the change is skipped: sending it alone could clear the companion.
-fn with_companions(
-    definition: &Definition,
-    rp: &ResourcePlan,
-    result: &mut ResourceResult,
-    work: &mut Work,
-) -> Vec<(String, Value)> {
-    let mut values: Vec<(String, Value)> = Vec::new();
-    for change in &rp.changes {
-        let mut together: Vec<(String, Value)> = vec![(change.name.clone(), change.to.clone())];
-        let mut missing = None;
-        for companion in written_together(definition, &change.name) {
-            let unread = rp.skipped.iter().any(|s| s.name == companion);
-            match rp.desired.iter().find(|(name, _)| *name == companion) {
-                Some((name, value)) if !unread => together.push((name.clone(), value.clone())),
-                _ => {
-                    missing = Some((companion, unread));
-                    break;
-                }
-            }
-        }
-        // A property listed under `sent-with` goes along: with the project's value, or else the
-        // live value the plan read.
-        if missing.is_none() {
-            for listed in sent_with(definition, &change.name, false) {
-                if together.iter().any(|(n, _)| *n == listed) {
-                    continue;
-                }
-                let found = rp
-                    .desired
-                    .iter()
-                    .chain(&rp.live)
-                    .find(|(n, _)| *n == listed)
-                    .map(|(_, v)| v.clone());
-                match found {
-                    Some(value) => together.push((listed, value)),
-                    None => {
-                        skip(
-                            result,
-                            work,
-                            &change.name,
-                            format!(
-                                "`{listed}` is sent with it, and is neither set in the project nor readable from Roblox"
-                            ),
-                        );
-                        together.clear();
-                        break;
-                    }
-                }
-            }
-        }
-        match missing {
-            Some((companion, true)) => skip(
-                result,
-                work,
-                &change.name,
-                format!("`{companion}` is written with it, and its live value could not be read"),
-            ),
-            Some((companion, false)) => skip(
-                result,
-                work,
-                &change.name,
-                format!(
-                    "set `{companion}` in the project too: the two are written together, and writing this alone could clear it"
-                ),
-            ),
-            None => {
-                for (name, value) in together {
-                    if !values.iter().any(|(n, _)| *n == name) {
-                        values.push((name, value));
-                    }
-                }
-            }
-        }
+/// Whether the calls for this resource use the kind's context values.
+fn needs_context(definition: &Definition, rp: &ResourcePlan) -> bool {
+    let mut names: Vec<&str> = rp.changes.iter().map(|c| c.name.as_str()).collect();
+    if let (Action::Remove | Action::Replace, RemoveDef::Set(values)) =
+        (rp.action, &definition.remove)
+    {
+        names.extend(values.iter().map(|(n, _)| n.as_str()));
     }
-    values
+    writing_uses_context(
+        definition,
+        &names,
+        matches!(rp.action, Action::Create | Action::Replace),
+        matches!(rp.action, Action::Remove | Action::Replace),
+    ) || reading_uses_context(definition, Some(&names))
+        || (reads_item(definition, Some(&names)) && listing_uses_context(definition))
+        // A create of an item named by the project is confirmed by its kind's list.
+        || (matches!(rp.action, Action::Create | Action::Replace)
+            && definition.id_is_label()
+            && definition.list.is_some()
+            && listing_uses_context(definition))
 }
 
 /// A value as text for a message: a string by itself, anything else as JSON.

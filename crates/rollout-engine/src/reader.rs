@@ -144,6 +144,30 @@ impl ContextCache {
         })
     }
 
+    /// A cache that already holds these values, as if they had been read. Their sources are not
+    /// kept, so a read that wants a source calls it afresh.
+    pub fn seeded(values: ContextValues) -> Self {
+        let shared = SharedSources::new();
+        Self {
+            read: Some(ContextRead {
+                values,
+                sources: Sources::new(),
+                shared: shared.clone(),
+            }),
+            shared,
+        }
+    }
+
+    /// The values read so far, when they were read and every one of them could be. A value that
+    /// could not be read is not kept: whoever needs it next reads it again.
+    pub fn values(&self) -> Option<ContextValues> {
+        let read = self.read.as_ref()?;
+        read.values
+            .iter()
+            .all(|(_, value)| value.is_ok())
+            .then(|| read.values.clone())
+    }
+
     /// For a read that needs no context value: no values, and the kind's shared sources.
     pub fn without_context(&self) -> ContextRead {
         ContextRead {

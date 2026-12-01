@@ -815,6 +815,7 @@ async fn apply_still_skips_a_create_of_a_kind_that_has_none_when_the_plan_asks_f
             }],
             orders: Vec::new(),
             warnings: Warnings::new(),
+            contexts: Vec::new(),
         };
         let input = ApplyInput {
             definitions: &definitions,
@@ -1420,7 +1421,8 @@ properties:
         r.skipped,
         [Skipped {
             name: "desktop".to_owned(),
-            reason: "this property cannot be written".to_owned()
+            // The plan says so, and apply passes it on: nothing can write this property.
+            reason: "rollout cannot write desktop".to_owned()
         }]
     );
     h.assert_writes(&[(Method::Patch, EXP)]);

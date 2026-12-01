@@ -701,3 +701,605 @@ async fn a_create_only_property_is_a_skip_in_the_plan_not_a_change() {
     assert_eq!(report.resources[0].outcome, Outcome::Unchanged);
     env.assert_writes_are_among(&[]);
 }
+
+// The second half of the review. Findings 2, 3, 5, 6, 8, 9 and the two items the first half left.
+
+use rollout_resources::RemoveDef;
+use rollout_state::FileBinding;
+
+use crate::companions::sent_along;
+use crate::plan::file_sha256;
+
+// Finding 2: the properties that are written together go in every call, whoever added a property.
+
+#[tokio::test]
+async fn an_overwrite_after_a_create_carries_everything_the_create_carried() {
+    let env = Env::new("create-whole");
+    let mut d = definition("config");
+    d.properties
+        .iter_mut()
+        .find(|(n, _)| n == "conditionalRules.rulesOrder")
+        .unwrap()
+        .1
+        .write
+        .retain(|r| r.target != "create");
+    let root = "repositories/InExperienceConfig";
+    env.once(Method::Get, root, 404, json!({"message":"not published"}));
+    env.route(
+        Method::Get,
+        root,
+        200,
+        json!({"entries":{"keep":{"value":1}},"conditionalRules":{"rules":{},"rulesOrder":[]}}),
+    );
+    env.route(
+        Method::Put,
+        "draft:overwrite",
+        200,
+        json!({"draftHash":"h"}),
+    );
+    env.route(Method::Post, "/publish", 200, json!({}));
+    let project = json!({"configs":{"InExperienceConfig":{
+        "entries":{"keep":{"value":1}},
+        "conditionalRules":{"rules":{},"rulesOrder":[]}}}});
+    let mut state = State::new();
+    let report = env.apply(&[d], project, &mut state).await;
+    let writes = env.writes();
+    assert_eq!(writes.len(), 4, "{report:?}");
+    let whole =
+        json!({"entries":{"keep":{"value":1}},"conditionalRules":{"rules":{},"rulesOrder":[]}});
+    assert_eq!(
+        body(&writes[0]),
+        json!({"entries":{"keep":{"value":1}},"conditionalRules":{"rules":{}}})
+    );
+    assert_eq!(body(&writes[2]), whole);
+    env.assert_writes_are_among(&[(Method::Put, "draft:overwrite"), (Method::Post, "/publish")]);
+}
+
+#[tokio::test]
+async fn a_property_sent_with_another_brings_its_own_companions() {
+    let env = Env::new("transitive-companion");
+    let mut d = definition("experience");
+    d.properties
+        .iter_mut()
+        .find(|(n, _)| n == "visibility")
+        .unwrap()
+        .1
+        .sent_with
+        .push("socialLinks.twitch.title".to_owned());
+    env.route(
+        Method::Get,
+        "cloud/v2/universes/100",
+        200,
+        json!({"visibility":"PRIVATE","twitchSocialLink":{"title":"T","uri":"https://example.com"}}),
+    );
+    env.route(Method::Patch, "cloud/v2/universes/100", 200, json!({}));
+    let project = json!({"experience":{"visibility":"public","socialLinks":{"twitch":{"title":"T","uri":"https://example.com"}}}});
+    let report = env.apply(&[d], project, &mut State::new()).await;
+    let writes = env.writes();
+    assert_eq!(writes.len(), 1, "{report:?}");
+    assert_eq!(
+        body(&writes[0]),
+        json!({"visibility":"PUBLIC","twitchSocialLink":{"title":"T","uri":"https://example.com"}})
+    );
+    assert!(
+        report.resources[0]
+            .written
+            .contains(&"socialLinks.twitch.uri".to_owned())
+    );
+    assert!(writes[0].url.contains("twitchSocialLink"));
+    env.assert_writes_are_among(&[(Method::Patch, "cloud/v2/universes/100")]);
+}
+
+// Finding 3: what Roblox reports for a file is an identity, never a path.
+
+#[tokio::test]
+async fn a_file_sent_with_a_change_comes_only_from_the_project() {
+    let env = Env::new("file-companion");
+    let mut d = definition("pass");
+    d.properties
+        .iter_mut()
+        .find(|(n, _)| n == "name")
+        .unwrap()
+        .1
+        .sent_with
+        .push("icon".to_owned());
+    // A local file that happens to carry the name of the live identity.
+    env.file("777", b"unrelated local bytes");
+    env.route(
+        Method::Get,
+        "game-passes/10/creator",
+        200,
+        json!({"name":"Old","iconAssetId":777}),
+    );
+    env.route(Method::Patch, "game-passes/10", 200, json!({}));
+    let defs = [d];
+    let project = json!({"passes":{"vip":{"name":"New"}}});
+    let mut state = bound("passes.vip", "10");
+    let planned = env.plan(&defs, project.clone(), &state).await;
+    let skip = planned.resources[0]
+        .skipped
+        .iter()
+        .find(|s| s.name == "name")
+        .unwrap();
+    assert!(skip.reason.contains("icon"), "{}", skip.reason);
+    assert!(skip.reason.contains("project"), "{}", skip.reason);
+    assert!(planned.resources[0].live.iter().all(|(n, _)| n != "icon"));
+    let report = env.apply(&defs, project, &mut state).await;
+    assert!(env.writes().is_empty());
+    assert!(report.resources[0].written.is_empty());
+    assert!(report.resources[0].skipped.iter().any(|s| s.name == "name"));
+    env.assert_writes_are_among(&[]);
+}
+
+// Finding 5: a context value read before the writes is the one every later call uses.
+
+#[tokio::test]
+async fn a_source_language_changed_by_the_apply_does_not_redirect_later_calls() {
+    let env = Env::new("context-drift");
+    let defs = [definition("experience"), definition("thumbnail")];
+    env.file("hero.png", b"hero");
+    env.transport.route_json_times(
+        Method::Get,
+        "source-language/games/100",
+        200,
+        json!({"languageCode":"en"}),
+        2,
+    );
+    env.route(
+        Method::Get,
+        "source-language/games/100",
+        200,
+        json!({"languageCode":"fr"}),
+    );
+    env.route(
+        Method::Get,
+        "game-thumbnails/games/100/images",
+        200,
+        json!({"data":[
+            {"languageCode":"en","mediaAssets":[{"mediaAssetId":20,"mediaAssetAltText":"","state":"Approved"}]},
+            {"languageCode":"fr","mediaAssets":[]}
+        ]}),
+    );
+    env.route(Method::Patch, "source-language/games/100", 200, json!({}));
+    env.route(
+        Method::Post,
+        "language-codes/en/images/order",
+        200,
+        json!({}),
+    );
+    env.route(
+        Method::Post,
+        "language-codes/en/image",
+        200,
+        json!({"mediaAssetId":20}),
+    );
+    let project =
+        json!({"experience":{"sourceLanguage":"fr"},"thumbnails":{"hero":{"image":"hero.png"}}});
+    let mut state = State::new();
+    let report = env.apply(&defs, project.clone(), &mut state).await;
+    assert_eq!(report.resources[1].outcome, Outcome::Created, "{report:?}");
+    let writes = env.writes();
+    assert!(
+        writes
+            .iter()
+            .any(|r| r.url.contains("language-codes/en/image"))
+    );
+    assert!(
+        writes
+            .iter()
+            .any(|r| r.url.contains("language-codes/en/images/order"))
+    );
+    assert!(!writes.iter().any(|r| r.url.contains("language-codes/fr/")));
+    env.assert_writes_are_among(&[
+        (Method::Patch, "source-language/games/100"),
+        (Method::Post, "language-codes/en/"),
+    ]);
+    // The next plan reads the language again, and now it is French: the thumbnail that was put
+    // in English is not in the list it reads, so its image is skipped as unreadable and nothing
+    // is rewritten. The experience itself is settled.
+    let next = env.plan(&defs, project, &state).await;
+    assert_eq!(next.resources[0].action, Action::None);
+    assert!(next.resources[0].skipped.is_empty());
+    let hero = &next.resources[1];
+    assert_eq!(hero.action, Action::None);
+    let image = hero.skipped.iter().find(|s| s.name == "image").unwrap();
+    assert!(
+        image.reason.contains("no longer has it"),
+        "{}",
+        image.reason
+    );
+}
+
+#[tokio::test]
+async fn a_context_the_plan_did_not_read_is_read_before_the_first_write() {
+    let env = Env::new("context-prefetch");
+    let mut thumbnail = definition("thumbnail");
+    // Without an order the plan of a create reads nothing of the language.
+    thumbnail.order = None;
+    let defs = [definition("experience"), thumbnail];
+    env.file("hero.png", b"hero");
+    env.transport.route_json_times(
+        Method::Get,
+        "source-language/games/100",
+        200,
+        json!({"languageCode":"en"}),
+        2,
+    );
+    env.route(
+        Method::Get,
+        "source-language/games/100",
+        200,
+        json!({"languageCode":"fr"}),
+    );
+    env.route(
+        Method::Get,
+        "game-thumbnails/games/100/images",
+        200,
+        json!({"data":[{"languageCode":"en","mediaAssets":[{"mediaAssetId":20,"mediaAssetAltText":"","state":"Approved"}]}]}),
+    );
+    env.route(Method::Patch, "source-language/games/100", 200, json!({}));
+    env.route(
+        Method::Post,
+        "language-codes/en/image",
+        200,
+        json!({"mediaAssetId":20}),
+    );
+    let project =
+        json!({"experience":{"sourceLanguage":"fr"},"thumbnails":{"hero":{"image":"hero.png"}}});
+    let report = env.apply(&defs, project, &mut State::new()).await;
+    assert_eq!(report.resources[1].outcome, Outcome::Created, "{report:?}");
+    let writes = env.writes();
+    assert!(
+        writes
+            .iter()
+            .any(|r| r.url.contains("language-codes/en/image"))
+    );
+    assert!(!writes.iter().any(|r| r.url.contains("language-codes/fr/")));
+    env.assert_writes_are_among(&[
+        (Method::Patch, "source-language/games/100"),
+        (Method::Post, "language-codes/en/image"),
+    ]);
+}
+
+// Finding 6: the plan and the apply agree on a property that is sent with another.
+
+const PRICE_READ: &str = "develop.roblox.com/v1/universes/100/configuration";
+const PRICE_WRITE: &str = "develop.roblox.com/v2/universes/100/configuration";
+
+#[tokio::test]
+async fn an_unreadable_property_that_must_be_sent_with_a_change_skips_the_change_in_the_plan() {
+    let env = Env::new("unreadable-price");
+    let defs = [definition("experience")];
+    let project = json!({"experience":{"paidAccess":{"enabled":true,"price":50}}});
+    env.route(Method::Get, PRICE_READ, 200, json!({"isForSale":false}));
+    env.route(Method::Patch, PRICE_WRITE, 200, json!({}));
+    let state = State::new();
+    let planned = env.plan(&defs, project.clone(), &state).await;
+    let resource = &planned.resources[0];
+    assert!(resource.changes.is_empty(), "{:?}", resource.changes);
+    assert!(!planned.has_changes());
+    let price = resource
+        .skipped
+        .iter()
+        .find(|s| s.name == "paidAccess.price")
+        .unwrap();
+    assert!(
+        price.reason.contains("could not be read"),
+        "{}",
+        price.reason
+    );
+    let enabled = resource
+        .skipped
+        .iter()
+        .find(|s| s.name == "paidAccess.enabled")
+        .unwrap();
+    assert_eq!(
+        enabled.reason,
+        "paidAccess.price must be sent with it, and its live value could not be read"
+    );
+    let report = env.apply(&defs, project, &mut State::new()).await;
+    assert!(env.writes().is_empty());
+    let result = &report.resources[0];
+    assert!(result.written.is_empty());
+    assert_eq!(result.outcome, Outcome::Unchanged);
+    env.assert_writes_are_among(&[]);
+}
+
+#[tokio::test]
+async fn a_readable_property_sent_with_a_change_is_shown_in_the_plan_and_sent() {
+    let env = Env::new("readable-price");
+    let defs = [definition("experience")];
+    let project = json!({"experience":{"paidAccess":{"enabled":true}}});
+    env.route(
+        Method::Get,
+        PRICE_READ,
+        200,
+        json!({"isForSale":false,"price":50}),
+    );
+    env.route(Method::Patch, PRICE_WRITE, 200, json!({}));
+    let planned = env.plan(&defs, project.clone(), &State::new()).await;
+    let resource = &planned.resources[0];
+    assert_eq!(resource.changes.len(), 1);
+    assert_eq!(
+        sent_along(&defs[0], resource),
+        [(0, vec!["paidAccess.price".to_owned()])]
+    );
+    let report = env.apply(&defs, project, &mut State::new()).await;
+    assert_eq!(body(&env.writes()[0]), json!({"isForSale":true,"price":50}));
+    let result = &report.resources[0];
+    assert!(result.written.contains(&"paidAccess.price".to_owned()));
+    assert!(result.skipped.is_empty());
+    env.assert_writes_are_among(&[(Method::Patch, PRICE_WRITE)]);
+}
+
+// Finding 8: a stored identity follows a response only when the plan found it current.
+
+#[tokio::test]
+async fn a_metadata_only_write_leaves_a_file_identity_the_plan_could_not_check() {
+    let env = Env::new("identity-drift");
+    let defs = [definition("asset")];
+    env.file("model.rbxm", b"local-original");
+    let hash = file_sha256(&env.dir.join("model.rbxm")).unwrap();
+    let mut state = bound("assets.model", "555");
+    state.bind_file("assets.model", "file", FileBinding::new(&hash, "1", false));
+    // The plan's read has no revision field at all, so the file's identity is unknown to it.
+    env.once(
+        Method::Get,
+        "assets/v1/assets/555",
+        200,
+        json!({"assetId":"555","displayName":"Old"}),
+    );
+    env.route(
+        Method::Get,
+        "assets/v1/assets/555",
+        200,
+        json!({"assetId":"555","displayName":"New","revisionId":"3"}),
+    );
+    env.route(
+        Method::Patch,
+        "assets/v1/assets/555",
+        200,
+        json!({"done":true,"response":{"assetId":"555","revisionId":"3"}}),
+    );
+    let project = json!({"assets":{"model":{"name":"New","file":"model.rbxm"}}});
+    let report = env.apply(&defs, project.clone(), &mut state).await;
+    assert!(report.resources[0].skipped.iter().any(|s| s.name == "file"));
+    assert_eq!(
+        state.resource("assets.model").unwrap().files["file"].remote_id,
+        "1"
+    );
+    // The next plan still sees what it would have seen: Roblox's file is not the recorded one.
+    let next = env.plan(&defs, project, &state).await;
+    assert!(next.has_changes());
+    assert!(next.resources[0].changes.iter().any(|c| c.name == "file"));
+    env.assert_writes_are_among(&[(Method::Patch, "assets/v1/assets/555")]);
+}
+
+#[tokio::test]
+async fn a_metadata_only_write_brings_an_identity_up_to_date_when_the_plan_found_it_current() {
+    let env = Env::new("identity-current");
+    let defs = [definition("asset")];
+    env.file("model.rbxm", b"local-original");
+    let hash = file_sha256(&env.dir.join("model.rbxm")).unwrap();
+    let mut state = bound("assets.model", "555");
+    state.bind_file("assets.model", "file", FileBinding::new(&hash, "1", false));
+    env.once(
+        Method::Get,
+        "assets/v1/assets/555",
+        200,
+        json!({"assetId":"555","displayName":"Old","revisionId":"1"}),
+    );
+    env.route(
+        Method::Get,
+        "assets/v1/assets/555",
+        200,
+        json!({"assetId":"555","displayName":"New","revisionId":"3"}),
+    );
+    env.route(
+        Method::Patch,
+        "assets/v1/assets/555",
+        200,
+        json!({"done":true,"response":{"assetId":"555","revisionId":"3"}}),
+    );
+    let project = json!({"assets":{"model":{"name":"New","file":"model.rbxm"}}});
+    let report = env.apply(&defs, project.clone(), &mut state).await;
+    assert!(report.resources[0].skipped.is_empty(), "{report:?}");
+    assert_eq!(
+        state.resource("assets.model").unwrap().files["file"].remote_id,
+        "3"
+    );
+    assert!(!env.plan(&defs, project, &state).await.has_changes());
+    env.assert_writes_are_among(&[(Method::Patch, "assets/v1/assets/555")]);
+}
+
+// Finding 9: an unchanged identity is not evidence of an upload.
+
+#[tokio::test]
+async fn a_read_back_that_still_shows_the_old_icon_does_not_confirm_the_upload() {
+    let env = Env::new("stale-file-confirm");
+    let defs = [definition("pass")];
+    env.file("icon.png", b"old");
+    let old_hash = file_sha256(&env.dir.join("icon.png")).unwrap();
+    let mut state = bound("passes.vip", "10");
+    state.bind_file(
+        "passes.vip",
+        "icon",
+        FileBinding::new(&old_hash, "777", false),
+    );
+    env.file("icon.png", b"new");
+    env.route(Method::Patch, "game-passes/10", 200, json!({}));
+    env.route(
+        Method::Get,
+        "game-passes/10/creator",
+        200,
+        json!({"iconAssetId":777}),
+    );
+    let project = json!({"passes":{"vip":{"icon":"icon.png"}}});
+    let report = env.apply(&defs, project.clone(), &mut state).await;
+    let unconfirmed = &report.resources[0].unconfirmed;
+    assert_eq!(unconfirmed.len(), 1, "{unconfirmed:?}");
+    assert_eq!(unconfirmed[0].name, "icon");
+    assert!(
+        unconfirmed[0]
+            .reason
+            .contains("still reports the previous file")
+    );
+    let binding = &state.resource("passes.vip").unwrap().files["icon"];
+    assert_eq!(binding.remote_id, "777");
+    assert_eq!(binding.sha256, old_hash);
+    assert!(env.plan(&defs, project, &state).await.has_changes());
+    env.assert_writes_are_among(&[(Method::Patch, "game-passes/10")]);
+}
+
+#[tokio::test]
+async fn a_read_back_with_a_new_icon_identity_confirms_the_upload() {
+    let env = Env::new("fresh-file-confirm");
+    let defs = [definition("pass")];
+    env.file("icon.png", b"old");
+    let old_hash = file_sha256(&env.dir.join("icon.png")).unwrap();
+    let mut state = bound("passes.vip", "10");
+    state.bind_file(
+        "passes.vip",
+        "icon",
+        FileBinding::new(&old_hash, "777", false),
+    );
+    env.file("icon.png", b"new");
+    let new_hash = file_sha256(&env.dir.join("icon.png")).unwrap();
+    env.route(Method::Patch, "game-passes/10", 200, json!({}));
+    env.route(
+        Method::Get,
+        "game-passes/10/creator",
+        200,
+        json!({"iconAssetId":888}),
+    );
+    let project = json!({"passes":{"vip":{"icon":"icon.png"}}});
+    let report = env.apply(&defs, project, &mut state).await;
+    assert!(report.resources[0].unconfirmed.is_empty());
+    let binding = &state.resource("passes.vip").unwrap().files["icon"];
+    assert_eq!(binding.remote_id, "888");
+    assert_eq!(binding.sha256, new_hash);
+    env.assert_writes_are_among(&[(Method::Patch, "game-passes/10")]);
+}
+
+// Item 13: a replacement's old item, removed by setting values, stays until they read back as set.
+
+fn thumbnail_removed_by_setting_alt_text() -> Definition {
+    let mut d = definition("thumbnail");
+    d.order = None;
+    d.remove = RemoveDef::Set(vec![("altText".to_owned(), json!("removed"))]);
+    d
+}
+
+fn replacement_routes(env: &Env, old_alt_text: &str) {
+    env.route(
+        Method::Get,
+        "source-language/games/100",
+        200,
+        json!({"languageCode":"en"}),
+    );
+    env.once(
+        Method::Get,
+        "game-thumbnails/games/100/images",
+        200,
+        json!({"data":[{"languageCode":"en","mediaAssets":[{"mediaAssetId":10,"mediaAssetAltText":"Hero"}]}]}),
+    );
+    env.route(
+        Method::Get,
+        "game-thumbnails/games/100/images",
+        200,
+        json!({"data":[{"languageCode":"en","mediaAssets":[
+            {"mediaAssetId":20,"mediaAssetAltText":""},
+            {"mediaAssetId":10,"mediaAssetAltText":old_alt_text}
+        ]}]}),
+    );
+    env.route(
+        Method::Post,
+        "language-codes/en/image",
+        200,
+        json!({"mediaAssetId":20}),
+    );
+    env.route(Method::Post, "language-codes/en/alt-text", 200, json!({}));
+}
+
+#[tokio::test]
+async fn a_replacement_fails_when_its_old_item_was_not_seen_removed_by_setting_values() {
+    let env = Env::new("replace-set-unconfirmed");
+    env.file("hero.png", b"new-image");
+    let mut state = bound("thumbnails.hero", "10");
+    replacement_routes(&env, "Hero");
+    let report = env
+        .apply(
+            &[thumbnail_removed_by_setting_alt_text()],
+            json!({"thumbnails":{"hero":{"image":"hero.png"}}}),
+            &mut state,
+        )
+        .await;
+    let result = &report.resources[0];
+    assert_eq!(result.outcome, Outcome::Failed, "{result:?}");
+    let error = result.error.clone().unwrap();
+    assert!(error.contains("20") && error.contains("10"), "{error}");
+    assert_eq!(state.resource("thumbnails.hero").unwrap().id, "20");
+    env.assert_writes_are_among(&[
+        (Method::Post, "language-codes/en/image"),
+        (Method::Post, "language-codes/en/alt-text"),
+    ]);
+}
+
+#[tokio::test]
+async fn a_replacement_is_complete_when_its_old_item_reads_back_as_removed() {
+    let env = Env::new("replace-set-confirmed");
+    env.file("hero.png", b"new-image");
+    let mut state = bound("thumbnails.hero", "10");
+    replacement_routes(&env, "removed");
+    let report = env
+        .apply(
+            &[thumbnail_removed_by_setting_alt_text()],
+            json!({"thumbnails":{"hero":{"image":"hero.png"}}}),
+            &mut state,
+        )
+        .await;
+    let result = &report.resources[0];
+    assert_eq!(result.outcome, Outcome::Replaced, "{result:?}");
+    assert_eq!(state.resource("thumbnails.hero").unwrap().id, "20");
+    env.assert_writes_are_among(&[
+        (Method::Post, "language-codes/en/image"),
+        (Method::Post, "language-codes/en/alt-text"),
+    ]);
+}
+
+// Item 14: a property the project sets that nothing can write is a skip in the plan.
+
+#[tokio::test]
+async fn a_property_that_nothing_can_write_is_a_skip_in_the_plan() {
+    let env = Env::new("no-write");
+    let mut d = definition("pass");
+    d.properties
+        .iter_mut()
+        .find(|(n, _)| n == "description")
+        .unwrap()
+        .1
+        .write
+        .clear();
+    env.route(
+        Method::Get,
+        "game-passes/10/creator",
+        200,
+        json!({"description":"Old"}),
+    );
+    let defs = [d];
+    let project = json!({"passes":{"vip":{"description":"New"}}});
+    let mut state = bound("passes.vip", "10");
+    let planned = env.plan(&defs, project.clone(), &state).await;
+    assert!(!planned.has_changes());
+    assert_eq!(planned.resources[0].action, Action::None);
+    let skip = planned.resources[0]
+        .skipped
+        .iter()
+        .find(|s| s.name == "description")
+        .unwrap();
+    assert_eq!(skip.reason, "rollout cannot write description");
+    let report = env.apply(&defs, project, &mut state).await;
+    assert!(env.writes().is_empty());
+    assert_eq!(report.resources[0].outcome, Outcome::Unchanged);
+    env.assert_writes_are_among(&[]);
+}

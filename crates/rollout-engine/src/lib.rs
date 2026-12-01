@@ -3,6 +3,7 @@
 //! See `docs/02-architecture.md` and `docs/07-project-and-cli.md`.
 
 pub mod apply;
+pub mod companions;
 pub mod doctor;
 pub mod import;
 pub mod plan;
@@ -46,6 +47,7 @@ pub use apply::{
     ApplyInput, ApplyOptions, ApplyReport, OrderOutcome, OrderResult, Outcome, ResourceResult,
     STALE_PLAN_MESSAGE, apply, apply_plan, apply_plan_timed, apply_timed,
 };
+pub use companions::sent_along;
 pub use doctor::{
     AuthNeed, Check, CookieProperty, CookieWrite, CredentialReport, DoctorReport, OperationUse,
     check_credentials, cookie_properties, cookie_writes, operations_used, properties_set,

@@ -96,6 +96,34 @@ properties:
     read: lang:/languageCode
 "#;
 
+/// The experience with the icon's ID settable, and something to write each property that is
+/// compared: a plan does not offer a change to a property that nothing writes.
+fn settable_experience() -> String {
+    EXPERIENCE
+        .replace(
+            "    omitted-when-unset: true
+    read-only: true
+",
+            "    omitted-when-unset: true
+    write: setLanguage:/
+",
+        )
+        .replace(
+            "    read: targets:/sourceLanguage
+",
+            "    read: targets:/sourceLanguage
+    write: setLanguage:/
+",
+        )
+        .replace(
+            "    read: cloud:/displayName
+",
+            "    read: cloud:/displayName
+    write: setLanguage:/
+",
+        )
+}
+
 fn definitions(texts: &[&str]) -> Vec<Definition> {
     texts
         .iter()
@@ -250,7 +278,7 @@ async fn a_property_read_through_a_selection_step_is_compared() {
     let (client, transport) = routed_client();
     routes(&transport);
     // The read-only property cannot be set, so give the icon its own string property.
-    let text = EXPERIENCE.replace("    read-only: true\n", "");
+    let text = settable_experience();
     let defs = definitions(&[&text]);
     let same = run_plan(
         &client,
@@ -295,7 +323,7 @@ async fn a_failed_context_skips_what_depends_on_it_and_plans_the_rest() {
             200,
             json!({"displayName": "Old name"}),
         );
-    let text = EXPERIENCE.replace("    read-only: true\n", "");
+    let text = settable_experience();
     let found = run_plan(
         &client,
         &definitions(&[&text]),

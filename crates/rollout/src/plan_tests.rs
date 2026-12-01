@@ -906,7 +906,9 @@ spec:
         servers: [{url: https://develop.roblox.com}]
         security: []
         x-rollout-source: undocumented
-resources:
+";
+
+const TRIAL_READ_PATCH: &str = "resources:
   experience:
     read:
       trial: {op: 'GET develop/v1/rollout-trial'}
@@ -916,10 +918,36 @@ resources:
         read: trial:/trialDays
 ";
 
+/// The same, with a call that writes the trial days, which Roblox does not document either.
+const TRIAL_WRITE_PATCH: &str =
+    "rollout-patch: {reason: Write the trial days with an endpoint Roblox does not document}
+spec:
+  paths:
+    /v1/rollout-trial:
+      patch:
+        operationId: RolloutTrialSet
+        servers: [{url: https://develop.roblox.com}]
+        security: []
+        x-rollout-source: undocumented
+resources:
+  experience:
+    update:
+      trial:
+        op: 'PATCH develop/v1/rollout-trial'
+        body: json
+    properties:
+      trialDays:
+        write: trial:/trialDays
+";
+
 #[test]
 fn a_property_read_through_an_undocumented_operation_is_labelled_too() {
     let project = Project::with_yml(&project_text("experience:\n  trialDays: 7\n"));
-    project.write("patches/trial.yml", TRIAL_OPERATION_PATCH);
+    project.write(
+        "patches/trial.yml",
+        &format!("{TRIAL_OPERATION_PATCH}{TRIAL_READ_PATCH}"),
+    );
+    project.write("patches/trial-write.yml", TRIAL_WRITE_PATCH);
     let transport = FakeTransport::new();
     transport.push_json(200, json!({"trialDays": 3}));
     let result = project.plan(&["--env", "production"], transport);
@@ -932,6 +960,49 @@ fn a_property_read_through_an_undocumented_operation_is_labelled_too() {
         result.out
     );
     assert!(result.out.contains("does not document"), "{}", result.out);
+}
+
+#[test]
+fn a_property_that_nothing_can_write_is_skipped_not_shown_as_a_change() {
+    let project = Project::with_yml(&project_text("experience:\n  trialDays: 7\n"));
+    project.write(
+        "patches/trial.yml",
+        &format!("{TRIAL_OPERATION_PATCH}{TRIAL_READ_PATCH}"),
+    );
+    let transport = FakeTransport::new();
+    transport.push_json(200, json!({"trialDays": 3}));
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .out
+            .contains("    ? trialDays: skipped (rollout cannot write trialDays)\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains("Plan: no changes. 1 property skipped."),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn a_property_that_is_sent_with_a_change_is_named_under_it() {
+    let project = Project::with_yml(&project_text(
+        "experience:\n  paidAccess:\n    enabled: true\n",
+    ));
+    let transport = FakeTransport::new();
+    transport.push_json(200, json!({"isForSale": false, "price": 50}));
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains(
+            "    paidAccess.enabled: false \u{2192} true\n        sent with it: paidAccess.price\n"
+        ),
+        "{}",
+        result.out
+    );
 }
 
 // ------------------------------------------------ translators and plugins

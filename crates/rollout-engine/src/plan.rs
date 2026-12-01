@@ -9,8 +9,8 @@ use rollout_client::{CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
 use rollout_lenient::Warnings;
 use rollout_resources::{
-    Definition, Difference, Observed, ParamContext, PropertyDef, PropertyKind, Sources, compare,
-    listing_uses_context, missing_required, normalize_desired, observe_property,
+    ContextValues, Definition, Difference, Observed, ParamContext, PropertyDef, PropertyKind,
+    Sources, compare, listing_uses_context, missing_required, normalize_desired, observe_property,
     reading_uses_context, reads_item, sources_needed,
 };
 use rollout_state::{ResourceState, State};
@@ -43,6 +43,11 @@ pub struct Plan {
     /// whose order could not be compared. After `resources`, in definition order.
     pub orders: Vec<OrderPlan>,
     pub warnings: Warnings,
+    /// The context values each kind's reads used, by kind, as they were when the plan read them.
+    /// Apply uses these, so that what it writes goes where the plan said, even when the apply
+    /// itself changes the property a context value is read from (the source language). A kind
+    /// whose context was not read, or could not be, is not here. Not part of the JSON output.
+    pub contexts: Vec<(String, ContextValues)>,
 }
 
 /// What would happen to the order of one section's items ("Order" in `docs/13`).
@@ -400,13 +405,27 @@ async fn plan_existing<T: Transport, C: Clock>(
         .filter(|n| !matches!(files.get(n), Some(FileCheck::Settled(_))))
         .collect();
     // A property that another lists under `sent-with` is read when the project does not set it:
-    // it travels with a change, with its live value.
-    let listed: Vec<&str> = desired
-        .iter()
-        .filter_map(|(n, _)| definition.property(n))
-        .flat_map(|p| p.sent_with.iter().map(String::as_str))
-        .filter(|n| !desired.iter().any(|(d, _)| d == n))
-        .collect();
+    // it travels with a change, with its live value. What it lists in turn is read too. A file is
+    // not read: its live value is an identity, which is never something to send.
+    let mut listed: Vec<&str> = Vec::new();
+    let mut next = 0;
+    let mut roots: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
+    while let Some(root) = roots.get(next).copied() {
+        next += 1;
+        let Some(property) = definition.property(root) else {
+            continue;
+        };
+        for name in property.sent_with.iter().map(String::as_str) {
+            if desired.iter().any(|(d, _)| d == name)
+                || listed.contains(&name)
+                || definition.property(name).is_some_and(is_file)
+            {
+                continue;
+            }
+            listed.push(name);
+            roots.push(name);
+        }
+    }
     needed_properties.extend(listed.iter().copied());
     let mut names = sources_needed(definition, Some(&needed_properties));
     if let Some(source) = identify
@@ -519,30 +538,58 @@ async fn plan_existing<T: Transport, C: Clock>(
         .any(|c| definition.property(&c.name).is_some_and(|p| p.recreate));
     if !replacing {
         // A changed property that no update target writes, in an item that is not being
-        // replaced, can only be set when the item is created: say so here instead of offering a
-        // change that apply cannot make.
+        // replaced, cannot be changed by an update: say so here instead of offering a change
+        // that apply cannot make. One that has a `create` binding can be set only when the item
+        // is created; one with no write at all cannot be set by rollout.
         let changed: Vec<(String, Value)> = changes
             .iter()
             .map(|c| (c.name.clone(), c.to.clone()))
             .collect();
-        if let Ok((_, create_only)) = rollout_resources::update_targets(definition, &changed) {
+        if let Ok((_, unwritable)) = rollout_resources::update_targets(definition, &changed) {
             changes.retain(|change| {
-                // Only a property that has a create binding is "create-only". One with no write
-                // at all is left as it was: apply skips it with its own reason.
-                let is_create_only = create_only.contains(&change.name)
-                    && definition.property(&change.name).is_some_and(|p| {
-                        p.write
-                            .iter()
-                            .chain(p.flag_writes.iter().map(|(_, r)| r))
-                            .any(|r| r.target == "create")
-                    });
-                if is_create_only {
-                    skipped.push(Skipped {
-                        name: change.name.clone(),
-                        reason: format!("{} can only be set when the item is created", change.name),
-                    });
+                if !unwritable.contains(&change.name) {
+                    return true;
                 }
-                !is_create_only
+                let create_only = definition.property(&change.name).is_some_and(|p| {
+                    p.write
+                        .iter()
+                        .chain(p.flag_writes.iter().map(|(_, r)| r))
+                        .any(|r| r.target == "create")
+                });
+                skipped.push(Skipped {
+                    name: change.name.clone(),
+                    reason: if create_only {
+                        format!("{} can only be set when the item is created", change.name)
+                    } else {
+                        format!("rollout cannot write {}", change.name)
+                    },
+                });
+                false
+            });
+        }
+        // A change whose companions the plan can already see cannot be sent is a skip here, so
+        // that the plan and the apply say the same. A skip can take another change's companion
+        // with it, so this goes on until nothing more moves.
+        loop {
+            let unread = crate::companions::unread_names(&skipped);
+            let known = crate::companions::Known {
+                desired,
+                live: &live,
+                unread: &unread,
+            };
+            let refused = changes.iter().enumerate().find_map(|(index, change)| {
+                crate::companions::together(definition, &change.name, &change.to, known)
+                    .err()
+                    .filter(|refused| refused.in_plan)
+                    .map(|refused| (index, refused.reason))
+            });
+            let Some((index, reason)) = refused else {
+                break;
+            };
+            let change = changes.remove(index);
+            skipped.push(Skipped {
+                name: change.name,
+                reason,
             });
         }
     }
@@ -944,6 +991,7 @@ pub async fn plan<T: Transport, C: Clock>(
     let mut warnings = Warnings::new();
     let mut resources = Vec::new();
     let mut orders = Vec::new();
+    let mut contexts: Vec<(String, ContextValues)> = Vec::new();
     for (definition, section_key, parsed) in &checked {
         let definition = *definition;
         let section_key = *section_key;
@@ -968,6 +1016,7 @@ pub async fn plan<T: Transport, C: Clock>(
                     .plan,
                 );
             }
+            contexts.extend(cache.values().map(|v| (definition.kind.clone(), v)));
             continue;
         }
 
@@ -1077,12 +1126,14 @@ pub async fn plan<T: Transport, C: Clock>(
                 input,
             ));
         }
+        contexts.extend(cache.values().map(|v| (definition.kind.clone(), v)));
     }
     Ok(Plan {
         universe: input.universe.to_owned(),
         resources,
         orders,
         warnings,
+        contexts,
     })
 }
 
