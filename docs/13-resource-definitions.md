@@ -1,0 +1,235 @@
+# Resource definition format
+
+This is the reference for the files under `resources/`. [05-resources.md](05-resources.md) explains why they exist; this file says exactly what goes in one.
+
+Status: **Proposed**, written 2026-12-01 for milestone M4. Reads are specified here. The write keys are reserved and described briefly; M5 fills them in.
+
+## Where definitions live
+
+- One YAML file per resource kind in `resources/` at the repository root: `experience.yml`, `place.yml`, `pass.yml`, `product.yml`, `badge.yml`.
+- They are compiled into the binary. A project can patch them later (M7).
+- They are data. No Rust code names a Roblox endpoint or field.
+
+## A complete example
+
+```yaml
+kind: badge
+section: badges              # the key in rollout.yml. Omitted for a singleton.
+parent: experience
+
+label:
+  from: main:/name           # import turns this into a label, e.g. "First Capture" -> firstCapture
+
+list:
+  op: GET badges/v1/universes/{universeId}/badges
+  params: { universeId: $experience.id, limit: 100 }
+  anonymous: true            # labelled cookie-only in the spec; answers without credentials
+  items: /data
+  id: /id
+  page: { param: cursor, next: /nextPageCursor }
+
+read:
+  main:
+    op: GET badges/v1/badges/{badgeId}
+    params: { badgeId: $id }
+    anonymous: true
+
+properties:
+  name:
+    type: string
+    read: main:/name
+  description:
+    type: string
+    read: main:/description
+    default: ""
+  enabled:
+    type: boolean
+    read: main:/enabled
+  icon:
+    type: file
+    read: main:/iconImageId
+    extension: png
+    import:
+      - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
+        params: { assetId: $value }
+        location: /location
+      - op: GET thumbnails/v1/badges/icons
+        params: { badgeIds: $id, size: 150x150, format: Png }
+        location: /data/0/imageUrl
+        lossy: true
+```
+
+## Top-level keys
+
+| Key | Required | Meaning |
+|---|---|---|
+| `kind` | yes | The unique name of the resource kind. |
+| `section` | unless `singleton` | The key in `rollout.yml` that holds a map from label to properties. |
+| `singleton` | no | `true` when there is exactly one, with no label. The experience is the only one. |
+| `parent` | no | The kind this one belongs to. Gives params access to `$parent.id`. |
+| `label` | unless `singleton` | How import names an existing item. See "Labels". |
+| `list` | unless `singleton` | How to find every existing item. |
+| `read` | yes | One or more named sources of live values. |
+| `properties` | yes | The properties, in the order they are written to `rollout.yml`. |
+| `create`, `update`, `remove` | no | Reserved for M5. A loader must accept them and keep them, and must not act on them. |
+
+Unknown top-level keys are an error, so a typo is caught.
+
+## Sources
+
+A source is one call whose response properties are read from.
+
+```yaml
+read:
+  cloud:
+    op: GET apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+  public:
+    op: GET develop/v1/universes/{universeId}
+    params: { universeId: $id }
+```
+
+| Key | Meaning |
+|---|---|
+| `op` | An operation ID from the spec. |
+| `params` | Parameter name to value. See "Parameter values". |
+| `anonymous` | `true` sends no credential, whatever the spec says. Use only where a live check showed the endpoint is public. |
+| `optional` | `true` means a failure of this source (for example no cookie) makes its properties unknown, not the whole read. |
+
+Two source names are built in:
+
+- `item`: the item as it appeared in the `list` response. Use it when the list already returns everything, to avoid one call per item.
+- Every name under `read`.
+
+A source is only called when a property that will be read is bound to it.
+
+## `list`
+
+| Key | Meaning |
+|---|---|
+| `op`, `params`, `anonymous` | As for a source. |
+| `items` | Pointer to the array of items in the response. A missing array means no items. |
+| `id` | Pointer, within one item, to its Roblox ID. |
+| `page` | Optional. `param` is the request parameter that carries the cursor; `next` is the pointer to the next cursor in the response. Listing stops when `next` is absent or empty. |
+
+## Parameter values
+
+| Form | Meaning |
+|---|---|
+| a plain value | Sent as is. |
+| `$id` | This resource's Roblox ID. |
+| `$experience.id` | The universe ID of the environment. |
+| `$parent.id` | The parent resource's Roblox ID. |
+| `$value` | In a file property's `import` entry only: the identity value the property read. |
+
+## Properties
+
+Each property has a `type` and usually a `read`.
+
+`read` is `source:pointer`, where the pointer is RFC 6901. It may also be a list of alternatives, tried in order; the first that yields a value wins. Use a list when a field has two known names.
+
+A property name may contain dots. `socialLinks.discord.title` appears in `rollout.yml` as nested maps.
+
+| Key | Applies to | Meaning |
+|---|---|---|
+| `type` | all | One of the types below. |
+| `read` | all | Where the live value comes from. Omit for a property that cannot be read. |
+| `default` | all | The value that means the same as "not set on Roblox". A live value that is absent reads as this. |
+| `read-only` | all | `true` for a value rollout reports and never changes. Import leaves it out of `rollout.yml`. |
+| `undocumented` | all | `true` when the spec's response schema omits the field but the live API returns it. Skips the contract check for this pointer. |
+| `verified` | all | `documented`, `probed` or `verified`. Defaults to `documented`. See [09-verification.md](09-verification.md). |
+| `write` | all | Reserved for M5. |
+
+### Types
+
+| Type | Value in `rollout.yml` | Extra keys |
+|---|---|---|
+| `string` | text | |
+| `integer` | whole number | |
+| `number` | number | |
+| `boolean` | `true` or `false` | |
+| `enum` | one of the names | `values`: a list of `{ name, wire, number }`. `name` is the spelling in `rollout.yml`. `wire` is the API's spelling and defaults to `name`. `number` is optional, for endpoints that use numbers. |
+| `flags` | a sorted list of names | `members`: name to `source:pointer` of a boolean. The value lists the members that are true. If any member is unknown, the property is unknown. |
+| `file` | a path relative to the project | `extension`, and `import`: download sources tried in order. See "Files". |
+
+### What a read produces
+
+Reading a property gives one of three results, as in `rollout-lenient`:
+
+- **Known**: a value in the same form `rollout.yml` uses. Enums are translated to their `name`.
+- **Absent**: nothing set. If the property has a `default`, the result is known with that value.
+- **Unknown**: something was there and could not be used, or the source failed. A warning says why.
+
+## Grades
+
+The grade is derived, not declared:
+
+| Property | Grade |
+|---|---|
+| type `file` | identity |
+| no `read` | none |
+| anything else | full |
+
+## Files
+
+A `file` property's `read` gives an identity: an asset ID or a version number. It is never compared with file contents.
+
+`import` lists download sources, best first:
+
+| Key | Meaning |
+|---|---|
+| `op`, `params`, `anonymous` | The call to make. |
+| `location` | Pointer to a URL in the response. rollout then downloads that URL with no credentials. |
+| `body` | `true` when the response itself is the file. Use this or `location`. |
+| `lossy` | `true` when the download is a re-rendered copy, such as a thumbnail. |
+
+`extension` is the file extension import uses when the download does not say.
+
+## Labels
+
+Import needs a name for each existing item.
+
+```yaml
+label:
+  fixed:
+    - { when: main:/root, equals: true, use: start }
+  from: main:/displayName
+```
+
+- `fixed` rules are tried first. The first whose pointer reads as `equals` gives the label.
+- Otherwise the value at `from` is turned into a label: lower camel case, letters and digits only, starting with a letter. An empty result becomes the kind's name.
+- If a label is already taken, a number is appended: `vip`, `vip2`.
+
+## Contract rules
+
+A test checks every definition against the pinned spec. These are errors:
+
+- an `op` that the spec does not have;
+- a parameter name the operation does not list, on any `params`;
+- a `read`, `items`, `id`, `page.next` or `location` pointer that is not in the operation's 2xx response schema, unless the property is `undocumented`;
+- a `read` that names a source the definition does not have;
+- `$value` outside a file `import`, or `$parent.id` with no `parent`;
+- an enum with duplicate names, wire values or numbers;
+- a `flags` member whose pointer is not a boolean in the schema.
+
+Array indices in a pointer match any element of the array in the schema.
+
+A second check, run nightly against the sandbox, calls every read and confirms the fields are really there. It is what moves a property's `verified` level.
+
+## Reserved for M5
+
+```yaml
+create:
+  op: POST badges/v1/universes/{universeId}/badges
+  params: { universeId: $experience.id }
+  id: /id                      # where the new resource's ID is in the response
+  costs-robux: true
+update:
+  op: PATCH badges/v1/badges/{badgeId}
+  params: { badgeId: $id }
+remove: none
+
+properties:
+  enabled:
+    write: { create: isActive, update: enabled }
+```

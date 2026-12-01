@@ -18,6 +18,7 @@ This folder is the plan for building rollout. Nothing in it is implemented yet.
 | [10-roadmap.md](10-roadmap.md) | Milestones, tasks and acceptance criteria, in build order. |
 | [11-decisions.md](11-decisions.md) | What has been decided, what is only proposed, and what is still open. |
 | [12-build-agents.md](12-build-agents.md) | Which coding agent builds what, and how work passes between them. |
+| [13-resource-definitions.md](13-resource-definitions.md) | The exact format of the files under `resources/`. |
 | [STATUS.md](STATUS.md) | What is done, in progress and next. Updated at every handoff. |
 
 ## How to read the labels

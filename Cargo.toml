@@ -16,6 +16,8 @@ rollout-lenient = { path = "crates/rollout-lenient" }
 rollout-http = { path = "crates/rollout-http" }
 rollout-client = { path = "crates/rollout-client" }
 rollout-state = { path = "crates/rollout-state" }
+rollout-resources = { path = "crates/rollout-resources" }
+rollout-engine = { path = "crates/rollout-engine" }
 
 # External crates. Add new ones here, then reference them with `workspace = true`.
 serde = { version = "1", features = ["derive"] }
@@ -27,6 +29,7 @@ percent-encoding = "2"
 clap = { version = "4", features = ["derive"] }
 dotenvy = "0.15"
 sha2 = "0.10"
+serde_yaml_ng = "0.10"
 
 # No `unwrap`, `expect` or `panic!` outside tests. See AGENTS.md rule 2.
 # The test exemptions are in clippy.toml.
