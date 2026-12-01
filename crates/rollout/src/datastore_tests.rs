@@ -823,6 +823,22 @@ fn datastore_import_writes_only_remote_state_and_preserves_the_setting() {
             "https://gameinternationalization.roblox.com/v1/game-thumbnails/games/100/images",
             json!({"data": [{"languageCode": "en", "mediaAssets": []}]}),
         ),
+        (
+            "https://gameinternationalization.roblox.com/v1/source-language/games/100",
+            json!({"languageCode": "en"}),
+        ),
+        (
+            "https://gameinternationalization.roblox.com/v1/supported-languages/games/100",
+            json!({"data": []}),
+        ),
+        (
+            "https://gameinternationalization.roblox.com/v1/source-language/games/100",
+            json!({"languageCode": "en"}),
+        ),
+        (
+            "https://gameinternationalization.roblox.com/v1/name-description/games/100",
+            json!({"data": []}),
+        ),
     ] {
         t.json(Method::Get, url, 200, body);
     }

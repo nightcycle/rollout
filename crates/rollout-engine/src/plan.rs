@@ -749,7 +749,9 @@ pub async fn plan<T: Transport, C: Clock>(
         let mut listed: Option<Result<Vec<LiveItem>, String>> = None;
         for (label, address, desired) in parsed {
             match input.state.resource(address) {
-                None if definition.id_is_label() => {
+                // A kind that names its items and lists them: the list says whether one exists,
+                // whatever state says (see `plan_named`).
+                bound if definition.id_is_label() && (bound.is_none() || has_list(definition)) => {
                     resources.push(
                         plan_named(
                             client,
@@ -851,9 +853,17 @@ pub async fn plan<T: Transport, C: Clock>(
     })
 }
 
-/// Plan an item named by the project that state does not bind yet. Its ID is its label, so the
-/// plan reads it by that and lets the answer say whether it exists ("Items named by the project"
-/// in `docs/13`).
+fn has_list(definition: &Definition) -> bool {
+    definition.list.is_some()
+}
+
+/// Plan an item named by the project. Its ID is its label, so the plan reads it by that and lets
+/// the answer say whether it exists ("Items named by the project" in `docs/13`).
+///
+/// In a kind with a `list`, the list decides, after its filters: the label is among the items or
+/// it is not. A source under `read` then only feeds a context value or a property, and is not the
+/// read that identifies the item. Without a `list`, the first source under `read` that is not
+/// `optional` decides.
 async fn plan_named<T: Transport, C: Clock>(
     client: &Client<T, C>,
     definition: &Definition,
@@ -864,15 +874,24 @@ async fn plan_named<T: Transport, C: Clock>(
     listed: &mut Option<Result<Vec<LiveItem>, String>>,
 ) -> Result<ResourcePlan, EngineError> {
     let id = label.as_str();
-    let identify = identifying_source(definition);
-    // With no source to identify it, the kind's list does: the label is there or it is not.
-    let by_list = identify.is_none() && definition.list.is_some();
+    // The kind's list says whether the label is there. Only a kind that cannot be listed is told
+    // apart by a read of the item.
+    let by_list = definition.list.is_some();
+    let identify = if by_list {
+        None
+    } else {
+        identifying_source(definition)
+    };
     let names: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
     let mut absent_from_list = false;
+    let mut list_failure: Option<String> = None;
     let item = if by_list || reads_item(definition, Some(&names)) {
         let listing = list_once(client, definition, input, cache, warnings, listed).await;
         absent_from_list =
             by_list && matches!(listing, Ok(items) if !items.iter().any(|i| i.id == id));
+        if by_list && let Err(reason) = listing {
+            list_failure = Some(reason.clone());
+        }
         ItemRead::from_list(listing, id)
     } else {
         ItemRead::NotNeeded
@@ -886,7 +905,7 @@ async fn plan_named<T: Transport, C: Clock>(
         address,
         id,
         desired,
-        None,
+        input.state.resource(address),
         &item,
         cache,
         input,
@@ -903,7 +922,18 @@ async fn plan_named<T: Transport, C: Clock>(
     };
     if !(existing.gone || absent_from_list) {
         warnings.extend(read_warnings);
-        return Ok(existing.plan);
+        let mut plan = existing.plan;
+        // With the list unreadable, nothing says whether the item exists, even when no property
+        // of it was compared.
+        if let Some(reason) = list_failure
+            && plan.skipped.is_empty()
+        {
+            plan.skipped.push(Skipped {
+                name: "(list)".to_owned(),
+                reason: format!("could not tell whether {id} exists: {reason}"),
+            });
+        }
+        return Ok(plan);
     }
     if definition.create.is_some() {
         return plan_create(client, definition, address, desired, input, Some(id));

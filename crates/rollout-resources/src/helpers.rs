@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use serde_json::{Map, Value};
 
-use crate::definition::{Definition, ParamValue, PropertyDef, ReadRef};
+use crate::definition::{Definition, ParamValue, PropertyDef, ReadRef, context_name};
 use crate::desired::value_eq;
 use crate::observe::Sources;
 
@@ -87,7 +87,7 @@ pub(crate) fn fresh_value(fresh: &[FreshValue], reference: &ReadRef) -> Result<V
 }
 
 /// The text of one context value, or the error that says why there is none.
-fn context_text(
+pub(crate) fn context_text(
     context: &[(String, Result<String, String>)],
     name: &str,
 ) -> Result<String, String> {
@@ -189,12 +189,17 @@ fn target_uses_context(definition: &Definition, target: &crate::writes::TargetDe
         })
 }
 
-/// True when the kind's `list` uses a context value, in its parameters or its `items` pointer.
+/// True when the kind's `list` uses a context value, in its parameters, its `items` pointer or a
+/// value in `where` or `except`.
 pub fn listing_uses_context(definition: &Definition) -> bool {
-    definition
-        .list
-        .as_ref()
-        .is_some_and(|l| params_use_context(&l.params) || pointer_uses_context(&l.items))
+    definition.list.as_ref().is_some_and(|l| {
+        params_use_context(&l.params)
+            || pointer_uses_context(&l.items)
+            || l.filters
+                .iter()
+                .chain(l.except.iter())
+                .any(|(_, wanted)| wanted.as_str().is_some_and(|w| context_name(w).is_some()))
+    })
 }
 
 /// True when the kind's label rules read through a context value.

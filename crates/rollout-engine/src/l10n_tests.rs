@@ -1,0 +1,955 @@
+//! Tests for the languages an experience supports and its translated name and description,
+//! through the engine, over the built-in definitions: a list that leaves out the source language
+//! and the locales, items with no properties, a change that is one element of a list, and a
+//! failure reported inside a success.
+//!
+//! Every client is over a `RoutedTransport` with a `FakeClock` and every store is a memory store:
+//! nothing here can open a connection. Every test that applies checks that each request that is
+//! not a GET is one it expected, and that no request fell outside the routes. Each test uses a
+//! directory of its own.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use rollout_http::testing::RoutedTransport;
+use rollout_http::{Body, HttpRequest, Method};
+use rollout_resources::Definition;
+use rollout_state::{MemoryStore, State};
+use serde_json::{Map, Value, json};
+
+use crate::apply::{ApplyInput, ApplyOptions, ApplyReport, Outcome, ResourceResult, apply};
+use crate::import::{Binding, ImportInput, ImportOptions, import};
+use crate::plan::{Action, Plan, PlanInput, ResourcePlan, plan};
+use crate::reader::{EngineError, ReadContext, list_items, read_context_full};
+use crate::testing::{RoutedClient, definition, routed_client};
+
+const SOURCE: &str = "source-language/games/100";
+const LANGUAGES: &str = "supported-languages/games/100";
+const NAMES: &str = "name-description/games/100";
+
+/// A directory of its own for each call: tests run in parallel.
+fn dir(name: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let unique = format!(
+        "{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/w-engine-l10n-tests")
+        .join(unique);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The two kinds, in the order the built-in list has them.
+fn kinds() -> [Definition; 2] {
+    [definition("language"), definition("translation")]
+}
+
+struct Env {
+    client: RoutedClient,
+    transport: RoutedTransport,
+    dir: PathBuf,
+}
+
+impl Env {
+    fn new(name: &str) -> Self {
+        let (client, transport) = routed_client();
+        Self {
+            client,
+            transport,
+            dir: dir(name),
+        }
+    }
+
+    fn route(&self, method: Method, fragment: &str, status: u16, body: Value) {
+        self.transport.route_json(method, fragment, status, body);
+    }
+
+    /// The source language is `code`.
+    fn source(&self, code: &str) {
+        self.route(Method::Get, SOURCE, 200, json!({"languageCode": code}));
+    }
+
+    /// The first request for the translations is answered with `first`, every later one with
+    /// `later`.
+    fn names_then(&self, first: Value, later: Value) {
+        self.transport
+            .route_json_times(Method::Get, NAMES, 200, first, 1);
+        self.route(Method::Get, NAMES, 200, later);
+    }
+
+    fn writes(&self) -> Vec<HttpRequest> {
+        self.transport
+            .requests()
+            .into_iter()
+            .filter(|r| r.method != Method::Get)
+            .collect()
+    }
+
+    fn gets(&self, fragment: &str) -> usize {
+        self.transport
+            .requests()
+            .iter()
+            .filter(|r| r.method == Method::Get && r.url.contains(fragment))
+            .count()
+    }
+
+    fn assert_matched(&self) {
+        assert!(
+            self.transport.unmatched().is_empty(),
+            "requests matched no route: {:?}",
+            self.transport
+                .unmatched()
+                .iter()
+                .map(|r| format!("{} {}", r.method, r.url))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    /// The writes were exactly these, in order, with exactly these bodies, and no request fell
+    /// outside the routes.
+    fn assert_writes(&self, expected: &[(Method, &str, Value)]) {
+        let writes = self.writes();
+        assert_eq!(
+            writes.len(),
+            expected.len(),
+            "unexpected writes: {:?}",
+            writes
+                .iter()
+                .map(|r| format!("{} {}", r.method, r.url))
+                .collect::<Vec<_>>()
+        );
+        for (request, (method, fragment, body)) in writes.iter().zip(expected) {
+            assert_eq!(request.method, *method, "{}", request.url);
+            assert!(
+                request.url.contains(fragment),
+                "{} does not contain {fragment}",
+                request.url
+            );
+            assert_eq!(body_of(request), body, "{}", request.url);
+        }
+        self.assert_matched();
+    }
+}
+
+fn body_of(request: &HttpRequest) -> &Value {
+    match request.body.as_ref().unwrap() {
+        Body::Json(value) => value,
+        other => panic!("expected a JSON body, found {other:?}"),
+    }
+}
+
+fn language_row(code: &str, kind: &str, name: &str) -> Value {
+    json!({"languageCode": code, "languageCodeType": kind, "name": name})
+}
+
+fn supported(rows: Vec<Value>) -> Value {
+    json!({"data": rows})
+}
+
+fn row(code: &str, name: &str, description: &str) -> Value {
+    json!({"languageCode": code, "name": name, "description": description})
+}
+
+fn rows(rows: Vec<Value>) -> Value {
+    json!({"data": rows})
+}
+
+/// English, Spanish and one locale: what Roblox answers for an experience in English that is also
+/// offered in Spanish.
+fn english_and_spanish() -> Value {
+    supported(vec![
+        language_row("en", "Language", "English"),
+        language_row("es", "Language", "Spanish"),
+        language_row("es-mx", "Locale", "Spanish (Mexico)"),
+    ])
+}
+
+fn sections(project: Value) -> Map<String, Value> {
+    project.as_object().cloned().unwrap()
+}
+
+async fn run_plan(env: &Env, project: Value, state: &State) -> Plan {
+    let sections = sections(project);
+    plan(
+        &env.client,
+        &PlanInput {
+            definitions: &kinds(),
+            sections: &sections,
+            state,
+            universe: "100",
+            project_dir: &env.dir,
+        },
+    )
+    .await
+    .unwrap()
+}
+
+struct Applied {
+    report: ApplyReport,
+    state: State,
+}
+
+async fn run_apply(env: &Env, project: Value, state: State) -> Applied {
+    let sections = sections(project);
+    let input = ApplyInput {
+        definitions: &kinds(),
+        sections: &sections,
+        universe: "100",
+        project_dir: &env.dir,
+        options: ApplyOptions {
+            allow_purchases: false,
+            publish: false,
+            written_by: "test",
+            written_at: "2026-12-01T00:00:00Z",
+            lock_owner: "me",
+            now: 1_000,
+            lock_seconds: 600,
+        },
+    };
+    let store = MemoryStore::new();
+    let mut state = state;
+    let mut version = None;
+    let report = apply(&env.client, &input, &mut state, &mut version, &store)
+        .await
+        .unwrap();
+    Applied { report, state }
+}
+
+fn result<'a>(applied: &'a Applied, address: &str) -> &'a ResourceResult {
+    applied
+        .report
+        .resources
+        .iter()
+        .find(|r| r.address == address)
+        .unwrap()
+}
+
+fn resource<'a>(plan: &'a Plan, address: &str) -> &'a ResourcePlan {
+    plan.resources
+        .iter()
+        .find(|r| r.address == address)
+        .unwrap()
+}
+
+fn bound(addresses: &[(&str, &str)]) -> State {
+    let mut state = State::new();
+    for (address, id) in addresses {
+        state.bind(address, id);
+    }
+    state
+}
+
+fn element(update: &str, field: &str, text: &str) -> Value {
+    json!({"languageCode": "es", "updateType": update, field: text})
+}
+
+fn name_element(text: &str) -> Value {
+    element("Name", "name", text)
+}
+
+fn description_element(text: &str) -> Value {
+    element("Description", "description", text)
+}
+
+// ---------------------------------------------------------------- import
+
+#[tokio::test]
+async fn import_names_the_other_languages_and_translations_and_leaves_the_rest() {
+    let env = Env::new("import");
+    env.source("en");
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    env.route(
+        Method::Get,
+        NAMES,
+        200,
+        rows(vec![
+            row("en", "Game", "A game"),
+            row("es", "Juego", "Un juego"),
+        ]),
+    );
+    let state = State::new();
+    let definitions = kinds();
+    let imported = import(
+        &env.client,
+        &ImportInput {
+            definitions: &definitions,
+            universe: "100",
+            project_dir: &env.dir,
+            state: &state,
+            options: ImportOptions {
+                download_files: false,
+                overwrite_files: false,
+            },
+        },
+    )
+    .await
+    .unwrap();
+    // A language with nothing to say is an empty map: it is in the project and has no properties.
+    assert_eq!(imported.sections.get("languages"), Some(&json!({"es": {}})));
+    assert_eq!(
+        imported.sections.get("translations"),
+        Some(&json!({"es": {"name": "Juego", "description": "Un juego"}}))
+    );
+    assert_eq!(
+        imported.bindings,
+        [
+            Binding {
+                address: "languages.es".to_owned(),
+                id: "es".to_owned()
+            },
+            Binding {
+                address: "translations.es".to_owned(),
+                id: "es".to_owned()
+            },
+        ]
+    );
+    assert!(imported.skipped.is_empty(), "{:?}", imported.skipped);
+    assert!(env.writes().is_empty());
+    env.assert_matched();
+
+    // What import wrote is what a plan finds: nothing to do.
+    let second = run_plan(
+        &env,
+        Value::Object(imported.sections.clone()),
+        &State::new(),
+    )
+    .await;
+    assert!(!second.has_changes(), "{:?}", second.resources);
+    assert!(
+        second.resources.iter().all(|r| r.skipped.is_empty()),
+        "{:?}",
+        second.resources
+    );
+    assert_eq!(second.resources.len(), 2);
+    assert!(env.writes().is_empty());
+    env.assert_matched();
+}
+
+#[tokio::test]
+async fn import_with_no_other_language_has_no_sections() {
+    let env = Env::new("import-none");
+    env.source("en");
+    env.route(
+        Method::Get,
+        LANGUAGES,
+        200,
+        supported(vec![language_row("en", "Language", "English")]),
+    );
+    env.route(
+        Method::Get,
+        NAMES,
+        200,
+        rows(vec![row("en", "Game", "A game")]),
+    );
+    let state = State::new();
+    let definitions = kinds();
+    let imported = import(
+        &env.client,
+        &ImportInput {
+            definitions: &definitions,
+            universe: "100",
+            project_dir: &env.dir,
+            state: &state,
+            options: ImportOptions {
+                download_files: false,
+                overwrite_files: false,
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(imported.sections.is_empty(), "{:?}", imported.sections);
+    assert!(imported.bindings.is_empty());
+}
+
+#[tokio::test]
+async fn import_says_why_when_the_source_language_cannot_be_read() {
+    let env = Env::new("import-403");
+    env.route(
+        Method::Get,
+        SOURCE,
+        403,
+        json!({"errors": [{"code": 0, "message": "no scope"}]}),
+    );
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    env.route(Method::Get, NAMES, 200, rows(vec![row("es", "Juego", "x")]));
+    let state = State::new();
+    let definitions = kinds();
+    let imported = import(
+        &env.client,
+        &ImportInput {
+            definitions: &definitions,
+            universe: "100",
+            project_dir: &env.dir,
+            state: &state,
+            options: ImportOptions {
+                download_files: false,
+                overwrite_files: false,
+            },
+        },
+    )
+    .await
+    .unwrap();
+    // No item is taken to be there or not: both kinds are left out, with the reason.
+    assert!(imported.sections.is_empty(), "{:?}", imported.sections);
+    assert!(imported.bindings.is_empty());
+    let addresses: Vec<&str> = imported
+        .skipped
+        .iter()
+        .map(|s| s.address.as_str())
+        .collect();
+    assert_eq!(addresses, ["languages", "translations"]);
+    for skipped in &imported.skipped {
+        assert!(
+            skipped.reason.contains("could not be listed"),
+            "{skipped:?}"
+        );
+        assert!(skipped.reason.contains("`language`"), "{skipped:?}");
+        assert!(skipped.reason.contains("403"), "{skipped:?}");
+    }
+    // Neither list was asked for: its filter could not be applied.
+    assert_eq!(env.gets(LANGUAGES), 0);
+    assert_eq!(env.gets(NAMES), 0);
+}
+
+// ------------------------------------------------------------------ plan
+
+#[tokio::test]
+async fn a_language_in_the_list_is_there_and_one_that_is_not_is_a_create() {
+    let env = Env::new("plan-languages");
+    env.source("en");
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    let found = run_plan(
+        &env,
+        json!({"languages": {"es": {}, "fr": {}}}),
+        &State::new(),
+    )
+    .await;
+    let es = resource(&found, "languages.es");
+    assert_eq!(es.action, Action::None);
+    assert!(es.skipped.is_empty());
+    let fr = resource(&found, "languages.fr");
+    assert_eq!(fr.action, Action::Create);
+    assert_eq!(fr.id.as_deref(), Some("fr"));
+    assert!(fr.changes.is_empty());
+    // One read of the source language and one of the list, whatever the number of items.
+    assert_eq!(env.gets(SOURCE), 1);
+    assert_eq!(env.gets(LANGUAGES), 1);
+    assert!(env.writes().is_empty());
+    env.assert_matched();
+}
+
+#[tokio::test]
+async fn a_locale_is_not_a_language_and_the_plan_creates_it_as_one() {
+    let env = Env::new("plan-locale");
+    env.source("en");
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    let found = run_plan(&env, json!({"languages": {"es-mx": {}}}), &State::new()).await;
+    assert_eq!(resource(&found, "languages.es-mx").action, Action::Create);
+}
+
+#[tokio::test]
+async fn naming_the_source_language_plans_a_create_every_run() {
+    let env = Env::new("plan-source");
+    env.source("en");
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    env.route(
+        Method::Get,
+        NAMES,
+        200,
+        rows(vec![row("en", "Game", "A game")]),
+    );
+    let project = json!({
+        "languages": {"en": {}},
+        "translations": {"en": {"name": "Game"}}
+    });
+    let found = run_plan(&env, project, &State::new()).await;
+    // The list leaves the source language out, so it never exists: the plan says create.
+    assert_eq!(resource(&found, "languages.en").action, Action::Create);
+    let translation = resource(&found, "translations.en");
+    assert_eq!(translation.action, Action::Create);
+    assert_eq!(translation.changes.len(), 1);
+    assert_eq!(translation.changes[0].name, "name");
+}
+
+#[tokio::test]
+async fn the_list_decides_existence_even_when_state_binds_the_item() {
+    let env = Env::new("plan-bound-gone");
+    env.source("en");
+    env.route(
+        Method::Get,
+        LANGUAGES,
+        200,
+        supported(vec![language_row("en", "Language", "English")]),
+    );
+    env.route(
+        Method::Get,
+        NAMES,
+        200,
+        rows(vec![row("en", "Game", "A game")]),
+    );
+    // State says `es` was added, and Roblox no longer lists it: it is created again.
+    let state = bound(&[("languages.es", "es"), ("translations.es", "es")]);
+    let project = json!({
+        "languages": {"es": {}},
+        "translations": {"es": {"name": "Juego", "description": "Un juego"}}
+    });
+    let found = run_plan(&env, project, &state).await;
+    assert_eq!(resource(&found, "languages.es").action, Action::Create);
+    let translation = resource(&found, "translations.es");
+    assert_eq!(translation.action, Action::Create);
+    assert!(translation.skipped.is_empty(), "{:?}", translation.skipped);
+}
+
+#[tokio::test]
+async fn a_translation_that_differs_is_an_update_of_that_property() {
+    let env = Env::new("plan-update");
+    env.source("en");
+    env.route(
+        Method::Get,
+        NAMES,
+        200,
+        rows(vec![
+            row("en", "Game", "A game"),
+            row("es", "Juego", "Viejo"),
+        ]),
+    );
+    let project = json!({"translations": {"es": {"name": "Juego", "description": "Nuevo"}}});
+    let found = run_plan(&env, project, &State::new()).await;
+    let translation = resource(&found, "translations.es");
+    assert_eq!(translation.action, Action::Update);
+    assert_eq!(translation.changes.len(), 1);
+    assert_eq!(translation.changes[0].name, "description");
+    assert_eq!(translation.changes[0].from, Some(json!("Viejo")));
+    assert_eq!(translation.changes[0].to, json!("Nuevo"));
+}
+
+#[tokio::test]
+async fn a_source_language_that_cannot_be_read_leaves_both_kinds_unread_with_a_reason() {
+    let env = Env::new("plan-403");
+    env.route(
+        Method::Get,
+        SOURCE,
+        403,
+        json!({"errors": [{"code": 0, "message": "no scope"}]}),
+    );
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    env.route(Method::Get, NAMES, 200, rows(vec![row("es", "Juego", "x")]));
+    let project = json!({
+        "languages": {"es": {}, "fr": {}},
+        "translations": {"es": {"name": "Juego"}}
+    });
+    let found = run_plan(&env, project, &State::new()).await;
+    // Nothing is taken to exist or to be missing, and nothing is to be written.
+    assert!(!found.has_changes(), "{:?}", found.resources);
+    for address in ["languages.es", "languages.fr", "translations.es"] {
+        let one = resource(&found, address);
+        assert_eq!(one.action, Action::None, "{address}");
+        assert_eq!(one.skipped.len(), 1, "{address}: {:?}", one.skipped);
+        let reason = &one.skipped[0].reason;
+        assert!(reason.contains("`language`"), "{address}: {reason}");
+        assert!(reason.contains("403"), "{address}: {reason}");
+    }
+    assert_eq!(resource(&found, "languages.es").skipped[0].name, "(list)");
+    assert_eq!(resource(&found, "translations.es").skipped[0].name, "name");
+    assert_eq!(env.gets(LANGUAGES), 0);
+    assert_eq!(env.gets(NAMES), 0);
+    assert!(env.writes().is_empty());
+}
+
+#[tokio::test]
+async fn listing_with_a_source_language_that_cannot_be_read_fails_with_a_reason() {
+    let env = Env::new("list-403");
+    env.route(
+        Method::Get,
+        SOURCE,
+        403,
+        json!({"errors": [{"code": 0, "message": "no scope"}]}),
+    );
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    let definition = definition("language");
+    let context = ReadContext {
+        experience_id: "100",
+        parent_id: Some("100"),
+    };
+    let mut warnings = rollout_lenient::Warnings::new();
+    let ctx = read_context_full(&env.client, &definition, None, &context, &mut warnings).await;
+    let error = list_items(&env.client, &definition, &context, &ctx, &mut warnings)
+        .await
+        .unwrap_err();
+    let EngineError::List { kind, message } = error else {
+        panic!("expected a list error");
+    };
+    assert_eq!(kind, "language");
+    assert!(message.contains("context value `language`"), "{message}");
+    assert!(message.contains("403"), "{message}");
+    assert_eq!(env.gets(LANGUAGES), 0);
+}
+
+// ----------------------------------------------------------------- apply
+
+#[tokio::test]
+async fn a_language_that_is_not_listed_is_added_with_one_patch() {
+    let env = Env::new("apply-add");
+    env.source("en");
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    env.route(Method::Patch, LANGUAGES, 200, json!({}));
+    let applied = run_apply(
+        &env,
+        json!({"languages": {"es": {}, "fr": {}}}),
+        State::new(),
+    )
+    .await;
+    env.assert_writes(&[(
+        Method::Patch,
+        LANGUAGES,
+        json!([{"languageCode": "fr", "languageCodeType": "Language"}]),
+    )]);
+    let fr = result(&applied, "languages.fr");
+    assert_eq!(fr.outcome, Outcome::Created);
+    assert_eq!(fr.id.as_deref(), Some("fr"));
+    assert!(fr.error.is_none());
+    assert_eq!(applied.state.resource("languages.fr").unwrap().id, "fr");
+    assert!(applied.state.resource("languages.es").is_none());
+    assert_eq!(result(&applied, "languages.es").outcome, Outcome::Unchanged);
+}
+
+#[tokio::test]
+async fn a_language_taken_out_of_the_project_is_deleted_with_one_patch() {
+    let env = Env::new("apply-remove");
+    env.source("en");
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    env.route(Method::Patch, LANGUAGES, 200, json!({}));
+    let applied = run_apply(&env, json!({}), bound(&[("languages.es", "es")])).await;
+    env.assert_writes(&[(
+        Method::Patch,
+        LANGUAGES,
+        json!([{"languageCode": "es", "languageCodeType": "Language", "delete": true}]),
+    )]);
+    let es = result(&applied, "languages.es");
+    assert_eq!(es.outcome, Outcome::Removed);
+    assert!(applied.state.resource("languages.es").is_none());
+}
+
+#[tokio::test]
+async fn a_changed_description_alone_sends_only_its_element() {
+    let env = Env::new("apply-description");
+    env.source("en");
+    env.names_then(
+        rows(vec![
+            row("en", "Game", "A game"),
+            row("es", "Juego", "Viejo"),
+        ]),
+        rows(vec![
+            row("en", "Game", "A game"),
+            row("es", "Juego", "Nuevo"),
+        ]),
+    );
+    env.route(Method::Patch, NAMES, 200, json!({"failedOperations": []}));
+    let project = json!({"translations": {"es": {"name": "Juego", "description": "Nuevo"}}});
+    let applied = run_apply(&env, project, State::new()).await;
+    env.assert_writes(&[(
+        Method::Patch,
+        NAMES,
+        json!({"data": [description_element("Nuevo")]}),
+    )]);
+    let es = result(&applied, "translations.es");
+    assert_eq!(es.outcome, Outcome::Updated);
+    assert_eq!(es.written, ["description"]);
+    assert!(es.unconfirmed.is_empty(), "{:?}", es.unconfirmed);
+    assert!(es.error.is_none());
+    // An item named by the project is recorded when it is first written.
+    assert_eq!(applied.state.resource("translations.es").unwrap().id, "es");
+}
+
+#[tokio::test]
+async fn a_changed_name_alone_sends_only_its_element() {
+    let env = Env::new("apply-name");
+    env.source("en");
+    env.names_then(
+        rows(vec![row("es", "Viejo", "Un juego")]),
+        rows(vec![row("es", "Juego", "Un juego")]),
+    );
+    env.route(Method::Patch, NAMES, 200, json!({"failedOperations": []}));
+    let project = json!({"translations": {"es": {"name": "Juego", "description": "Un juego"}}});
+    let applied = run_apply(&env, project, State::new()).await;
+    env.assert_writes(&[(
+        Method::Patch,
+        NAMES,
+        json!({"data": [name_element("Juego")]}),
+    )]);
+    let es = result(&applied, "translations.es");
+    assert_eq!(es.written, ["name"]);
+    assert!(es.unconfirmed.is_empty(), "{:?}", es.unconfirmed);
+}
+
+#[tokio::test]
+async fn both_changed_send_two_elements_name_first() {
+    let env = Env::new("apply-both");
+    env.source("en");
+    env.names_then(
+        rows(vec![row("es", "Viejo", "Viejo")]),
+        rows(vec![row("es", "Juego", "Un juego")]),
+    );
+    env.route(Method::Patch, NAMES, 200, json!({"failedOperations": []}));
+    let project = json!({"translations": {"es": {"description": "Un juego", "name": "Juego"}}});
+    let applied = run_apply(&env, project, State::new()).await;
+    env.assert_writes(&[(
+        Method::Patch,
+        NAMES,
+        json!({"data": [name_element("Juego"), description_element("Un juego")]}),
+    )]);
+    let es = result(&applied, "translations.es");
+    assert_eq!(es.outcome, Outcome::Updated);
+    assert_eq!(es.written, ["name", "description"]);
+    assert!(es.unconfirmed.is_empty(), "{:?}", es.unconfirmed);
+}
+
+#[tokio::test]
+async fn a_translation_for_a_language_with_no_row_is_a_create_with_the_same_shapes() {
+    let env = Env::new("apply-create");
+    env.source("en");
+    env.names_then(
+        rows(vec![row("en", "Game", "A game")]),
+        rows(vec![
+            row("en", "Game", "A game"),
+            row("es", "Juego", "Un juego"),
+        ]),
+    );
+    env.route(Method::Patch, NAMES, 200, json!({"failedOperations": []}));
+    let project = json!({"translations": {"es": {"name": "Juego", "description": "Un juego"}}});
+    let applied = run_apply(&env, project, State::new()).await;
+    env.assert_writes(&[(
+        Method::Patch,
+        NAMES,
+        json!({"data": [name_element("Juego"), description_element("Un juego")]}),
+    )]);
+    let es = result(&applied, "translations.es");
+    assert_eq!(es.outcome, Outcome::Created);
+    assert_eq!(es.id.as_deref(), Some("es"));
+    assert_eq!(es.written, ["name", "description"]);
+    assert!(es.unconfirmed.is_empty(), "{:?}", es.unconfirmed);
+    assert_eq!(applied.state.resource("translations.es").unwrap().id, "es");
+}
+
+#[tokio::test]
+async fn a_new_translation_with_only_a_description_sends_only_that_element() {
+    let env = Env::new("apply-create-description");
+    env.source("en");
+    env.names_then(
+        rows(vec![row("en", "Game", "A game")]),
+        rows(vec![row("en", "Game", "A game"), row("es", "", "Un juego")]),
+    );
+    env.route(Method::Patch, NAMES, 200, json!({"failedOperations": []}));
+    let project = json!({"translations": {"es": {"description": "Un juego"}}});
+    let applied = run_apply(&env, project, State::new()).await;
+    env.assert_writes(&[(
+        Method::Patch,
+        NAMES,
+        json!({"data": [description_element("Un juego")]}),
+    )]);
+    assert_eq!(
+        result(&applied, "translations.es").outcome,
+        Outcome::Created
+    );
+}
+
+#[tokio::test]
+async fn a_failed_operation_makes_the_resource_failed_and_nothing_is_written() {
+    let env = Env::new("apply-failed");
+    env.source("en");
+    env.route(
+        Method::Get,
+        NAMES,
+        200,
+        rows(vec![row("es", "Juego", "Viejo")]),
+    );
+    env.route(
+        Method::Patch,
+        NAMES,
+        200,
+        json!({"failedOperations": [{"languageCode": "es", "updateType": "Description"}]}),
+    );
+    let project = json!({"translations": {"es": {"name": "Juego", "description": "Nuevo"}}});
+    let applied = run_apply(&env, project, State::new()).await;
+    env.assert_writes(&[(
+        Method::Patch,
+        NAMES,
+        json!({"data": [description_element("Nuevo")]}),
+    )]);
+    let es = result(&applied, "translations.es");
+    assert_eq!(es.outcome, Outcome::Failed);
+    let error = es.error.as_deref().unwrap();
+    assert!(error.contains("reported a failure"), "{error}");
+    assert!(
+        error.contains("failedOperations") || error.contains("Description"),
+        "{error}"
+    );
+    assert!(error.contains(r#""updateType":"Description""#), "{error}");
+    assert!(es.written.is_empty(), "{:?}", es.written);
+    assert!(!applied.report.succeeded());
+    // Nothing was read back: nothing was written.
+    assert_eq!(env.gets(NAMES), 1);
+}
+
+#[tokio::test]
+async fn a_failed_operation_on_a_create_binds_nothing() {
+    let env = Env::new("apply-failed-create");
+    env.source("en");
+    env.route(
+        Method::Get,
+        NAMES,
+        200,
+        rows(vec![row("en", "Game", "A game")]),
+    );
+    env.route(
+        Method::Patch,
+        NAMES,
+        200,
+        json!({"failedOperations": [{"languageCode": "es", "updateType": "Name"}]}),
+    );
+    let project = json!({"translations": {"es": {"name": "Juego"}}});
+    let applied = run_apply(&env, project, State::new()).await;
+    env.assert_writes(&[(
+        Method::Patch,
+        NAMES,
+        json!({"data": [name_element("Juego")]}),
+    )]);
+    let es = result(&applied, "translations.es");
+    assert_eq!(es.outcome, Outcome::Failed);
+    assert!(es.written.is_empty());
+    assert!(applied.state.resource("translations.es").is_none());
+}
+
+#[tokio::test]
+async fn removing_a_translation_blanks_both_values() {
+    let env = Env::new("apply-remove-translation");
+    env.source("en");
+    env.route(Method::Get, NAMES, 200, rows(vec![row("es", "", "")]));
+    env.route(Method::Patch, NAMES, 200, json!({"failedOperations": []}));
+    let applied = run_apply(&env, json!({}), bound(&[("translations.es", "es")])).await;
+    env.assert_writes(&[(
+        Method::Patch,
+        NAMES,
+        json!({"data": [name_element(""), description_element("")]}),
+    )]);
+    let es = result(&applied, "translations.es");
+    assert_eq!(es.outcome, Outcome::Removed);
+    assert!(es.unconfirmed.is_empty(), "{:?}", es.unconfirmed);
+    assert!(applied.state.resource("translations.es").is_none());
+}
+
+#[tokio::test]
+async fn one_apply_adds_the_language_before_its_translation() {
+    let env = Env::new("apply-order");
+    env.source("en");
+    env.route(
+        Method::Get,
+        LANGUAGES,
+        200,
+        supported(vec![language_row("en", "Language", "English")]),
+    );
+    env.names_then(
+        rows(vec![row("en", "Game", "A game")]),
+        rows(vec![
+            row("en", "Game", "A game"),
+            row("fr", "Jeu", "Un jeu"),
+        ]),
+    );
+    env.route(Method::Patch, LANGUAGES, 200, json!({}));
+    env.route(Method::Patch, NAMES, 200, json!({"failedOperations": []}));
+    let project = json!({
+        "translations": {"fr": {"name": "Jeu", "description": "Un jeu"}},
+        "languages": {"fr": {}}
+    });
+    let applied = run_apply(&env, project, State::new()).await;
+    // The sections are written in the other order: the kinds run in the order of the built-in list.
+    let french = |update: &str, field: &str, text: &str| json!({"languageCode": "fr", "updateType": update, field: text});
+    env.assert_writes(&[
+        (
+            Method::Patch,
+            LANGUAGES,
+            json!([{"languageCode": "fr", "languageCodeType": "Language"}]),
+        ),
+        (
+            Method::Patch,
+            NAMES,
+            json!({"data": [french("Name", "name", "Jeu"), french("Description", "description", "Un jeu")]}),
+        ),
+    ]);
+    let order: Vec<&str> = applied
+        .report
+        .resources
+        .iter()
+        .map(|r| r.address.as_str())
+        .collect();
+    assert_eq!(order, ["languages.fr", "translations.fr"]);
+    assert_eq!(result(&applied, "languages.fr").outcome, Outcome::Created);
+    assert_eq!(
+        result(&applied, "translations.fr").outcome,
+        Outcome::Created
+    );
+}
+
+#[tokio::test]
+async fn the_source_language_is_not_found_again_when_apply_reads_back() {
+    // The project names the source language: it is created on every run, since the list never has
+    // it, and the read back cannot see it.
+    let env = Env::new("apply-source-readback");
+    env.source("en");
+    env.route(
+        Method::Get,
+        NAMES,
+        200,
+        rows(vec![row("en", "Game", "A game")]),
+    );
+    env.route(Method::Patch, NAMES, 200, json!({"failedOperations": []}));
+    let project = json!({"translations": {"en": {"name": "Game"}}});
+    let applied = run_apply(&env, project, State::new()).await;
+    let en = result(&applied, "translations.en");
+    assert_eq!(en.outcome, Outcome::Created);
+    assert_eq!(en.unconfirmed.len(), 1);
+    assert_eq!(en.unconfirmed[0].name, "name");
+    assert!(
+        en.unconfirmed[0].reason.contains("no longer has it"),
+        "{:?}",
+        en.unconfirmed
+    );
+    let sent = env.writes();
+    assert_eq!(sent.len(), 1);
+    assert_eq!(
+        body_of(&sent[0]),
+        &json!({"data": [{"languageCode": "en", "updateType": "Name", "name": "Game"}]})
+    );
+}
+
+#[tokio::test]
+async fn nothing_to_do_makes_no_write_and_no_second_list() {
+    let env = Env::new("apply-nothing");
+    env.source("en");
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    env.route(
+        Method::Get,
+        NAMES,
+        200,
+        rows(vec![row("es", "Juego", "Un juego")]),
+    );
+    let project = json!({
+        "languages": {"es": {}},
+        "translations": {"es": {"name": "Juego", "description": "Un juego"}}
+    });
+    let applied = run_apply(&env, project, State::new()).await;
+    assert!(applied.report.succeeded());
+    assert!(
+        applied
+            .report
+            .resources
+            .iter()
+            .all(|r| r.outcome == Outcome::Unchanged)
+    );
+    assert!(env.writes().is_empty());
+    env.assert_matched();
+}

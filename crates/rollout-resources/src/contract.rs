@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use rollout_spec::{Method, Spec, request_fields, response_fields};
 
-use crate::definition::{Definition, ParamValue, PropertyKind, ReadRef};
+use crate::definition::{Definition, ParamValue, PropertyKind, ReadRef, context_name};
 use crate::writes::{
     BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef, is_position, segments,
 };
@@ -202,9 +202,14 @@ impl Checker<'_> {
                 self.check_param_name(&list.op, &page.param, "list.page.param");
                 self.check_pointer(&list.op, "", &page.next, "list.page.next", false);
             }
-            for (pointer, _) in &list.filters {
-                let here = format!("list.where.{pointer}");
-                self.check_pointer(&list.op, &prefix, pointer, &here, false);
+            for (key, filters) in [("where", &list.filters), ("except", &list.except)] {
+                for (pointer, wanted) in filters {
+                    let here = format!("list.{key}.{pointer}");
+                    self.check_pointer(&list.op, &prefix, pointer, &here, false);
+                    if let Some(name) = wanted.as_str().and_then(context_name) {
+                        self.check_context_name(name, &here);
+                    }
+                }
             }
         }
         for (name, source) in &definition.read {

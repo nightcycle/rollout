@@ -9,7 +9,8 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use rollout_resources::{
     ContextValues, Definition, FreshValue, ParamContext, ReadRef, SourceDef, Sources,
-    context_sources, list_item_matches, resolve_context, resolve_params, resolve_pointer,
+    context_sources, list_filters_resolve, list_item_matches, resolve_context, resolve_params,
+    resolve_pointer,
 };
 use serde_json::{Map, Value};
 
@@ -220,6 +221,9 @@ pub async fn list_items<T: Transport, C: Clock>(
     };
     let base = resolve_params(&list.params, &param_context).map_err(list_error)?;
     let items_pointer = resolve_pointer(&list.items, &ctx.values).map_err(list_error)?;
+    // A filter that names a context value that cannot be read cannot be applied, so the list fails:
+    // no item is taken to pass or to fail it.
+    list_filters_resolve(list, &ctx.values).map_err(list_error)?;
     let options = auth_for(list.anonymous);
     let read_context = format!("list {kind}");
 
@@ -246,7 +250,7 @@ pub async fn list_items<T: Transport, C: Clock>(
             Lookup::Known(array) => {
                 page_was_empty = array.is_empty();
                 for item in array {
-                    if !list_item_matches(list, item) {
+                    if !list_item_matches(list, item, &ctx.values).map_err(list_error)? {
                         continue;
                     }
                     let id = Reader::new(item, read_context.clone(), warnings).id(&list.id);

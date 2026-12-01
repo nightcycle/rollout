@@ -1,0 +1,70 @@
+# The experience's name and description in one of its other languages.
+# The format is documented in docs/13-resource-definitions.md.
+kind: translation
+section: translations
+parent: experience
+id: label
+
+# The label is the language's code as Roblox writes it, such as es. It must be a language the
+# experience supports: see languages.
+# Roblox answers with a row for the source language too, holding the experience's own name and
+# description (seen live on 2026-12-01). It is left out here: those are experience.name and
+# experience.description.
+# With an API key the list and the language each need the universe.localization:read scope.
+list:
+  op: GET gameinternationalization/v1/name-description/games/{gameId}
+  params: { gameId: $experience.id }
+  items: /data
+  id: /languageCode
+  except: { /languageCode: $context.language }
+
+read:
+  language:
+    op: GET gameinternationalization/v1/source-language/games/{gameId}
+    params: { gameId: $experience.id }
+
+context:
+  language: language:/languageCode
+
+# One call carries a change to the name, to the description, or one of each: every change says
+# which it is. Roblox reports a change it refused inside a 200, in failedOperations.
+# The spec does not say whether a language with nothing translated has a row. If it has none,
+# the first translation is a create, which is the same call.
+create:
+  op: PATCH gameinternationalization/v1/name-description/games/{gameId}
+  params: { gameId: $experience.id }
+  body: json
+  fixed:
+    /data/0/languageCode: $id
+    /data/0/updateType: Name
+    /data/1/languageCode: $id
+    /data/1/updateType: Description
+  failed: /failedOperations
+
+update:
+  main:
+    op: PATCH gameinternationalization/v1/name-description/games/{gameId}
+    params: { gameId: $experience.id }
+    body: json
+    fixed:
+      /data/0/languageCode: $id
+      /data/0/updateType: Name
+      /data/1/languageCode: $id
+      /data/1/updateType: Description
+    failed: /failedOperations
+
+# Roblox has no call that deletes a translation, so removing one blanks it. Whether Roblox
+# accepts an empty name is untested.
+remove: { set: { name: "", description: "" } }
+
+properties:
+  name:
+    type: string
+    read: item:/name
+    write: [create:/data/0/name, main:/data/0/name]
+    default: ""
+  description:
+    type: string
+    read: item:/description
+    write: [create:/data/1/description, main:/data/1/description]
+    default: ""

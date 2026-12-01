@@ -163,6 +163,30 @@ impl Doc {
         self.set_path(pointer, &segments(pointer), value, false)
     }
 
+    /// Make sure there is a list at a path: an empty one when nothing has been put there. A list
+    /// whose elements were all left out is sent empty.
+    fn ensure_list(&mut self, path: &[String]) -> Result<(), String> {
+        let mut current = Some(&self.root);
+        for segment in path {
+            current = match current {
+                Some(Value::Object(map)) => map.get(segment),
+                Some(Value::Array(items)) if is_position(segment) => {
+                    segment.parse::<usize>().ok().and_then(|i| items.get(i))
+                }
+                _ => None,
+            };
+        }
+        let present = match current {
+            Some(Value::Object(map)) => !map.is_empty(),
+            Some(Value::Null) | None => false,
+            Some(_) => true,
+        };
+        if present {
+            return Ok(());
+        }
+        self.set_path(&pointer_of(path), path, Value::Array(Vec::new()), true)
+    }
+
     /// Put a value at a path of already unescaped segments. `label` is the pointer it came from,
     /// for messages.
     fn set_path(
@@ -254,6 +278,171 @@ impl Doc {
             ));
         }
         Ok(self.root)
+    }
+}
+
+/// Which elements of a list in a body are left out of one call, and where the later elements of
+/// that list move to ("Lists in a body" in `docs/13`).
+///
+/// An element is a pointer up to and including a position. One that at least one property of the
+/// definition writes into, for this target, is a change: it is sent only when the call writes at
+/// least one of those properties. The decision is made from the positions as the definition writes
+/// them, before any element moves. All paths are unescaped segments; the first `skip` segments of
+/// a path are never a position (the form field's name, in a form).
+struct Shape {
+    skip: usize,
+    /// The elements left out, as the paths they have in the definition.
+    dropped: Vec<Vec<String>>,
+}
+
+/// A list with a position that nothing in the definition writes, below one that is sent.
+struct Hole {
+    /// The path of the list, as the definition writes it.
+    list: Vec<String>,
+    position: usize,
+}
+
+impl Hole {
+    /// The message, with the list named relative to a body that starts after `skip` segments.
+    fn message(&self, skip: usize) -> String {
+        let list = pointer_of(self.list.get(skip..).unwrap_or_default());
+        let list = if list.is_empty() {
+            "the body".to_owned()
+        } else {
+            format!("the list `{list}`")
+        };
+        format!(
+            "{list} has a hole: position {} is not written, but a later position is",
+            self.position
+        )
+    }
+}
+
+/// The elements a path goes through: each prefix that ends in a position.
+fn element_prefixes(path: &[String], skip: usize) -> impl Iterator<Item = &[String]> {
+    (skip..path.len())
+        .filter(move |i| is_position(&path[*i]))
+        .map(move |i| &path[..=i])
+}
+
+impl Shape {
+    /// `writers` are the pointers every property of the definition writes for the target,
+    /// `fixed` its `fixed` pointers and `written` the pointers this call writes properties to.
+    fn new(
+        skip: usize,
+        writers: &[Vec<String>],
+        fixed: &[Vec<String>],
+        written: &[Vec<String>],
+    ) -> Result<Self, Hole> {
+        let mut dropped: Vec<Vec<String>> = Vec::new();
+        for path in writers {
+            for element in element_prefixes(path, skip) {
+                let sent = written.iter().any(|w| w.starts_with(element));
+                if !sent && !dropped.iter().any(|d| d == element) {
+                    dropped.push(element.to_vec());
+                }
+            }
+        }
+        let shape = Self { skip, dropped };
+        shape.check_holes(writers, fixed, written)?;
+        Ok(shape)
+    }
+
+    /// The lists that lost an element and are still sent, as the definition writes their paths.
+    /// One whose every element was left out must still be sent, empty.
+    fn lists(&self) -> Vec<Vec<String>> {
+        let mut out: Vec<Vec<String>> = Vec::new();
+        for dropped in &self.dropped {
+            let list = &dropped[..dropped.len().saturating_sub(1)];
+            if self.keeps(list) && !out.iter().any(|o| o == list) {
+                out.push(list.to_vec());
+            }
+        }
+        out
+    }
+
+    /// Whether a path is sent: no element it goes through is left out.
+    fn keeps(&self, path: &[String]) -> bool {
+        !self.dropped.iter().any(|d| path.starts_with(d))
+    }
+
+    /// The path the doc puts a value at: every position lowered by the number of elements left out
+    /// below it in the same list.
+    fn remap(&self, path: &[String]) -> Vec<String> {
+        let mut out = path.to_vec();
+        for (at, segment) in path.iter().enumerate().skip(self.skip) {
+            if !is_position(segment) {
+                continue;
+            }
+            let Ok(index) = segment.parse::<usize>() else {
+                continue;
+            };
+            let below = self
+                .dropped
+                .iter()
+                .filter(|d| {
+                    d.len() == at + 1
+                        && d[..at] == path[..at]
+                        && d[at].parse::<usize>().is_ok_and(|other| other < index)
+                })
+                .count();
+            out[at] = (index - below).to_string();
+        }
+        out
+    }
+
+    /// A position below the highest one sent that nothing in the definition writes is a hole. The
+    /// check is made on the positions as written, so closing a gap left by an element that was
+    /// left out cannot hide one.
+    fn check_holes(
+        &self,
+        writers: &[Vec<String>],
+        fixed: &[Vec<String>],
+        written: &[Vec<String>],
+    ) -> Result<(), Hole> {
+        let positions = |paths: Vec<&Vec<String>>| {
+            let mut lists: Vec<(Vec<String>, Vec<usize>)> = Vec::new();
+            for path in paths {
+                for element in element_prefixes(path, self.skip) {
+                    let Some((last, list)) = element.split_last() else {
+                        continue;
+                    };
+                    let Ok(position) = last.parse::<usize>() else {
+                        continue;
+                    };
+                    match lists.iter_mut().find(|(l, _)| l == list) {
+                        Some((_, found)) => found.push(position),
+                        None => lists.push((list.to_vec(), vec![position])),
+                    }
+                }
+            }
+            lists
+        };
+        let defined = positions(writers.iter().chain(fixed.iter()).collect());
+        let sent = positions(
+            written
+                .iter()
+                .chain(fixed.iter().filter(|p| self.keeps(p)))
+                .collect(),
+        );
+        for (list, found) in &sent {
+            let Some(highest) = found.iter().max() else {
+                continue;
+            };
+            let known = defined.iter().find(|(l, _)| l == list);
+            for position in 0..*highest {
+                // A position the definition writes is sent or left out: only one it does not
+                // write at all is a hole.
+                let written_somewhere = known.is_some_and(|(_, all)| all.contains(&position));
+                if !written_somewhere && !found.contains(&position) {
+                    return Err(Hole {
+                        list: list.clone(),
+                        position,
+                    });
+                }
+            }
+        }
+        Ok(())
     }
 }
 
@@ -393,10 +582,22 @@ fn resolve_fixed(
     to_number(pointer, &value)
 }
 
+/// Every pointer a property of the definition writes into target `name`, whether or not this call
+/// writes it. They say which elements of a list in the body are changes ("Lists in a body" in
+/// `docs/13`).
+fn writer_paths(definition: &Definition, name: &str) -> Vec<Vec<String>> {
+    definition
+        .properties
+        .iter()
+        .flat_map(|(_, property)| target_refs(property, name))
+        .map(|reference| segments(&reference.pointer))
+        .collect()
+}
+
 fn build_call(
     name: &str,
     target: &TargetDef,
-    entries: &[Entry<'_>],
+    (entries, writers): (&[Entry<'_>], &[Vec<String>]),
     context: &ParamContext<'_>,
 ) -> Result<WriteCall, String> {
     let mut params =
@@ -411,15 +612,24 @@ fn build_call(
         BodyKind::None => WriteBody::None,
         BodyKind::Json => {
             let mut root = Doc::new();
-            for (pointer, fixed) in &target.fixed {
+            let fixed_paths: Vec<Vec<String>> =
+                target.fixed.iter().map(|(p, _)| segments(p)).collect();
+            let entry_paths: Vec<Vec<String>> =
+                entries.iter().map(|e| segments(e.pointer)).collect();
+            let shape = Shape::new(0, writers, &fixed_paths, &entry_paths)
+                .map_err(|hole| format!("target `{name}`: {}", hole.message(0)))?;
+            for ((pointer, fixed), path) in target.fixed.iter().zip(&fixed_paths) {
+                if !shape.keeps(path) {
+                    continue;
+                }
                 let value = resolve_fixed(pointer, fixed, context, false)
                     .map_err(|e| format!("target `{name}`: {e}"))?;
-                root.set(pointer, value)
+                root.set_path(pointer, &shape.remap(path), value, true)
                     .map_err(|e| format!("target `{name}`: {e}"))?;
             }
             let mut mask: Vec<String> = Vec::new();
-            for entry in entries {
-                root.set(entry.pointer, entry.value.clone())
+            for (entry, path) in entries.iter().zip(&entry_paths) {
+                root.set_path(entry.pointer, &shape.remap(path), entry.value.clone(), true)
                     .map_err(|e| format!("target `{name}`: {e}"))?;
                 if let Some(first) = segments(entry.pointer).into_iter().next()
                     && !is_position(&first)
@@ -428,6 +638,10 @@ fn build_call(
                     mask.push(first);
                 }
             }
+            for list in shape.lists() {
+                root.ensure_list(&shape.remap(&list))
+                    .map_err(|e| format!("target `{name}`: {e}"))?;
+            }
             if let Some(param) = &target.mask {
                 params.insert(param.clone(), Value::String(mask.join(",")));
             }
@@ -435,13 +649,32 @@ fn build_call(
         }
         BodyKind::Multipart => {
             let mut form = Form::default();
-            for (pointer, fixed) in &target.fixed {
-                let path = segments(pointer);
+            // What the call writes into a form: a value that is null or a file is not part of a
+            // document.
+            let sent = |entry: &Entry<'_>| {
+                !entry.value.is_null()
+                    && !matches!(entry.definition.kind, PropertyKind::File { .. })
+            };
+            let fixed_paths: Vec<Vec<String>> =
+                target.fixed.iter().map(|(p, _)| segments(p)).collect();
+            let entry_paths: Vec<Vec<String>> = entries
+                .iter()
+                .filter(|e| sent(e))
+                .map(|e| segments(e.pointer))
+                .collect();
+            let shape = Shape::new(1, writers, &fixed_paths, &entry_paths).map_err(|hole| {
+                let field = hole.list.first().cloned().unwrap_or_default();
+                format!("target `{name}`, form field `{field}`: {}", hole.message(1))
+            })?;
+            for ((pointer, fixed), path) in target.fixed.iter().zip(&fixed_paths) {
+                if !shape.keeps(path) {
+                    continue;
+                }
                 // Inside a JSON document a value keeps its type; a plain field is text.
                 let value = resolve_fixed(pointer, fixed, context, path.len() < 2)
                     .map_err(|e| format!("target `{name}`: {e}"))?;
                 if !value.is_null() {
-                    form.put(pointer, &path, value, name)?;
+                    form.put(pointer, &shape.remap(path), value, name)?;
                 }
             }
             let mut files = Vec::new();
@@ -462,6 +695,7 @@ fn build_call(
                     }
                     continue;
                 }
+                let path = shape.remap(&path);
                 form.put(entry.pointer, &path, entry.value.clone(), name)?;
                 if path.len() > 1 {
                     let inner = path[1..].join(".");
@@ -469,6 +703,9 @@ fn build_call(
                         mask.push(inner);
                     }
                 }
+            }
+            for list in shape.lists() {
+                form.ensure_list(&shape.remap(&list), name)?;
             }
             if let Some(param) = &target.mask {
                 params.insert(param.clone(), Value::String(mask.join(",")));
@@ -791,6 +1028,27 @@ impl Form {
         }
     }
 
+    /// As `Doc::ensure_list`, for a list inside a JSON document of the form. `path` starts with
+    /// the form field's name.
+    fn ensure_list(&mut self, path: &[String], target: &str) -> Result<(), String> {
+        let Some((field, inner)) = path.split_first() else {
+            return Ok(());
+        };
+        let index = match self.slots.iter().position(|(name, _)| name == field) {
+            Some(i) => i,
+            None => {
+                self.slots.push((field.clone(), Slot::Document(Doc::new())));
+                self.slots.len() - 1
+            }
+        };
+        match &mut self.slots[index].1 {
+            Slot::Document(root) => root
+                .ensure_list(inner)
+                .map_err(|e| format!("target `{target}`: {e}")),
+            Slot::Text(_) => Err(clash(target, field)),
+        }
+    }
+
     fn finish(self, target: &str) -> Result<Vec<(String, String)>, String> {
         let mut out = Vec::with_capacity(self.slots.len());
         for (name, slot) in self.slots {
@@ -839,7 +1097,8 @@ pub fn plan_create(
     };
     check_names(definition, desired)?;
     let entries = entries_for(definition, desired, "create");
-    let call = build_call("create", create, &entries, context)?;
+    let writers = writer_paths(definition, "create");
+    let call = build_call("create", create, (&entries, &writers), context)?;
     let left = definition
         .properties
         .iter()
@@ -861,7 +1120,7 @@ pub fn plan_remove(
     context: &ParamContext<'_>,
 ) -> Result<Option<WriteCall>, String> {
     match &definition.remove {
-        RemoveDef::Call(target) => build_call("remove", target, &[], context).map(Some),
+        RemoveDef::Call(target) => build_call("remove", target, (&[], &[]), context).map(Some),
         RemoveDef::None | RemoveDef::Set(_) => Ok(None),
     }
 }
@@ -1041,7 +1300,8 @@ pub fn plan_update_target(
         value: value_text.as_ref().or(context.value),
         ..*context
     };
-    let mut call = build_call(name, target, &entries, &call_context)?;
+    let writers = writer_paths(definition, name);
+    let mut call = build_call(name, target, (&entries, &writers), &call_context)?;
     for (property_name, property) in &definition.properties {
         let Some((_, desired)) = changed.iter().find(|(n, _)| n == property_name) else {
             continue;

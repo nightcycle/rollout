@@ -168,9 +168,9 @@ fn the_list_selects_the_source_language_and_a_list_without_where_keeps_every_ite
         .iter()
         .filter_map(|p| response.pointer(p))
         .collect();
-    assert!(ids.iter().all(|i| list_item_matches(list, i)));
+    assert!(ids.iter().all(|i| list_item_matches(list, i, &[]).unwrap()));
     // A list that mixed in videos would need `where`; this one does not.
-    assert!(list_item_matches(list, &json!({"mediaAssetId": "4"})));
+    assert!(list_item_matches(list, &json!({"mediaAssetId": "4"}), &[]).unwrap());
 }
 
 #[test]
@@ -178,14 +178,15 @@ fn a_where_filter_would_keep_an_image_and_drop_a_video() {
     // The default media list mixes both, which is why the definition does not use it.
     let mut list = thumbnail().list.unwrap();
     list.filters = vec![("/assetType".to_owned(), json!("Image"))];
-    assert!(list_item_matches(
-        &list,
-        &json!({"assetType": "Image", "imageId": 1})
-    ));
-    assert!(!list_item_matches(
-        &list,
-        &json!({"assetType": "YouTubeVideo", "videoHash": "h"})
-    ));
+    assert!(list_item_matches(&list, &json!({"assetType": "Image", "imageId": 1}), &[]).unwrap());
+    assert!(
+        !list_item_matches(
+            &list,
+            &json!({"assetType": "YouTubeVideo", "videoHash": "h"}),
+            &[]
+        )
+        .unwrap()
+    );
 }
 
 #[test]

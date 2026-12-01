@@ -1,0 +1,55 @@
+# A language the experience is offered in, beside its source language.
+# The format is documented in docs/13-resource-definitions.md.
+kind: language
+section: languages
+parent: experience
+id: label
+
+# The label is the language's code as Roblox writes it, such as es.
+# Roblox lists the source language among the supported ones (seen live on 2026-12-01). It is left
+# out here: it is the experience's own language, which experience.sourceLanguage sets.
+# Roblox also has entries of type Locale. rollout manages the ones of type Language and leaves
+# the others alone.
+# With an API key the list and the language each need the universe.localization:read scope.
+list:
+  op: GET gameinternationalization/v1/supported-languages/games/{gameId}
+  params: { gameId: $experience.id }
+  items: /data
+  id: /languageCode
+  where: { /languageCodeType: Language }
+  except: { /languageCode: $context.language }
+
+read:
+  language:
+    op: GET gameinternationalization/v1/source-language/games/{gameId}
+    params: { gameId: $experience.id }
+
+context:
+  language: language:/languageCode
+
+# The call takes a list of changes and answers with an empty object, so only the next list says
+# whether it worked.
+create:
+  op: PATCH gameinternationalization/v1/supported-languages/games/{gameId}
+  params: { gameId: $experience.id }
+  body: json
+  fixed:
+    /0/languageCode: $id
+    /0/languageCodeType: Language
+
+# The spec does not say whether removing a language deletes its translations.
+remove:
+  op: PATCH gameinternationalization/v1/supported-languages/games/{gameId}
+  params: { gameId: $experience.id }
+  body: json
+  fixed:
+    /0/languageCode: $id
+    /0/languageCodeType: Language
+    /0/delete: true
+
+properties:
+  # The language's own name, as Roblox gives it.
+  name:
+    type: string
+    read: item:/name
+    read-only: true

@@ -18,6 +18,8 @@ mod context_tests;
 #[cfg(test)]
 mod json_map_tests;
 #[cfg(test)]
+mod l10n_tests;
+#[cfg(test)]
 mod list_failed_tests;
 #[cfg(test)]
 mod order_tests;

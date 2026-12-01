@@ -126,7 +126,8 @@ fn the_thumbnail_definition_parses_with_every_new_key() {
 
 #[test]
 fn a_definition_without_the_new_keys_has_none_of_them() {
-    // Thumbnails are the one built-in kind that is ordered and replaced.
+    // Thumbnails are the one built-in kind that is ordered and replaced, and the supported
+    // languages the one that filters its list with `where`.
     for definition in builtin().unwrap() {
         if definition.kind == "thumbnail" {
             assert!(definition.order.is_some());
@@ -138,7 +139,7 @@ fn a_definition_without_the_new_keys_has_none_of_them() {
             definition
                 .list
                 .as_ref()
-                .is_none_or(|l| l.filters.is_empty()),
+                .is_none_or(|l| l.filters.is_empty() || definition.kind == "language"),
             "{}",
             definition.kind
         );
@@ -280,38 +281,35 @@ fn list() -> ListDef {
 #[test]
 fn where_keeps_the_items_whose_field_equals_the_value() {
     let list = list();
-    assert!(list_item_matches(&list, &json!({"assetType": "Image"})));
-    assert!(!list_item_matches(
-        &list,
-        &json!({"assetType": "YouTubeVideo"})
-    ));
+    assert!(list_item_matches(&list, &json!({"assetType": "Image"}), &[]).unwrap());
+    assert!(!list_item_matches(&list, &json!({"assetType": "YouTubeVideo"}), &[]).unwrap());
     // Case matters.
-    assert!(!list_item_matches(&list, &json!({"assetType": "image"})));
+    assert!(!list_item_matches(&list, &json!({"assetType": "image"}), &[]).unwrap());
 }
 
 #[test]
 fn where_compares_a_number_as_text() {
     let mut list = list();
     list.filters = vec![("/assetTypeId".to_owned(), json!("1"))];
-    assert!(list_item_matches(&list, &json!({"assetTypeId": 1})));
-    assert!(list_item_matches(&list, &json!({"assetTypeId": "1"})));
-    assert!(!list_item_matches(&list, &json!({"assetTypeId": 2})));
+    assert!(list_item_matches(&list, &json!({"assetTypeId": 1}), &[]).unwrap());
+    assert!(list_item_matches(&list, &json!({"assetTypeId": "1"}), &[]).unwrap());
+    assert!(!list_item_matches(&list, &json!({"assetTypeId": 2}), &[]).unwrap());
     list.filters = vec![("/assetTypeId".to_owned(), json!(1))];
-    assert!(list_item_matches(&list, &json!({"assetTypeId": "1"})));
+    assert!(list_item_matches(&list, &json!({"assetTypeId": "1"}), &[]).unwrap());
     list.filters = vec![("/approved".to_owned(), json!(true))];
-    assert!(list_item_matches(&list, &json!({"approved": true})));
-    assert!(list_item_matches(&list, &json!({"approved": "true"})));
-    assert!(!list_item_matches(&list, &json!({"approved": false})));
+    assert!(list_item_matches(&list, &json!({"approved": true}), &[]).unwrap());
+    assert!(list_item_matches(&list, &json!({"approved": "true"}), &[]).unwrap());
+    assert!(!list_item_matches(&list, &json!({"approved": false}), &[]).unwrap());
 }
 
 #[test]
 fn where_does_not_match_a_missing_null_or_structured_field() {
     let list = list();
-    assert!(!list_item_matches(&list, &json!({})));
-    assert!(!list_item_matches(&list, &json!({"assetType": null})));
-    assert!(!list_item_matches(&list, &json!({"assetType": ["Image"]})));
-    assert!(!list_item_matches(&list, &json!({"assetType": {"a": 1}})));
-    assert!(!list_item_matches(&list, &json!("Image")));
+    assert!(!list_item_matches(&list, &json!({}), &[]).unwrap());
+    assert!(!list_item_matches(&list, &json!({"assetType": null}), &[]).unwrap());
+    assert!(!list_item_matches(&list, &json!({"assetType": ["Image"]}), &[]).unwrap());
+    assert!(!list_item_matches(&list, &json!({"assetType": {"a": 1}}), &[]).unwrap());
+    assert!(!list_item_matches(&list, &json!("Image"), &[]).unwrap());
 }
 
 #[test]
@@ -321,23 +319,31 @@ fn where_needs_every_entry_to_match_and_reads_nested_pointers() {
         ("/assetType".to_owned(), json!("Image")),
         ("/meta/state".to_owned(), json!("ok")),
     ];
-    assert!(list_item_matches(
-        &list,
-        &json!({"assetType": "Image", "meta": {"state": "ok"}})
-    ));
-    assert!(!list_item_matches(
-        &list,
-        &json!({"assetType": "Image", "meta": {"state": "no"}})
-    ));
-    assert!(!list_item_matches(&list, &json!({"assetType": "Image"})));
+    assert!(
+        list_item_matches(
+            &list,
+            &json!({"assetType": "Image", "meta": {"state": "ok"}}),
+            &[]
+        )
+        .unwrap()
+    );
+    assert!(
+        !list_item_matches(
+            &list,
+            &json!({"assetType": "Image", "meta": {"state": "no"}}),
+            &[]
+        )
+        .unwrap()
+    );
+    assert!(!list_item_matches(&list, &json!({"assetType": "Image"}), &[]).unwrap());
 }
 
 #[test]
 fn a_list_without_where_admits_every_item() {
     let mut list = list();
     list.filters.clear();
-    assert!(list_item_matches(&list, &json!({})));
-    assert!(list_item_matches(&list, &json!({"assetType": "anything"})));
+    assert!(list_item_matches(&list, &json!({}), &[]).unwrap());
+    assert!(list_item_matches(&list, &json!({"assetType": "anything"}), &[]).unwrap());
 }
 
 // ------------------------------------------------------------ plan_order

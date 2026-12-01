@@ -18,7 +18,7 @@ pub use contract::{ContractProblem, validate};
 pub use definition::{
     Definition, DefinitionError, EnumValue, FixedLabel, Grade, ImportSource, LabelRule, ListDef,
     PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, SourceDef, Verified,
-    list_item_matches,
+    list_filters_resolve, list_item_matches,
 };
 pub use desired::{Difference, compare, normalize_desired};
 pub use helpers::{
@@ -44,6 +44,8 @@ mod builtin_tests;
 #[cfg(test)]
 mod context_tests;
 #[cfg(test)]
+mod filter_element_tests;
+#[cfg(test)]
 mod forgiveness_sweep_tests;
 #[cfg(test)]
 mod json_tests;
@@ -65,6 +67,8 @@ mod kinds_asset_tests;
 mod kinds_config_tests;
 #[cfg(test)]
 mod kinds_events_tests;
+#[cfg(test)]
+mod kinds_l10n_tests;
 #[cfg(test)]
 mod kinds_media_tests;
 #[cfg(test)]

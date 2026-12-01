@@ -4,6 +4,7 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use crate::desired::{canonical_json, normalize_desired};
+use crate::helpers::context_text;
 use crate::writes::{
     BodyKind, OrderDef, RemoveDef, TargetDef, Targets, WriteRef, check_bodies, parse_create,
     parse_order, parse_remove, parse_update, parse_write, parse_write_ref, parse_write_when,
@@ -80,9 +81,13 @@ pub struct ListDef {
     pub items: String,
     pub id: String,
     pub page: Option<PageDef>,
-    /// Pointer within an item to the value it must have, in file order. Only items that match
-    /// every entry belong to the kind. See `list_item_matches`.
+    /// Pointer within an item to the value it must have, in file order (`where`). Only items that
+    /// match every entry belong to the kind. A string `$context.<name>` stands for that context
+    /// value (the parser accepts no other string that starts with `$`). See `list_item_matches`.
     pub filters: Vec<(String, Value)>,
+    /// Pointer within an item to a value that leaves the item out, in file order (`except`), as
+    /// `filters` are written. An item that matches any entry is not an item of the kind.
+    pub except: Vec<(String, Value)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -771,10 +776,16 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
     let page_value = o.raw("page");
     let where_loc = o.at("where");
     let where_value = o.raw("where");
+    let except_loc = o.at("except");
+    let except_value = o.raw("except");
     o.finish()?;
     let filters = match where_value {
         None => Vec::new(),
         Some(v) => parse_where(v, &where_loc)?,
+    };
+    let except = match except_value {
+        None => Vec::new(),
+        Some(v) => parse_where(v, &except_loc)?,
     };
     let page = match page_value {
         None => None,
@@ -794,10 +805,11 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
         id,
         page,
         filters,
+        except,
     })
 }
 
-/// `list.where`: a mapping from a pointer to a scalar.
+/// `list.where` and `list.except`: a mapping from a pointer to a scalar or to `$context.<name>`.
 fn parse_where(value: &Value, loc: &str) -> Parsed<Vec<(String, Value)>> {
     let Value::Object(map) = value else {
         return invalid(
@@ -826,6 +838,15 @@ fn parse_where(value: &Value, loc: &str) -> Parsed<Vec<(String, Value)>> {
                 ),
             );
         }
+        if let Value::String(text) = wanted
+            && text.starts_with('$')
+            && !context_name(text).is_some_and(valid_context_name)
+        {
+            return invalid(
+                here,
+                format!("unknown expression `{text}`; only $context.<name> is accepted here"),
+            );
+        }
         out.push((pointer.clone(), wanted.clone()));
     }
     Ok(out)
@@ -842,14 +863,61 @@ fn filter_text(value: &Value) -> Option<String> {
     }
 }
 
+/// The context value a filter value names, when it is `$context.<name>`.
+pub(crate) fn context_name(wanted: &str) -> Option<&str> {
+    wanted.strip_prefix("$context.")
+}
+
+/// The text one filter entry compares with: the constant as text, or the context value's text.
+/// `Err` says which context value has no text, and why.
+fn wanted_text(
+    wanted: &Value,
+    context: &[(String, Result<String, String>)],
+) -> Result<Option<String>, String> {
+    match wanted.as_str().and_then(context_name) {
+        Some(name) => context_text(context, name).map(Some),
+        None => Ok(filter_text(wanted)),
+    }
+}
+
+/// Whether every context value the list's filters name has text. `Err` names the first that has
+/// none, and why: a list whose filters cannot be resolved cannot be listed, and no item may be
+/// taken to pass or fail.
+pub fn list_filters_resolve(
+    list: &ListDef,
+    context: &[(String, Result<String, String>)],
+) -> Result<(), String> {
+    for (_, wanted) in list.filters.iter().chain(list.except.iter()) {
+        wanted_text(wanted, context)?;
+    }
+    Ok(())
+}
+
 /// Whether a list item belongs to the kind: the field at every `where` pointer, read as text as a
-/// selection step compares (`5` equals `"5"`, case matters), equals its value. A missing or null
-/// field does not match. A list with no `where` admits every item.
-pub fn list_item_matches(list: &ListDef, item: &Value) -> bool {
-    list.filters.iter().all(|(pointer, wanted)| {
+/// selection step compares (`5` equals `"5"`, case matters), equals its value, and the field at no
+/// `except` pointer does. A missing or null field matches neither, so it fails a `where` and passes
+/// an `except`. A list with neither admits every item. `context` gives the text of a
+/// `$context.<name>` value; `Err` when one that is named has none.
+pub fn list_item_matches(
+    list: &ListDef,
+    item: &Value,
+    context: &[(String, Result<String, String>)],
+) -> Result<bool, String> {
+    let equal = |pointer: &str, wanted: &Value| -> Result<bool, String> {
+        // The value is resolved first, so that one that cannot be is an error however the item
+        // looks.
+        let wanted = wanted_text(wanted, context)?;
         let found = item.pointer(pointer).and_then(filter_text);
-        found.is_some() && found == filter_text(wanted)
-    })
+        Ok(found.is_some() && found == wanted)
+    };
+    let mut belongs = true;
+    for (pointer, wanted) in &list.filters {
+        belongs &= equal(pointer, wanted)?;
+    }
+    for (pointer, wanted) in &list.except {
+        belongs &= !equal(pointer, wanted)?;
+    }
+    Ok(belongs)
 }
 
 fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {

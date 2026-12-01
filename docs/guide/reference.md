@@ -623,6 +623,51 @@ configs:
 | `conditionalRules.rulesOrder` | json |  |  | written together with `entries`, `conditionalRules.rules`; a whole value: lists and maps are compared and written as one piece |
 | `configVersion` | integer |  |  | read-only |
 
+## `languages`
+
+A language the experience is offered in, beside its source language.
+
+The label **is** the item's name on Roblox, exactly as written in the project.
+
+`rollout import` can discover items of this kind.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`PATCH {gameId}`), then drops it from state.
+rollout does not manage the order of items.
+It needs the experience's source language; with an API key this needs the `universe.localization:read` scope.
+
+```yaml
+languages:
+  example: {}
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `name` | string |  |  | read-only |
+
+## `translations`
+
+The experience's name and description in one of its other languages.
+
+The label **is** the item's name on Roblox, exactly as written in the project.
+
+`rollout import` can discover items of this kind.
+rollout can create one.
+Removing one from the project sets `name` to `""`, `description` to `""`, then drops it from state.
+rollout does not manage the order of items.
+It needs the experience's source language; with an API key this needs the `universe.localization:read` scope.
+
+```yaml
+translations:
+  example:
+    name: "..."
+    description: "..."
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `name` | string |  | `""` |  |
+| `description` | string |  | `""` |  |
+
 ## Not in this page
 
 What has been proven live is in the [README coverage table](../../README.md#what-rollout-implements-today).

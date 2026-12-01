@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-fn kinds() -> [&'static str; 16] {
+fn kinds() -> [&'static str; 18] {
     [
         "experience",
         "place",
@@ -23,6 +23,8 @@ fn kinds() -> [&'static str; 16] {
         "thumbnail",
         "asset",
         "config",
+        "language",
+        "translation",
     ]
 }
 
@@ -1005,9 +1007,23 @@ fn builtin_writes_validate_and_use_exact_spec_field_spelling() {
                 continue;
             }
             let fields = rollout_spec::request_fields(&spec, transport);
+            // The spec writes a position in a list as `[]`.
+            let spelled = |pointer: &str| -> String {
+                pointer
+                    .split('/')
+                    .map(|segment| {
+                        if !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit()) {
+                            "[]"
+                        } else {
+                            segment
+                        }
+                    })
+                    .collect::<Vec<_>>()
+                    .join("/")
+            };
             for (pointer, _) in &target.fixed {
                 assert!(
-                    fields.contains_key(pointer),
+                    fields.contains_key(&spelled(pointer)),
                     "{}.{name}: {pointer}",
                     definition.kind
                 );
@@ -1020,7 +1036,7 @@ fn builtin_writes_validate_and_use_exact_spec_field_spelling() {
                     .filter(|reference| reference.target == name)
                 {
                     assert!(
-                        fields.contains_key(&reference.pointer),
+                        fields.contains_key(&spelled(&reference.pointer)),
                         "{}.{property_name}: {}",
                         definition.kind,
                         reference.pointer

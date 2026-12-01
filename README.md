@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run.
 
-16 kinds, 157 properties: 127 documented, 30 probed, 0 verified.
+18 kinds, 160 properties: 130 documented, 30 probed, 0 verified.
 
 #### `experience`
 
@@ -313,6 +313,23 @@ Can be created and updated. rollout cannot list this kind. Removing one only dro
 | `conditionalRules.rules` | json | ✅ | ✅ | ✅ | documented |
 | `conditionalRules.rulesOrder` | json | ✅ | ✅ | ✅ | documented |
 | `configVersion` | integer | ❌ | ✅ | ❌ | documented |
+
+#### `languages`
+
+Can be listed and created. rollout cannot update one. Removing one calls Roblox, then drops it from state.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `name` | string | ❌ | ✅ | ❌ | documented |
+
+#### `translations`
+
+Can be listed, created and updated. Removing one sets `name` to `""`, `description` to `""`.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `name` | string | ✅ | ✅ | ✅ | documented |
+| `description` | string | ✅ | ✅ | ✅ | documented |
 
 <!-- coverage:end -->
 
