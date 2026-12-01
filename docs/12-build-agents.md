@@ -54,6 +54,7 @@ How a piece of work flows:
 1. **One writer per directory.** Each brief names one crate or one resource definition. Two agents never work in the same one at once.
 2. **Separate build directories.** Each implementer builds into its own `target/w-<name>` so parallel builds do not block each other.
 3. **CI is the referee.** The lint rules and tests apply to every agent's work. A change that fails them is not done, whoever wrote it.
+   The director runs the **whole workspace's** tests before committing anything, not only the changed crate's. The engine and the binary test against the built-in definitions, so a change under `resources/` can break tests in crates it never touched.
 4. **Unit tests come with the work.** A brief lists the tests required, and the director rejects work that lacks them.
 5. **Only the director touches credentials.** Implementers never read `.env` and never call Roblox. The director runs live checks, and asks the project owner before calling anything that changes an experience.
 6. **Cross-review.** Work by one tool is reviewed by the director, and for larger pieces by a second tool. `codex review` does this non-interactively.

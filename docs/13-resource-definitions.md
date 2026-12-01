@@ -2,7 +2,7 @@
 
 This is the reference for the files under `resources/`. [05-resources.md](05-resources.md) explains why they exist; this file says exactly what goes in one.
 
-Status: **Proposed**, written 2026-12-01 for milestone M4. Reads are specified here. The write keys are reserved and described briefly; M5 fills them in.
+Status: **Proposed**, written 2026-12-01. Reads (milestone M4) are implemented and checked live. Writes (milestone M5) are specified at the end and not yet implemented.
 
 ## Where definitions live
 
@@ -71,7 +71,7 @@ properties:
 | `list` | unless `singleton` | How to find every existing item. |
 | `read` | yes | One or more named sources of live values. |
 | `properties` | yes | The properties, in the order they are written to `rollout.yml`. |
-| `create`, `update`, `remove` | no | Reserved for M5. A loader must accept them and keep them, and must not act on them. |
+| `create`, `update`, `remove` | no | How the resource is written. See "Writes". |
 
 Unknown keys anywhere in a definition are an error, so a typo is caught. So are a `default` that does not fit its property's type, a `default` on a `file` property, and an empty list where one or more entries are needed.
 
@@ -140,7 +140,7 @@ A property name may contain dots. `socialLinks.discord.title` appears in `rollou
 | `read-only` | all | `true` for a value rollout reports and never changes. Import leaves it out of `rollout.yml`. |
 | `undocumented` | all | `true` when the spec's response schema omits the field but the live API returns it. Skips the contract check for this pointer. |
 | `verified` | all | `documented`, `probed` or `verified`. Defaults to `documented`. See [09-verification.md](09-verification.md). |
-| `write` | all | Reserved for M5. |
+| `write` | all | Where the value is written. See "Writes". |
 
 ### Types
 
@@ -220,20 +220,91 @@ Array indices in a pointer match any element of the array in the schema.
 
 A second check, run nightly against the sandbox, calls every read and confirms the fields are really there. It is what moves a property's `verified` level.
 
-## Reserved for M5
+## Writes
+
+Status: **Proposed**, written 2026-12-01 for milestone M5. Nothing here has been run against Roblox yet.
+
+Writes mirror reads. A read names a source and a pointer into its response; a write names a target and a pointer into its request body.
 
 ```yaml
 create:
   op: POST badges/v1/universes/{universeId}/badges
   params: { universeId: $experience.id }
-  id: /id                      # where the new resource's ID is in the response
+  body: multipart
+  id: /id                       # where the new resource's ID is in the response
   costs-robux: true
+
 update:
-  op: PATCH badges/v1/badges/{badgeId}
-  params: { badgeId: $id }
-remove: none
+  main:
+    op: PATCH badges/v1/badges/{badgeId}
+    params: { badgeId: $id }
+    body: json
+  icon:
+    op: POST publish/v1/badges/{badgeId}/icon
+    params: { badgeId: $id }
+    body: multipart
+
+remove:
+  set: { enabled: false }       # Roblox cannot delete a badge, so removal disables it
 
 properties:
+  name:
+    read: main:/name
+    write: [create:/name, main:/name]
   enabled:
-    write: { create: isActive, update: enabled }
+    read: main:/enabled
+    write: [create:/isActive, main:/enabled]
+  icon:
+    type: file
+    read: main:/iconImageId
+    write: [create:/files, icon:/request.files]
 ```
+
+### Targets
+
+`create` is one target, named `create`. `update` holds one or more named targets. A target is one call.
+
+| Key | Meaning |
+|---|---|
+| `op`, `params` | As for a source. Writes are never `anonymous`. |
+| `body` | How the request body is built: `json`, `multipart`, `raw` or `none`. |
+| `mask` | For `json` bodies only. The name of a query parameter that lists the fields being written, comma-separated. Cloud v2 updates need this (`updateMask`). |
+| `id` | `create` only. Pointer to the new resource's ID in the response. |
+| `identity` | Optional. Pointer in the response to the new identity of the file this target uploaded, such as a version number. |
+| `costs-robux` | `true` when the call can spend Robux. It is skipped unless `--allow-purchases` is given. |
+| `fixed` | Optional. Body fields sent on every call to this target, as pointer to value. |
+
+Body kinds:
+
+| Kind | The body is |
+|---|---|
+| `json` | A JSON object. Each property is set at its pointer. |
+| `multipart` | A form. A pointer names a form field. A `file` property becomes a file part; every other property a text part. |
+| `raw` | The bytes of the one `file` property written to this target. The content type comes from the file's extension. |
+| `none` | Empty. The call itself is the write. |
+
+### A property's `write`
+
+`write` is `target:/pointer`, or a list of them. Each entry says: when that target runs, put this property's value there.
+
+- A property with no `write` is never written.
+- An `enum` is sent as its `wire` value.
+- A `flags` property has no `write` of its own. Each member carries one: `members: { desktop: { read: cloud:/desktopEnabled, write: cloud:/desktopEnabled } }`. A member may still be written as a plain `source:pointer` string when it is read-only.
+- A property whose value selects the call, such as activating an experience, uses `write-when`: a map from value to target name. `write-when: { true: activate, false: deactivate }`.
+
+### What `apply` does with them
+
+- **Create.** Build the `create` body from every desired property that writes to `create`, call it, and read the new ID at `id`. Any desired property that only writes to an update target is then written by that target.
+- **Update.** Group the changed properties by target and make one call per target, in the order the targets are written. With `mask`, list only the fields being written.
+- **Confirm.** After writing, read the resource again and compare. A property that still differs is reported as "written, but the live value did not change".
+- **Files.** After an upload, the identity read back is stored in state beside the local file's hash.
+- **Remove.** `remove: none` means the resource is only dropped from state. `remove: { set: {...} }` writes those property values first, through the update targets.
+
+### More contract rules
+
+- every write target's `op` and `params` exist in the spec;
+- every `write` names a target the definition has, and its pointer is in that operation's request schema, unless the property is `undocumented`;
+- `id` and `identity` pointers are in the response schema;
+- a `raw` target is written by exactly one property, and it is a `file`;
+- `mask` names a parameter the operation accepts;
+- a `read-only` property has no `write`.
