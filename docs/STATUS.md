@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 06:54
+Last updated: 2026-12-01 07:09
 
 ## Progress
 
@@ -19,7 +19,7 @@ Each milestone's weight is its share of the estimated work, taken from the token
 | M6 Cookie auth and legacy settings | 8% | 85% | Cookie auth, the cookie-only settings as reads, `auth: key-only`, skipping with a reason for reads and now for writes, and `rollout doctor` are done; the reads are checked live. The cookie-only settings have write keys, checked against the spec only. Left: the live check of those writes. |
 | M7 Patching in projects | 5% | 100% | Overlays for the spec and for definitions, three built-in ones, `rollout patch check` and `rollout patch new`, the worked example in the user guide, and the plan labelling anything that rests on a field or operation Roblox does not document. Pass-through `extra` fields are dropped by decision and rejected with a pointer to patches. |
 | M8 The rest of the coverage table | 28% | 39% | Eleven kinds beyond the core five are built in: secrets, notification strings, events, matchmaking player attributes, server attributes and scoring configurations, analytics alerts, log attribute rules, thumbnails with their order and alt text, assets with upload, new versions, archive and restore, and configs, written as a draft and published. The experience has its source language and icon. The format gained what these needed (see `docs/13`). Every definition validates against the pinned spec. Each list call has run live, read-only, where the key's scopes allow; nothing else of theirs has. The README table is generated and checked in CI: 16 kinds, 157 properties, 30 probed live, none verified by a write; the hand-written tables of what Roblox allows were re-checked row by row. Left, from `docs/14`: the rest of localization, experiments, plugins, the Creator Store listing, homepage thumbnails, ad campaigns, and data that changes while a game runs. |
-| M9 Hardening and release | 9% | 60% | A user guide of eight pages, written from the code, including continuous deployment and moving from Mantle. `rollout check` and a nightly workflow for it. A release workflow for five targets. CI runs the contract and coverage checks. Two rounds of fixes found by writing the guide, among them a lock that lasts as long as an apply and a refusal to wait on an input nobody is typing into. A forgiveness sweep that reads every built-in definition against 3,041 damaged responses; it found one defect, now fixed. Importing a second environment into its own overrides. No workflow has run: the repository is not pushed. Left: a first real release. |
+| M9 Hardening and release | 9% | 65% | A user guide of nine pages, written from the code or generated from the definitions: getting started, the project file, a reference of every kind and property, authentication, what to do when Roblox changes, state, continuous deployment, and moving from Mantle. `rollout check` and a nightly workflow for it. A release workflow for five targets. CI runs the contract, coverage and reference checks. Three rounds of fixes found by writing the guide and by reviewing unattended runs: a lock that lasts as long as an apply and is replaced in one step, a refusal to wait on an input nobody is typing into, exit 64 for a command used wrongly. A forgiveness sweep of 3,041 damaged responses over every definition. Importing a second environment into its own overrides. No workflow has run: the repository is not pushed. Left: a first real release. |
 
 Work in progress counts as zero until the director has reviewed and committed it.
 
@@ -49,8 +49,8 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Three fixes for unattended runs: a usage error exits 64, so exit 2 means only "the plan has changes"; the lock is replaced in one step when renewed; no warning when an item named by the project is simply not there yet | Claude Sonnet | M9 | 06:53 |
-| `cargo xtask reference`: a generated guide page of everything a project file can say, kind by kind, checked in CI | Codex | M9 | 06:54 |
+| Lists in a request body, and a failure reported inside a 200: what supported languages and translated names need. Specified in `docs/13`, marked as not built. | Claude Sonnet | M8 | 07:10 |
+| `rollout check --project` reads the kinds it used to skip: those known only from state, and those named by the project | Codex | M9 | 07:10 |
 
 ## Next
 
@@ -96,8 +96,6 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01,
 - **Thumbnails, the icon and the source language need a scope the test key lacks.** With an API key they go through the localization operations, which need `universe.localization:read`. Without it they are skipped with that reason. None of them has been read live.
 - **Three things about thumbnails the spec does not say.** Whether a thumbnail's ID is an asset ID (the import download assumes it is), whether the order call must list every image (rollout sends them all), and whether the list's order is the display order.
 - **The spec does not say which asset types an upload accepts.** The definition lists all ninety, and Roblox will refuse some.
-- **Renewing the lock leaves a moment with no lock.** The store can only create and delete a lock, so a renewal is a delete and a create. A second run that takes the lock between the two makes the renewal fail, and the first run stops before its next write. A store operation that replaces a lock in one step would close this.
-- **Exit code 2 means two things.** `rollout plan --detailed-exitcode` exits 2 when there are changes, and a mistyped flag exits 2 as well. The continuous-deployment page says so.
 - **A config repository with nothing published answers 404.** Seen live. Its first publish is planned as a create, with the same two calls as an update; whether Roblox accepts that, and whether the sandbox needs some enrolment for configs, is untested.
 - **A secret's value cannot be written.** Roblox wants it encrypted with the experience's public key, and rollout has no encryption yet. The definition leaves the value out, so rollout cannot create a secret, only change the domain of one that exists and delete one. Adding the encryption means a new dependency, which is the owner's call.
 - **A failed write may be sent up to four times.** The client treats PATCH, PUT and DELETE as safe to repeat and retries them on a 5xx. That is right for the writes defined so far, which set values rather than add to them. A POST is never retried.
@@ -110,6 +108,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-01 07:09 | Claude (director) | Configs as the sixteenth kind, with targets that replace everything they write. Exit 64 for a usage error; the lock replaced in one step. A generated reference page of every kind. | `StateStore` has a required `replace_lock`: a new store, or a test double, must implement it. A usage error exits 64, never 2. `docs/guide/reference.md` and the README's coverage block are generated: change the definitions and run `cargo xtask reference` and `cargo xtask coverage`. |
 | 2026-12-01 06:43 | Claude (director) | Importing a second environment; the continuous-deployment page; lock renewal and three other fixes for CI; the forgiveness sweep and the reader fix it led to; a follow-up call, a fresh value in a write, and items named by the project. `docs/15` lists the first live writes. | The reader now has three answers for a pointer that reaches nothing: missing, null, and the wrong shape. Only the first two may mean "not set". A test fixture that builds a response from a definition must build arrays where the definition selects from one. |
 | 2026-12-01 05:54 | Claude (director) | Assets as a kind, with waiting for an operation, a JSON document in a form field, and kinds that cannot be listed. `state: datastore`, `state push`, `pull`, `bind`, `unbind`. The README's hand-written tables re-checked. | A kind with no `list` and an import entry with only a `url` each name no operation: anything that walks a definition's operations (doctor, the contract tool, `rollout check`) must skip them. When two workers' changes meet in the same files, gate them together and commit them together. |
 | 2026-12-01 05:10 | Claude (director) | The `json` type, ordered kinds, replacing an item, filtered lists; thumbnails as a kind; event and alert list fields; the Mantle page. | A kind that uses a new format feature breaks the tests that say "no built-in kind uses it": update those when registering. `rollout check` and `rollout import` against the sandbox are the two read-only live checks to run after registering a kind. |
