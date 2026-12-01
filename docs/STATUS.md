@@ -4,17 +4,17 @@ Last updated: 2026-12-01
 
 ## Progress
 
-**Overall: about 14%.**
+**Overall: about 15%.**
 
 Each milestone's weight is its share of the estimated work, taken from the token estimate in `docs/12-build-agents.md`. That estimate has not been tested against a finished milestone, so treat the overall figure as rough. Overall is the sum of weight × done.
 
 | Milestone | Weight | Done | What "done" rests on |
 |---|---|---|---|
 | M0 Scaffold | 1% | 100% | Workspace, lints, pinned spec, CI file, `.env.example`. |
-| M1 Spec and generic client | 9% | 90% | All five crates built and reviewed. The live check passed through the real binary. Left: two more response shapes in the forgiveness suite, in progress. |
+| M1 Spec and generic client | 9% | 100% | All five crates built and reviewed. The live check passed through the real binary. The forgiveness suite covers three response shapes. |
 | M2 Spec watcher | 5% | 50% | The diff and `cargo xtask spec-diff` are done. The workflow is in progress, and cannot be proven until the repository is pushed. |
 | M3 State | 5% | 40% | The format, storage trait, lock logic and two local backends are done. Left: the live spike on conditional writes, the data store backend, and the `rollout state` commands. |
-| M4 Read-only resources | 15% | 0% | |
+| M4 Read-only resources | 15% | 0% | The definition format is specified in `docs/13`. The definitions crate and the project-file module are in progress. |
 | M5 Writes for the core resources | 15% | 0% | |
 | M6 Cookie auth and legacy settings | 8% | 0% | |
 | M7 Patching in projects | 5% | 0% | |
@@ -58,16 +58,17 @@ Work in progress counts as zero until the director has reviewed and committed it
 
 | Work | Implementer | Milestone |
 |---|---|---|
-| Two more response shapes in the forgiveness suite | Claude Sonnet | M1 |
 | `cargo xtask spec-report` and `spec-pin`, and the hourly watcher workflow | Codex | M2 |
-| Design of the resource definition format and the engine | Director | M4 |
+| `rollout-resources`: parse definitions, check them against the spec, read properties | Claude Sonnet | M4 |
+| `rollout-engine`, project file module: load `rollout.yml`, pick the environment, apply overrides | Antigravity | M4 |
 
 ## Next
 
-1. Review the watcher and the new fixtures.
-2. The M3 spike on conditional writes. It writes to the sandbox's data store, so it waits for the owner's go-ahead.
-3. The data store backend for state, and the `rollout state` commands.
-4. M4: resource definitions and `rollout import` and `plan`, reads only.
+1. Review the watcher, the definitions crate and the project-file module.
+2. The five definition files under `resources/`, checked by the contract test.
+3. The reader that runs a definition's calls through the client, then `rollout import` and `rollout plan`.
+4. The M3 spike on conditional writes. It writes to the sandbox's data store, so it waits for the owner's go-ahead.
+5. The data store backend for state, and the `rollout state` commands.
 
 ## Waiting on the project owner
 
