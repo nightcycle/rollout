@@ -1,10 +1,10 @@
 # Status
 
-Last updated: 2026-12-01 06:43
+Last updated: 2026-12-01 06:54
 
 ## Progress
 
-**Overall: about 71%.**
+**Overall: about 72%.**
 
 Each milestone's weight is its share of the estimated work, taken from the token estimate in `docs/12-build-agents.md`. That estimate has not been tested against a finished milestone, so treat the overall figure as rough. Overall is the sum of weight × done.
 
@@ -18,12 +18,12 @@ Each milestone's weight is its share of the estimated work, taken from the token
 | M5 Writes for the core resources | 15% | 65% | Everything is built and passes offline: the write model, multipart bodies, write keys for the five core definitions, `apply` in the engine, and `rollout apply` and `rollout outputs`. Every write test runs over a fake transport, and the contract check finds every written field in the pinned spec. **No write has been made against Roblox.** Left: the sandbox round trips this milestone's definition of done rests on, and whatever they contradict. |
 | M6 Cookie auth and legacy settings | 8% | 85% | Cookie auth, the cookie-only settings as reads, `auth: key-only`, skipping with a reason for reads and now for writes, and `rollout doctor` are done; the reads are checked live. The cookie-only settings have write keys, checked against the spec only. Left: the live check of those writes. |
 | M7 Patching in projects | 5% | 100% | Overlays for the spec and for definitions, three built-in ones, `rollout patch check` and `rollout patch new`, the worked example in the user guide, and the plan labelling anything that rests on a field or operation Roblox does not document. Pass-through `extra` fields are dropped by decision and rejected with a pointer to patches. |
-| M8 The rest of the coverage table | 28% | 36% | Ten kinds beyond the core five are built in: secrets, notification strings, events, matchmaking player attributes, server attributes and scoring configurations, analytics alerts, log attribute rules, thumbnails with their order and alt text, and assets with upload, new versions, archive and restore. The experience has its source language and icon. The format gained what these needed (see `docs/13`). Every definition validates against the pinned spec. Each list call has run live, read-only, where the key's scopes allow; nothing else of theirs has. The README table is generated and checked in CI: 15 kinds, 153 properties, 30 probed live, none verified by a write; the hand-written tables of what Roblox allows were re-checked row by row. The format also has what configs need (a follow-up call, a value read fresh before a write, items named by the project); their definition is in progress. Left, from `docs/14`: the rest of localization, configs, experiments, plugins, the Creator Store listing, homepage thumbnails, ad campaigns, and data that changes while a game runs. |
+| M8 The rest of the coverage table | 28% | 39% | Eleven kinds beyond the core five are built in: secrets, notification strings, events, matchmaking player attributes, server attributes and scoring configurations, analytics alerts, log attribute rules, thumbnails with their order and alt text, assets with upload, new versions, archive and restore, and configs, written as a draft and published. The experience has its source language and icon. The format gained what these needed (see `docs/13`). Every definition validates against the pinned spec. Each list call has run live, read-only, where the key's scopes allow; nothing else of theirs has. The README table is generated and checked in CI: 16 kinds, 157 properties, 30 probed live, none verified by a write; the hand-written tables of what Roblox allows were re-checked row by row. Left, from `docs/14`: the rest of localization, experiments, plugins, the Creator Store listing, homepage thumbnails, ad campaigns, and data that changes while a game runs. |
 | M9 Hardening and release | 9% | 60% | A user guide of eight pages, written from the code, including continuous deployment and moving from Mantle. `rollout check` and a nightly workflow for it. A release workflow for five targets. CI runs the contract and coverage checks. Two rounds of fixes found by writing the guide, among them a lock that lasts as long as an apply and a refusal to wait on an input nobody is typing into. A forgiveness sweep that reads every built-in definition against 3,041 damaged responses; it found one defect, now fixed. Importing a second environment into its own overrides. No workflow has run: the repository is not pushed. Left: a first real release. |
 
 Work in progress counts as zero until the director has reviewed and committed it.
 
-How the figure has moved, by the time of the commit that changed it: 6% at 00:41, 25% at 01:15, 40% at 01:33, 50% at 02:09, 54% at 02:33, 56% at 03:20, 58% at 03:37, 62% at 04:09, 64% at 04:34, 67% at 05:10, 69% at 05:54, 71% at 06:43. The pace fell after 02:30 for three reasons. About 8 points wait on the owner's go-ahead to write to the sandbox. M8 is 28 points spread over some 32 resources, most of which need a format extension first, and those extensions pass through one crate. And hardening found by review and by live reads (a missing field read as unset; import stopping at one failed list) moves no milestone.
+How the figure has moved, by the time of the commit that changed it: 6% at 00:41, 25% at 01:15, 40% at 01:33, 50% at 02:09, 54% at 02:33, 56% at 03:20, 58% at 03:37, 62% at 04:09, 64% at 04:34, 67% at 05:10, 69% at 05:54, 71% at 06:43, 72% at 06:54. The pace fell after 02:30 for three reasons. About 8 points wait on the owner's go-ahead to write to the sandbox. M8 is 28 points spread over some 32 resources, most of which need a format extension first, and those extensions pass through one crate. And hardening found by review and by live reads (a missing field read as unset; import stopping at one failed list) moves no milestone.
 
 ## Done
 
@@ -49,7 +49,8 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The config definition: entries and rules as whole values, written by overwriting the draft and then publishing it | Codex | M8 | 06:42 |
+| Three fixes for unattended runs: a usage error exits 64, so exit 2 means only "the plan has changes"; the lock is replaced in one step when renewed; no warning when an item named by the project is simply not there yet | Claude Sonnet | M9 | 06:53 |
+| `cargo xtask reference`: a generated guide page of everything a project file can say, kind by kind, checked in CI | Codex | M9 | 06:54 |
 
 ## Next
 
@@ -97,6 +98,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01,
 - **The spec does not say which asset types an upload accepts.** The definition lists all ninety, and Roblox will refuse some.
 - **Renewing the lock leaves a moment with no lock.** The store can only create and delete a lock, so a renewal is a delete and a create. A second run that takes the lock between the two makes the renewal fail, and the first run stops before its next write. A store operation that replaces a lock in one step would close this.
 - **Exit code 2 means two things.** `rollout plan --detailed-exitcode` exits 2 when there are changes, and a mistyped flag exits 2 as well. The continuous-deployment page says so.
+- **A config repository with nothing published answers 404.** Seen live. Its first publish is planned as a create, with the same two calls as an update; whether Roblox accepts that, and whether the sandbox needs some enrolment for configs, is untested.
 - **A secret's value cannot be written.** Roblox wants it encrypted with the experience's public key, and rollout has no encryption yet. The definition leaves the value out, so rollout cannot create a secret, only change the domain of one that exists and delete one. Adding the encryption means a new dependency, which is the owner's call.
 - **A failed write may be sent up to four times.** The client treats PATCH, PUT and DELETE as safe to repeat and retries them on a 5xx. That is right for the writes defined so far, which set values rather than add to them. A POST is never retried.
 - **Matchmaking updates have no field mask.** The spec does not say whether a PATCH that omits nested defaults or weights keeps them or clears them. rollout sends only what changed. Check live before relying on it.
