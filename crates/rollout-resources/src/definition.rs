@@ -4,6 +4,10 @@ use serde_json::{Map, Value};
 use thiserror::Error;
 
 use crate::desired::normalize_desired;
+use crate::writes::{
+    RemoveDef, TargetDef, Targets, WriteRef, parse_create, parse_remove, parse_update, parse_write,
+    parse_write_ref, parse_write_when,
+};
 
 /// One resource kind, as written in a file under `resources/`.
 #[derive(Debug, Clone, PartialEq)]
@@ -18,10 +22,12 @@ pub struct Definition {
     pub read: Vec<(String, SourceDef)>,
     /// Properties, in file order.
     pub properties: Vec<(String, PropertyDef)>,
-    /// Reserved for M5: kept, not interpreted.
-    pub create: Option<Value>,
-    pub update: Option<Value>,
-    pub remove: Option<Value>,
+    /// The call that creates the resource, if Roblox allows it.
+    pub create: Option<TargetDef>,
+    /// Update targets, in file order.
+    pub update: Vec<(String, TargetDef)>,
+    /// What removing the resource does. `RemoveDef::None` when the key is absent or `none`.
+    pub remove: RemoveDef,
 }
 
 impl Definition {
@@ -98,8 +104,12 @@ pub struct PropertyDef {
     pub read_only: bool,
     pub undocumented: bool,
     pub verified: Verified,
-    /// Reserved for M5.
-    pub write: Option<Value>,
+    /// Where the value is written; empty when the property is not written.
+    pub write: Vec<WriteRef>,
+    /// For a property whose value selects the call: value to target name, in file order.
+    pub write_when: Vec<(Value, String)>,
+    /// For `flags`: member name to where its boolean is written.
+    pub flag_writes: Vec<(String, WriteRef)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -197,16 +207,16 @@ pub enum DefinitionError {
 
 // ---------------------------------------------------------------- parsing
 
-type Parsed<T> = Result<T, DefinitionError>;
+pub(crate) type Parsed<T> = Result<T, DefinitionError>;
 
-fn invalid<T>(location: impl Into<String>, message: impl Into<String>) -> Parsed<T> {
+pub(crate) fn invalid<T>(location: impl Into<String>, message: impl Into<String>) -> Parsed<T> {
     Err(DefinitionError::Invalid {
         location: location.into(),
         message: message.into(),
     })
 }
 
-fn join(parent: &str, key: &str) -> String {
+pub(crate) fn join(parent: &str, key: &str) -> String {
     if parent.is_empty() {
         key.to_owned()
     } else {
@@ -214,7 +224,7 @@ fn join(parent: &str, key: &str) -> String {
     }
 }
 
-fn describe(value: &Value) -> String {
+pub(crate) fn describe(value: &Value) -> String {
     let text = value.to_string();
     if text.chars().count() > 40 {
         let short: String = text.chars().take(40).collect();
@@ -225,14 +235,14 @@ fn describe(value: &Value) -> String {
 }
 
 /// A mapping being read key by key. `finish` rejects keys nobody asked for.
-struct Obj<'a> {
-    map: &'a Map<String, Value>,
+pub(crate) struct Obj<'a> {
+    pub(crate) map: &'a Map<String, Value>,
     loc: String,
     asked: Vec<&'static str>,
 }
 
 impl<'a> Obj<'a> {
-    fn new(value: &'a Value, loc: &str) -> Parsed<Self> {
+    pub(crate) fn new(value: &'a Value, loc: &str) -> Parsed<Self> {
         match value {
             Value::Object(map) => Ok(Self {
                 map,
@@ -246,16 +256,16 @@ impl<'a> Obj<'a> {
         }
     }
 
-    fn at(&self, key: &str) -> String {
+    pub(crate) fn at(&self, key: &str) -> String {
         join(&self.loc, key)
     }
 
-    fn raw(&mut self, key: &'static str) -> Option<&'a Value> {
+    pub(crate) fn raw(&mut self, key: &'static str) -> Option<&'a Value> {
         self.asked.push(key);
         self.map.get(key)
     }
 
-    fn string(&mut self, key: &'static str) -> Parsed<Option<String>> {
+    pub(crate) fn string(&mut self, key: &'static str) -> Parsed<Option<String>> {
         let loc = self.at(key);
         match self.raw(key) {
             None => Ok(None),
@@ -265,7 +275,7 @@ impl<'a> Obj<'a> {
         }
     }
 
-    fn required_string(&mut self, key: &'static str) -> Parsed<String> {
+    pub(crate) fn required_string(&mut self, key: &'static str) -> Parsed<String> {
         let loc = self.at(key);
         match self.string(key)? {
             Some(s) => Ok(s),
@@ -273,7 +283,7 @@ impl<'a> Obj<'a> {
         }
     }
 
-    fn boolean(&mut self, key: &'static str) -> Parsed<Option<bool>> {
+    pub(crate) fn boolean(&mut self, key: &'static str) -> Parsed<Option<bool>> {
         let loc = self.at(key);
         match self.raw(key) {
             None => Ok(None),
@@ -285,7 +295,7 @@ impl<'a> Obj<'a> {
         }
     }
 
-    fn pointer(&mut self, key: &'static str) -> Parsed<Option<String>> {
+    pub(crate) fn pointer(&mut self, key: &'static str) -> Parsed<Option<String>> {
         let loc = self.at(key);
         match self.raw(key) {
             None => Ok(None),
@@ -300,7 +310,7 @@ impl<'a> Obj<'a> {
         }
     }
 
-    fn required_pointer(&mut self, key: &'static str) -> Parsed<String> {
+    pub(crate) fn required_pointer(&mut self, key: &'static str) -> Parsed<String> {
         let loc = self.at(key);
         match self.pointer(key)? {
             Some(p) => Ok(p),
@@ -308,7 +318,7 @@ impl<'a> Obj<'a> {
         }
     }
 
-    fn finish(self) -> Parsed<()> {
+    pub(crate) fn finish(self) -> Parsed<()> {
         for key in self.map.keys() {
             if !self.asked.contains(&key.as_str()) {
                 return invalid(join(&self.loc, key), format!("unknown key `{key}`"));
@@ -335,7 +345,7 @@ pub(crate) fn valid_pointer(text: &str) -> bool {
     true
 }
 
-fn parse_read_ref(text: &str, loc: &str) -> Parsed<ReadRef> {
+pub(crate) fn parse_read_ref(text: &str, loc: &str) -> Parsed<ReadRef> {
     let Some((source, pointer)) = text.split_once(':') else {
         return invalid(loc, format!("expected `source:/pointer`, found \"{text}\""));
     };
@@ -348,7 +358,7 @@ fn parse_read_ref(text: &str, loc: &str) -> Parsed<ReadRef> {
     })
 }
 
-fn read_ref_value(value: &Value, loc: &str) -> Parsed<ReadRef> {
+pub(crate) fn read_ref_value(value: &Value, loc: &str) -> Parsed<ReadRef> {
     match value {
         Value::String(s) => parse_read_ref(s, loc),
         other => invalid(
@@ -358,7 +368,7 @@ fn read_ref_value(value: &Value, loc: &str) -> Parsed<ReadRef> {
     }
 }
 
-fn parse_params(value: Option<&Value>, loc: &str) -> Parsed<Vec<(String, ParamValue)>> {
+pub(crate) fn parse_params(value: Option<&Value>, loc: &str) -> Parsed<Vec<(String, ParamValue)>> {
     let Some(value) = value else {
         return Ok(Vec::new());
     };
@@ -403,9 +413,9 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let list_value = o.raw("list");
     let read_value = o.raw("read");
     let properties_value = o.raw("properties");
-    let create = o.raw("create").cloned();
-    let update = o.raw("update").cloned();
-    let remove = o.raw("remove").cloned();
+    let create_value = o.raw("create");
+    let update_value = o.raw("update");
+    let remove_value = o.raw("remove");
     o.finish()?;
 
     if singleton {
@@ -437,9 +447,24 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         None => return invalid("read", "required key is missing"),
         Some(v) => parse_sources(v)?,
     };
+    let create = create_value.map(parse_create).transpose()?;
+    let update = update_value
+        .map(parse_update)
+        .transpose()?
+        .unwrap_or_default();
     let properties = match properties_value {
         None => return invalid("properties", "required key is missing"),
-        Some(v) => parse_properties(v)?,
+        Some(v) => parse_properties(
+            v,
+            &Targets {
+                create: create.as_ref(),
+                update: &update,
+            },
+        )?,
+    };
+    let remove = match remove_value {
+        None => RemoveDef::None,
+        Some(v) => parse_remove(v, &properties)?,
     };
 
     Ok(Definition {
@@ -565,7 +590,7 @@ fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {
     Ok(out)
 }
 
-fn parse_properties(value: &Value) -> Parsed<Vec<(String, PropertyDef)>> {
+fn parse_properties(value: &Value, targets: &Targets<'_>) -> Parsed<Vec<(String, PropertyDef)>> {
     let Value::Object(map) = value else {
         return invalid(
             "properties",
@@ -578,12 +603,12 @@ fn parse_properties(value: &Value) -> Parsed<Vec<(String, PropertyDef)>> {
         if name.is_empty() {
             return invalid(loc, "a property name must not be empty");
         }
-        out.push((name.clone(), parse_property(property, &loc)?));
+        out.push((name.clone(), parse_property(property, &loc, targets)?));
     }
     Ok(out)
 }
 
-fn parse_property(value: &Value, loc: &str) -> Parsed<PropertyDef> {
+fn parse_property(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<PropertyDef> {
     let mut o = Obj::new(value, loc)?;
     let type_loc = o.at("type");
     let type_name = o.required_string("type")?;
@@ -613,8 +638,12 @@ fn parse_property(value: &Value, loc: &str) -> Parsed<PropertyDef> {
             );
         }
     };
-    let write = o.raw("write").cloned();
+    let write_loc = o.at("write");
+    let write_value = o.raw("write");
+    let write_when_loc = o.at("write-when");
+    let write_when_value = o.raw("write-when");
 
+    let mut flag_writes = Vec::new();
     let kind = match type_name.as_str() {
         "string" => PropertyKind::String,
         "integer" => PropertyKind::Integer,
@@ -634,9 +663,9 @@ fn parse_property(value: &Value, loc: &str) -> Parsed<PropertyDef> {
             let Some(members) = o.raw("members") else {
                 return invalid(members_loc, "required key is missing");
             };
-            PropertyKind::Flags {
-                members: parse_members(members, &members_loc)?,
-            }
+            let (members, writes) = parse_members(members, &members_loc, targets)?;
+            flag_writes = writes;
+            PropertyKind::Flags { members }
         }
         "file" => {
             let extension = o.string("extension")?;
@@ -685,6 +714,44 @@ fn parse_property(value: &Value, loc: &str) -> Parsed<PropertyDef> {
         return invalid(read_loc, "a flags property is read through its `members`");
     }
 
+    let is_flags = matches!(kind, PropertyKind::Flags { .. });
+    if is_flags && write_value.is_some() {
+        return invalid(
+            write_loc,
+            "a flags property is written through its `members`",
+        );
+    }
+    if write_value.is_some() && write_when_value.is_some() {
+        return invalid(
+            write_when_loc,
+            "a property has `write` or `write-when`, not both",
+        );
+    }
+    let write = match write_value {
+        Some(v) => parse_write(v, &write_loc, targets)?,
+        None => Vec::new(),
+    };
+    let write_when = match write_when_value {
+        Some(v) => parse_write_when(v, &write_when_loc)?,
+        None => Vec::new(),
+    };
+    if read_only {
+        for (here, present) in [
+            (write_loc.clone(), !write.is_empty()),
+            (write_when_loc.clone(), !write_when.is_empty()),
+        ] {
+            if present {
+                return invalid(here, "a read-only property cannot be written");
+            }
+        }
+        if let Some((member, _)) = flag_writes.first() {
+            return invalid(
+                join(&join(&join(loc, "members"), member), "write"),
+                "a read-only property cannot be written",
+            );
+        }
+    }
+
     let mut property = PropertyDef {
         kind,
         read,
@@ -693,6 +760,8 @@ fn parse_property(value: &Value, loc: &str) -> Parsed<PropertyDef> {
         undocumented,
         verified,
         write,
+        write_when,
+        flag_writes,
     };
     if let Some(default) = default {
         let default_loc = join(loc, "default");
@@ -743,7 +812,9 @@ fn parse_enum_values(value: &Value, loc: &str) -> Parsed<Vec<EnumValue>> {
     Ok(out)
 }
 
-fn parse_members(value: &Value, loc: &str) -> Parsed<Vec<(String, ReadRef)>> {
+type Members = (Vec<(String, ReadRef)>, Vec<(String, WriteRef)>);
+
+fn parse_members(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Members> {
     let Value::Object(map) = value else {
         return invalid(
             loc,
@@ -753,11 +824,30 @@ fn parse_members(value: &Value, loc: &str) -> Parsed<Vec<(String, ReadRef)>> {
     if map.is_empty() {
         return invalid(loc, "flags need at least one member");
     }
-    let mut out = Vec::new();
+    let mut reads = Vec::new();
+    let mut writes = Vec::new();
     for (name, member) in map {
-        out.push((name.clone(), read_ref_value(member, &join(loc, name))?));
+        let here = join(loc, name);
+        if matches!(member, Value::Object(_)) {
+            let mut o = Obj::new(member, &here)?;
+            let read_loc = o.at("read");
+            let write_loc = o.at("write");
+            let read = o.raw("read");
+            let write = o.raw("write");
+            o.finish()?;
+            let Some(read) = read else {
+                return invalid(read_loc, "required key is missing");
+            };
+            let Some(write) = write else {
+                return invalid(write_loc, "required key is missing");
+            };
+            reads.push((name.clone(), read_ref_value(read, &read_loc)?));
+            writes.push((name.clone(), parse_write_ref(write, &write_loc, targets)?));
+        } else {
+            reads.push((name.clone(), read_ref_value(member, &here)?));
+        }
     }
-    Ok(out)
+    Ok((reads, writes))
 }
 
 fn parse_imports(value: &Value, loc: &str) -> Parsed<Vec<ImportSource>> {

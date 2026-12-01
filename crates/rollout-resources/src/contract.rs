@@ -2,15 +2,17 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use rollout_spec::{Spec, response_fields};
+use rollout_spec::{Spec, request_fields, response_fields};
 
 use crate::definition::{Definition, ParamValue, PropertyKind, ReadRef};
+use crate::writes::{BodyKind, TargetDef, WriteRef};
 
 /// One thing wrong between a definition and the spec.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ContractProblem {
     /// `unknown-operation`, `unknown-parameter`, `unknown-pointer`, `unknown-source`,
-    /// `bad-expression`, `duplicate-enum-value` or `flag-not-boolean`.
+    /// `bad-expression`, `duplicate-enum-value`, `flag-not-boolean`, `unknown-target`,
+    /// `unknown-write-pointer`, `bad-raw-target` or `bad-write`.
     pub kind: String,
     /// Where in the definition, such as `properties.icon.import[1].op`.
     pub location: String,
@@ -22,6 +24,8 @@ struct OpInfo {
     params: BTreeSet<String>,
     /// Lower-cased response field paths with `[]` for array items, to their kinds.
     fields: BTreeMap<String, String>,
+    /// The same for the request body of the transport that takes an API key, else the first.
+    request: BTreeMap<String, String>,
 }
 
 fn param_key(name: &str) -> String {
@@ -62,7 +66,21 @@ fn op_info(spec: &Spec, id: &str) -> Option<OpInfo> {
         .into_iter()
         .map(|(path, kind)| (path.to_lowercase(), kind))
         .collect();
-    Some(OpInfo { params, fields })
+    let request = op
+        .transports
+        .iter()
+        .find(|t| t.auth.api_key)
+        .or_else(|| op.transports.first())
+        .map(|t| request_fields(spec, t))
+        .unwrap_or_default()
+        .into_iter()
+        .map(|(path, kind)| (path.to_lowercase(), kind))
+        .collect();
+    Some(OpInfo {
+        params,
+        fields,
+        request,
+    })
 }
 
 struct Checker<'a> {
@@ -78,6 +96,8 @@ pub fn validate(definition: &Definition, spec: &Spec) -> Vec<ContractProblem> {
         ops.push(&list.op);
     }
     ops.extend(definition.read.iter().map(|(_, s)| s.op.as_str()));
+    ops.extend(definition.create.iter().map(|t| t.op.as_str()));
+    ops.extend(definition.update.iter().map(|(_, t)| t.op.as_str()));
     for (_, property) in &definition.properties {
         if let PropertyKind::File { import, .. } = &property.kind {
             ops.extend(import.iter().map(|i| i.op.as_str()));
@@ -135,8 +155,10 @@ impl Checker<'_> {
                 self.check_ref(from, "label.from", false);
             }
         }
+        self.check_targets();
         for (name, property) in &definition.properties {
             let loc = format!("properties.{name}");
+            self.check_property_writes(name, property);
             let many = property.read.len() > 1;
             for (i, reference) in property.read.iter().enumerate() {
                 let here = if many {
@@ -175,6 +197,212 @@ impl Checker<'_> {
                 }
                 _ => {}
             }
+        }
+    }
+
+    fn target_def(&self, name: &str) -> Option<&TargetDef> {
+        if name == "create" {
+            self.definition.create.as_ref()
+        } else {
+            self.definition
+                .update
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, t)| t)
+        }
+    }
+
+    fn check_targets(&mut self) {
+        let definition = self.definition;
+        let mut targets: Vec<(String, &TargetDef)> = Vec::new();
+        if let Some(create) = &definition.create {
+            targets.push(("create".to_owned(), create));
+        }
+        targets.extend(
+            definition
+                .update
+                .iter()
+                .map(|(n, t)| (format!("update.{n}"), t)),
+        );
+        for (loc, target) in targets {
+            self.check_op(&target.op, &loc);
+            self.check_params(&target.op, &target.params, &loc, false);
+            if let Some(mask) = &target.mask {
+                self.check_param_name(&target.op, mask, &format!("{loc}.mask"));
+            }
+            for (key, pointer) in [("id", &target.id), ("identity", &target.identity)] {
+                if let Some(pointer) = pointer {
+                    self.check_pointer(&target.op, "", pointer, &format!("{loc}.{key}"), false);
+                }
+            }
+            for (pointer, _) in &target.fixed {
+                let here = format!("{loc}.fixed.{pointer}");
+                self.check_request_pointer(&target.op, target.body, pointer, &here, false);
+            }
+            if target.body == BodyKind::Raw {
+                let name = loc.strip_prefix("update.").unwrap_or(&loc);
+                let writers = self
+                    .definition
+                    .properties
+                    .iter()
+                    .filter(|(_, p)| writes_to(p, name))
+                    .count();
+                if writers != 1 {
+                    self.problem(
+                        "bad-raw-target",
+                        &loc,
+                        format!("a raw target is written by exactly one property, found {writers}"),
+                    );
+                }
+            }
+        }
+        for (name, _) in remove_names(definition) {
+            let written = definition
+                .properties
+                .iter()
+                .find(|(n, _)| *n == name)
+                .is_some_and(|(_, p)| definition.update.iter().any(|(t, _)| writes_to(p, t)));
+            if !written {
+                self.problem(
+                    "bad-write",
+                    &format!("remove.set.{name}"),
+                    format!("no update target writes `{name}`"),
+                );
+            }
+        }
+    }
+
+    fn check_property_writes(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        let loc = format!("properties.{name}");
+        let is_file = matches!(property.kind, PropertyKind::File { .. });
+        let many = property.write.len() > 1;
+        for (i, reference) in property.write.iter().enumerate() {
+            let here = if many {
+                format!("{loc}.write[{i}]")
+            } else {
+                format!("{loc}.write")
+            };
+            self.check_write(reference, &here, property.undocumented, is_file);
+        }
+        for (member, reference) in &property.flag_writes {
+            let here = format!("{loc}.members.{member}.write");
+            self.check_write(reference, &here, property.undocumented, false);
+        }
+        for (i, (_, target)) in property.write_when.iter().enumerate() {
+            let here = format!("{loc}.write-when[{i}]");
+            match self.target_def(target) {
+                None if target == "create" => self.problem(
+                    "bad-write",
+                    &here,
+                    "`write-when` selects an update target, not `create`".to_owned(),
+                ),
+                None => self.problem(
+                    "unknown-target",
+                    &here,
+                    format!("there is no update target `{target}`"),
+                ),
+                Some(t) if t.body != BodyKind::None => self.problem(
+                    "bad-write",
+                    &here,
+                    format!("`{target}` must have `body: none` to be selected by `write-when`"),
+                ),
+                Some(_) => {}
+            }
+        }
+    }
+
+    fn check_write(
+        &mut self,
+        reference: &WriteRef,
+        location: &str,
+        undocumented: bool,
+        is_file: bool,
+    ) {
+        let Some(target) = self.target_def(&reference.target) else {
+            let message = if reference.target == "create" {
+                "the definition has no `create`".to_owned()
+            } else {
+                format!("there is no write target `{}`", reference.target)
+            };
+            self.problem("unknown-target", location, message);
+            return;
+        };
+        let (op, body) = (target.op.clone(), target.body);
+        match body {
+            BodyKind::None => self.problem(
+                "bad-write",
+                location,
+                format!(
+                    "`{}` has `body: none`, which takes no fields",
+                    reference.target
+                ),
+            ),
+            BodyKind::Raw => {
+                if !is_file {
+                    self.problem(
+                        "bad-raw-target",
+                        location,
+                        format!(
+                            "`{}` is raw, so only a file property can be written to it",
+                            reference.target
+                        ),
+                    );
+                }
+            }
+            BodyKind::Json if is_file => self.problem(
+                "bad-write",
+                location,
+                format!(
+                    "a file property cannot go into the json body of `{}`",
+                    reference.target
+                ),
+            ),
+            BodyKind::Json | BodyKind::Multipart => {
+                self.check_request_pointer(&op, body, &reference.pointer, location, undocumented);
+                if body == BodyKind::Multipart && !is_file {
+                    let binary = self.info(&op).is_some_and(|info| {
+                        info.request
+                            .get(&normalize_pointer(&reference.pointer))
+                            .is_some_and(|kind| kind.contains("(binary)"))
+                    });
+                    if binary {
+                        self.problem(
+                            "bad-write",
+                            location,
+                            format!(
+                                "`{}` is a file part, and only a file property can fill one",
+                                reference.pointer
+                            ),
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    fn check_request_pointer(
+        &mut self,
+        op: &str,
+        body: BodyKind,
+        pointer: &str,
+        location: &str,
+        undocumented: bool,
+    ) {
+        if undocumented || !matches!(body, BodyKind::Json | BodyKind::Multipart) {
+            return;
+        }
+        let Some(info) = self.info(op) else {
+            return;
+        };
+        if info.request.is_empty() {
+            return;
+        }
+        if !info.request.contains_key(&normalize_pointer(pointer)) {
+            self.problem(
+                "unknown-write-pointer",
+                location,
+                format!("`{pointer}` is not in the request of `{op}`"),
+            );
         }
     }
 
@@ -344,6 +572,24 @@ impl Checker<'_> {
                     format!("duplicate number {n}"),
                 );
             }
+        }
+    }
+}
+
+/// Whether the property writes to the target of this name, by `write` or a flag member.
+fn writes_to(property: &crate::definition::PropertyDef, target: &str) -> bool {
+    property
+        .write
+        .iter()
+        .chain(property.flag_writes.iter().map(|(_, r)| r))
+        .any(|r| r.target == target)
+}
+
+fn remove_names(definition: &Definition) -> Vec<(String, ())> {
+    match &definition.remove {
+        crate::writes::RemoveDef::None => Vec::new(),
+        crate::writes::RemoveDef::Set(items) => {
+            items.iter().map(|(n, _)| (n.clone(), ())).collect()
         }
     }
 }

@@ -147,7 +147,7 @@ fn parses_the_badge_example_completely() {
     assert_eq!(name.default, None);
     assert!(!name.read_only && !name.undocumented);
     assert_eq!(name.verified, Verified::Documented);
-    assert_eq!(name.write, None);
+    assert!(name.write.is_empty());
     assert_eq!(name.grade(), Grade::Full);
     assert_eq!(
         def.property("description").unwrap().default,
@@ -183,11 +183,11 @@ fn parses_the_badge_example_completely() {
     );
     assert_eq!(import[1].location.as_deref(), Some("/data/0/imageUrl"));
     assert!(import[1].lossy);
-    assert!(def.create.is_none() && def.update.is_none() && def.remove.is_none());
+    assert!(def.create.is_none() && def.update.is_empty() && def.remove == RemoveDef::None);
 }
 
 #[test]
-fn parses_a_singleton_and_keeps_reserved_keys() {
+fn parses_a_singleton_with_write_keys() {
     let def = Definition::from_yaml_str(
         r#"
 kind: experience
@@ -195,11 +195,13 @@ singleton: true
 read:
   cloud: { op: "GET apis/cloud/v2/universes/{universeId}", params: { universeId: $id }, optional: true }
 properties:
-  name: { type: string, read: "cloud:/displayName", write: { update: displayName } }
+  name: { type: string, read: "cloud:/displayName", write: "main:/displayName" }
 create:
   op: POST x
+  body: json
   costs-robux: true
-update: { op: PATCH y }
+update:
+  main: { op: PATCH y, body: json }
 remove: none
 "#,
     )
@@ -207,15 +209,20 @@ remove: none
     assert!(def.singleton);
     assert!(def.section.is_none() && def.list.is_none() && def.label.is_none());
     assert!(def.source("cloud").unwrap().optional);
-    assert_eq!(
-        def.create,
-        Some(json!({"op": "POST x", "costs-robux": true}))
-    );
-    assert_eq!(def.update, Some(json!({"op": "PATCH y"})));
-    assert_eq!(def.remove, Some(json!("none")));
+    let create = def.create.as_ref().unwrap();
+    assert_eq!(create.op, "POST x");
+    assert_eq!(create.body, BodyKind::Json);
+    assert!(create.costs_robux);
+    assert_eq!(def.update.len(), 1);
+    assert_eq!(def.update[0].0, "main");
+    assert_eq!(def.update[0].1.op, "PATCH y");
+    assert_eq!(def.remove, RemoveDef::None);
     assert_eq!(
         def.property("name").unwrap().write,
-        Some(json!({"update": "displayName"}))
+        vec![WriteRef {
+            target: "main".to_owned(),
+            pointer: "/displayName".to_owned()
+        }]
     );
 }
 

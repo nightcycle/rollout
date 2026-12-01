@@ -257,7 +257,7 @@ properties:
   icon:
     type: file
     read: main:/iconImageId
-    write: [create:/files, icon:/request.files]
+    write: [create:/files, icon:/Files]
 ```
 
 ### Targets
@@ -268,7 +268,7 @@ properties:
 |---|---|
 | `op`, `params` | As for a source. Writes are never `anonymous`. |
 | `body` | How the request body is built: `json`, `multipart`, `raw` or `none`. |
-| `mask` | For `json` bodies only. The name of a query parameter that lists the fields being written, comma-separated. Cloud v2 updates need this (`updateMask`). |
+| `mask` | For `json` bodies only, on `create` or an update target. The name of a query parameter that lists the fields being written, comma-separated. Cloud v2 updates need this (`updateMask`). |
 | `id` | `create` only. Pointer to the new resource's ID in the response. |
 | `identity` | Optional. Pointer in the response to the new identity of the file this target uploaded, such as a version number. |
 | `costs-robux` | `true` when the call can spend Robux. It is skipped unless `--allow-purchases` is given. |
@@ -280,7 +280,7 @@ Body kinds:
 |---|---|
 | `json` | A JSON object. Each property is set at its pointer. |
 | `multipart` | A form. A pointer names a form field. A `file` property becomes a file part; every other property a text part. |
-| `raw` | The bytes of the one `file` property written to this target. The content type comes from the file's extension. |
+| `raw` | The bytes of the one `file` property written to this target. The content type comes from the file's extension. The property's write pointer is not used; write it as `target:/`. |
 | `none` | Empty. The call itself is the write. |
 
 ### A property's `write`
@@ -290,7 +290,9 @@ Body kinds:
 - A property with no `write` is never written.
 - An `enum` is sent as its `wire` value.
 - A `flags` property has no `write` of its own. Each member carries one: `members: { desktop: { read: cloud:/desktopEnabled, write: cloud:/desktopEnabled } }`. A member may still be written as a plain `source:pointer` string when it is read-only.
-- A property whose value selects the call, such as activating an experience, uses `write-when`: a map from value to target name. `write-when: { true: activate, false: deactivate }`.
+- A property whose value selects the call, such as activating an experience, uses `write-when`: a map from value to target name. `write-when: { true: activate, false: deactivate }`. The target must have `body: none`. A key is matched against the desired value by its text, because YAML does not keep the difference between `true` and `"true"` in a map key. A property has `write` or `write-when`, never both.
+- For a `multipart` target the pointer is a single segment: the form field's name.
+- Field names are matched as the spec spells them. The badge icon upload's field is `Files`, with a capital.
 
 ### What `apply` does with them
 
@@ -298,7 +300,7 @@ Body kinds:
 - **Update.** Group the changed properties by target and make one call per target, in the order the targets are written. With `mask`, list only the fields being written.
 - **Confirm.** After writing, read the resource again and compare. A property that still differs is reported as "written, but the live value did not change".
 - **Files.** After an upload, the identity read back is stored in state beside the local file's hash.
-- **Remove.** `remove: none` means the resource is only dropped from state. `remove: { set: {...} }` writes those property values first, through the update targets.
+- **Remove.** `remove: none` means the resource is only dropped from state. `remove: { set: {...} }` writes those property values first, through the update targets. Each property named there must be one an update target writes.
 
 ### More contract rules
 
@@ -307,4 +309,6 @@ Body kinds:
 - `id` and `identity` pointers are in the response schema;
 - a `raw` target is written by exactly one property, and it is a `file`;
 - `mask` names a parameter the operation accepts;
-- a `read-only` property has no `write`.
+- a `read-only` property has no `write`;
+- a `file` property is not written into a `json` body, and a property that is not a file is not written to a form field the spec types as binary;
+- nothing but `write-when` writes to a `body: none` target.

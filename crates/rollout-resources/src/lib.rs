@@ -10,6 +10,8 @@ mod definition;
 mod desired;
 mod helpers;
 mod observe;
+mod plan;
+mod writes;
 
 pub use builtin::{builtin, builtin_definition, builtin_with_patches};
 pub use contract::{ContractProblem, validate};
@@ -20,8 +22,13 @@ pub use definition::{
 pub use desired::{Difference, compare, normalize_desired};
 pub use helpers::{ParamContext, resolve_params, sources_needed, suggest_label, to_label};
 pub use observe::{Observed, Sources, observe, observe_property};
+pub use plan::{FilePart, WriteBody, WriteCall, plan_create, plan_update, wire_value};
+pub use writes::{BodyKind, RemoveDef, TargetDef, WriteRef};
 
 #[cfg(test)]
 mod builtin_tests;
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod write_tests;
