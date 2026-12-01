@@ -18,6 +18,9 @@ pub struct Definition {
     pub parent: Option<String>,
     pub label: Option<LabelRule>,
     pub list: Option<ListDef>,
+    /// Values read once and used to address other calls, in file order. See "Context values" in
+    /// `docs/13`.
+    pub context: Vec<(String, ReadRef)>,
     /// Named sources, in file order. Empty for a kind that is only listed and has every
     /// property read from `item`.
     pub read: Vec<(String, SourceDef)>,
@@ -87,6 +90,8 @@ pub enum ParamValue {
     ParentId,
     /// `$value`
     Value,
+    /// `$context.<name>`
+    Context(String),
 }
 
 /// `main:/name`. `source` is `item` or a name under `read`.
@@ -300,10 +305,22 @@ impl<'a> Obj<'a> {
     }
 
     pub(crate) fn pointer(&mut self, key: &'static str) -> Parsed<Option<String>> {
+        self.pointer_with(key, false)
+    }
+
+    /// A pointer in which a selection step is allowed.
+    pub(crate) fn pointer_selecting(&mut self, key: &'static str) -> Parsed<Option<String>> {
+        self.pointer_with(key, true)
+    }
+
+    fn pointer_with(&mut self, key: &'static str, select: bool) -> Parsed<Option<String>> {
         let loc = self.at(key);
         match self.raw(key) {
             None => Ok(None),
-            Some(Value::String(s)) if valid_pointer(s) => Ok(Some(s.clone())),
+            Some(Value::String(s)) => match pointer_problem(s, select) {
+                None => Ok(Some(s.clone())),
+                Some(message) => invalid(loc, message),
+            },
             Some(other) => invalid(
                 loc,
                 format!(
@@ -332,29 +349,73 @@ impl<'a> Obj<'a> {
     }
 }
 
-/// RFC 6901: empty, or `/` segments in which `~` is followed by `0` or `1`.
-pub(crate) fn valid_pointer(text: &str) -> bool {
+/// A valid context value name: letters, digits, `_` and `-`, starting with a letter.
+pub(crate) fn valid_context_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars.next().is_some_and(|c| c.is_ascii_alphabetic())
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+}
+
+/// What is wrong with a pointer (RFC 6901: empty, or `/` segments in which `~` is followed by `0`
+/// or `1`), or `None` when it is fine. With `select`, a selection step
+/// `[name=value]` is allowed, and its value may be `$context.<name>`.
+pub(crate) fn pointer_problem(text: &str, select: bool) -> Option<String> {
+    let generic = |found: &str| format!("expected a JSON pointer such as /name, found \"{found}\"");
     if text.is_empty() {
-        return true;
+        return None;
     }
     if !text.starts_with('/') {
-        return false;
+        return Some(generic(text));
     }
     let mut chars = text.chars();
     while let Some(c) = chars.next() {
         if c == '~' && !matches!(chars.next(), Some('0' | '1')) {
-            return false;
+            return Some(generic(text));
         }
     }
-    true
+    for segment in text.split('/').skip(1) {
+        if !segment.starts_with('[') {
+            continue;
+        }
+        if !select {
+            return Some(format!(
+                "a selection step (`{segment}`) is not allowed here"
+            ));
+        }
+        let well_formed = segment
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .and_then(|s| s.split_once('='))
+            .filter(|(name, _)| !name.is_empty());
+        let Some((_, value)) = well_formed else {
+            return Some(format!(
+                "a selection step is written [name=value], found `{segment}`"
+            ));
+        };
+        if let Some(name) = value.strip_prefix("$context.")
+            && !valid_context_name(name)
+        {
+            return Some(format!(
+                "`$context.{name}` in `{segment}` is not a context value name"
+            ));
+        }
+    }
+    None
 }
 
-pub(crate) fn parse_read_ref(text: &str, loc: &str) -> Parsed<ReadRef> {
+/// `source:/pointer`. A selection step in the pointer is accepted only when `select` is true.
+pub(crate) fn parse_read_ref(text: &str, loc: &str, select: bool) -> Parsed<ReadRef> {
     let Some((source, pointer)) = text.split_once(':') else {
         return invalid(loc, format!("expected `source:/pointer`, found \"{text}\""));
     };
-    if source.is_empty() || source.contains('/') || !valid_pointer(pointer) {
+    if source.is_empty() || source.contains('/') {
         return invalid(loc, format!("expected `source:/pointer`, found \"{text}\""));
+    }
+    if let Some(message) = pointer_problem(pointer, select) {
+        if message.starts_with("expected a JSON pointer") {
+            return invalid(loc, format!("expected `source:/pointer`, found \"{text}\""));
+        }
+        return invalid(loc, message);
     }
     Ok(ReadRef {
         source: source.to_owned(),
@@ -362,9 +423,9 @@ pub(crate) fn parse_read_ref(text: &str, loc: &str) -> Parsed<ReadRef> {
     })
 }
 
-pub(crate) fn read_ref_value(value: &Value, loc: &str) -> Parsed<ReadRef> {
+pub(crate) fn read_ref_value(value: &Value, loc: &str, select: bool) -> Parsed<ReadRef> {
     match value {
-        Value::String(s) => parse_read_ref(s, loc),
+        Value::String(s) => parse_read_ref(s, loc, select),
         other => invalid(
             loc,
             format!("expected `source:/pointer`, found {}", describe(other)),
@@ -397,14 +458,17 @@ pub(crate) fn parse_param_value(value: &Value, loc: &str) -> Parsed<ParamValue> 
             "$experience.id" => ParamValue::ExperienceId,
             "$parent.id" => ParamValue::ParentId,
             "$value" => ParamValue::Value,
-            other => {
-                return invalid(
-                    loc,
-                    format!(
-                        "unknown expression `{other}`; expected $id, $experience.id, $parent.id or $value"
-                    ),
-                );
-            }
+            other => match other.strip_prefix("$context.") {
+                Some(name) if valid_context_name(name) => ParamValue::Context(name.to_owned()),
+                _ => {
+                    return invalid(
+                        loc,
+                        format!(
+                            "unknown expression `{other}`; expected $id, $experience.id, $parent.id, $value or $context.<name>"
+                        ),
+                    );
+                }
+            },
         },
         other => ParamValue::Literal(other.clone()),
     })
@@ -418,6 +482,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let parent = o.string("parent")?;
     let label_value = o.raw("label");
     let list_value = o.raw("list");
+    let context_value = o.raw("context");
     let read_value = o.raw("read");
     let properties_value = o.raw("properties");
     let create_value = o.raw("create");
@@ -460,6 +525,10 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
             "needs at least one source, or a `list` to read from",
         );
     }
+    let context = match context_value {
+        Some(v) => parse_context(v)?,
+        None => Vec::new(),
+    };
     let create = create_value.map(parse_create).transpose()?;
     let update = update_value
         .map(parse_update)
@@ -487,6 +556,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         parent,
         label,
         list,
+        context,
         read,
         properties,
         create,
@@ -495,13 +565,37 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     })
 }
 
+fn parse_context(value: &Value) -> Parsed<Vec<(String, ReadRef)>> {
+    let Value::Object(map) = value else {
+        return invalid(
+            "context",
+            format!("expected a mapping, found {}", describe(value)),
+        );
+    };
+    if map.is_empty() {
+        return invalid("context", "needs at least one value");
+    }
+    let mut out = Vec::new();
+    for (name, read) in map {
+        let loc = join("context", name);
+        if !valid_context_name(name) {
+            return invalid(
+                loc,
+                "a context name has letters, digits, `_` and `-`, and starts with a letter",
+            );
+        }
+        out.push((name.clone(), read_ref_value(read, &loc, false)?));
+    }
+    Ok(out)
+}
+
 fn parse_label(value: &Value) -> Parsed<LabelRule> {
     let mut o = Obj::new(value, "label")?;
     let fixed_value = o.raw("fixed");
     let from_loc = o.at("from");
     let from = match o.raw("from") {
         None => None,
-        Some(v) => Some(read_ref_value(v, &from_loc)?),
+        Some(v) => Some(read_ref_value(v, &from_loc, true)?),
     };
     o.finish()?;
     let mut fixed = Vec::new();
@@ -517,7 +611,7 @@ fn parse_label(value: &Value) -> Parsed<LabelRule> {
             let mut f = Obj::new(item, &loc)?;
             let when_loc = f.at("when");
             let when = match f.raw("when") {
-                Some(v) => read_ref_value(v, &when_loc)?,
+                Some(v) => read_ref_value(v, &when_loc, true)?,
                 None => return invalid(when_loc, "required key is missing"),
             };
             let equals_loc = f.at("equals");
@@ -544,7 +638,11 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
     let op = o.required_string("op")?;
     let params = parse_params(o.raw("params"), &o.at("params"))?;
     let anonymous = o.boolean("anonymous")?.unwrap_or(false);
-    let items = o.required_pointer("items")?;
+    let items_loc = o.at("items");
+    let items = match o.pointer_selecting("items")? {
+        Some(p) => p,
+        None => return invalid(items_loc, "required key is missing"),
+    };
     let id = o.required_pointer("id")?;
     let page_value = o.raw("page");
     o.finish()?;
@@ -701,14 +799,14 @@ fn parse_property(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Pro
 
     let read = match read_value {
         None => Vec::new(),
-        Some(Value::String(s)) => vec![parse_read_ref(s, &read_loc)?],
+        Some(Value::String(s)) => vec![parse_read_ref(s, &read_loc, true)?],
         Some(Value::Array(items)) => {
             if items.is_empty() {
                 return invalid(read_loc, "a list of alternatives must not be empty");
             }
             let mut refs = Vec::new();
             for (i, item) in items.iter().enumerate() {
-                refs.push(read_ref_value(item, &format!("{read_loc}[{i}]"))?);
+                refs.push(read_ref_value(item, &format!("{read_loc}[{i}]"), true)?);
             }
             refs
         }
@@ -860,10 +958,10 @@ fn parse_members(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Memb
             let Some(write) = write else {
                 return invalid(write_loc, "required key is missing");
             };
-            reads.push((name.clone(), read_ref_value(read, &read_loc)?));
+            reads.push((name.clone(), read_ref_value(read, &read_loc, true)?));
             writes.push((name.clone(), parse_write_ref(write, &write_loc, targets)?));
         } else {
-            reads.push((name.clone(), read_ref_value(member, &here)?));
+            reads.push((name.clone(), read_ref_value(member, &here, true)?));
         }
     }
     Ok((reads, writes))
@@ -880,7 +978,7 @@ fn parse_imports(value: &Value, loc: &str) -> Parsed<Vec<ImportSource>> {
         let op = o.required_string("op")?;
         let params = parse_params(o.raw("params"), &o.at("params"))?;
         let anonymous = o.boolean("anonymous")?.unwrap_or(false);
-        let location = o.pointer("location")?;
+        let location = o.pointer_selecting("location")?;
         let body = o.boolean("body")?.unwrap_or(false);
         let lossy = o.boolean("lossy")?.unwrap_or(false);
         o.finish()?;

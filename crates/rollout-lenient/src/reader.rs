@@ -95,6 +95,32 @@ fn clip(text: &str) -> String {
     }
 }
 
+/// The text a selection step compares: a string by itself, a number by its plain decimal text, a
+/// boolean as `true` or `false`. Anything else never matches.
+fn selection_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+fn unescape(segment: &str) -> String {
+    segment.replace("~1", "/").replace("~0", "~")
+}
+
+/// Split a selection step `[name=value]` into its unescaped name and value. `None` when the
+/// segment is not well formed.
+fn parse_selection(raw: &str) -> Option<(String, String)> {
+    let inner = raw.strip_prefix('[')?.strip_suffix(']')?;
+    let (name, value) = inner.split_once('=')?;
+    if name.is_empty() {
+        return None;
+    }
+    Some((unescape(name), unescape(value)))
+}
+
 fn array_index(token: &str) -> Option<usize> {
     if token.is_empty() || !token.bytes().all(|b| b.is_ascii_digit()) {
         return None;
@@ -118,7 +144,29 @@ fn walk<'v>(root: &'v Value, pointer: &str, base: &str) -> Walk<'v> {
     let mut prefix = String::new();
     if !pointer.is_empty() {
         for raw in rest.split('/') {
-            let token = raw.replace("~1", "/").replace("~0", "~");
+            if raw.starts_with('[') {
+                let Some((name, wanted)) = parse_selection(raw) else {
+                    return Walk::BadPointer;
+                };
+                let next = match current {
+                    Value::Null => return Walk::Null,
+                    Value::Array(items) => items.iter().find(|item| {
+                        item.as_object()
+                            .and_then(|map| map.get(&name))
+                            .and_then(selection_text)
+                            .is_some_and(|text| text == wanted)
+                    }),
+                    _ => None,
+                };
+                match next {
+                    Some(value) => current = value,
+                    None => return Walk::Absent,
+                }
+                prefix.push('/');
+                prefix.push_str(raw);
+                continue;
+            }
+            let token = unescape(raw);
             let next = match current {
                 Value::Null => return Walk::Null,
                 Value::Object(map) => map.get(&token),
@@ -978,5 +1026,144 @@ mod tests {
         let r = Reader::new(&v2, "ctx", &mut ws).with_fallback_roots(&["/data"]);
         assert_eq!(r.presence("/n"), Presence::Null);
         assert!(ws.iter().next().is_none());
+    }
+
+    #[test]
+    fn selection_picks_the_first_match() {
+        let v = json!({"data": [
+            {"lang": "en", "id": 1},
+            {"lang": "fr", "id": 2},
+            {"lang": "fr", "id": 3}
+        ]});
+        let mut ws = Warnings::new();
+        let mut r = Reader::new(&v, "ctx", &mut ws);
+        assert_eq!(r.integer("/data/[lang=fr]/id"), Lookup::Known(2));
+        assert_eq!(r.string("/data/[lang=en]/lang"), Lookup::Known("en".into()));
+        assert_eq!(r.presence("/data/[lang=fr]/id"), Presence::Present);
+        assert!(ws.iter().next().is_none());
+    }
+
+    #[test]
+    fn selection_with_no_match_is_missing() {
+        let v = json!({"data": [{"lang": "en"}, "text", 5, null, {"other": "fr"}]});
+        let mut ws = Warnings::new();
+        let mut r = Reader::new(&v, "ctx", &mut ws);
+        assert_eq!(r.string("/data/[lang=FR]/lang"), Lookup::Absent);
+        assert_eq!(r.string("/data/[lang=fr]/lang"), Lookup::Absent);
+        assert_eq!(r.presence("/data/[lang=fr]/lang"), Presence::Missing);
+        assert_eq!(r.presence("/data/[lang=fr]"), Presence::Missing);
+        assert!(ws.iter().next().is_none());
+    }
+
+    #[test]
+    fn selection_on_an_object_or_scalar_is_missing() {
+        let v = json!({"obj": {"lang": "fr"}, "s": "text", "n": null, "list": []});
+        let mut ws = Warnings::new();
+        let mut r = Reader::new(&v, "ctx", &mut ws);
+        assert_eq!(r.string("/obj/[lang=fr]"), Lookup::Absent);
+        assert_eq!(r.presence("/obj/[lang=fr]"), Presence::Missing);
+        assert_eq!(r.string("/s/[lang=fr]"), Lookup::Absent);
+        assert_eq!(r.presence("/s/[lang=fr]"), Presence::Missing);
+        assert_eq!(r.string("/n/[lang=fr]"), Lookup::Absent);
+        assert_eq!(r.presence("/n/[lang=fr]"), Presence::Null);
+        assert_eq!(r.presence("/list/[lang=fr]"), Presence::Missing);
+        assert!(ws.iter().next().is_none());
+    }
+
+    #[test]
+    fn selection_compares_numbers_booleans_and_strings_as_text() {
+        let v = json!({"data": [
+            {"k": 5, "v": "number"},
+            {"k": true, "v": "bool"},
+            {"k": "x", "v": "string"},
+            {"k": null, "v": "null"},
+            {"k": [1], "v": "array"}
+        ]});
+        let mut ws = Warnings::new();
+        let mut r = Reader::new(&v, "ctx", &mut ws);
+        assert_eq!(r.string("/data/[k=5]/v"), Lookup::Known("number".into()));
+        assert_eq!(r.string("/data/[k=true]/v"), Lookup::Known("bool".into()));
+        assert_eq!(r.string("/data/[k=x]/v"), Lookup::Known("string".into()));
+        assert_eq!(r.string("/data/[k=null]/v"), Lookup::Absent);
+        assert_eq!(r.string("/data/[k=[1]]/v"), Lookup::Absent);
+        assert_eq!(r.string("/data/[k=5.0]/v"), Lookup::Absent);
+        let v2 = json!({"data": [{"k": "5", "v": "text five"}]});
+        let mut r = Reader::new(&v2, "ctx", &mut ws);
+        assert_eq!(r.string("/data/[k=5]/v"), Lookup::Known("text five".into()));
+    }
+
+    #[test]
+    fn selection_value_can_hold_a_slash_and_a_tilde() {
+        let v = json!({"data": [{"path": "a/b", "v": 1}, {"path": "c~d", "v": 2}]});
+        let mut ws = Warnings::new();
+        let mut r = Reader::new(&v, "ctx", &mut ws);
+        assert_eq!(r.integer("/data/[path=a~1b]/v"), Lookup::Known(1));
+        assert_eq!(r.integer("/data/[path=c~0d]/v"), Lookup::Known(2));
+        assert_eq!(r.presence("/data/[path=a~1b]/v"), Presence::Present);
+    }
+
+    #[test]
+    fn selection_escapes_apply_to_the_name() {
+        let v = json!({"data": [{"a/b": "x", "v": 1}]});
+        let mut ws = Warnings::new();
+        let mut r = Reader::new(&v, "ctx", &mut ws);
+        assert_eq!(r.integer("/data/[a~1b=x]/v"), Lookup::Known(1));
+    }
+
+    #[test]
+    fn a_malformed_selection_is_a_bad_pointer() {
+        let v = json!({"data": [{"lang": "fr"}]});
+        for pointer in [
+            "/data/[lang=fr",
+            "/data/[lang]",
+            "/data/[=fr]",
+            "/data/[lang=fr]x",
+        ] {
+            let mut ws = Warnings::new();
+            let mut r = Reader::new(&v, "ctx", &mut ws);
+            let found = r.string(pointer);
+            assert_eq!(found, Lookup::Unknown, "{pointer}");
+            assert_eq!(r.presence(pointer), Presence::Missing, "{pointer}");
+            assert_eq!(ws.iter().count(), 1, "{pointer}");
+        }
+    }
+
+    #[test]
+    fn selection_can_be_followed_and_repeated() {
+        let v = json!({"data": [
+            {"lang": "fr", "items": [{"kind": "a", "name": "A1"}, {"kind": "b", "name": "B1"}]},
+            {"lang": "en", "items": [{"kind": "b", "name": "B2"}]}
+        ]});
+        let mut ws = Warnings::new();
+        let mut r = Reader::new(&v, "ctx", &mut ws);
+        assert_eq!(
+            r.string("/data/[lang=fr]/items/[kind=b]/name"),
+            Lookup::Known("B1".into())
+        );
+        assert_eq!(
+            r.string("/data/[lang=en]/items/[kind=b]/name"),
+            Lookup::Known("B2".into())
+        );
+        assert_eq!(
+            r.string("/data/[lang=en]/items/[kind=a]/name"),
+            Lookup::Absent
+        );
+        assert_eq!(
+            r.presence("/data/[lang=en]/items/[kind=a]/name"),
+            Presence::Missing
+        );
+        assert_eq!(
+            r.string("/data/[lang=fr]/items/1/name"),
+            Lookup::Known("B1".into())
+        );
+    }
+
+    #[test]
+    fn selection_works_under_a_fallback_root() {
+        let v = json!({"result": {"data": [{"lang": "fr", "id": 9}]}});
+        let mut ws = Warnings::new();
+        let mut r = Reader::new(&v, "ctx", &mut ws).with_fallback_roots(&["/result"]);
+        assert_eq!(r.integer("/data/[lang=fr]/id"), Lookup::Known(9));
+        assert_eq!(r.presence("/data/[lang=fr]/id"), Presence::Present);
     }
 }

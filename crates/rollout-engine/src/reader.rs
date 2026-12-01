@@ -7,7 +7,10 @@ use std::collections::BTreeSet;
 use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
 use rollout_lenient::{Lookup, Reader, Warning, Warnings};
-use rollout_resources::{Definition, ParamContext, Sources, resolve_params};
+use rollout_resources::{
+    ContextValues, Definition, ParamContext, SourceDef, Sources, context_sources, resolve_context,
+    resolve_params, resolve_pointer,
+};
 use serde_json::{Map, Value};
 
 /// The most pages `list_items` follows before it gives up.
@@ -38,6 +41,42 @@ pub enum EngineError {
 pub struct ReadContext<'a> {
     pub experience_id: &'a str,
     pub parent_id: Option<&'a str>,
+}
+
+/// What reading a kind's context values came to: the values, and the responses of the sources
+/// they were read from, which a property that reads the same source reuses instead of calling it
+/// again. See "Context values" in `docs/13`.
+#[derive(Debug, Clone, Default)]
+pub struct ContextRead {
+    pub values: ContextValues,
+    pub sources: Sources,
+}
+
+/// A kind's context, read the first time something needs it and then kept.
+#[derive(Debug, Default)]
+pub struct ContextCache {
+    read: Option<ContextRead>,
+}
+
+impl ContextCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The context, reading it on the first call. See `read_context_full` for `id`.
+    pub async fn get<T: Transport, C: Clock>(
+        &mut self,
+        client: &Client<T, C>,
+        definition: &Definition,
+        id: Option<&str>,
+        context: &ReadContext<'_>,
+        warnings: &mut Warnings,
+    ) -> &ContextRead {
+        if self.read.is_none() {
+            self.read = Some(read_context_full(client, definition, id, context, warnings).await);
+        }
+        self.read.get_or_insert_with(ContextRead::default)
+    }
 }
 
 /// One existing item found by a list call.
@@ -106,12 +145,60 @@ fn auth_for(anonymous: bool) -> CallOptions {
     }
 }
 
+/// Call the sources this kind's context values read from, and resolve the values.
+/// `id` is the resource's ID for a singleton and `None` for a kind with a list.
+pub async fn read_context<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    id: Option<&str>,
+    context: &ReadContext<'_>,
+    warnings: &mut Warnings,
+) -> ContextValues {
+    read_context_full(client, definition, id, context, warnings)
+        .await
+        .values
+}
+
+/// As `read_context`, and keeps what the sources returned.
+pub async fn read_context_full<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    id: Option<&str>,
+    context: &ReadContext<'_>,
+    warnings: &mut Warnings,
+) -> ContextRead {
+    if definition.context.is_empty() {
+        return ContextRead::default();
+    }
+    let param_context = ParamContext {
+        id,
+        experience_id: Some(context.experience_id),
+        parent_id: context.parent_id,
+        ..ParamContext::default()
+    };
+    let mut sources = Sources::new();
+    for name in context_sources(definition) {
+        call_source(
+            client,
+            definition,
+            &name,
+            &param_context,
+            &mut sources,
+            warnings,
+        )
+        .await;
+    }
+    let values = resolve_context(definition, &sources, warnings);
+    ContextRead { values, sources }
+}
+
 /// Every existing item of a kind, following pages until the cursor is absent or empty.
 /// Stops with an error after 1,000 pages, or if a cursor repeats.
 pub async fn list_items<T: Transport, C: Clock>(
     client: &Client<T, C>,
     definition: &Definition,
     context: &ReadContext<'_>,
+    ctx: &ContextRead,
     warnings: &mut Warnings,
 ) -> Result<Vec<LiveItem>, EngineError> {
     let kind = definition.kind.clone();
@@ -128,9 +215,11 @@ pub async fn list_items<T: Transport, C: Clock>(
     let param_context = ParamContext {
         experience_id: Some(context.experience_id),
         parent_id: context.parent_id,
+        context: &ctx.values,
         ..ParamContext::default()
     };
     let base = resolve_params(&list.params, &param_context).map_err(list_error)?;
+    let items_pointer = resolve_pointer(&list.items, &ctx.values).map_err(list_error)?;
     let options = auth_for(list.anonymous);
     let read_context = format!("list {kind}");
 
@@ -151,7 +240,7 @@ pub async fn list_items<T: Transport, C: Clock>(
             return Err(list_error("the response was not JSON".to_owned()));
         };
 
-        let array = Reader::new(&body, read_context.clone(), warnings).array(&list.items);
+        let array = Reader::new(&body, read_context.clone(), warnings).array(&items_pointer);
         let mut page_was_empty = true;
         match array {
             Lookup::Known(array) => {
@@ -208,20 +297,67 @@ pub async fn list_items<T: Transport, C: Clock>(
     Err(list_error(format!("more than {MAX_PAGES} pages; stopped")))
 }
 
+/// Call one named source and record what it returns, or why it failed, in `sources`.
+async fn call_source<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    name: &str,
+    param_context: &ParamContext<'_>,
+    sources: &mut Sources,
+    warnings: &mut Warnings,
+) {
+    let Some(source): Option<&SourceDef> = definition.source(name) else {
+        sources.insert_failure(name, &format!("the definition has no source `{name}`"));
+        return;
+    };
+    let params = match resolve_params(&source.params, param_context) {
+        Ok(params) => params,
+        Err(reason) => {
+            sources.insert_failure(name, &reason);
+            return;
+        }
+    };
+    match client
+        .call(
+            &source.op,
+            &params,
+            CallBody::None,
+            &auth_for(source.anonymous),
+        )
+        .await
+    {
+        Ok(outcome) => {
+            warnings.extend(outcome.warnings);
+            match outcome.json {
+                Some(json) => sources.insert(name, json),
+                None => sources.insert_failure(name, "the response was not JSON"),
+            }
+        }
+        Err(error) => sources.insert_failure(name, &failure_reason(&error)),
+    }
+}
+
 /// Call the named sources for one resource and collect what they return.
 /// `item`, when given, is stored as the `item` source without a call.
 /// A source that fails is recorded with `Sources::insert_failure`; this function itself does not fail.
+///
+/// `ctx` is the kind's context. A source it already holds is not called again, and a source whose
+/// parameters need a context value that could not be read is recorded as failed with that reason,
+/// without a call. The context values are attached to the result, so a pointer with a selection
+/// step can be read from it.
 #[allow(clippy::too_many_arguments)]
 pub async fn read_sources<T: Transport, C: Clock>(
     client: &Client<T, C>,
     definition: &Definition,
     id: &str,
     context: &ReadContext<'_>,
+    ctx: &ContextRead,
     item: Option<&Value>,
     names: &[String],
     warnings: &mut Warnings,
 ) -> Sources {
     let mut sources = Sources::new();
+    sources.set_context(ctx.values.clone());
     if let Some(item) = item {
         sources.insert("item", item.clone());
     }
@@ -230,40 +366,25 @@ pub async fn read_sources<T: Transport, C: Clock>(
         experience_id: Some(context.experience_id),
         parent_id: context.parent_id,
         value: None,
+        context: &ctx.values,
     };
     for name in names {
         if name == "item" {
             continue;
         }
-        let Some(source) = definition.source(name) else {
-            sources.insert_failure(name, &format!("the definition has no source `{name}`"));
+        // A context source takes no `$id` and no `$context`, so one response serves every item.
+        if context_sources(definition).contains(name) && sources.copy_entry(&ctx.sources, name) {
             continue;
-        };
-        let params = match resolve_params(&source.params, &param_context) {
-            Ok(params) => params,
-            Err(reason) => {
-                sources.insert_failure(name, &reason);
-                continue;
-            }
-        };
-        match client
-            .call(
-                &source.op,
-                &params,
-                CallBody::None,
-                &auth_for(source.anonymous),
-            )
-            .await
-        {
-            Ok(outcome) => {
-                warnings.extend(outcome.warnings);
-                match outcome.json {
-                    Some(json) => sources.insert(name, json),
-                    None => sources.insert_failure(name, "the response was not JSON"),
-                }
-            }
-            Err(error) => sources.insert_failure(name, &failure_reason(&error)),
         }
+        call_source(
+            client,
+            definition,
+            name,
+            &param_context,
+            &mut sources,
+            warnings,
+        )
+        .await;
     }
     sources
 }

@@ -1,13 +1,17 @@
 //! Small helpers the engine needs: parameters, source selection and labels.
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 
-use rollout_lenient::{Lookup, Reader, Warnings};
+use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use serde_json::{Map, Value};
 
-use crate::definition::{Definition, ParamValue, ReadRef};
+use crate::definition::{Definition, ParamValue, PropertyDef, ReadRef};
 use crate::desired::value_eq;
 use crate::observe::Sources;
+
+/// A context value as read: its name, and its text or the reason it could not be read.
+pub type ContextValues = Vec<(String, Result<String, String>)>;
 
 /// What the parameter expressions can be resolved against.
 #[derive(Debug, Clone, Copy, Default)]
@@ -16,6 +20,8 @@ pub struct ParamContext<'a> {
     pub experience_id: Option<&'a str>,
     pub parent_id: Option<&'a str>,
     pub value: Option<&'a Value>,
+    /// The definition's context values, for `$context.<name>`.
+    pub context: &'a [(String, Result<String, String>)],
 }
 
 /// Turn parameter definitions into request values. `Err` names the expression that could not
@@ -35,10 +41,156 @@ pub fn resolve_params(
                 .value
                 .cloned()
                 .ok_or_else(|| format!("$value has no value (parameter `{name}`)"))?,
+            ParamValue::Context(wanted) => Value::String(context_text(context.context, wanted)?),
         };
         out.insert(name.clone(), resolved);
     }
     Ok(out)
+}
+
+/// The text of one context value, or the error that says why there is none.
+fn context_text(
+    context: &[(String, Result<String, String>)],
+    name: &str,
+) -> Result<String, String> {
+    match context.iter().find(|(n, _)| n == name) {
+        Some((_, Ok(text))) => Ok(text.clone()),
+        Some((_, Err(reason))) => Err(unreadable(name, reason)),
+        None => Err(unreadable(name, "there is no such context value")),
+    }
+}
+
+fn unreadable(name: &str, reason: &str) -> String {
+    format!("context value `{name}` could not be read: {reason}")
+}
+
+/// A pointer with every `$context.<name>` in a selection step replaced by that value's text,
+/// escaped as RFC 6901 needs. `Err` names the context value that has no text, and why.
+///
+/// Every place that walks a definition's read pointer through a response goes through this.
+pub fn resolve_pointer<'p>(
+    pointer: &'p str,
+    context: &[(String, Result<String, String>)],
+) -> Result<Cow<'p, str>, String> {
+    if !pointer.contains("$context.") {
+        return Ok(Cow::Borrowed(pointer));
+    }
+    let mut out = String::with_capacity(pointer.len());
+    for (i, segment) in pointer.split('/').enumerate() {
+        if i > 0 {
+            out.push('/');
+        }
+        let selection = segment
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .and_then(|s| s.split_once('='))
+            .and_then(|(name, value)| Some((name, value.strip_prefix("$context.")?)));
+        match selection {
+            Some((member, wanted)) => {
+                let text = context_text(context, wanted)?;
+                out.push('[');
+                out.push_str(member);
+                out.push('=');
+                out.push_str(&text.replace('~', "~0").replace('/', "~1"));
+                out.push(']');
+            }
+            None => out.push_str(segment),
+        }
+    }
+    Ok(Cow::Owned(out))
+}
+
+/// Why a property could not be read, when a source it reads from failed or a context value its
+/// pointers need could not be read. `None` when neither is the case.
+pub fn read_failure(property: &PropertyDef, sources: &Sources) -> Option<String> {
+    property.read_refs().find_map(|reference| {
+        if let Some(reason) = sources.failure(&reference.source) {
+            return Some(reason.to_owned());
+        }
+        resolve_pointer(&reference.pointer, sources.context()).err()
+    })
+}
+
+/// The names of the sources the definition's context values read from, in `read` order.
+pub fn context_sources(definition: &Definition) -> Vec<String> {
+    definition
+        .read
+        .iter()
+        .filter(|(name, _)| definition.context.iter().any(|(_, r)| r.source == *name))
+        .map(|(name, _)| name.clone())
+        .collect()
+}
+
+/// Read every context value out of sources that were already called. A value that is missing,
+/// null, not text or a number, or whose source failed, is an `Err` with the reason, and a warning
+/// is recorded for all but a failed source (which already has its reason).
+pub fn resolve_context(
+    definition: &Definition,
+    sources: &Sources,
+    warnings: &mut Warnings,
+) -> ContextValues {
+    let mut out = Vec::new();
+    for (name, reference) in &definition.context {
+        out.push((
+            name.clone(),
+            read_context_value(name, reference, sources, warnings),
+        ));
+    }
+    out
+}
+
+fn read_context_value(
+    name: &str,
+    reference: &ReadRef,
+    sources: &Sources,
+    warnings: &mut Warnings,
+) -> Result<String, String> {
+    if let Some(reason) = sources.failure(&reference.source) {
+        return Err(reason.to_owned());
+    }
+    let Some(root) = sources.get(&reference.source) else {
+        return Err(format!("source `{}` was not read", reference.source));
+    };
+    let place = format!("context {name}");
+    let pointer = reference.pointer.as_str();
+    let mut warn = |expected: &str, found: &str| {
+        warnings.push(Warning {
+            context: place.clone(),
+            pointer: pointer.to_owned(),
+            expected: expected.to_owned(),
+            found: found.to_owned(),
+        });
+    };
+    let mut scratch = Warnings::new();
+    let mut reader = Reader::new(root, place.clone(), &mut scratch);
+    match reader.value(pointer) {
+        Lookup::Known(Value::String(text)) => Ok(text.clone()),
+        Lookup::Known(Value::Number(number)) => Ok(number.to_string()),
+        Lookup::Known(other) => {
+            let kind = match other {
+                Value::Bool(_) => "boolean",
+                Value::Array(_) => "array",
+                _ => "object",
+            };
+            warn("text or a number", kind);
+            Err(format!(
+                "expected text or a number at `{pointer}`, found {kind}"
+            ))
+        }
+        Lookup::Absent => {
+            if reader.presence(pointer) == Presence::Null {
+                warn("text or a number", "null");
+                Err(format!("the field `{pointer}` is null"))
+            } else {
+                warn("the field to be in the response", "no such field");
+                Err(format!("the field `{pointer}` is not in the response"))
+            }
+        }
+        Lookup::Unknown => {
+            warn("text or a number", "something that could not be read");
+            Err(format!("the response could not be read at `{pointer}`"))
+        }
+    }
 }
 
 fn text(value: Option<&str>, expression: &str, name: &str) -> Result<Value, String> {
@@ -151,9 +303,10 @@ pub fn suggest_label(
 
 fn read_value(sources: &Sources, reference: &ReadRef) -> Option<Value> {
     let root = sources.get(&reference.source)?;
+    let pointer = resolve_pointer(&reference.pointer, sources.context()).ok()?;
     let mut scratch = Warnings::new();
     let mut reader = Reader::new(root, "label", &mut scratch);
-    match reader.value(&reference.pointer) {
+    match reader.value(&pointer) {
         Lookup::Known(v) => Some(v.clone()),
         _ => None,
     }

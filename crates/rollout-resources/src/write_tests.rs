@@ -104,6 +104,7 @@ fn ctx() -> ParamContext<'static> {
         experience_id: Some("5"),
         parent_id: None,
         value: None,
+        context: &[],
     }
 }
 
@@ -1192,6 +1193,7 @@ fn full_ctx<'a>(id: &'a str) -> ParamContext<'a> {
         experience_id: Some("5"),
         parent_id: Some("9"),
         value: None,
+        context: &[],
     }
 }
 

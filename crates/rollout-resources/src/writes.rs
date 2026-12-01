@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use crate::definition::{
     Obj, ParamValue, Parsed, PropertyDef, describe, invalid, join, parse_param_value, parse_params,
-    parse_read_ref, valid_pointer,
+    parse_read_ref, pointer_problem,
 };
 use crate::desired::normalize_desired;
 
@@ -208,11 +208,8 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         };
         for (pointer, value) in map {
             let here = join(&fixed_loc, pointer);
-            if !valid_pointer(pointer) {
-                return invalid(
-                    here,
-                    format!("expected a JSON pointer such as /name, found \"{pointer}\""),
-                );
+            if let Some(message) = pointer_problem(pointer, false) {
+                return invalid(here, message);
             }
             check_write_pointer(pointer, body, &here)?;
             fixed.push((pointer.clone(), parse_fixed_value(value, &here)?));
@@ -330,7 +327,7 @@ pub(crate) fn parse_write_ref(value: &Value, loc: &str, targets: &Targets<'_>) -
             format!("expected `target:/pointer`, found {}", describe(value)),
         );
     };
-    let reference = parse_read_ref(text, loc)?;
+    let reference = parse_read_ref(text, loc, false)?;
     if reference.source == "remove" {
         return invalid(loc, "`remove` is reserved and cannot be written to");
     }

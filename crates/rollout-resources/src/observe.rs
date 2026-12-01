@@ -7,11 +7,13 @@ use serde_json::Value;
 
 use crate::definition::{Definition, PropertyDef, PropertyKind, ReadRef};
 use crate::desired::canonical_number;
+use crate::helpers::{ContextValues, resolve_pointer};
 
 /// What each source returned. A source that failed is recorded as failed, with a reason.
 #[derive(Debug, Clone, Default)]
 pub struct Sources {
     entries: BTreeMap<String, Result<Value, String>>,
+    context: ContextValues,
 }
 
 impl Sources {
@@ -30,6 +32,29 @@ impl Sources {
     /// The value of a source that succeeded.
     pub fn get(&self, name: &str) -> Option<&Value> {
         self.entries.get(name).and_then(|e| e.as_ref().ok())
+    }
+
+    /// Attach the definition's context values, so a pointer with a selection step by
+    /// `$context.<name>` can be read from these sources.
+    pub fn set_context(&mut self, context: ContextValues) {
+        self.context = context;
+    }
+
+    /// The context values attached with `set_context`.
+    pub fn context(&self) -> &[(String, Result<String, String>)] {
+        &self.context
+    }
+
+    /// Copy what `other` holds under `name` (a value or a failure) into this set. False when
+    /// `other` has nothing under that name.
+    pub fn copy_entry(&mut self, other: &Sources, name: &str) -> bool {
+        match other.entries.get(name) {
+            Some(entry) => {
+                self.entries.insert(name.to_owned(), entry.clone());
+                true
+            }
+            None => false,
+        }
     }
 
     /// Why a source failed, if it did.
@@ -190,8 +215,22 @@ fn read_flags(
 fn read_ref(kind: &PropertyKind, reference: &ReadRef, ctx: &mut Ctx<'_>) -> Lookup<Value> {
     match ctx.sources.get(&reference.source) {
         Some(root) => {
+            let pointer = match resolve_pointer(&reference.pointer, ctx.sources.context()) {
+                Ok(pointer) => pointer,
+                Err(reason) => {
+                    if ctx.warned.insert(reason.clone()) {
+                        ctx.warnings.push(Warning {
+                            context: ctx.context.to_owned(),
+                            pointer: reference.pointer.clone(),
+                            expected: "a context value that could be read".to_owned(),
+                            found: reason,
+                        });
+                    }
+                    return Lookup::Unknown;
+                }
+            };
             let mut reader = Reader::new(root, ctx.context, ctx.warnings);
-            read_typed(kind, &mut reader, &reference.pointer)
+            read_typed(kind, &mut reader, &pointer)
         }
         None => {
             if let Some(reason) = ctx.sources.failure(&reference.source) {
@@ -214,9 +253,10 @@ fn read_ref(kind: &PropertyKind, reference: &ReadRef, ctx: &mut Ctx<'_>) -> Look
 /// What is at a reference, or `None` when its source is not there (it failed, or was not asked).
 fn presence(reference: &ReadRef, ctx: &Ctx<'_>) -> Option<Presence> {
     let root = ctx.sources.get(&reference.source)?;
+    let pointer = resolve_pointer(&reference.pointer, ctx.sources.context()).ok()?;
     let mut scratch = Warnings::new();
     let reader = Reader::new(root, ctx.context, &mut scratch);
-    Some(reader.presence(&reference.pointer))
+    Some(reader.presence(&pointer))
 }
 
 fn warn_missing(reference: &ReadRef, ctx: &mut Ctx<'_>) {

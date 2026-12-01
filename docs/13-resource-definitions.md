@@ -69,6 +69,7 @@ properties:
 | `parent` | no | The kind this one belongs to. Gives params access to `$parent.id`. |
 | `label` | unless `singleton` | How import names an existing item. See "Labels". |
 | `list` | unless `singleton` | How to find every existing item. |
+| `context` | no | Values read once and used to address other calls. See "Context values". |
 | `read` | unless every property reads from `item` | One or more named sources of live values. A kind Roblox can only list, with no call that reads one item, leaves `read` out and reads every property from `item`. |
 | `properties` | yes | The properties, in the order they are written to `rollout.yml`. |
 | `create`, `update`, `remove` | no | How the resource is written. See "Writes". |
@@ -105,6 +106,53 @@ A source is only called when a property that will be read is bound to it.
 
 `item` is reserved: a source under `read` cannot use that name, and `item` cannot be used in a definition with no `list`. A `read` with an empty pointer, such as `main:`, means the whole source.
 
+## Context values
+
+Some calls are addressed by a value that another call returns. An experience's icon is stored per language, so reading or uploading the icon needs the experience's source language first.
+
+```yaml
+read:
+  language:
+    op: GET gameinternationalization/v1/source-language/games/{gameId}
+    params: { gameId: $id }
+  icons:
+    op: GET gameinternationalization/v1/game-icon/games/{gameId}
+    params: { gameId: $id }
+context:
+  language: language:/languageCode
+```
+
+`context` maps a name to a read, written as a property's `read` is. The value is then available as `$context.<name>`:
+
+- in the `params` of any other source, of `list`, of a write target and of an `import` entry;
+- in `fixed`;
+- in a selection step of a pointer (below).
+
+Rules:
+
+- The source a context value reads from is an ordinary entry under `read`. Its own `params` must not use `$context`: context values do not chain. In a kind with a `list`, they must not use `$id` either, so the value is the same for every item and is read once for the kind.
+- The value must be text or a number. It is used as text.
+- A context value that cannot be read (the source failed, the field is missing or null) takes everything that uses it with it, each with the reason: a source is failed, so its properties are unknown; a list cannot be listed; a write is not made, and its resource is reported as failed. Nothing is guessed.
+- A context value is read at most once for a kind in a run, before anything is written. If an apply changes the very property a context value reads, as changing the source language would, the calls that follow in that run still use the value read at the start.
+- A context value cannot read from `item`: it would differ from one item to the next.
+
+## Selecting from an array
+
+A pointer segment written `[name=value]` picks, from an array, the first element whose member `name` equals `value`. The value is a constant or `$context.<name>`. Members are compared as text, exactly: `5` equals `"5"`, and case matters.
+
+```yaml
+properties:
+  icon:
+    type: file
+    read: icons:/data/[languageCode=$context.language]/imageId
+    omitted-when-unset: true
+```
+
+- A selection step may appear in a property's `read`, a `flags` member's read, a label rule, `list.items` and an `import` entry's `location`. It may not appear in a `write` or a `fixed` pointer, or in a context value's own read.
+- When no element matches, the field is missing, as any other missing field is. An icon that was never uploaded for a language has no element, which is why the example says `omitted-when-unset`.
+- A segment that begins with `[` is always a selection step. A member whose real name begins with `[` cannot be named.
+- Everything else about pointers is RFC 6901.
+
 ## `list`
 
 | Key | Meaning |
@@ -122,7 +170,8 @@ A source is only called when a property that will be read is bound to it.
 | `$id` | This resource's Roblox ID. |
 | `$experience.id` | The universe ID of the environment. |
 | `$parent.id` | The parent resource's Roblox ID. |
-| `$value` | In a file property's `import` entry only: the identity value the property read. |
+| `$value` | In a file property's `import` entry: the identity value the property read. In an update target with `body: none`: the value of the one property written to it. See "A value in a parameter". |
+| `$context.<name>` | A context value. See "Context values". |
 
 ## Properties
 
@@ -295,6 +344,7 @@ Body kinds:
 - A `flags` property has no `write` of its own. Each member carries one: `members: { desktop: { read: cloud:/desktopEnabled, write: cloud:/desktopEnabled } }`. A member may still be written as a plain `source:pointer` string when it is read-only.
 - A property whose value selects the call, such as activating an experience, uses `write-when`: a map from value to target name. `write-when: { true: activate, false: deactivate }`. The target must have `body: none`. A key is matched against the desired value by its text, because YAML does not keep the difference between `true` and `"true"` in a map key. A property has `write` or `write-when`, never both.
 - For a `multipart` target the pointer is a single segment: the form field's name.
+- **A value in a parameter.** Some updates take the new value in the query or the path, with no body: setting an experience's source language is `PATCH .../source-language/games/{gameId}?languageCode=fr`. Give the target `body: none` and use `$value` in its `params`; the one property that writes to it says `write: target:/`. The value is sent in its wire form, as text.
 - **Properties written together.** A mask names top-level fields, so on a target with a `mask`, properties whose pointers share a first segment are one field to Roblox: a social link's title and its address both sit under `/twitchSocialLink`. Whenever one of them changes, apply sends all of them, taking the unchanged ones from the project. If the project does not set a companion, or its live value could not be read, the change is skipped with a reason, because sending one alone could clear the other. Whether Roblox would in fact clear it is not yet tested; this is the safe reading.
 - Field names are matched as the spec spells them. The badge icon upload's field is `Files`, with a capital.
 
@@ -315,7 +365,10 @@ Body kinds:
 - `mask` names a parameter the operation accepts;
 - a `read-only` property has no `write`;
 - a `file` property is not written into a `json` body, and a property that is not a file is not written to a form field the spec types as binary;
-- nothing but `write-when` writes to a `body: none` target;
+- nothing but `write-when` writes to a `body: none` target, apart from the one property of a target that takes `$value`;
 - a `remove` target's `op`, `params` and `fixed` pointers exist in the spec, as for any target;
 - a `fixed` value written with `type: integer` goes to a field the request schema types as an integer, and a plain ID goes to one it types as a string;
-- a definition with no `read` has a `list`, and every read in it names `item`.
+- a definition with no `read` has a `list`, and every read in it names `item`;
+- every `context` entry reads from a source that exists and is not `item`, whose `params` use neither `$context` nor, in a kind with a `list`, `$id`; every `$context.<name>` names an entry;
+- a selection step applies to an array in the response schema whose elements have that member;
+- a target whose `params` use `$value` has `body: none` and is written by exactly one property, with the pointer `/`; no `write-when` selects it. `$value` in the `params` of `create`, of `remove`, or of a target that sends a body is an unknown expression.

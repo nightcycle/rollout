@@ -21,7 +21,8 @@ pub use definition::{
 };
 pub use desired::{Difference, compare, normalize_desired};
 pub use helpers::{
-    ParamContext, reads_item, resolve_params, sources_needed, suggest_label, to_label,
+    ContextValues, ParamContext, context_sources, read_failure, reads_item, resolve_context,
+    resolve_params, resolve_pointer, sources_needed, suggest_label, to_label,
 };
 pub use observe::{Observed, Sources, observe, observe_property};
 pub use plan::{
@@ -32,6 +33,8 @@ pub use writes::{BodyKind, FixedValue, RemoveDef, TargetDef, WriteRef};
 
 #[cfg(test)]
 mod builtin_tests;
+#[cfg(test)]
+mod context_tests;
 #[cfg(test)]
 mod tests;
 

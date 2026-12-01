@@ -10,17 +10,19 @@ use std::path::Path;
 
 use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
-use rollout_lenient::Warnings;
+use rollout_lenient::{Reader, Warnings};
 use rollout_resources::{
     Definition, Difference, ImportSource, Observed, ParamContext, PropertyKind, Sources, compare,
-    observe, resolve_params, suggest_label,
+    observe, read_failure, resolve_params, resolve_pointer, suggest_label,
 };
 use rollout_state::{FileBinding, State};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
 use crate::project::{leaves, set_path};
-use crate::reader::{EngineError, LiveItem, ReadContext, list_items, read_sources};
+use crate::reader::{
+    ContextRead, EngineError, LiveItem, ReadContext, list_items, read_context_full, read_sources,
+};
 
 /// What to do with file properties.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -111,6 +113,8 @@ struct Resource<'a> {
     address: &'a str,
     id: &'a str,
     context: ReadContext<'a>,
+    /// The kind's context values, read once.
+    ctx: &'a ContextRead,
 }
 
 /// Read an existing experience. Reads only; see the module documentation.
@@ -133,11 +137,20 @@ pub async fn import<T: Transport, C: Clock>(
                 experience_id: input.universe,
                 parent_id: None,
             };
+            let ctx = read_context_full(
+                client,
+                definition,
+                Some(input.universe),
+                &context,
+                &mut result.warnings,
+            )
+            .await;
             let sources = read_sources(
                 client,
                 definition,
                 input.universe,
                 &context,
+                &ctx,
                 None,
                 &names,
                 &mut result.warnings,
@@ -150,6 +163,7 @@ pub async fn import<T: Transport, C: Clock>(
                 address: section,
                 id: input.universe,
                 context,
+                ctx: &ctx,
             };
             let value = import_resource(client, input, &resource, &sources, &mut result).await;
             result.bindings.push(Binding {
@@ -170,7 +184,9 @@ pub async fn import<T: Transport, C: Clock>(
         };
         // A kind that cannot be listed is left out, with the reason: a key without that scope
         // should not stop everything else from being imported.
-        let items = match list_items(client, definition, &context, &mut result.warnings).await {
+        let ctx = read_context_full(client, definition, None, &context, &mut result.warnings).await;
+        let items = match list_items(client, definition, &context, &ctx, &mut result.warnings).await
+        {
             Ok(items) => items,
             Err(EngineError::List { message, .. }) => {
                 result.skipped.push(SkippedImport {
@@ -200,6 +216,7 @@ pub async fn import<T: Transport, C: Clock>(
                 definition,
                 &id,
                 &context,
+                &ctx,
                 Some(&item),
                 &names,
                 &mut result.warnings,
@@ -221,6 +238,7 @@ pub async fn import<T: Transport, C: Clock>(
                 address: &address,
                 id: &id,
                 context,
+                ctx: &ctx,
             };
             let value = import_resource(client, input, &resource, &sources, &mut result).await;
             labelled.insert(label, value);
@@ -266,14 +284,12 @@ async fn import_resource<T: Transport, C: Clock>(
         let known = match observed {
             Observed::Absent => continue,
             Observed::Unknown => {
-                let reason = property
-                    .read_refs()
-                    .find_map(|r| sources.failure(&r.source))
-                    .unwrap_or("the live value could not be read");
+                let reason = read_failure(property, sources)
+                    .unwrap_or_else(|| "the live value could not be read".to_owned());
                 result.skipped.push(SkippedImport {
                     address: resource.address.to_owned(),
                     property: Some(name),
-                    reason: reason.to_owned(),
+                    reason,
                 });
                 continue;
             }
@@ -413,6 +429,7 @@ async fn fetch_source<T: Transport, C: Clock>(
         experience_id: Some(resource.context.experience_id),
         parent_id: resource.context.parent_id,
         value: Some(identity),
+        context: &resource.ctx.values,
     };
     let params = resolve_params(&source.params, &context)?;
     let options = CallOptions {
@@ -427,10 +444,16 @@ async fn fetch_source<T: Transport, C: Clock>(
         .await
         .map_err(|e| failure_reason(&e))?;
     let bytes = if let Some(pointer) = &source.location {
+        let resolved = resolve_pointer(pointer, &resource.ctx.values)?;
+        let mut scratch = Warnings::new();
         let url = outcome
             .json
             .as_ref()
-            .and_then(|json| json.pointer(pointer))
+            .and_then(|json| {
+                Reader::new(json, "import", &mut scratch)
+                    .value(&resolved)
+                    .known()
+            })
             .and_then(Value::as_str)
             .filter(|url| !url.is_empty())
             .ok_or_else(|| format!("the response has no URL at `{pointer}`"))?;

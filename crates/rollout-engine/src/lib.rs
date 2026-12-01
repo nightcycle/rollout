@@ -10,6 +10,8 @@ pub mod project;
 pub mod reader;
 
 #[cfg(test)]
+mod context_tests;
+#[cfg(test)]
 mod testing;
 
 pub use apply::{
@@ -29,4 +31,7 @@ pub use project::{
     AuthMode, Environment, Project, ProjectError, current_branch, get_path, glob_match, leaves,
     merge, remove_path, select_environment, set_path,
 };
-pub use reader::{EngineError, ItemRead, LiveItem, ReadContext, list_items, read_sources};
+pub use reader::{
+    ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items,
+    read_context, read_context_full, read_sources,
+};

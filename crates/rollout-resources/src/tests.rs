@@ -515,6 +515,7 @@ fn resolve_params_each_expression() {
         experience_id: Some("2"),
         parent_id: Some("3"),
         value: Some(&value),
+        context: &[],
     };
     let params = vec![
         ("a".to_owned(), ParamValue::Id),

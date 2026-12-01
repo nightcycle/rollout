@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Value};
 
-use crate::definition::{Definition, PropertyDef, PropertyKind};
+use crate::definition::{Definition, ParamValue, PropertyDef, PropertyKind};
 use crate::helpers::{ParamContext, resolve_params};
 use crate::writes::{BodyKind, FixedValue, RemoveDef, TargetDef, WriteRef};
 
@@ -382,7 +382,27 @@ pub fn plan_update(
             continue;
         }
         carried.extend(entries.iter().map(|e| e.property));
-        calls.push(build_call(name, target, &entries, context)?);
+        // A target that takes the new value in its parameters gets it as text.
+        let value_text = if target
+            .params
+            .iter()
+            .any(|(_, p)| matches!(p, ParamValue::Value))
+        {
+            let first = entries.first().map(|e| &e.value);
+            match first {
+                Some(value) if !value.is_null() => Some(Value::String(scalar_text(value))),
+                _ => {
+                    return Err(format!("target `{name}`: `$value` has no value to send"));
+                }
+            }
+        } else {
+            None
+        };
+        let call_context = ParamContext {
+            value: value_text.as_ref().or(context.value),
+            ..*context
+        };
+        calls.push(build_call(name, target, &entries, &call_context)?);
     }
     for (property_name, property) in &definition.properties {
         let Some((_, desired)) = changed.iter().find(|(n, _)| n == property_name) else {

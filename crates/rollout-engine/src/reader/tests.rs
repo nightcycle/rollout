@@ -25,9 +25,15 @@ async fn list_one_page() {
     let (client, transport) = client();
     transport.push_json(200, pass_page(&[1, 2], None));
     let mut warnings = Warnings::new();
-    let items = list_items(&client, &definition("pass"), &CONTEXT, &mut warnings)
-        .await
-        .unwrap();
+    let items = list_items(
+        &client,
+        &definition("pass"),
+        &CONTEXT,
+        &ContextRead::default(),
+        &mut warnings,
+    )
+    .await
+    .unwrap();
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, ["1", "2"]);
     assert_eq!(items[0].item["name"], "Pass 1");
@@ -43,9 +49,15 @@ async fn list_follows_pages_and_passes_the_cursor_on() {
     transport.push_json(200, pass_page(&[2], Some("def")));
     transport.push_json(200, pass_page(&[3], Some("")));
     let mut warnings = Warnings::new();
-    let items = list_items(&client, &definition("pass"), &CONTEXT, &mut warnings)
-        .await
-        .unwrap();
+    let items = list_items(
+        &client,
+        &definition("pass"),
+        &CONTEXT,
+        &ContextRead::default(),
+        &mut warnings,
+    )
+    .await
+    .unwrap();
     assert_eq!(items.len(), 3);
     let requests = transport.requests();
     assert_eq!(requests.len(), 3);
@@ -59,9 +71,15 @@ async fn list_empty_object_is_no_items_without_warning() {
     let (client, transport) = client();
     transport.push_json(200, json!({}));
     let mut warnings = Warnings::new();
-    let items = list_items(&client, &definition("pass"), &CONTEXT, &mut warnings)
-        .await
-        .unwrap();
+    let items = list_items(
+        &client,
+        &definition("pass"),
+        &CONTEXT,
+        &ContextRead::default(),
+        &mut warnings,
+    )
+    .await
+    .unwrap();
     assert!(items.is_empty());
     assert!(warnings.is_empty());
 }
@@ -74,9 +92,15 @@ async fn list_skips_an_item_without_an_id_with_a_warning() {
         json!({"gamePasses": [{"name": "no id"}, {"gamePassId": 7, "name": "ok"}]}),
     );
     let mut warnings = Warnings::new();
-    let items = list_items(&client, &definition("pass"), &CONTEXT, &mut warnings)
-        .await
-        .unwrap();
+    let items = list_items(
+        &client,
+        &definition("pass"),
+        &CONTEXT,
+        &ContextRead::default(),
+        &mut warnings,
+    )
+    .await
+    .unwrap();
     assert_eq!(items.len(), 1);
     assert_eq!(items[0].id, "7");
     assert_eq!(warnings.len(), 1);
@@ -88,9 +112,15 @@ async fn list_stops_on_a_repeated_cursor() {
     transport.push_json(200, pass_page(&[1], Some("same")));
     transport.push_json(200, pass_page(&[2], Some("same")));
     let mut warnings = Warnings::new();
-    let err = list_items(&client, &definition("pass"), &CONTEXT, &mut warnings)
-        .await
-        .unwrap_err();
+    let err = list_items(
+        &client,
+        &definition("pass"),
+        &CONTEXT,
+        &ContextRead::default(),
+        &mut warnings,
+    )
+    .await
+    .unwrap_err();
     assert!(
         matches!(&err, EngineError::List { kind, message }
         if kind == "pass" && message.contains("twice")),
@@ -105,9 +135,15 @@ async fn an_empty_page_at_a_cursor_already_seen_ends_the_list() {
     transport.push_json(200, pass_page(&[], Some("n")));
     transport.push_json(200, pass_page(&[], Some("n")));
     let mut warnings = Warnings::new();
-    let items = list_items(&client, &definition("pass"), &CONTEXT, &mut warnings)
-        .await
-        .unwrap();
+    let items = list_items(
+        &client,
+        &definition("pass"),
+        &CONTEXT,
+        &ContextRead::default(),
+        &mut warnings,
+    )
+    .await
+    .unwrap();
     assert!(items.is_empty());
     assert_eq!(transport.requests().len(), 2);
 }
@@ -118,9 +154,15 @@ async fn items_then_an_empty_page_at_the_same_cursor_keeps_the_items() {
     transport.push_json(200, pass_page(&[1, 2], Some("n")));
     transport.push_json(200, pass_page(&[], Some("n")));
     let mut warnings = Warnings::new();
-    let items = list_items(&client, &definition("pass"), &CONTEXT, &mut warnings)
-        .await
-        .unwrap();
+    let items = list_items(
+        &client,
+        &definition("pass"),
+        &CONTEXT,
+        &ContextRead::default(),
+        &mut warnings,
+    )
+    .await
+    .unwrap();
     let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
     assert_eq!(ids, ["1", "2"]);
     assert_eq!(transport.requests().len(), 2);
@@ -131,9 +173,15 @@ async fn list_failure_is_an_error() {
     let (client, transport) = client();
     transport.push_json(500, json!({"code": "INTERNAL", "message": "boom"}));
     let mut warnings = Warnings::new();
-    let err = list_items(&client, &definition("pass"), &CONTEXT, &mut warnings)
-        .await
-        .unwrap_err();
+    let err = list_items(
+        &client,
+        &definition("pass"),
+        &CONTEXT,
+        &ContextRead::default(),
+        &mut warnings,
+    )
+    .await
+    .unwrap_err();
     assert!(matches!(&err, EngineError::List { message, .. } if message.contains("HTTP 500")));
 }
 
@@ -149,6 +197,7 @@ async fn read_two_sources_succeeding() {
         &definition("experience"),
         "100",
         &CONTEXT,
+        &ContextRead::default(),
         None,
         &names,
         &mut warnings,
@@ -174,6 +223,7 @@ async fn read_records_a_403_and_keeps_going() {
         &definition("experience"),
         "100",
         &CONTEXT,
+        &ContextRead::default(),
         None,
         &names,
         &mut warnings,
@@ -196,6 +246,7 @@ async fn read_anonymous_source_sends_no_credential() {
         &definition("badge"),
         "55",
         &CONTEXT,
+        &ContextRead::default(),
         None,
         &names,
         &mut warnings,
@@ -223,6 +274,7 @@ async fn read_non_json_body_is_a_failure() {
         &definition("badge"),
         "55",
         &CONTEXT,
+        &ContextRead::default(),
         None,
         &names,
         &mut warnings,
@@ -241,6 +293,7 @@ async fn read_item_source_is_given_without_a_call() {
         &definition("pass"),
         "9",
         &CONTEXT,
+        &ContextRead::default(),
         Some(&item),
         &[],
         &mut warnings,
@@ -261,6 +314,7 @@ async fn read_calls_only_the_named_sources() {
         &definition("experience"),
         "100",
         &CONTEXT,
+        &ContextRead::default(),
         None,
         &names,
         &mut warnings,

@@ -10,14 +10,17 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::Warnings;
 use rollout_resources::{
     Definition, Difference, Observed, PropertyDef, PropertyKind, Sources, compare,
-    normalize_desired, observe_property, reads_item, sources_needed,
+    normalize_desired, observe_property, read_failure, reads_item, sources_needed,
 };
 use rollout_state::{ResourceState, State};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::project::leaves;
-use crate::reader::{EngineError, ItemRead, LiveItem, ReadContext, list_items, read_sources};
+use crate::reader::{
+    ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items,
+    read_sources,
+};
 
 /// What `plan` needs.
 pub struct PlanInput<'a> {
@@ -268,11 +271,7 @@ fn check_file(
 }
 
 fn unknown_reason(property: &PropertyDef, sources: &Sources) -> String {
-    property
-        .read_refs()
-        .find_map(|r| sources.failure(&r.source))
-        .unwrap_or("the live value could not be read")
-        .to_owned()
+    read_failure(property, sources).unwrap_or_else(|| "the live value could not be read".to_owned())
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -284,6 +283,7 @@ async fn plan_existing<T: Transport, C: Clock>(
     desired: &Desired,
     state: Option<&ResourceState>,
     item: &ItemRead,
+    cache: &mut ContextCache,
     input: &PlanInput<'_>,
     warnings: &mut Warnings,
 ) -> Result<ResourcePlan, EngineError> {
@@ -319,11 +319,22 @@ async fn plan_existing<T: Transport, C: Clock>(
         experience_id: input.universe,
         parent_id: parent_id(definition, input),
     };
+    // The context is read once for the definition, and only when a call needs it.
+    let context_id = definition.singleton.then_some(id);
+    let ctx = if names.is_empty() && item.value().is_none() {
+        ContextRead::default()
+    } else {
+        cache
+            .get(client, definition, context_id, &context, warnings)
+            .await
+            .clone()
+    };
     let mut sources = read_sources(
         client,
         definition,
         id,
         &context,
+        &ctx,
         item.value(),
         &names,
         warnings,
@@ -512,6 +523,7 @@ pub async fn plan<T: Transport, C: Clock>(
     for (definition, section_key, parsed) in &checked {
         let definition = *definition;
         let section_key = *section_key;
+        let mut cache = ContextCache::new();
         if definition.singleton {
             for (_, address, desired) in parsed {
                 resources.push(
@@ -523,6 +535,7 @@ pub async fn plan<T: Transport, C: Clock>(
                         desired,
                         input.state.resource(address),
                         &ItemRead::NotNeeded,
+                        &mut cache,
                         input,
                         &mut warnings,
                     )
@@ -546,8 +559,12 @@ pub async fn plan<T: Transport, C: Clock>(
                                 experience_id: input.universe,
                                 parent_id: parent_id(definition, input),
                             };
+                            let ctx = cache
+                                .get(client, definition, None, &context, &mut warnings)
+                                .await
+                                .clone();
                             listed = Some(
-                                list_items(client, definition, &context, &mut warnings)
+                                list_items(client, definition, &context, &ctx, &mut warnings)
                                     .await
                                     .map_err(|e| e.to_string()),
                             );
@@ -567,6 +584,7 @@ pub async fn plan<T: Transport, C: Clock>(
                             desired,
                             Some(bound),
                             &item,
+                            &mut cache,
                             input,
                             &mut warnings,
                         )

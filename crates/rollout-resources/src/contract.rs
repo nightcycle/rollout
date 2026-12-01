@@ -12,7 +12,8 @@ use crate::writes::{BodyKind, FixedValue, RemoveDef, TargetDef, WriteRef};
 pub struct ContractProblem {
     /// `unknown-operation`, `unknown-parameter`, `unknown-pointer`, `unknown-source`,
     /// `bad-expression`, `duplicate-enum-value`, `flag-not-boolean`, `unknown-target`,
-    /// `unknown-write-pointer`, `bad-raw-target` or `bad-write`.
+    /// `unknown-write-pointer`, `bad-raw-target`, `bad-write`, `bad-context` or
+    /// `unknown-context`.
     pub kind: String,
     /// Where in the definition, such as `properties.icon.import[1].op`.
     pub location: String,
@@ -35,12 +36,24 @@ fn param_key(name: &str) -> String {
         .collect()
 }
 
-/// A pointer in the form field paths use: digit segments become `[]`, case is ignored.
+/// A selection step `[name=value]`: its member name and its value, as written.
+fn selection(segment: &str) -> Option<(&str, &str)> {
+    segment
+        .strip_prefix('[')?
+        .strip_suffix(']')?
+        .split_once('=')
+        .filter(|(name, _)| !name.is_empty())
+}
+
+/// A pointer in the form field paths use: digit segments and selection steps become `[]`, case
+/// is ignored.
 fn normalize_pointer(pointer: &str) -> String {
     pointer
         .split('/')
         .map(|segment| {
-            if !segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit()) {
+            if selection(segment).is_some()
+                || (!segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit()))
+            {
                 "[]".to_owned()
             } else {
                 segment.to_lowercase()
@@ -150,6 +163,7 @@ impl Checker<'_> {
             self.check_op(&source.op, &loc);
             self.check_params(&source.op, &source.params, &loc, false);
         }
+        self.check_context();
         if let Some(label) = &definition.label {
             for (i, fixed) in label.fixed.iter().enumerate() {
                 self.check_ref(&fixed.when, &format!("label.fixed[{i}].when"), false);
@@ -203,6 +217,54 @@ impl Checker<'_> {
         }
     }
 
+    /// Every context value reads from a source that does not itself depend on context or, in a
+    /// kind with a list, on the item.
+    fn check_context(&mut self) {
+        let definition = self.definition;
+        for (name, reference) in &definition.context {
+            let loc = format!("context.{name}");
+            self.check_ref(reference, &loc, false);
+            if reference.source == "item" {
+                if definition.list.is_some() {
+                    self.problem(
+                        "bad-context",
+                        &loc,
+                        "a context value cannot read from `item`, which differs for every item"
+                            .to_owned(),
+                    );
+                }
+                continue;
+            }
+            let Some(source) = definition.source(&reference.source) else {
+                continue;
+            };
+            for (param, value) in &source.params {
+                let message = match value {
+                    ParamValue::Context(_) => format!(
+                        "source `{}` reads context values, and context values do not chain (parameter `{param}`)",
+                        reference.source
+                    ),
+                    ParamValue::Id if definition.list.is_some() => format!(
+                        "source `{}` uses `$id`, so its value would differ for every item (parameter `{param}`)",
+                        reference.source
+                    ),
+                    _ => continue,
+                };
+                self.problem("bad-context", &loc, message);
+            }
+        }
+    }
+
+    fn check_context_name(&mut self, name: &str, location: &str) {
+        if !self.definition.context.iter().any(|(n, _)| n == name) {
+            self.problem(
+                "unknown-context",
+                location,
+                format!("there is no context value `{name}`"),
+            );
+        }
+    }
+
     fn target_def(&self, name: &str) -> Option<&TargetDef> {
         if name == "create" {
             self.definition.create.as_ref()
@@ -232,7 +294,13 @@ impl Checker<'_> {
         }
         for (loc, target) in targets {
             self.check_op(&target.op, &loc);
-            self.check_params(&target.op, &target.params, &loc, false);
+            let is_update = loc.starts_with("update.");
+            // `$value` in a target that sends a body stays a `bad-expression`, as it always was.
+            let takes_value = is_update && target.body == BodyKind::None;
+            self.check_params(&target.op, &target.params, &loc, takes_value);
+            if takes_value {
+                self.check_value_target(&loc, target);
+            }
             if let Some(mask) = &target.mask {
                 self.check_param_name(&target.op, mask, &format!("{loc}.mask"));
             }
@@ -243,6 +311,9 @@ impl Checker<'_> {
             }
             for (pointer, fixed) in &target.fixed {
                 let here = format!("{loc}.fixed.{pointer}");
+                if let ParamValue::Context(name) = &fixed.value {
+                    self.check_context_name(name, &here);
+                }
                 self.check_request_pointer(&target.op, target.body, pointer, &here, false);
                 if target.body == BodyKind::Json {
                     self.check_fixed_type(&target.op, pointer, fixed, &here);
@@ -278,6 +349,57 @@ impl Checker<'_> {
                     format!("no update target writes `{name}`"),
                 );
             }
+        }
+    }
+
+    /// An update target whose parameters use `$value` takes the new value of the one property that
+    /// writes to it, with no body.
+    fn check_value_target(&mut self, location: &str, target: &TargetDef) {
+        if !uses_value(target) {
+            return;
+        }
+        let name = location.strip_prefix("update.").unwrap_or(location);
+        let writers: Vec<&crate::definition::PropertyDef> = self
+            .definition
+            .properties
+            .iter()
+            .map(|(_, p)| p)
+            .filter(|p| writes_to(p, name))
+            .collect();
+        if writers.len() != 1 {
+            self.problem(
+                "bad-write",
+                location,
+                format!(
+                    "a target that uses `$value` is written by exactly one property, found {}",
+                    writers.len()
+                ),
+            );
+        }
+        let other_pointer = writers.iter().any(|p| {
+            p.write
+                .iter()
+                .chain(p.flag_writes.iter().map(|(_, r)| r))
+                .any(|r| r.target == name && r.pointer != "/")
+        });
+        if other_pointer {
+            self.problem(
+                "bad-write",
+                location,
+                "a target that uses `$value` is written with the pointer `/`".to_owned(),
+            );
+        }
+        let selected = self
+            .definition
+            .properties
+            .iter()
+            .any(|(_, p)| p.write_when.iter().any(|(_, t)| t == name));
+        if selected {
+            self.problem(
+                "bad-write",
+                location,
+                "a target that uses `$value` cannot be selected by `write-when`".to_owned(),
+            );
         }
     }
 
@@ -368,7 +490,9 @@ impl Checker<'_> {
             return;
         };
         let (op, body) = (target.op.clone(), target.body);
+        let takes_value = uses_value(target);
         match body {
+            BodyKind::None if takes_value => {}
             BodyKind::None => self.problem(
                 "bad-write",
                 location,
@@ -477,10 +601,12 @@ impl Checker<'_> {
             let here = format!("{location}.params.{name}");
             self.check_param_name(op, name, &here);
             match value {
+                ParamValue::Context(name) => self.check_context_name(name, &here),
                 ParamValue::Value if !allow_value => self.problem(
                     "bad-expression",
                     &here,
-                    "`$value` is only allowed in a file `import`".to_owned(),
+                    "`$value` is only allowed in a file `import` or an update target with `body: none`"
+                        .to_owned(),
                 ),
                 ParamValue::ParentId if self.definition.parent.is_none() => self.problem(
                     "bad-expression",
@@ -545,6 +671,13 @@ impl Checker<'_> {
         location: &str,
         undocumented: bool,
     ) {
+        for segment in pointer.split('/') {
+            if let Some((_, value)) = selection(segment)
+                && let Some(name) = value.strip_prefix("$context.")
+            {
+                self.check_context_name(name, location);
+            }
+        }
         if undocumented {
             return;
         }
@@ -554,6 +687,48 @@ impl Checker<'_> {
                 location,
                 format!("`{pointer}` is not in the response of `{op}`"),
             );
+            return;
+        }
+        self.check_selections(op, prefix, pointer, location);
+    }
+
+    /// A selection step applies to an array whose elements have the member it names.
+    fn check_selections(&mut self, op: &str, prefix: &str, pointer: &str, location: &str) {
+        let Some(info) = self.info(op) else {
+            return;
+        };
+        if info.fields.is_empty() {
+            return;
+        }
+        let normalized = normalize_pointer(pointer);
+        let normal: Vec<&str> = normalized.split('/').collect();
+        let mut messages = Vec::new();
+        for (i, segment) in pointer.split('/').enumerate() {
+            let Some((member, _)) = selection(segment) else {
+                continue;
+            };
+            let parent = format!("{prefix}{}", normal[..i].join("/"));
+            let is_array = parent.is_empty()
+                || info
+                    .fields
+                    .get(&parent)
+                    .is_some_and(|kind| kind.split(" | ").any(|k| k == "array"));
+            if !is_array {
+                messages.push(format!(
+                    "`{pointer}` selects from `{}`, which the response of `{op}` does not type as an array",
+                    parent.strip_prefix(prefix).unwrap_or(&parent)
+                ));
+            } else if !info
+                .fields
+                .contains_key(&format!("{parent}/[]/{}", member.to_lowercase()))
+            {
+                messages.push(format!(
+                    "`{pointer}` selects by `{member}`, which the elements of the array in the response of `{op}` do not have"
+                ));
+            }
+        }
+        for message in messages {
+            self.problem("unknown-pointer", location, message);
         }
     }
 
@@ -614,6 +789,14 @@ impl Checker<'_> {
             }
         }
     }
+}
+
+/// Whether the target takes the new value of a property in its parameters.
+fn uses_value(target: &TargetDef) -> bool {
+    target
+        .params
+        .iter()
+        .any(|(_, p)| matches!(p, ParamValue::Value))
 }
 
 /// Whether the property writes to the target of this name, by `write` or a flag member.

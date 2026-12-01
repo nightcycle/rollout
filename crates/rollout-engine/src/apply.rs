@@ -3,6 +3,7 @@
 //!
 //! See `docs/02-architecture.md` and the "Writes" section of `docs/13-resource-definitions.md`.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use rollout_client::{
@@ -12,15 +13,17 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::{Reader, Warning, Warnings};
 use rollout_resources::{
     Definition, Difference, Observed, ParamContext, PropertyKind, RemoveDef, Sources, WriteBody,
-    WriteCall, compare, observe_property, plan_create, plan_remove, plan_update, reads_item,
-    sources_needed, written_together,
+    WriteCall, compare, observe_property, plan_create, plan_remove, plan_update, read_failure,
+    reads_item, sources_needed, written_together,
 };
 use rollout_state::{FileBinding, State, StateStore, StoreError, acquire_lock, release_lock};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::plan::{Action, Plan, PlanInput, ResourcePlan, Skipped, plan};
-use crate::reader::{EngineError, ItemRead, ReadContext, list_items, read_sources};
+use crate::reader::{
+    ContextCache, ContextRead, EngineError, ItemRead, ReadContext, list_items, read_sources,
+};
 
 const PURCHASE_REASON: &str = "creating this can cost Robux; pass --allow-purchases";
 const PUBLISH_REASON: &str = "needs --publish";
@@ -236,6 +239,7 @@ pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
         version,
         saves: 0,
         warnings: planned.warnings.clone(),
+        caches: BTreeMap::new(),
     };
     let result = applier.run(planned).await;
     let Applier {
@@ -309,9 +313,39 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     version: &'a mut Option<String>,
     saves: u32,
     warnings: Warnings,
+    /// Each kind's context values, read the first time one of its resources needs them.
+    caches: BTreeMap<String, ContextCache>,
 }
 
 impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
+    /// The context values of this resource's kind, read once for the kind.
+    async fn context_for(&mut self, definition: &Definition, rp: &ResourcePlan) -> ContextRead {
+        if definition.context.is_empty() {
+            return ContextRead::default();
+        }
+        let universe = self.input.universe;
+        let read_context = ReadContext {
+            experience_id: universe,
+            parent_id: parent_id(definition, universe),
+        };
+        let id = if definition.singleton {
+            rp.id.as_deref()
+        } else {
+            None
+        };
+        let cache = self.caches.entry(definition.kind.clone()).or_default();
+        cache
+            .get(
+                self.client,
+                definition,
+                id,
+                &read_context,
+                &mut self.warnings,
+            )
+            .await
+            .clone()
+    }
+
     async fn run(&mut self, planned: &Plan) -> Result<Vec<ResourceResult>, EngineError> {
         let mut out = Vec::with_capacity(planned.resources.len());
         for rp in &planned.resources {
@@ -361,10 +395,20 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return Ok(result);
         };
 
+        let needs_context =
+            !(rp.action == Action::Remove && matches!(definition.remove, RemoveDef::None));
+        let ctx = if needs_context {
+            self.context_for(definition, rp).await
+        } else {
+            ContextRead::default()
+        };
+        let ctx = &ctx;
+
         match rp.action {
             Action::None => {}
             Action::Create => {
-                self.create(definition, rp, &mut result, &mut work).await?;
+                self.create(definition, rp, ctx, &mut result, &mut work)
+                    .await?;
             }
             Action::Update => {
                 work.values = with_companions(definition, rp, &mut result, &mut work);
@@ -372,7 +416,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     Some(_) if work.values.is_empty() => {}
                     Some(id) => {
                         let values = work.values.clone();
-                        self.update_calls(definition, id, &values, &mut result, &mut work)
+                        self.update_calls(definition, id, ctx, &values, &mut result, &mut work)
                             .await;
                     }
                     None => fail(&mut result, &mut work, "the plan has no ID".to_owned()),
@@ -381,11 +425,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             Action::Remove => match (&definition.remove, rp.id.as_deref()) {
                 (RemoveDef::Set(values), Some(id)) => {
                     work.values = values.clone();
-                    self.update_calls(definition, id, values, &mut result, &mut work)
+                    self.update_calls(definition, id, ctx, values, &mut result, &mut work)
                         .await;
                 }
                 (RemoveDef::Call(_), Some(id)) => {
-                    self.remove_call(definition, id, &mut result, &mut work)
+                    self.remove_call(definition, id, ctx, &mut result, &mut work)
                         .await;
                 }
                 _ => {}
@@ -394,7 +438,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
         if let Some(id) = result.id.clone() {
             self.finish_files(definition, &mut result, &mut work);
-            self.confirm(definition, &id, &mut result, &mut work).await;
+            self.confirm(definition, &id, ctx, &mut result, &mut work)
+                .await;
         }
 
         if rp.action == Action::Remove && !work.failed && !work.blocked {
@@ -424,6 +469,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         &mut self,
         definition: &Definition,
         rp: &ResourcePlan,
+        ctx: &ContextRead,
         result: &mut ResourceResult,
         work: &mut Work,
     ) -> Result<(), EngineError> {
@@ -450,6 +496,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             experience_id: Some(self.input.universe),
             parent_id: parent_id(definition, self.input.universe),
             value: None,
+            context: &ctx.values,
         };
         let (call, left) = match plan_create(definition, &desired, &context) {
             Ok(found) => found,
@@ -502,7 +549,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             .filter(|(name, _)| left.contains(name))
             .collect();
         if !left_values.is_empty() {
-            self.update_calls(definition, &new_id, &left_values, result, work)
+            self.update_calls(definition, &new_id, ctx, &left_values, result, work)
                 .await;
         }
         Ok(())
@@ -513,6 +560,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         &mut self,
         definition: &Definition,
         id: &str,
+        ctx: &ContextRead,
         values: &[(String, Value)],
         result: &mut ResourceResult,
         work: &mut Work,
@@ -522,6 +570,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             experience_id: Some(self.input.universe),
             parent_id: parent_id(definition, self.input.universe),
             value: None,
+            context: &ctx.values,
         };
         let (calls, left) = match plan_update(definition, values, &context) {
             Ok(found) => found,
@@ -559,6 +608,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         &mut self,
         definition: &Definition,
         id: &str,
+        ctx: &ContextRead,
         result: &mut ResourceResult,
         work: &mut Work,
     ) {
@@ -567,6 +617,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             experience_id: Some(self.input.universe),
             parent_id: parent_id(definition, self.input.universe),
             value: None,
+            context: &ctx.values,
         };
         let call = match plan_remove(definition, &context) {
             Ok(Some(call)) => call,
@@ -741,6 +792,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         &mut self,
         definition: &Definition,
         id: &str,
+        ctx: &ContextRead,
         result: &mut ResourceResult,
         work: &mut Work,
     ) {
@@ -766,18 +818,25 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         };
         // A kind read from its list is listed again, to see what the write left behind.
         let item = if reads_item(definition, Some(&names)) {
-            let listed = list_items(self.client, definition, &context, &mut self.warnings)
+            let listed = list_items(self.client, definition, &context, ctx, &mut self.warnings)
                 .await
                 .map_err(|e| e.to_string());
             ItemRead::from_list(&listed, id)
         } else {
             ItemRead::NotNeeded
         };
+        // The read-back must see what the write left behind, so a source that was read for the
+        // context is called again. The context values themselves are kept: they are read once.
+        let fresh = ContextRead {
+            values: ctx.values.clone(),
+            sources: Sources::new(),
+        };
         let mut sources = read_sources(
             self.client,
             definition,
             id,
             &context,
+            &fresh,
             item.value(),
             &needed,
             &mut self.warnings,
@@ -900,9 +959,8 @@ fn parent_id<'u>(definition: &Definition, universe: &'u str) -> Option<&'u str> 
 fn unknown_reason(definition: &Definition, name: &str, sources: &Sources) -> String {
     definition
         .property(name)
-        .and_then(|p| p.read_refs().find_map(|r| sources.failure(&r.source)))
-        .unwrap_or("the live value could not be read")
-        .to_owned()
+        .and_then(|p| read_failure(p, sources))
+        .unwrap_or_else(|| "the live value could not be read".to_owned())
 }
 
 fn note_written(result: &mut ResourceResult, call: &WriteCall) {
