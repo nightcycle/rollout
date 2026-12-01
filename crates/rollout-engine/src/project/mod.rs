@@ -130,6 +130,7 @@ impl Project {
                 "missing required `environments` map",
             ));
         };
+        check_labels(&sections, "")?;
 
         Ok(Project {
             environments,
@@ -705,7 +706,27 @@ fn parse_overrides(value: YamlValue, location: &str) -> Result<Map<String, Value
             format!("expected a map, found {}", yaml_kind(&value)),
         ));
     };
-    yaml_mapping_to_json_map(mapping, location)
+    let overrides = yaml_mapping_to_json_map(mapping, location)?;
+    check_labels(&overrides, location)?;
+    Ok(overrides)
+}
+
+/// The keys one level under each section are labels (or property names, for a section that is one
+/// item): none may be empty or only white space. Deeper keys belong to the values and are the
+/// user's.
+fn check_labels(sections: &Map<String, Value>, location: &str) -> Result<(), ProjectError> {
+    for (section, value) in sections {
+        let Value::Object(labels) = value else {
+            continue;
+        };
+        if let Some(blank) = labels.keys().find(|label| label.trim().is_empty()) {
+            return Err(invalid(
+                &format!("{}.{blank:?}", join_location(location, section)),
+                "a label cannot be empty",
+            ));
+        }
+    }
+    Ok(())
 }
 
 fn parse_auth(value: YamlValue) -> Result<AuthMode, ProjectError> {

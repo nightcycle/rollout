@@ -116,18 +116,21 @@ impl<C: Clock> RateLimiter<C> {
 
     /// Acquire one token for `key`, sleeping on the clock if the bucket is empty.
     pub async fn acquire(&self, key: &str) {
-        let wait = {
-            let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
-            let Some(bucket) = buckets.get_mut(key) else {
-                return;
-            };
-            let now = self.clock.now();
-            bucket.reserve(now)
-        };
-
+        let wait = self.reserve(key);
         if !wait.is_zero() {
             self.clock.sleep(wait).await;
         }
+    }
+
+    /// Reserve one token for `key` and say how long to wait before it may be used. A caller that
+    /// must not wait past a time of its own reserves, looks at the wait, and sleeps only if it can.
+    pub(crate) fn reserve(&self, key: &str) -> Duration {
+        let mut buckets = self.buckets.lock().unwrap_or_else(|e| e.into_inner());
+        let Some(bucket) = buckets.get_mut(key) else {
+            return Duration::ZERO;
+        };
+        let now = self.clock.now();
+        bucket.reserve(now)
     }
 
     pub(crate) fn clock(&self) -> &C {

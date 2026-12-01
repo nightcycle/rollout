@@ -423,6 +423,7 @@ pub async fn apply_plan_timed<T: Transport, C: Clock, S: StateStore>(
         locked_at,
         lock_expires_at: options.now.saturating_add(options.lock_seconds),
         lock_lost: false,
+        checked: None,
         unsaved_creates: Vec::new(),
         expected: Vec::new(),
         pending_added: Vec::new(),
@@ -575,6 +576,9 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     lock_expires_at: u64,
     /// A renewal found the lock gone or someone else's.
     lock_lost: bool,
+    /// Where the lease stood, and what the client's clock said, when `keep_lock` last confirmed
+    /// the lease: what `dispatch_by` is worked out from.
+    checked: Option<(u64, Duration)>,
     /// The address and ID of each item created in this run whose binding no save has stored yet.
     unsaved_creates: Vec<(String, String)>,
     /// What the plan saw of the local files of the resource now being written.
@@ -590,9 +594,19 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
 }
 
 impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
+    /// Where the lease stands now, in the Unix time `ApplyOptions::now` is in: the time the lock
+    /// was taken at, and the time that has passed on `time` since.
+    fn lease_now(&self) -> u64 {
+        self.input
+            .options
+            .now
+            .saturating_add((self.time)().saturating_sub(self.locked_at))
+    }
+
     /// Make sure the run still holds its lock, renewing it when less than half its length is left.
     /// False when the lock is lost: its time has run out by the clock, or a renewal found it gone
-    /// or someone else's. The run must then write nothing more.
+    /// or someone else's, or came back after the lease it asked for had already run out. The run
+    /// must then write nothing more.
     ///
     /// A lease that has run out is not renewed: another run may have taken the lock and written,
     /// and nothing here can know it did not.
@@ -601,20 +615,29 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return false;
         }
         let options = &self.input.options;
-        let now = options
-            .now
-            .saturating_add((self.time)().saturating_sub(self.locked_at));
+        let now = self.lease_now();
         if now >= self.lock_expires_at {
             self.lock_lost = true;
             return false;
         }
         let remaining = self.lock_expires_at.saturating_sub(now);
         if remaining.saturating_mul(2) >= options.lock_seconds {
+            self.checked = Some((now, self.client.clock_now()));
             return true;
         }
         match renew_lock(self.store, options.lock_owner, now, options.lock_seconds).await {
             Ok(true) => {
-                self.lock_expires_at = now.saturating_add(options.lock_seconds);
+                let expires_at = now.saturating_add(options.lock_seconds);
+                // The renewal counts from the time it was asked for, and it may have taken
+                // longer than the lease it asked for: judged by the clock as it is now, that
+                // lease may be over, and another run may already hold the lock.
+                let after = self.lease_now();
+                if after >= expires_at {
+                    self.lock_lost = true;
+                    return false;
+                }
+                self.lock_expires_at = expires_at;
+                self.checked = Some((after, self.client.clock_now()));
                 true
             }
             Ok(false) | Err(_) => {
@@ -622,6 +645,27 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 false
             }
         }
+    }
+
+    /// The time on the client's clock by which a request sent after the last `keep_lock` may still
+    /// be dispatched: the end of the lease. `None`, with the lock counted as lost, when the lease
+    /// is over or `keep_lock` has not confirmed it.
+    ///
+    /// It is the lease's end as it stood when `keep_lock` looked, put on the client's clock at that
+    /// same moment, so the time that passes before the request is sent does not move it. Every
+    /// write carries it, so the sender, which retries and waits on its own, does not dispatch a
+    /// request after the lease ran out ("Locks" in `docs/06`).
+    fn dispatch_by(&mut self) -> Option<Duration> {
+        let Some((lease_then, client_then)) = self.checked else {
+            self.lock_lost = true;
+            return None;
+        };
+        if self.lock_lost || lease_then >= self.lock_expires_at {
+            self.lock_lost = true;
+            return None;
+        }
+        let left = Duration::from_secs(self.lock_expires_at.saturating_sub(lease_then));
+        Some(client_then.saturating_add(left))
     }
 
     /// The context values of this resource's kind, read once for the kind.
@@ -1761,11 +1805,15 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             Ok(prepared) => prepared,
             Err(message) => return Sent::Failed(message, None, Fate::NotSent),
         };
-        match self
-            .client
-            .call(&call.op, &call.params, body, &CallOptions::default())
-            .await
-        {
+        // Every write is held to the lease down to the request: see `dispatch_by`.
+        let Some(by) = self.dispatch_by() else {
+            return Sent::Failed(LOCK_LOST.to_owned(), None, Fate::NotSent);
+        };
+        let held = CallOptions {
+            dispatch_by: Some(by),
+            ..CallOptions::default()
+        };
+        match self.client.call(&call.op, &call.params, body, &held).await {
             Ok(outcome) => {
                 // With `wait`, what the write returned is only a receipt: the ID and the identity
                 // are read from the response of the finished operation.
@@ -1811,6 +1859,18 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
             // Nothing was sent: no credential can make this call, which the plan said.
             Err(ClientError::NeedsCredential { reason, .. }) => Sent::NotMade(reason),
+            // The lease ran out while the sender was retrying or waiting: what it sent before that
+            // may have been acted on (a transport error, a 5xx), or was only refused, or nothing
+            // was sent. Nothing more is sent by this run.
+            Err(error) if error.ran_out_of_time().is_some() => {
+                self.lock_lost = true;
+                let fate = if error.ran_out_of_time() == Some(true) {
+                    Fate::Unknown
+                } else {
+                    Fate::NotSent
+                };
+                Sent::Failed(format!("{error}. {LOCK_LOST}"), None, fate)
+            }
             Err(error) => {
                 let (status, fate) = match &error {
                     // A 4xx is Roblox refusing the request; a request that timed out (408) says
@@ -1905,20 +1965,34 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             if !self.keep_lock().await {
                 return Err(LOCK_LOST.to_owned());
             }
+            // A progress call is a request like the others: held to the lease.
+            let Some(by) = self.dispatch_by() else {
+                return Err(LOCK_LOST.to_owned());
+            };
             self.client.sleep(Duration::from_secs(delay)).await;
             waited += delay;
             step += 1;
             let mut params = wait.params.clone();
             params.insert(wait.param.clone(), Value::String(operation.to_owned()));
+            let held = CallOptions {
+                dispatch_by: Some(by),
+                ..CallOptions::default()
+            };
             match self
                 .client
-                .call(&wait.op, &params, CallBody::None, &CallOptions::default())
+                .call(&wait.op, &params, CallBody::None, &held)
                 .await
             {
                 Ok(outcome) => {
                     if self.is_done(&outcome, &wait.op, wait) {
                         return Ok(outcome);
                     }
+                }
+                Err(error) if error.ran_out_of_time().is_some() => {
+                    self.lock_lost = true;
+                    return Err(format!(
+                        "waiting for operation {operation} failed: {error}. {LOCK_LOST}"
+                    ));
                 }
                 Err(ClientError::Http { status, .. }) if status == 429 || status >= 500 => {}
                 Err(ClientError::Transport { .. }) => {}

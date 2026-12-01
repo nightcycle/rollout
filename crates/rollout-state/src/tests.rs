@@ -652,9 +652,13 @@ impl StateStore for RacingLockStore {
     async fn replace_lock(
         &self,
         lock: &LockRecord,
-        expected_owner: &str,
+        expected: &LockRecord,
     ) -> Result<bool, StoreError> {
-        self.inner.replace_lock(lock, expected_owner).await
+        self.inner.replace_lock(lock, expected).await
+    }
+
+    async fn remove_lock(&self, expected: &LockRecord) -> Result<bool, StoreError> {
+        self.inner.remove_lock(expected).await
     }
 
     async fn delete_lock(&self) -> Result<(), StoreError> {
@@ -745,17 +749,30 @@ async fn run_replace_lock_contract<S: StateStore>(store: &S) {
     // No lock: nothing is stored, and the answer is false.
     assert!(
         !store
-            .replace_lock(&lock_for("alice", 200), "alice")
+            .replace_lock(&lock_for("alice", 200), &lock_for("alice", 160))
             .await
             .unwrap()
     );
     assert_eq!(store.read_lock().await.unwrap(), None);
 
-    // A lock owned by this run is replaced, and its expiry moves.
+    // The lock is the record that was read: it is replaced, and its expiry moves.
     assert!(store.create_lock(&lock_for("alice", 160)).await.unwrap());
     assert!(
         store
-            .replace_lock(&lock_for("alice", 250), "alice")
+            .replace_lock(&lock_for("alice", 250), &lock_for("alice", 160))
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store.read_lock().await.unwrap(),
+        Some(lock_for("alice", 250))
+    );
+
+    // A record that is not the one stored, though its owner is: the lock moved on since it was
+    // read, so it is left alone.
+    assert!(
+        !store
+            .replace_lock(&lock_for("alice", 999), &lock_for("alice", 160))
             .await
             .unwrap()
     );
@@ -769,20 +786,52 @@ async fn run_replace_lock_contract<S: StateStore>(store: &S) {
     assert!(store.create_lock(&lock_for("bob", 300)).await.unwrap());
     assert!(
         !store
-            .replace_lock(&lock_for("alice", 999), "alice")
+            .replace_lock(&lock_for("alice", 999), &lock_for("alice", 250))
             .await
             .unwrap()
     );
     assert_eq!(store.read_lock().await.unwrap(), Some(lock_for("bob", 300)));
 }
 
+async fn run_remove_lock_contract<S: StateStore>(store: &S) {
+    // No lock: false.
+    assert!(!store.remove_lock(&lock_for("alice", 160)).await.unwrap());
+
+    // Not the record stored (another expiry, another owner): left alone.
+    assert!(store.create_lock(&lock_for("alice", 160)).await.unwrap());
+    assert!(!store.remove_lock(&lock_for("alice", 250)).await.unwrap());
+    assert!(!store.remove_lock(&lock_for("bob", 160)).await.unwrap());
+    assert_eq!(
+        store.read_lock().await.unwrap(),
+        Some(lock_for("alice", 160))
+    );
+
+    // The record stored: removed, so there is no lock and one can be made.
+    assert!(store.remove_lock(&lock_for("alice", 160)).await.unwrap());
+    assert_eq!(store.read_lock().await.unwrap(), None);
+    assert!(!store.remove_lock(&lock_for("alice", 160)).await.unwrap());
+    assert!(store.create_lock(&lock_for("bob", 300)).await.unwrap());
+    assert_eq!(store.read_lock().await.unwrap(), Some(lock_for("bob", 300)));
+}
+
 #[tokio::test]
-async fn memory_store_replaces_a_lock_only_for_its_owner() {
+async fn memory_store_removes_a_lock_only_if_it_is_the_record_given() {
+    run_remove_lock_contract(&MemoryStore::new()).await;
+}
+
+#[tokio::test]
+async fn file_store_removes_a_lock_only_if_it_is_the_record_given() {
+    let temp = TempDir::new("remove-lock");
+    run_remove_lock_contract(&FileStore::new(temp.path())).await;
+}
+
+#[tokio::test]
+async fn memory_store_replaces_a_lock_only_if_it_is_the_record_given() {
     run_replace_lock_contract(&MemoryStore::new()).await;
 }
 
 #[tokio::test]
-async fn file_store_replaces_a_lock_only_for_its_owner() {
+async fn file_store_replaces_a_lock_only_if_it_is_the_record_given() {
     let temp = TempDir::new("replace-lock");
     run_replace_lock_contract(&FileStore::new(temp.path())).await;
     // The temporary file used for the rename is not left behind.
@@ -820,9 +869,13 @@ impl StateStore for NoDeleteStore {
     async fn replace_lock(
         &self,
         lock: &LockRecord,
-        expected_owner: &str,
+        expected: &LockRecord,
     ) -> Result<bool, StoreError> {
-        self.inner.replace_lock(lock, expected_owner).await
+        self.inner.replace_lock(lock, expected).await
+    }
+
+    async fn remove_lock(&self, expected: &LockRecord) -> Result<bool, StoreError> {
+        self.inner.remove_lock(expected).await
     }
 
     async fn delete_lock(&self) -> Result<(), StoreError> {

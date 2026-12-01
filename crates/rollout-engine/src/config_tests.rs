@@ -1090,10 +1090,14 @@ async fn a_bound_config_is_planned_and_applied_by_its_label_whatever_state_holds
     env.route(Method::Get, PUBLISHED, 200, published_body());
     let mut state = bound("Main", "wrong-id");
     state.bind("configs.Old", "also-wrong");
+    // The project sets both of the two properties that are written together.
     let planned = run_plan(
         &env,
         &builtin_config(),
-        project("Main", json!({"a": 2})),
+        json!({"configs": {"Main": {
+            "entries": {"a": 2},
+            "conditionalRules": {"rules": [], "rulesOrder": []}
+        }}}),
         &state,
     )
     .await;

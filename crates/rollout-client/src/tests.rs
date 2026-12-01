@@ -210,6 +210,7 @@ fn anonymous_sends_no_credential() {
     let (client, _, _) = client_for(twin_spec(), creds(true, true));
     let options = CallOptions {
         auth: AuthOverride::Anonymous,
+        ..CallOptions::default()
     };
     for op in [TWIN, COOKIE_ONLY, BOTH, PUBLIC] {
         let plan = client
@@ -578,6 +579,43 @@ fn call_500_html_page() {
         }
         other => panic!("{other:?}"),
     }
+}
+
+#[test]
+fn a_call_past_the_time_it_is_allowed_sends_nothing() {
+    let (client, transport, clock) = client_for(twin_spec(), creds(true, false));
+    transport.push_json(200, json!({"id": 7}));
+    clock.advance(Duration::from_secs(5));
+    let call = |by: Duration| {
+        run(client.call(
+            TWIN,
+            &params(json!({"thingId": 7})),
+            CallBody::None,
+            &CallOptions {
+                dispatch_by: Some(by),
+                ..CallOptions::default()
+            },
+        ))
+    };
+    // The client's clock is the one the time is on.
+    assert_eq!(client.clock_now(), Duration::from_secs(5));
+    let error = call(Duration::from_secs(5)).unwrap_err();
+    assert_eq!(error.ran_out_of_time(), Some(false), "{error:?}");
+    assert!(
+        error
+            .to_string()
+            .contains("the time allowed ran out before the request could be sent"),
+        "{error}"
+    );
+    assert!(transport.requests().is_empty());
+    // In time: sent as usual.
+    assert_eq!(call(Duration::from_secs(6)).unwrap().status, 200);
+    assert_eq!(transport.requests().len(), 1);
+    // Other errors are not that.
+    assert_eq!(
+        ClientError::UnknownOperation { id: "x".into() }.ran_out_of_time(),
+        None
+    );
 }
 
 #[test]

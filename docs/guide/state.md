@@ -214,7 +214,7 @@ From then on rollout manages `assets.logo` without creating it. Add the label to
 a previous run started creating passes.vip and did not record the outcome. If it exists on Roblox, adopt it with rollout state bind passes.vip <id>; if it does not, clear this with rollout state unbind passes.vip.
 ```
 
-Look on Roblox, then run the one that fits. This matters because most of what rollout creates cannot be deleted: a second pass would be there for good.
+Look on Roblox, then run the one that fits. This matters because most of what rollout creates cannot be deleted: a second pass would be there for good. `rollout import` does not settle such a record, since finding the old item says nothing about a new one; it tells you the record is still there. A `rollout state rollback` to an older revision can bring back a record that was settled since: clear it the same way.
 
 A config repository, a language and a translation are known by their names, so there is no ID to choose: `bind` accepts only the label itself for them, and refuses anything else with `configs.InExperienceConfig is named by the project: its ID is its label.` For a config, naming it in `rollout.yml` and running `rollout import` does the same and reads its values too.
 

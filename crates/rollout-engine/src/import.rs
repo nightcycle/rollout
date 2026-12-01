@@ -10,7 +10,7 @@ use std::path::Path;
 
 use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
-use rollout_lenient::{Reader, Warnings};
+use rollout_lenient::{Reader, Warning, Warnings};
 use rollout_resources::{
     Definition, Difference, ImportSource, Observed, ParamContext, PropertyKind, Sources, compare,
     importing_uses_context, labelling_uses_context, listing_uses_context, normalize_desired,
@@ -399,7 +399,32 @@ async fn import_with<T: Transport, C: Clock>(
                 .insert(section.to_owned(), Value::Object(labelled));
         }
     }
+    note_pending_creates(input.state, &mut result);
     Ok(result)
+}
+
+/// Say, for each address import found bound to the ID state already gives it, that a pending
+/// create of the address is still there. Import does not settle it: a pending create of a bound
+/// address is a replacement that was started, and seeing the old item again says nothing of the
+/// new one.
+fn note_pending_creates(state: &State, result: &mut ImportResult) {
+    for binding in &result.bindings {
+        let same = state
+            .resource(&binding.address)
+            .is_some_and(|bound| bound.id == binding.id);
+        if same && state.is_pending(&binding.address) {
+            result.warnings.push(Warning {
+                context: binding.address.clone(),
+                pointer: String::new(),
+                expected: "a create that was started to be settled".to_owned(),
+                found: format!(
+                    "import found item {id}, which {address} was already bound to, and that says nothing about the item a started replacement may have made, so the create is still pending in state and plans skip {address}. Adopt the new item with `rollout state bind {address} <id>`, or forget both with `rollout state unbind {address}`",
+                    id = binding.id,
+                    address = binding.address
+                ),
+            });
+        }
+    }
 }
 
 /// The label state already gives this ID within a section.
@@ -650,6 +675,7 @@ async fn fetch_source<T: Transport, C: Clock>(
         } else {
             AuthOverride::Auto
         },
+        ..CallOptions::default()
     };
     let outcome = client
         .call(&source.op, &params, CallBody::None, &options)

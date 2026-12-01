@@ -69,15 +69,24 @@ impl StateStore for MemoryStore {
     async fn replace_lock(
         &self,
         lock: &LockRecord,
-        expected_owner: &str,
+        expected: &LockRecord,
     ) -> Result<bool, StoreError> {
         let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        match &inner.lock {
-            Some(existing) if existing.owner == expected_owner => {
-                inner.lock = Some(lock.clone());
-                Ok(true)
-            }
-            _ => Ok(false),
+        if inner.lock.as_ref() == Some(expected) {
+            inner.lock = Some(lock.clone());
+            Ok(true)
+        } else {
+            Ok(false)
+        }
+    }
+
+    async fn remove_lock(&self, expected: &LockRecord) -> Result<bool, StoreError> {
+        let mut inner = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if inner.lock.as_ref() == Some(expected) {
+            inner.lock = None;
+            Ok(true)
+        } else {
+            Ok(false)
         }
     }
 

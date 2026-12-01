@@ -668,9 +668,10 @@ async fn plan_existing<T: Transport, C: Clock>(
                 false
             });
         }
-        // A change whose companions the plan can already see cannot be sent is a skip here, so
-        // that the plan and the apply say the same. A skip can take another change's companion
-        // with it, so this goes on until nothing more moves.
+        // A change that cannot be sent with the properties it must go with is a skip here, so that
+        // the plan and the apply say the same: a companion the project does not set (under a mask
+        // or a `whole` target), one that cannot be read, one that is itself a skip. A skip can
+        // take another change's companion with it, so this goes on until nothing more moves.
         loop {
             // A property the project leaves unset and Roblox gave no value for cannot be sent
             // along either: the apply would skip the change, so the plan does.
@@ -684,7 +685,6 @@ async fn plan_existing<T: Transport, C: Clock>(
             let refused = changes.iter().enumerate().find_map(|(index, change)| {
                 crate::companions::together(definition, &change.name, &change.to, known)
                     .err()
-                    .filter(|refused| refused.in_plan)
                     .map(|refused| (index, refused.reason))
             });
             let Some((index, reason)) = refused else {
@@ -1046,10 +1046,20 @@ fn hold_for_pending(state: &State, mut plan: ResourcePlan) -> ResourcePlan {
     }
     plan.action = Action::None;
     plan.changes.clear();
+    // A bound address with a pending create is a replacement that was started: the old item is
+    // bound, and the new one may exist. Unbinding forgets both.
+    let bound = if state.resource(&plan.address).is_some() {
+        format!(
+            " {address} is bound to another item (the one being replaced); unbind forgets that binding too, so bind the item it should stand for afterwards.",
+            address = plan.address
+        )
+    } else {
+        String::new()
+    };
     plan.skipped.push(Skipped {
         name: "(create)".to_owned(),
         reason: format!(
-            "a previous run started creating {address} and did not record the outcome. If it exists on Roblox, adopt it with rollout state bind {address} <id>; if it does not, clear this with rollout state unbind {address}.",
+            "a previous run started creating {address} and did not record the outcome. If it exists on Roblox, adopt it with rollout state bind {address} <id>; if it does not, clear this with rollout state unbind {address}.{bound} An entry brought back by rollout state rollback may be old: rollout state show lists them.",
             address = plan.address
         ),
     });
@@ -1113,6 +1123,14 @@ pub async fn plan<T: Transport, C: Clock>(
         };
         let mut parsed = Vec::new();
         for (label, value) in labels {
+            // Before anything is read: an address with no label could be recorded as pending and
+            // then named by no command.
+            if label.trim().is_empty() {
+                return Err(EngineError::Invalid {
+                    location: format!("{section_key}.{label:?}"),
+                    message: "a label cannot be empty".to_owned(),
+                });
+            }
             let address = format!("{section_key}.{label}");
             let desired = parse_desired(definition, &address, value)?;
             parsed.push((label.clone(), address, desired));

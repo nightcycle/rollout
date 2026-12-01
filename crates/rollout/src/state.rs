@@ -398,6 +398,10 @@ fn print_state(env: &str, state: &State, out: &mut dyn Write) {
             out,
             "If one exists on Roblox, adopt it with rollout state bind <address> <id>; if it does not, clear it with rollout state unbind <address>."
         );
+        let _ = writeln!(
+            out,
+            "An address that is also bound above is a replacement that was started: unbind forgets its binding too. An entry that came back with rollout state rollback may be one that was settled since; clear it the same way."
+        );
     }
 }
 
@@ -470,10 +474,16 @@ async fn run_unlock(
         _ => String::new(),
     };
     if lock.expires_at <= now {
-        store
-            .delete_lock()
+        // Only the lock that was read: if it was taken over meanwhile, that is not removed.
+        let removed = store
+            .remove_lock(&lock)
             .await
             .map_err(|error| error.to_string())?;
+        if !removed {
+            return Err(format!(
+                "the lock on {env} changed while it was being removed; run rollout state unlock again"
+            ));
+        }
         let _ = writeln!(
             out,
             "removed expired lock on {env} (held by {}{note}, expired at {expires})",

@@ -278,6 +278,7 @@ fn auth_for(anonymous: bool) -> CallOptions {
         } else {
             AuthOverride::Auto
         },
+        ..CallOptions::default()
     }
 }
 

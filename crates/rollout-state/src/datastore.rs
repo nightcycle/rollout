@@ -138,6 +138,71 @@ impl<T: Transport, C: Clock> DataStoreBackend<T, C> {
         params
     }
 
+    /// The lock entry: the lock it holds (`None` for a released one) and its version (`None` if the
+    /// response had none, which only a caller that updates the entry minds). `None` when there is
+    /// no entry.
+    async fn read_lock_entry(
+        &self,
+    ) -> Result<Option<(Option<LockRecord>, Option<String>)>, StoreError> {
+        let params = self.entry_params(&self.names.lock_entry);
+        let outcome = match self
+            .client
+            .call(
+                OP_GET_ENTRY,
+                &params,
+                CallBody::None,
+                &CallOptions::default(),
+            )
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(ClientError::Http { status: 404, .. }) => return Ok(None),
+            Err(err) => return Err(StoreError::Io(err.to_string())),
+        };
+
+        let obj = response_object(outcome.json, "lock entry")?;
+        let Some(value) = obj.get("value") else {
+            return Err(StoreError::Corrupt(
+                "lock entry response is missing `value`".to_owned(),
+            ));
+        };
+        let etag = extract_etag(&obj).ok();
+        if is_released(value) {
+            return Ok(Some((None, etag)));
+        }
+        let lock = parse_lock_value(value)?;
+        Ok(Some((Some(lock), etag)))
+    }
+
+    /// Update the lock entry to `value` if its version is still `etag`. `false` when it is not.
+    async fn update_lock_entry(&self, etag: &str, value: Value) -> Result<bool, StoreError> {
+        let params = self.entry_params(&self.names.lock_entry);
+        let body = CallBody::Json(json!({ "etag": etag, "value": value }));
+        match self
+            .client
+            .call(OP_UPDATE_ENTRY, &params, body, &CallOptions::default())
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(err) => {
+                if let ClientError::Http {
+                    status,
+                    code,
+                    message,
+                    ..
+                } = &err
+                    && matches!(
+                        classify_write_failure(*status, code.as_deref(), message),
+                        WriteFailure::Conflict | WriteFailure::NotFound
+                    )
+                {
+                    return Ok(false);
+                }
+                Err(StoreError::Io(err.to_string()))
+            }
+        }
+    }
+
     async fn fetch_current_etag(&self) -> Option<String> {
         let params = self.entry_params(&self.names.state_entry);
         let outcome = self
@@ -258,29 +323,7 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
     }
 
     async fn read_lock(&self) -> Result<Option<LockRecord>, StoreError> {
-        let params = self.entry_params(&self.names.lock_entry);
-        let outcome = match self
-            .client
-            .call(
-                OP_GET_ENTRY,
-                &params,
-                CallBody::None,
-                &CallOptions::default(),
-            )
-            .await
-        {
-            Ok(outcome) => outcome,
-            Err(ClientError::Http { status: 404, .. }) => return Ok(None),
-            Err(err) => return Err(StoreError::Io(err.to_string())),
-        };
-
-        let obj = response_object(outcome.json, "lock entry")?;
-        let Some(value) = obj.get("value") else {
-            return Err(StoreError::Corrupt(
-                "lock entry response is missing `value`".to_owned(),
-            ));
-        };
-        parse_lock_value(value).map(Some)
+        Ok(self.read_lock_entry().await?.and_then(|(lock, _)| lock))
     }
 
     async fn create_lock(&self, lock: &LockRecord) -> Result<bool, StoreError> {
@@ -302,7 +345,15 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                     && classify_write_failure(*status, code.as_deref(), message)
                         == WriteFailure::Conflict
                 {
-                    return Ok(false);
+                    // The entry exists. If what it holds is a released lock, there is no lock,
+                    // and this one is made by updating that entry on the version just read.
+                    return match self.read_lock_entry().await? {
+                        Some((None, Some(etag))) => {
+                            self.update_lock_entry(&etag, lock_to_value(lock)).await
+                        }
+                        Some((None, None)) => Err(no_lock_etag()),
+                        _ => Ok(false),
+                    };
                 }
                 Err(StoreError::Io(err.to_string()))
             }
@@ -312,60 +363,33 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
     async fn replace_lock(
         &self,
         lock: &LockRecord,
-        expected_owner: &str,
+        expected: &LockRecord,
     ) -> Result<bool, StoreError> {
-        let params = self.entry_params(&self.names.lock_entry);
-        let outcome = match self
-            .client
-            .call(
-                OP_GET_ENTRY,
-                &params,
-                CallBody::None,
-                &CallOptions::default(),
-            )
-            .await
-        {
-            Ok(outcome) => outcome,
-            Err(ClientError::Http { status: 404, .. }) => return Ok(false),
-            Err(err) => return Err(StoreError::Io(err.to_string())),
+        let Some((Some(stored), etag)) = self.read_lock_entry().await? else {
+            return Ok(false);
         };
-        let obj = response_object(outcome.json, "lock entry")?;
-        let Some(value) = obj.get("value") else {
-            return Err(StoreError::Corrupt(
-                "lock entry response is missing `value`".to_owned(),
-            ));
-        };
-        if parse_lock_value(value)?.owner != expected_owner {
+        if stored != *expected {
             return Ok(false);
         }
-        let etag = extract_etag(&obj)?;
-
+        let etag = etag.ok_or_else(no_lock_etag)?;
         // The update is conditional on the version just read, so a lock that changed in between
         // is not overwritten.
-        let body = CallBody::Json(json!({ "etag": etag, "value": lock_to_value(lock) }));
-        match self
-            .client
-            .call(OP_UPDATE_ENTRY, &params, body, &CallOptions::default())
-            .await
-        {
-            Ok(_) => Ok(true),
-            Err(err) => {
-                if let ClientError::Http {
-                    status,
-                    code,
-                    message,
-                    ..
-                } = &err
-                    && matches!(
-                        classify_write_failure(*status, code.as_deref(), message),
-                        WriteFailure::Conflict | WriteFailure::NotFound
-                    )
-                {
-                    return Ok(false);
-                }
-                Err(StoreError::Io(err.to_string()))
-            }
+        self.update_lock_entry(&etag, lock_to_value(lock)).await
+    }
+
+    async fn remove_lock(&self, expected: &LockRecord) -> Result<bool, StoreError> {
+        let Some((Some(stored), etag)) = self.read_lock_entry().await? else {
+            return Ok(false);
+        };
+        if stored != *expected {
+            return Ok(false);
         }
+        let etag = etag.ok_or_else(no_lock_etag)?;
+        // Roblox's delete takes no condition, so a lock is not deleted: it is overwritten, on the
+        // version just read, with a record that says it was released. A lock that changed in
+        // between is not touched. Reading that record gives no lock, and creating a lock takes
+        // the entry over the same way.
+        self.update_lock_entry(&etag, released_lock_value()).await
     }
 
     async fn delete_lock(&self) -> Result<(), StoreError> {
@@ -568,6 +592,19 @@ fn parse_lock_value(value: &Value) -> Result<LockRecord, StoreError> {
         expires_at,
         note,
     })
+}
+
+fn no_lock_etag() -> StoreError {
+    StoreError::Corrupt("lock entry response is missing a usable etag".to_owned())
+}
+
+/// What the lock entry holds once its lock was released.
+fn released_lock_value() -> Value {
+    json!({ "released": true, "owner": "", "acquiredAt": 0, "expiresAt": 0 })
+}
+
+fn is_released(value: &Value) -> bool {
+    value.get("released").and_then(Value::as_bool) == Some(true)
 }
 
 fn lock_to_value(lock: &LockRecord) -> Value {

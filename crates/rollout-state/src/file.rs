@@ -154,26 +154,44 @@ impl StateStore for FileStore {
     async fn replace_lock(
         &self,
         lock: &LockRecord,
-        expected_owner: &str,
+        expected: &LockRecord,
     ) -> Result<bool, StoreError> {
         let _guard = self.guard.lock().unwrap_or_else(|e| e.into_inner());
-        match self.read_lock_file()? {
-            Some(existing) if existing.owner == expected_owner => {}
-            _ => return Ok(false),
+        if self.read_lock_file()?.as_ref() != Some(expected) {
+            return Ok(false);
         }
         let mut json = serde_json::to_string_pretty(lock)
             .map_err(|err| StoreError::Io(format!("failed to serialize lock record: {err}")))?;
         json.push('\n');
         // The new lock is written to a temporary file beside the lock file and renamed over it, so
         // a reader sees the old lock or the new one, never none. What remains possible is a gap
-        // between the owner check above and the rename: another process on the same disk could
-        // delete the lock file or replace it with its own in that gap, and the rename would then
-        // overwrite theirs. This store is meant for one machine, where this process's calls are
+        // between the check above that the file holds `expected` and the rename: another process
+        // on the same disk could delete the lock file or replace it with its own in that gap, and
+        // the rename would then overwrite theirs. The same gap is in `remove_lock` and in the
+        // takeover of an expired lock, which is a `replace_lock`. This store is meant for one machine, where this process's calls are
         // ordered by the guard above and a second run is refused when it tries to acquire the lock;
         // the gap is a few file operations long and has no network in it, so it is accepted. The
         // data store, which several machines share, replaces the lock conditionally on its version.
         write_atomic(&self.lock_path(), json.as_bytes())?;
         Ok(true)
+    }
+
+    async fn remove_lock(&self, expected: &LockRecord) -> Result<bool, StoreError> {
+        let _guard = self.guard.lock().unwrap_or_else(|e| e.into_inner());
+        if self.read_lock_file()?.as_ref() != Some(expected) {
+            return Ok(false);
+        }
+        // As in `replace_lock`: calls in this process are ordered by the guard, and another
+        // process could change the file between the check above and this removal.
+        let path = self.lock_path();
+        match fs::remove_file(&path) {
+            Ok(()) => Ok(true),
+            Err(err) if err.kind() == ErrorKind::NotFound => Ok(false),
+            Err(err) => Err(StoreError::Io(format!(
+                "failed to remove lock file {}: {err}",
+                path.display()
+            ))),
+        }
     }
 
     async fn create_lock(&self, lock: &LockRecord) -> Result<bool, StoreError> {

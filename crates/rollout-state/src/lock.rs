@@ -9,6 +9,12 @@ const MAX_RACE_ATTEMPTS: usize = 3;
 /// - A lock whose `expires_at` is at or before `now`: take it over.
 /// - Anything else: [`StoreError::Locked`].
 ///
+/// Taking over, and replacing a lock of the same owner, is one [`StateStore::replace_lock`] call
+/// that names the record this function read: it succeeds only if the lock is still exactly that
+/// record. Two runs that both read the same expired lock cannot both take it: the second one's
+/// call finds the first one's lock there and fails, and this function then reports that lock as
+/// the holder. A lock that was renewed after it was read is not taken either.
+///
 /// If another process wins the race to create the lock, the result is [`StoreError::Locked`]
 /// with that holder.
 pub async fn acquire_lock<S: StateStore>(
@@ -26,19 +32,25 @@ pub async fn acquire_lock<S: StateStore>(
     };
 
     for _ in 0..MAX_RACE_ATTEMPTS {
-        if let Some(existing) = store.read_lock().await? {
-            if existing.owner != owner && existing.expires_at > now {
-                return Err(StoreError::Locked { holder: existing });
+        match store.read_lock().await? {
+            Some(existing) => {
+                if existing.owner != owner && existing.expires_at > now {
+                    return Err(StoreError::Locked { holder: existing });
+                }
+                if store.replace_lock(&desired, &existing).await? {
+                    return Ok(desired);
+                }
+                // The lock changed after it was read. Read it again: it is now someone's live
+                // lock (reported as the holder), or it is gone, or it is expired again.
             }
-            store.delete_lock().await?;
-        }
-
-        if store.create_lock(&desired).await? {
-            return Ok(desired);
-        }
-
-        if let Some(holder) = store.read_lock().await? {
-            return Err(StoreError::Locked { holder });
+            None => {
+                if store.create_lock(&desired).await? {
+                    return Ok(desired);
+                }
+                if let Some(holder) = store.read_lock().await? {
+                    return Err(StoreError::Locked { holder });
+                }
+            }
         }
     }
 
@@ -49,23 +61,25 @@ pub async fn acquire_lock<S: StateStore>(
 
 /// Remove the lock if `owner` holds it. Returns `false`, and leaves the lock alone, if someone
 /// else holds it or there is none.
+///
+/// The removal is one [`StateStore::remove_lock`] call that names the record this function read:
+/// a lock that changed hands between the read and the removal (an expired lock someone took over)
+/// is left alone, and the result is `false`.
 pub async fn release_lock<S: StateStore>(store: &S, owner: &str) -> Result<bool, StoreError> {
-    if let Some(existing) = store.read_lock().await?
-        && existing.owner == owner
-    {
-        store.delete_lock().await?;
-        return Ok(true);
+    match store.read_lock().await? {
+        Some(existing) if existing.owner == owner => store.remove_lock(&existing).await,
+        _ => Ok(false),
     }
-    Ok(false)
 }
 
 /// Extend the lock `owner` holds so it expires at `now + seconds`. Returns `true` when the lock
 /// was still this owner's and has been replaced. Returns `false`, and changes nothing, when there
 /// is no lock or it is someone else's.
 ///
-/// The renewal is one [`StateStore::replace_lock`] call, so there is no moment with no lock for
-/// another run to take. If the lock changes hands between the read here and that call, the store
-/// leaves the other run's lock alone and the result is `false`.
+/// The renewal is one [`StateStore::replace_lock`] call that names the record read here, so there
+/// is no moment with no lock for another run to take. If the lock changes between the read and
+/// that call (it changes hands, or is taken over and the result is a record that merely has the
+/// same owner), the store leaves it alone and the result is `false`.
 pub async fn renew_lock<S: StateStore>(
     store: &S,
     owner: &str,
@@ -80,7 +94,7 @@ pub async fn renew_lock<S: StateStore>(
     }
     let renewed = LockRecord {
         expires_at: now.saturating_add(seconds),
-        ..existing
+        ..existing.clone()
     };
-    store.replace_lock(&renewed, owner).await
+    store.replace_lock(&renewed, &existing).await
 }

@@ -133,6 +133,12 @@ pub enum CallBody {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct CallOptions {
     pub auth: AuthOverride,
+    /// The time, on the client's clock ([`Client::clock_now`]), by which the request may still be
+    /// dispatched. The sender checks it before every attempt, retries and waits included; past it
+    /// nothing is dispatched and the call fails with [`SendError::TooLate`] inside
+    /// [`ClientError::Transport`] (see [`ClientError::ran_out_of_time`]). A request already
+    /// dispatched is not interrupted. `None` is no limit.
+    pub dispatch_by: Option<Duration>,
 }
 
 /// What would be sent. Produced without touching the network.
@@ -209,6 +215,25 @@ pub enum ClientError {
     /// A file download failed. Only the host is named: CDN URLs can carry signed query strings.
     #[error("download from {url_host}: {message}")]
     Download { url_host: String, message: String },
+}
+
+impl ClientError {
+    /// For a call that was not dispatched, or not dispatched again, because the time it was
+    /// allowed (`CallOptions::dispatch_by`) ran out: whether any attempt that was made may have
+    /// been acted on (a transport error or a 5xx; `false` for a request never sent or one only
+    /// refused). `None` for any other error.
+    pub fn ran_out_of_time(&self) -> Option<bool> {
+        match self {
+            Self::Transport {
+                source:
+                    SendError::TooLate {
+                        outcome_unknown, ..
+                    },
+                ..
+            } => Some(*outcome_unknown),
+            _ => None,
+        }
+    }
 }
 
 /// Calls operations from a [`Spec`] through a [`Sender`].
@@ -433,6 +458,12 @@ impl<T: Transport, C: Clock> Client<T, C> {
         })
     }
 
+    /// The client's clock: monotonic time since an arbitrary start, the one
+    /// [`CallOptions::dispatch_by`] is a time on.
+    pub fn clock_now(&self) -> Duration {
+        self.sender.now()
+    }
+
     /// Sleep for `duration` through the client's clock. Anything that waits goes through this, so
     /// tests that use a fake clock never really sleep.
     pub async fn sleep(&self, duration: Duration) {
@@ -461,7 +492,13 @@ impl<T: Transport, C: Clock> Client<T, C> {
 
         let response = self
             .sender
-            .send(plan.request, SendOptions { csrf: plan.csrf })
+            .send(
+                plan.request,
+                SendOptions {
+                    csrf: plan.csrf,
+                    dispatch_by: options.dispatch_by,
+                },
+            )
             .await
             .map_err(|source| ClientError::Transport {
                 operation: operation_id.clone(),
@@ -521,7 +558,7 @@ impl<T: Transport, C: Clock> Client<T, C> {
         let request = HttpRequest::new(rollout_http::Method::Get, url);
         let response = self
             .sender
-            .send(request, SendOptions { csrf: false })
+            .send(request, SendOptions::default())
             .await
             .map_err(|source| download(source.to_string().replace(url, &host)))?;
         if !response.is_success() {

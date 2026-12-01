@@ -81,16 +81,28 @@ pub trait StateStore: Send + Sync {
         lock: &LockRecord,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send;
 
-    /// Replace the stored lock with `lock`, in one step, only if a lock is stored and its owner is
-    /// `expected_owner`. Returns `false`, changing nothing, when there is no lock, the lock is
-    /// someone else's, or the lock changed while this call ran.
+    /// Replace the stored lock with `lock`, in one step, only if the lock stored is exactly
+    /// `expected` (every field). Returns `false`, changing nothing, when there is no lock, the lock
+    /// is not `expected` (someone else's, or this owner's with another expiry, which says it was
+    /// taken over or renewed since it was read), or the lock changed while this call ran.
     fn replace_lock(
         &self,
         lock: &LockRecord,
-        expected_owner: &str,
+        expected: &LockRecord,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send;
 
-    /// Remove the lock, whoever holds it. Removing a lock that does not exist is not an error.
+    /// Remove the lock, in one step, only if the lock stored is exactly `expected`. Returns
+    /// `false`, changing nothing, when there is no lock, it is not `expected`, or it changed while
+    /// this call ran. After a `true`, [`StateStore::read_lock`] gives `None` and
+    /// [`StateStore::create_lock`] succeeds.
+    fn remove_lock(
+        &self,
+        expected: &LockRecord,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send;
+
+    /// Remove the lock, whoever holds it, and whatever it holds. Removing a lock that does not
+    /// exist is not an error. Only for a person clearing a lock by hand: a run uses
+    /// [`StateStore::remove_lock`].
     fn delete_lock(&self) -> impl Future<Output = Result<(), StoreError>> + Send;
 
     /// Past versions, newest first. A store that keeps no history returns an empty list.

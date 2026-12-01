@@ -250,10 +250,15 @@ impl StateStore for SpyStore {
     async fn replace_lock(
         &self,
         lock: &LockRecord,
-        expected_owner: &str,
+        expected: &LockRecord,
     ) -> Result<bool, StoreError> {
         self.note("replace_lock");
-        self.inner.replace_lock(lock, expected_owner).await
+        self.inner.replace_lock(lock, expected).await
+    }
+
+    async fn remove_lock(&self, expected: &LockRecord) -> Result<bool, StoreError> {
+        self.note("remove_lock");
+        self.inner.remove_lock(expected).await
     }
 
     async fn delete_lock(&self) -> Result<(), StoreError> {
@@ -553,7 +558,7 @@ async fn update_of_two_json_properties_is_one_patch_with_a_mask() {
     assert_eq!(r.id.as_deref(), Some("100"));
     // Nothing in state changed, so nothing is saved.
     assert_eq!(report.state_saves, 0);
-    assert_eq!(h.store.log(), ["create_lock", "delete_lock"]);
+    assert_eq!(h.store.log(), ["create_lock", "remove_lock"]);
     assert!(report.succeeded());
 
     h.assert_writes(&[(Method::Patch, EXP)]);
@@ -1254,7 +1259,7 @@ async fn removing_with_none_makes_no_call_and_unbinds() {
     assert!(h.transport.requests().is_empty());
     assert!(h.state.resource("passes.old").is_none());
     assert_eq!(report.state_saves, 1);
-    assert_eq!(h.store.log(), ["create_lock", "write", "delete_lock"]);
+    assert_eq!(h.store.log(), ["create_lock", "write", "remove_lock"]);
     // The save is stamped, and the store's version is carried forward.
     assert_eq!(h.version.as_deref(), Some("1"));
     assert_eq!(h.state.serial, 1);
@@ -1359,7 +1364,7 @@ async fn a_conflicting_save_is_a_state_error_and_the_lock_is_still_released() {
     h.assert_unlocked().await;
     assert_eq!(
         h.store.log().last().map(String::as_str),
-        Some("delete_lock")
+        Some("remove_lock")
     );
     assert_no_secrets(&error.to_string());
 }
@@ -1578,10 +1583,13 @@ async fn a_change_whose_only_property_is_skipped_makes_no_request() {
         )
         .await
         .unwrap();
+    // The plan has no change to offer: it says why in its skip, and apply has nothing to send or
+    // to skip ("A property the project does not set..." in `review_tests`).
     let r = &report.resources[0];
-    assert_eq!(r.outcome, Outcome::Skipped, "{r:?}");
+    assert_eq!(r.outcome, Outcome::Unchanged, "{r:?}");
     assert!(r.written.is_empty());
     assert_eq!(r.skipped[0].name, "title");
+    assert!(r.skipped[0].reason.contains("`uri`"), "{r:?}");
     h.assert_writes(&[]);
     assert_eq!(report.state_saves, 0);
     h.assert_unlocked().await;
@@ -2109,7 +2117,7 @@ async fn a_long_apply_renews_its_lock_and_finishes() {
     route_pass_creates(&h, &["555", "556", "557"]);
     let project: Value = serde_json::from_str(THREE_PASSES).unwrap();
     let report = h
-        .run_timed(&[pass(CREATE, "")], project, &stepping(400))
+        .run_timed(&[pass(CREATE, "")], project, &stepping(250))
         .await
         .unwrap();
     assert!(report.succeeded(), "{report:?}");
@@ -2134,15 +2142,15 @@ async fn a_long_apply_renews_its_lock_and_finishes() {
     let log = h.store.log();
     let renewals = log.iter().filter(|l| *l == "replace_lock").count();
     assert!(renewals > 0, "no renewal was made: {log:?}");
-    // A renewal replaces the lock in one step: the only create is the first, and the only delete
-    // is the release at the end.
+    // A renewal replaces the lock in one step: the only create is the first, and the only removal
+    // is the release at the end, which names the lock it read.
     assert_eq!(
         log.iter().filter(|l| *l == "create_lock").count(),
         1,
         "{log:?}"
     );
     assert_eq!(
-        log.iter().filter(|l| *l == "delete_lock").count(),
+        log.iter().filter(|l| *l == "remove_lock").count(),
         1,
         "{log:?}"
     );
@@ -2185,7 +2193,7 @@ async fn a_lock_taken_away_mid_run_stops_before_the_next_write() {
     });
     let project: Value = serde_json::from_str(THREE_PASSES).unwrap();
     let report = h
-        .run_timed(&[pass(CREATE, "")], project, &stepping(400))
+        .run_timed(&[pass(CREATE, "")], project, &stepping(250))
         .await
         .unwrap();
     assert!(!report.succeeded());

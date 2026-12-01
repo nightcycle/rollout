@@ -47,6 +47,13 @@ impl RetryPolicy {
 pub struct SendOptions {
     /// Attach the stored CSRF token and perform the 403 handshake. Set for cookie-authenticated requests.
     pub csrf: bool,
+    /// The time, on the sender's clock ([`Sender::now`]), by which the request may still be
+    /// dispatched: it is not dispatched at or after it. The sender looks at its clock before every
+    /// attempt, including the wait for a rate limit, and before it sleeps for a retry checks that
+    /// the attempt after the sleep would still be in time. Past it, nothing more is dispatched and
+    /// the result is [`SendError::TooLate`]. A request already dispatched is not interrupted.
+    /// `None` is no limit.
+    pub dispatch_by: Option<Duration>,
 }
 
 /// Error returned when a request cannot obtain an HTTP response.
@@ -57,6 +64,18 @@ pub enum SendError {
         attempts: u32,
         #[source]
         source: TransportError,
+    },
+    /// The time the caller allowed (`SendOptions::dispatch_by`) ran out before the request could
+    /// be sent, or sent again. `attempts` is how many attempts reached the transport.
+    /// `outcome_unknown` is whether any of them may have been acted on (it ended in a transport
+    /// error or a 5xx): with none, nothing was done, and with `attempts` of 0 nothing was sent.
+    #[error(
+        "the time allowed ran out before the request could be sent{}",
+        if *attempts == 0 { String::new() } else { format!(" again (after {attempts} attempt(s))") }
+    )]
+    TooLate {
+        attempts: u32,
+        outcome_unknown: bool,
     },
 }
 
@@ -100,6 +119,12 @@ impl<T: Transport, C: Clock> Sender<T, C> {
         &self.inner.rate_limiter
     }
 
+    /// The sender's clock: monotonic time since an arbitrary start. [`SendOptions::dispatch_by`]
+    /// is a time on it.
+    pub fn now(&self) -> Duration {
+        self.inner.rate_limiter.clock().now()
+    }
+
     /// Sleep for `duration` through the sender's clock, so a caller that waits (for an operation
     /// to finish, say) is as testable as the sender's own retries.
     pub async fn sleep(&self, duration: Duration) {
@@ -116,10 +141,27 @@ impl<T: Transport, C: Clock> Sender<T, C> {
         let repeatable = request.is_repeatable();
         let mut attempt: u32 = 1;
         let mut csrf_retried = false;
+        // An attempt that may have been acted on: a transport error, or a 5xx.
+        let mut unsure = false;
+        // How many times a request has reached the transport.
+        let mut dispatched: u32 = 0;
+        let too_late = |dispatched: u32, unsure: bool| SendError::TooLate {
+            attempts: dispatched,
+            outcome_unknown: unsure,
+        };
 
         loop {
+            if self.late(options.dispatch_by, Duration::ZERO) {
+                return Err(too_late(dispatched, unsure));
+            }
             if let Some(key) = request.rate_limit_key.as_deref() {
-                self.inner.rate_limiter.acquire(key).await;
+                let wait = self.inner.rate_limiter.reserve(key);
+                if self.late(options.dispatch_by, wait) {
+                    return Err(too_late(dispatched, unsure));
+                }
+                if !wait.is_zero() {
+                    self.inner.rate_limiter.clock().sleep(wait).await;
+                }
             }
 
             let mut outgoing = request.clone();
@@ -140,10 +182,15 @@ impl<T: Transport, C: Clock> Sender<T, C> {
                 None
             };
 
+            dispatched += 1;
             match self.inner.transport.send(&outgoing).await {
                 Err(source) => {
+                    unsure = true;
                     if repeatable && attempt < max_attempts {
                         let delay = self.inner.policy.backoff_delay(attempt - 1);
+                        if self.late(options.dispatch_by, delay) {
+                            return Err(too_late(dispatched, unsure));
+                        }
                         self.inner.rate_limiter.clock().sleep(delay).await;
                         attempt += 1;
                     } else {
@@ -159,6 +206,9 @@ impl<T: Transport, C: Clock> Sender<T, C> {
                             let delay = parse_retry_after(&response)
                                 .map(|d| d.min(self.inner.policy.max_retry_after))
                                 .unwrap_or_else(|| self.inner.policy.backoff_delay(attempt - 1));
+                            if self.late(options.dispatch_by, delay) {
+                                return Err(too_late(dispatched, unsure));
+                            }
                             self.inner.rate_limiter.clock().sleep(delay).await;
                             attempt += 1;
                         } else {
@@ -186,8 +236,12 @@ impl<T: Transport, C: Clock> Sender<T, C> {
                         return Ok(response);
                     }
                     500 | 502 | 503 | 504 => {
+                        unsure = true;
                         if repeatable && attempt < max_attempts {
                             let delay = self.inner.policy.backoff_delay(attempt - 1);
+                            if self.late(options.dispatch_by, delay) {
+                                return Err(too_late(dispatched, unsure));
+                            }
                             self.inner.rate_limiter.clock().sleep(delay).await;
                             attempt += 1;
                         } else {
@@ -198,6 +252,14 @@ impl<T: Transport, C: Clock> Sender<T, C> {
                 },
             }
         }
+    }
+}
+
+impl<T: Transport, C: Clock> Sender<T, C> {
+    /// Whether a request that must wait `wait` more before it can be dispatched would be
+    /// dispatched at or after `dispatch_by`.
+    fn late(&self, dispatch_by: Option<Duration>, wait: Duration) -> bool {
+        dispatch_by.is_some_and(|by| self.now().saturating_add(wait) >= by)
     }
 }
 

@@ -661,6 +661,79 @@ fn corrupt_state_prints_store_error_display_text() {
     assert!(result.requests().is_empty());
 }
 
+#[test]
+fn state_with_malformed_pending_creates_is_not_read_by_any_command() {
+    let project = Project::with_yml(&format!(
+        "{BASE}passes:
+  vip:
+    name: VIP
+"
+    ));
+    let text = "{\"format\": 1, \"serial\": 3, \"resources\": {}, \"pendingCreates\": [\"bad\"]}
+";
+    project.write(".rollout/state/production/state.json", text);
+    let dir = project.0.to_str().unwrap().to_owned();
+    let commands: Vec<Vec<&str>> = vec![
+        vec!["state", "show", "--env", "production"],
+        vec!["state", "bind", "passes.vip", "11", "--env", "production"],
+        vec!["state", "unbind", "passes.vip", "--env", "production"],
+        vec!["state", "mv", "passes.a", "passes.b", "--env", "production"],
+        vec!["state", "rollback", "1", "--yes", "--env", "production"],
+        vec!["plan", "--env", "production"],
+        vec!["apply", "--yes", "--env", "production"],
+    ];
+    for command in commands {
+        let mut argv = vec!["rollout"];
+        argv.extend_from_slice(&command);
+        argv.extend(["--project", &dir]);
+        let result = run_cli(&argv);
+        assert_ne!(result.code, 0, "{command:?}: {}", result.out);
+        assert!(
+            result.err.contains("pendingCreates"),
+            "{command:?}: {}",
+            result.err
+        );
+        assert!(
+            result.err.contains("repaired"),
+            "{command:?}: {}",
+            result.err
+        );
+        assert!(result.requests().is_empty(), "{command:?}");
+    }
+    // Nothing was written over it.
+    assert_eq!(
+        std::fs::read_to_string(project.state_dir("production").join("state.json")).unwrap(),
+        text
+    );
+    assert!(!project.state_dir("production").join("history").exists());
+}
+
+#[test]
+fn state_unbind_and_bind_name_an_address_with_an_empty_label_that_state_holds() {
+    let project = Project::with_yml(BASE);
+    let mut state = State::new();
+    state.add_pending("passes.", "2026-12-01T10:00:00Z");
+    state.add_pending("badges.", "2026-12-01T10:00:00Z");
+    state.stamp("rollout 0.1.0", "2026-12-01T10:00:00Z");
+    runtime()
+        .block_on(project.store("production").write(&state, None))
+        .unwrap();
+    let shown = project.state("show", &["--env", "production"]);
+    assert!(shown.out.contains("passes."), "{}", shown.out);
+    let unbound = project.state("unbind", &["passes.", "--env", "production"]);
+    assert_eq!(unbound.code, 0, "{}", unbound.err);
+    let bound = project.state("bind", &["badges.", "11", "--env", "production"]);
+    assert_eq!(bound.code, 0, "{}", bound.err);
+    let stored = runtime()
+        .block_on(project.store("production").read())
+        .unwrap()
+        .unwrap()
+        .value;
+    assert!(stored.pending.is_empty());
+    assert_eq!(stored.resource("badges.").unwrap().id, "11");
+    assert!(project.plan(&["--env", "production"]).requests().is_empty());
+}
+
 // ---------------------------------------------------------- rollback
 
 #[test]

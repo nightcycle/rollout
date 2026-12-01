@@ -938,3 +938,40 @@ fn selecting_by_head_errors_when_the_branch_cannot_be_known() {
         Err(ProjectError::UnknownEnvironment { .. })
     ));
 }
+
+// Finding D (third review): a label cannot be empty.
+
+#[test]
+fn an_empty_or_blank_label_is_an_error_with_its_location() {
+    for (key, shown) in [("''", "\"\""), ("' '", "\" \""), ("\"\\t\"", "\"\\t\"")] {
+        let text = format!(
+            "environments:\n  test:\n    universe: '100'\npasses:\n  {key}:\n    name: VIP\n"
+        );
+        match Project::from_yaml_str(&text).unwrap_err() {
+            ProjectError::Invalid { location, message } => {
+                assert_eq!(location, format!("passes.{shown}"), "{key}");
+                assert_eq!(message, "a label cannot be empty", "{key}");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+}
+
+#[test]
+fn an_empty_label_in_an_environments_overrides_is_an_error_too() {
+    let text = "environments:\n  test:\n    universe: '100'\n    overrides:\n      passes:\n        '':\n          name: VIP\n";
+    match Project::from_yaml_str(text).unwrap_err() {
+        ProjectError::Invalid { location, message } => {
+            assert_eq!(location, "environments.test.overrides.passes.\"\"");
+            assert_eq!(message, "a label cannot be empty");
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn a_key_deeper_than_the_labels_may_be_anything_text() {
+    // A value of type `json` is the user's: its keys are not labels.
+    let text = "environments:\n  test:\n    universe: '100'\nexperience:\n  socialLinks:\n    '':\n      title: x\n";
+    assert!(Project::from_yaml_str(text).is_ok());
+}

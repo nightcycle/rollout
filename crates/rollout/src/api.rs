@@ -463,6 +463,7 @@ async fn call<T: Transport, C: Clock>(
         } else {
             AuthOverride::Auto
         },
+        ..CallOptions::default()
     };
 
     let spec = Arc::new(spec);

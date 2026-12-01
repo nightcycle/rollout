@@ -17,6 +17,8 @@ mod bind_tests;
 #[cfg(test)]
 mod datastore_tests;
 #[cfg(test)]
+mod lock_tests;
+#[cfg(test)]
 mod mv_tests;
 #[cfg(test)]
 mod pending_tests;

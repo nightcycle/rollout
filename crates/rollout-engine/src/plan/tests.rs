@@ -161,12 +161,17 @@ async fn experience_nested_social_link() {
     let plan = run(
         &client,
         &["experience"],
-        json!({"experience": {"socialLinks": {"discord": {"title": "Chat with us"}}}}),
+        // The title and the address are written together, so the project sets both.
+        json!({"experience": {"socialLinks": {"discord": {
+            "title": "Chat with us",
+            "uri": "https://discord.gg/x"
+        }}}}),
         &State::new(),
     )
     .await
     .unwrap();
     let c = &plan.resources[0].changes[0];
+    assert_eq!(plan.resources[0].changes.len(), 1);
     assert_eq!(c.name, "socialLinks.discord.title");
     assert_eq!(c.from, Some(json!("Join us")));
     assert_eq!(c.to, json!("Chat with us"));

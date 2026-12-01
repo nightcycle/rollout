@@ -52,7 +52,7 @@ Because Roblox publishes no operation to create an experience, the experience al
 }
 ```
 
-- `pendingCreates`, when there is one, is a map from an address to `{ "at": "<time>" }`: creates that an apply started and whose outcome was never recorded. It is written before the first create of an apply and emptied as each ID is saved; an entry that stays means a run died, or Roblox's answer never arrived. A plan will not create such an address until it is adopted (`rollout state bind`) or cleared (`rollout state unbind`). A state without the key has none. An older rollout keeps the key and ignores it, so it has no such protection.
+- `pendingCreates`, when there is one, is a map from an address to `{ "at": "<time>" }`: creates that an apply started and whose outcome was never recorded. It is written before the first create of an apply and emptied as each ID is saved; an entry that stays means a run died, or Roblox's answer never arrived. A plan will not create such an address until it is adopted (`rollout state bind`) or cleared (`rollout state unbind`). A state without the key has none. An older rollout keeps the key and ignores it, so it has no such protection. An entry is settled by the apply that records the new ID, or by the user's `rollout state bind` or `unbind`; finding the item it would have replaced again, as an import does, settles nothing, and import says the entry is still there. A `pendingCreates` that is present and is not a map makes the state unreadable: every command stops and names the key, and the file is left as it is, to be repaired by hand.
 - `format` is the schema version. A newer rollout migrates an older format on read. An older rollout refuses a newer format and says so.
 - `serial` goes up by one on every save.
 - Unknown keys are preserved on rewrite, so a newer version's additions survive an older version's save.
@@ -77,7 +77,11 @@ Mantle had no protection against two deploys at once (issue #51). rollout uses t
 
 **Conditional writes.** Every entry carries an `etag`. The document says it "may be sent on update and delete requests to ensure the client has an up-to-date value." rollout reads the etag with the state and sends it back on every save. A mismatch means another run changed state, and rollout stops.
 
-**A lock for `apply`.** Before the first write, rollout creates the `lock` entry. Creation fails if the entry exists, which makes it a lock. The entry records who took it, when, and when it expires. rollout deletes it at the end. A lock past its expiry can be taken over, and `rollout state unlock` removes one by hand.
+**A lock for `apply`.** Before the first write, rollout creates the `lock` entry. Creation fails if the entry exists, which makes it a lock. The entry records who took it, when, and when it expires. A lock past its expiry can be taken over, and `rollout state unlock` removes one by hand.
+
+Taking over, renewing and releasing a lock are each conditional on the record that was read: a takeover replaces the lock only if it is still the expired one this run saw, so two runs that read the same expired lock cannot both take it, and a release removes it only if it is still this run's. In a data store the condition is the entry's etag. Roblox's delete takes no etag, so a release there writes a marker over the entry that says it is released, which reads as no lock and is taken over like one. On disk the check and the rename are two steps, which another process on the same machine could come between; the local store is meant for one machine.
+
+**The lease.** A lock is held for a time and renewed while an apply runs. The lease is counted from the moment the lock is asked for. Before every write the run must hold a lease that has not run out by the clock, and after a renewal the clock is read again. Each write to Roblox also carries the time by which it may still be sent: the HTTP layer sends nothing at or after it, and does not start a wait or a retry that would end after it, so a rate limit cannot carry a write past the lease. A request already on its way is not interrupted. A lease that has run out is never renewed. The save of state itself is checked before it starts, and is not timed inside the store.
 
 Both need a spike before they are relied on:
 

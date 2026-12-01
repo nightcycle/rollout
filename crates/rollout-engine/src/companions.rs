@@ -22,13 +22,12 @@ pub(crate) struct Known<'a> {
     pub unread: &'a [String],
 }
 
-/// Why a property cannot be sent, and whether the plan says so already.
+/// Why a property cannot be sent. The plan works it out from what it read and shows such a change
+/// as a skip, so that what the plan offers is what apply makes; apply works it out again, as the
+/// net under the plan.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Refused {
     pub reason: String,
-    /// The plan can see this from what it read, so it shows the change as skipped. The other
-    /// refusals are left to the apply, as they always were.
-    pub in_plan: bool,
 }
 
 fn is_file(definition: &Definition, name: &str) -> bool {
@@ -63,7 +62,6 @@ pub(crate) fn together(
                         reason: format!(
                             "`{companion}` is written with it, and its live value could not be read"
                         ),
-                        in_plan: false,
                     });
                 }
                 _ => {
@@ -71,7 +69,6 @@ pub(crate) fn together(
                         reason: format!(
                             "set `{companion}` in the project too: the two are written together, and writing this alone could clear it"
                         ),
-                        in_plan: false,
                     });
                 }
             }
@@ -88,7 +85,6 @@ pub(crate) fn together(
                     reason: format!(
                         "{listed} must be sent with it, and its live value could not be read"
                     ),
-                    in_plan: true,
                 });
             }
             let set = known.desired.iter().find(|(n, _)| *n == listed);
@@ -100,7 +96,6 @@ pub(crate) fn together(
                             reason: format!(
                                 "{listed} must be sent with it, and it is a file: the project must set {listed}"
                             ),
-                            in_plan: true,
                         });
                     }
                 }
@@ -116,7 +111,6 @@ pub(crate) fn together(
                         reason: format!(
                             "`{listed}` is sent with it, and is neither set in the project nor readable from Roblox"
                         ),
-                        in_plan: false,
                     });
                 }
             }

@@ -530,18 +530,24 @@ async fn lock_create_success_and_conflicts() {
     };
 
     transport.push_json(200, json!({ "etag": "lock-e1", "value": {} }));
+    // A create that finds the entry there looks at what it holds: a lock that is live.
     transport.push_json(409, json!({ "message": "conflict" }));
+    transport.push_json(200, lock_response("bob", "lock-e1", 1300));
     transport.push_json(
         400,
         json!({ "code": "ALREADY_EXISTS", "message": "lock already exists" }),
     );
+    transport.push_json(200, lock_response("bob", "lock-e1", 1300));
 
     assert!(backend.create_lock(&lock).await.unwrap());
     assert!(!backend.create_lock(&lock).await.unwrap());
     assert!(!backend.create_lock(&lock).await.unwrap());
 
     let requests = transport.requests();
-    assert_eq!(requests.len(), 3);
+    assert_eq!(requests.len(), 5);
+    assert_eq!(requests[2].method, Method::Get);
+    assert_eq!(requests[3].method, Method::Post);
+    assert_eq!(requests[4].method, Method::Get);
     assert_eq!(requests[0].method, Method::Post);
     assert_eq!(
         requests[0].url,
@@ -572,6 +578,16 @@ fn lock_response(owner: &str, etag: &str, expires_at: u64) -> serde_json::Value 
     })
 }
 
+/// The lock `lock_response("alice", _, 1300)` describes.
+fn held_lock() -> LockRecord {
+    LockRecord {
+        owner: "alice".to_owned(),
+        acquired_at: 1000,
+        expires_at: 1300,
+        note: None,
+    }
+}
+
 fn renewed_lock() -> LockRecord {
     LockRecord {
         owner: "alice".to_owned(),
@@ -589,7 +605,7 @@ async fn replace_lock_updates_conditionally_on_the_version_it_read() {
 
     assert!(
         backend
-            .replace_lock(&renewed_lock(), "alice")
+            .replace_lock(&renewed_lock(), &held_lock())
             .await
             .unwrap()
     );
@@ -625,7 +641,7 @@ async fn replace_lock_returns_false_on_a_conflict_with_the_version() {
         transport.push_json(status, json!({ "message": "the entry changed" }));
         assert!(
             !backend
-                .replace_lock(&renewed_lock(), "alice")
+                .replace_lock(&renewed_lock(), &held_lock())
                 .await
                 .unwrap(),
             "{status}"
@@ -642,13 +658,13 @@ async fn replace_lock_leaves_another_owners_or_a_missing_lock_alone() {
 
     assert!(
         !backend
-            .replace_lock(&renewed_lock(), "alice")
+            .replace_lock(&renewed_lock(), &held_lock())
             .await
             .unwrap()
     );
     assert!(
         !backend
-            .replace_lock(&renewed_lock(), "alice")
+            .replace_lock(&renewed_lock(), &held_lock())
             .await
             .unwrap()
     );
@@ -663,7 +679,7 @@ async fn replace_lock_reports_a_failed_write_as_an_error() {
     transport.push_json(200, lock_response("alice", "lock-v7", 1300));
     transport.push_json(500, json!({ "message": "server error" }));
     let err = backend
-        .replace_lock(&renewed_lock(), "alice")
+        .replace_lock(&renewed_lock(), &held_lock())
         .await
         .unwrap_err();
     assert!(matches!(err, StoreError::Io(_)), "{err:?}");
@@ -704,20 +720,23 @@ async fn acquire_and_release_lock_when_unlocked() {
             }
         }),
     );
-    // release_lock: GET lock (200, owned by alice), then DELETE lock (200).
-    transport.push_json(
-        200,
-        json!({
-            "etag": "lock-1",
-            "value": {
-                "owner": "alice",
-                "acquiredAt": 1000,
-                "expiresAt": 1300,
-                "note": "ci"
-            }
-        }),
-    );
-    transport.push_response(200, vec![], "");
+    // release_lock: GET lock (200, owned by alice), then remove_lock reads it again for its
+    // version (200), then PATCHes the lock entry on that version (200).
+    for _ in 0..2 {
+        transport.push_json(
+            200,
+            json!({
+                "etag": "lock-1",
+                "value": {
+                    "owner": "alice",
+                    "acquiredAt": 1000,
+                    "expiresAt": 1300,
+                    "note": "ci"
+                }
+            }),
+        );
+    }
+    transport.push_json(200, json!({ "etag": "lock-2", "value": {} }));
 
     let acquired = acquire_lock(&backend, "alice", 1000, 300, Some("ci"))
         .await
@@ -735,11 +754,75 @@ async fn acquire_and_release_lock_when_unlocked() {
     assert!(release_lock(&backend, "alice").await.unwrap());
 
     let requests = transport.requests();
-    assert_eq!(requests.len(), 4);
+    assert_eq!(requests.len(), 5);
     assert_eq!(requests[0].method, Method::Get);
     assert_eq!(requests[1].method, Method::Post);
     assert_eq!(requests[2].method, Method::Get);
-    assert_eq!(requests[3].method, Method::Delete);
+    assert_eq!(requests[3].method, Method::Get);
+    // The delete takes no condition, so the lock is not deleted: the entry is updated, on the
+    // version that was read, to say the lock was released.
+    assert_eq!(requests[4].method, Method::Patch);
+    assert_eq!(
+        requests[4].body,
+        Some(Body::Json(json!({
+            "etag": "lock-1",
+            "value": { "released": true, "owner": "", "acquiredAt": 0, "expiresAt": 0 }
+        })))
+    );
+}
+
+#[tokio::test]
+async fn a_released_lock_is_no_lock_and_is_taken_by_updating_its_entry() {
+    let (backend, transport) = default_backend();
+    let released = json!({
+        "etag": "lock-9",
+        "value": { "released": true, "owner": "", "acquiredAt": 0, "expiresAt": 0 }
+    });
+    transport.push_json(200, released.clone());
+    assert_eq!(backend.read_lock().await.unwrap(), None);
+
+    // A create finds the entry, sees it holds a released lock, and updates it on that version.
+    transport.push_json(409, json!({ "message": "already exists" }));
+    transport.push_json(200, released);
+    transport.push_json(200, json!({ "etag": "lock-10", "value": {} }));
+    let lock = LockRecord {
+        owner: "bob".to_owned(),
+        acquired_at: 1000,
+        expires_at: 1300,
+        note: None,
+    };
+    assert!(backend.create_lock(&lock).await.unwrap());
+    let requests = transport.requests();
+    assert_eq!(requests[3].method, Method::Patch);
+    assert_eq!(
+        requests[3].body,
+        Some(Body::Json(json!({
+            "etag": "lock-9",
+            "value": { "owner": "bob", "acquiredAt": 1000, "expiresAt": 1300 }
+        })))
+    );
+    assert!(requests.iter().all(|r| r.method != Method::Delete));
+}
+
+#[tokio::test]
+async fn remove_lock_leaves_a_lock_that_is_not_the_record_given() {
+    let (backend, transport) = default_backend();
+    transport.push_json(200, lock_response("alice", "lock-1", 1900));
+    transport.push_json(404, json!({ "message": "not found" }));
+    transport.push_json(200, lock_response("alice", "lock-1", 1300));
+    transport.push_json(409, json!({ "message": "the etag is stale" }));
+    // Renewed since it was read: not the record given.
+    assert!(!backend.remove_lock(&held_lock()).await.unwrap());
+    // No lock.
+    assert!(!backend.remove_lock(&held_lock()).await.unwrap());
+    // The record given, but the entry changed between the read and the update.
+    assert!(!backend.remove_lock(&held_lock()).await.unwrap());
+    assert!(
+        transport
+            .requests()
+            .iter()
+            .all(|r| r.method != Method::Delete)
+    );
 }
 
 #[tokio::test]

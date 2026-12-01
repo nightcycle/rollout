@@ -88,9 +88,12 @@ impl FakeDataStore {
         self.expect(Method::Post, "?id=lock");
     }
 
+    /// A release reads the lock, reads it again for its version, and updates the entry on that
+    /// version to say it was released: Roblox's delete takes no condition.
     fn release(&self) {
         self.expect(Method::Get, "/lock");
-        self.expect(Method::Delete, "/lock");
+        self.expect(Method::Get, "/lock");
+        self.expect(Method::Patch, "/lock");
     }
 
     fn done(&self) {
@@ -174,9 +177,24 @@ impl Transport for FakeDataStore {
                 )
             }
             (Method::Get, "/lock") => match &script.lock {
-                Some(lock) => response(200, json!({"value": lock})),
+                Some(lock) => response(200, json!({"etag": "lock-etag", "value": lock})),
                 None => response(404, json!({"message": "missing"})),
             },
+            (Method::Patch, "/lock") => {
+                assert_eq!(body["etag"], "lock-etag");
+                assert!(
+                    script.lock.is_some(),
+                    "an update of a lock that is not there"
+                );
+                // A released lock is an entry that says so, which reads as no lock; here that is
+                // no lock at all.
+                script.lock = if body["value"]["released"] == json!(true) {
+                    None
+                } else {
+                    Some(body["value"].clone())
+                };
+                response(200, json!({"etag": "lock-etag", "value": body["value"]}))
+            }
             (Method::Post, "?id=lock") => {
                 assert!(script.lock.is_none());
                 script.lock = Some(body["value"].clone());
@@ -921,9 +939,13 @@ impl StateStore for RacingFileStore {
     async fn replace_lock(
         &self,
         lock: &LockRecord,
-        expected_owner: &str,
+        expected: &LockRecord,
     ) -> Result<bool, StoreError> {
-        self.0.replace_lock(lock, expected_owner).await
+        self.0.replace_lock(lock, expected).await
+    }
+
+    async fn remove_lock(&self, expected: &LockRecord) -> Result<bool, StoreError> {
+        self.0.remove_lock(expected).await
     }
 
     async fn delete_lock(&self) -> Result<(), StoreError> {
@@ -1056,8 +1078,8 @@ fn datastore_rollback_and_unlock_use_the_remote_store() {
     assert_eq!(t.state().unwrap().serial, 10);
     t.0.lock().unwrap().lock =
         Some(json!({"owner": "dead", "acquiredAt": NOW-20, "expiresAt": NOW-1}));
-    t.expect(Method::Get, "/lock");
-    t.expect(Method::Delete, "/lock");
+    // The expired lock is read, then removed only if it is still the one read.
+    t.release();
     let result = run(&project, &["state", "unlock"], &t);
     assert_eq!(result.code, 0, "{}", result.err);
     announced(&result);
@@ -1232,8 +1254,9 @@ fn transfer_reports_a_lock_release_failure_after_a_successful_copy() {
     t.expect(Method::Get, "/state");
     t.expect(Method::Post, "?id=state");
     t.expect(Method::Get, "/lock");
+    t.expect(Method::Get, "/lock");
     t.json(
-        Method::Delete,
+        Method::Patch,
         &format!("{ROOT}/lock"),
         403,
         json!({"message": format!("rejected {KEY}")}),

@@ -49,6 +49,27 @@ fn labelled(address: &str) -> Result<(), BindError> {
     }
 }
 
+/// Whether the address has a section before its first dot.
+fn has_section(address: &str) -> bool {
+    matches!(address.split_once('.'), Some((section, _)) if !section.is_empty())
+}
+
+/// An address as a person types it for a command: a section, a dot and a label. A label that is
+/// empty or only white space is not a label, and a project that has one is refused where it is
+/// read; but an older run may have left such an address in state (a binding or a pending create,
+/// under the address exactly as stored, `passes.` for the label ``), and it must be possible to
+/// name it to settle it. So the address is accepted when state holds it as it is.
+fn nameable(state: &State, address: &str) -> Result<(), BindError> {
+    if state.resource(address).is_some() || state.is_pending(address) {
+        // Only the section must be there, as for any other address.
+        return match address.split_once('.') {
+            Some((section, _)) if !section.is_empty() => Ok(()),
+            _ => Err(BindError::NotLabelled(address.to_owned())),
+        };
+    }
+    labelled(address)
+}
+
 /// Record that `address` stands for the existing Roblox item `id`, so rollout manages it from
 /// then on without creating it, and save the result as a new revision. Makes no request. The
 /// address must have a section and a label, the ID must not be empty, and the address must not
@@ -61,7 +82,10 @@ pub async fn bind_binding<S: StateStore>(
     id: &str,
     options: &RollbackOptions<'_>,
 ) -> Result<Rebound, BindError> {
-    labelled(address)?;
+    // Whether the label may be blank depends on state, which is read under the lock.
+    if !has_section(address) {
+        return Err(BindError::NotLabelled(address.to_owned()));
+    }
     let id = id.trim();
     if id.is_empty() {
         return Err(BindError::EmptyId);
@@ -90,6 +114,7 @@ async fn bind_locked<S: StateStore>(
         Some(current) => (current.value, Some(current.version)),
         None => (State::new(), None),
     };
+    nameable(&state, address)?;
     // An address with a pending create may be bound already: a replacement started creating the
     // new item while the old one was bound. Adopting the new item rebinds it.
     let cleared_pending = state.is_pending(address);
@@ -102,6 +127,9 @@ async fn bind_locked<S: StateStore>(
         });
     }
     state.bind(address, id);
+    // The person has said which item the address stands for: that settles a pending create even
+    // when the ID is the one the address already had.
+    state.clear_pending(address);
     state.stamp(options.written_by, options.written_at);
     let version = store.write(&state, replaced.as_deref()).await?;
     Ok(Rebound {
@@ -123,7 +151,9 @@ pub async fn unbind_binding<S: StateStore>(
     address: &str,
     options: &RollbackOptions<'_>,
 ) -> Result<Rebound, BindError> {
-    labelled(address)?;
+    if !has_section(address) {
+        return Err(BindError::NotLabelled(address.to_owned()));
+    }
     acquire_lock(
         store,
         options.lock_owner,
@@ -146,6 +176,13 @@ async fn unbind_locked<S: StateStore>(
         return Err(BindError::NotBound(address.to_owned()));
     };
     let mut state = current.value;
+    // An address that is not held in state is unbound, whatever its label looks like, so the
+    // answer for it is the one for any address that is not bound.
+    if state.resource(address).is_some() || state.is_pending(address) {
+        nameable(&state, address)?;
+    } else {
+        labelled(address)?;
+    }
     let cleared_pending = state.clear_pending(address);
     let id = match state.unbind(address) {
         Some(forgotten) => forgotten.id,

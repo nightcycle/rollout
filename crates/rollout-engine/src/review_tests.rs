@@ -214,9 +214,13 @@ impl StateStore for RefusingStore {
     async fn replace_lock(
         &self,
         lock: &LockRecord,
-        expected_owner: &str,
+        expected: &LockRecord,
     ) -> Result<bool, StoreError> {
-        self.inner.replace_lock(lock, expected_owner).await
+        self.inner.replace_lock(lock, expected).await
+    }
+
+    async fn remove_lock(&self, expected: &LockRecord) -> Result<bool, StoreError> {
+        self.inner.remove_lock(expected).await
     }
 
     async fn delete_lock(&self) -> Result<(), StoreError> {
@@ -1383,9 +1387,13 @@ impl StateStore for ClockStore {
     async fn replace_lock(
         &self,
         lock: &LockRecord,
-        expected_owner: &str,
+        expected: &LockRecord,
     ) -> Result<bool, StoreError> {
-        self.inner.replace_lock(lock, expected_owner).await
+        self.inner.replace_lock(lock, expected).await
+    }
+
+    async fn remove_lock(&self, expected: &LockRecord) -> Result<bool, StoreError> {
+        self.inner.remove_lock(expected).await
     }
 
     async fn delete_lock(&self) -> Result<(), StoreError> {
@@ -1545,10 +1553,17 @@ async fn a_run_cut_off_after_a_create_does_not_create_again() {
     assert!(!planned.has_changes());
     assert_eq!(planned.resources[0].action, Action::None);
     let skip = &planned.resources[0].skipped[0];
-    assert_eq!(
-        skip.reason,
-        "a previous run started creating passes.vip and did not record the outcome. If it exists on Roblox, adopt it with rollout state bind passes.vip <id>; if it does not, clear this with rollout state unbind passes.vip."
+    assert!(
+        skip.reason.starts_with(
+            "a previous run started creating passes.vip and did not record the outcome. If it exists on Roblox, adopt it with rollout state bind passes.vip <id>; if it does not, clear this with rollout state unbind passes.vip."
+        ),
+        "{}",
+        skip.reason
     );
+    // An entry that a rollback brought back is named as a possibility, and nothing is said of a
+    // binding that is not there.
+    assert!(skip.reason.contains("rollout state rollback"));
+    assert!(!skip.reason.contains("bound to another item"));
     let retry_input = ApplyInput {
         options: again,
         ..input(&env, &defs, &project)
@@ -1708,6 +1723,12 @@ async fn a_plan_does_not_replace_an_item_whose_replacement_was_started() {
             .iter()
             .any(|s| s.reason.contains("a previous run started creating"))
     );
+    // The address is bound (to the item being replaced): the skip says unbind forgets that too.
+    assert!(planned.resources[0].skipped.iter().any(|s| {
+        s.reason.contains("bound to another item")
+            && s.reason
+                .contains("bind the item it should stand for afterwards")
+    }));
 }
 
 // Finding 3 (second review): the bytes published are the bytes the plan showed.
@@ -2263,4 +2284,638 @@ async fn only_the_context_values_that_failed_are_read_again() {
         .retry_failed(&env.client, &d, None, &context, &mut warnings)
         .await;
     assert_eq!(env.transport.requests().len(), before);
+}
+
+// ---------------------------------------------------------------------------------------------
+// The fourth round: the findings of the third review.
+// ---------------------------------------------------------------------------------------------
+
+use std::sync::Mutex;
+use std::time::Duration;
+
+use rollout_http::testing::FakeClock;
+use rollout_http::{Clock, HttpResponse, Transport, TransportError};
+
+/// A request, the seconds on the clock when it was dispatched, and the end of the lease the store
+/// held then.
+type Dispatched = (Method, String, u64, Option<u64>);
+
+/// A transport over routes that adds `retry-after: 120` to every 429, records the time on the
+/// shared clock at which each request was dispatched, and can move that clock at chosen reads.
+#[derive(Clone)]
+struct TimingTransport {
+    inner: RoutedTransport,
+    clock: FakeClock,
+    /// Every request: its method, its URL, the seconds on the clock when it was dispatched, and
+    /// the end of the lease the store held then (in the engine's time: 1000 plus the clock).
+    dispatched: Arc<Mutex<Vec<Dispatched>>>,
+    /// A read of a dashboard while a lock is held moves the clock on by this many seconds, once.
+    dashboard_read_advance: Arc<AtomicU64>,
+    store: Arc<MemoryStore>,
+}
+
+impl TimingTransport {
+    fn new(inner: RoutedTransport, clock: FakeClock, store: Arc<MemoryStore>) -> Self {
+        Self {
+            inner,
+            clock,
+            dispatched: Arc::default(),
+            dashboard_read_advance: Arc::new(AtomicU64::new(0)),
+            store,
+        }
+    }
+
+    /// The seconds on the clock at which each dispatched request that is not a GET was sent.
+    fn writes_at(&self) -> Vec<u64> {
+        self.dispatched
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, ..)| *method != Method::Get)
+            .map(|(_, _, at, _)| *at)
+            .collect()
+    }
+
+    /// Every write, and every progress call of an operation, that was dispatched when the lock the
+    /// store held had run out: its URL and the seconds past the end of the lease.
+    fn sent_after_the_lease(&self) -> Vec<(String, u64)> {
+        self.dispatched
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(method, url, ..)| *method != Method::Get || url.contains("operations/"))
+            .filter_map(|(_, url, at, lease_end)| {
+                let now = 1000 + at;
+                lease_end
+                    .filter(|end| now >= *end)
+                    .map(|end| (url.clone(), now - end))
+            })
+            .collect()
+    }
+
+    fn requests_to(&self, method: Method, fragment: &str) -> Vec<u64> {
+        self.dispatched
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|(m, url, ..)| *m == method && url.contains(fragment))
+            .map(|(_, _, at, _)| *at)
+            .collect()
+    }
+}
+
+impl Transport for TimingTransport {
+    async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        if request.method == Method::Get
+            && request.url.contains("dashboards/")
+            && self.store.read_lock().await.unwrap().is_some()
+        {
+            let by = self.dashboard_read_advance.swap(0, Ordering::SeqCst);
+            self.clock.advance(Duration::from_secs(by));
+        }
+        let lease_end = self
+            .store
+            .read_lock()
+            .await
+            .unwrap()
+            .map(|lock| lock.expires_at);
+        self.dispatched.lock().unwrap().push((
+            request.method,
+            request.url.clone(),
+            self.clock.now().as_secs(),
+            lease_end,
+        ));
+        let mut response = self.inner.send(request).await?;
+        if response.status == 429 {
+            response
+                .headers
+                .push(("retry-after".to_owned(), "120".to_owned()));
+        }
+        Ok(response)
+    }
+}
+
+type TimingClient = rollout_client::Client<TimingTransport, FakeClock>;
+
+/// A client with the default retry policy, so it waits and retries as it does for real, on a fake
+/// clock that the store and the engine's time share.
+fn timing_client(transport: TimingTransport, clock: FakeClock) -> TimingClient {
+    let spec = Arc::new(rollout_spec::Spec::embedded().unwrap());
+    rollout_client::Client::new(
+        spec,
+        rollout_http::Sender::new(transport, clock, rollout_http::RetryPolicy::default()),
+        rollout_client::Credentials {
+            api_key: Some(rollout_client::Secret::new(crate::testing::KEY)),
+            cookie: Some(rollout_client::Secret::new(crate::testing::COOKIE)),
+        },
+    )
+}
+
+/// A store over a memory store, on the same fake clock: a state read moves the clock on once, and
+/// a renewal takes time and can be followed by another run taking the lock.
+struct LeaseStore {
+    inner: Arc<MemoryStore>,
+    clock: FakeClock,
+    read_advance: AtomicU64,
+    renew_advance: u64,
+    steal_on_renew: bool,
+}
+
+impl LeaseStore {
+    fn new(inner: Arc<MemoryStore>, clock: FakeClock) -> Self {
+        Self {
+            inner,
+            clock,
+            read_advance: AtomicU64::new(0),
+            renew_advance: 0,
+            steal_on_renew: false,
+        }
+    }
+}
+
+impl StateStore for LeaseStore {
+    async fn read(&self) -> Result<Option<Versioned<State>>, StoreError> {
+        self.clock.advance(Duration::from_secs(
+            self.read_advance.swap(0, Ordering::SeqCst),
+        ));
+        self.inner.read().await
+    }
+
+    async fn write(&self, state: &State, expected: Option<&str>) -> Result<String, StoreError> {
+        self.inner.write(state, expected).await
+    }
+
+    async fn read_lock(&self) -> Result<Option<LockRecord>, StoreError> {
+        self.inner.read_lock().await
+    }
+
+    async fn create_lock(&self, lock: &LockRecord) -> Result<bool, StoreError> {
+        self.inner.create_lock(lock).await
+    }
+
+    async fn replace_lock(
+        &self,
+        lock: &LockRecord,
+        expected: &LockRecord,
+    ) -> Result<bool, StoreError> {
+        let result = self.inner.replace_lock(lock, expected).await?;
+        if self.renew_advance > 0 {
+            self.clock.advance(Duration::from_secs(self.renew_advance));
+            if self.steal_on_renew {
+                // The renewal took so long that the new lease ran out before it returned, and
+                // another run took the lock.
+                rollout_state::acquire_lock(
+                    &*self.inner,
+                    "other",
+                    1000 + self.clock.now().as_secs(),
+                    600,
+                    None,
+                )
+                .await?;
+            }
+        }
+        Ok(result)
+    }
+
+    async fn remove_lock(&self, expected: &LockRecord) -> Result<bool, StoreError> {
+        self.inner.remove_lock(expected).await
+    }
+
+    async fn delete_lock(&self) -> Result<(), StoreError> {
+        self.inner.delete_lock().await
+    }
+
+    async fn history(&self) -> Result<Vec<Revision>, StoreError> {
+        self.inner.history().await
+    }
+
+    async fn read_version(&self, version: &str) -> Result<Option<State>, StoreError> {
+        self.inner.read_version(version).await
+    }
+}
+
+fn lease_ends_at() -> u64 {
+    // `options()`: the lock is taken at 1000 for 600 seconds, and the fake clock starts at 0.
+    600
+}
+
+// Finding A (third review): a write leaves only while the lease holds, down to the request.
+
+#[tokio::test]
+async fn a_renewal_that_returns_after_the_new_lease_ran_out_is_not_followed_by_a_write() {
+    let env = Env::new("lease-late-renewal");
+    let defs = [definition("dashboard")];
+    let project = json!({"dashboards":{"metrics":{"name":"New"}}});
+    let mut state = bound("dashboards.metrics", "dash1");
+    let clock = FakeClock::new();
+    let memory = Arc::new(MemoryStore::new());
+    let transport = TimingTransport::new(env.transport.clone(), clock.clone(), memory.clone());
+    let client = timing_client(transport.clone(), clock.clone());
+    env.route(
+        Method::Get,
+        "dashboards/dash1",
+        200,
+        json!({"dashboard":{"metadata":{"name":"Old","headEtag":"e1"}}}),
+    );
+    env.route(Method::Patch, "dashboards/dash1", 200, json!({}));
+    let planned = plan(
+        &client,
+        &PlanInput {
+            definitions: &defs,
+            sections: project.as_object().unwrap(),
+            state: &state,
+            universe: "100",
+            project_dir: &env.dir,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(planned.has_changes(), "{planned:?}");
+    // The fresh read of the dashboard's version takes 310 seconds: less than half the lease is
+    // left, so the next write renews, and the renewal takes 700 seconds more.
+    transport
+        .dashboard_read_advance
+        .store(310, Ordering::SeqCst);
+    let mut store = LeaseStore::new(memory.clone(), clock.clone());
+    store.renew_advance = 700;
+    store.steal_on_renew = true;
+    let time_clock = clock.clone();
+    let report = apply_plan_timed(
+        &client,
+        &input(&env, &defs, &project),
+        &planned,
+        &mut state,
+        &mut None,
+        &store,
+        &move || 1000 + time_clock.now().as_secs(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        transport.writes_at().is_empty(),
+        "a write was sent after the lease ran out: {:?}",
+        transport.writes_at()
+    );
+    assert_eq!(transport.sent_after_the_lease(), Vec::new());
+    assert_eq!(report.resources[0].outcome, Outcome::Failed, "{report:?}");
+    assert!(
+        report.resources[0]
+            .error
+            .as_deref()
+            .is_some_and(|e| e.contains("lock was lost")),
+        "{report:?}"
+    );
+    // The lock is the other run's, and this run left it alone.
+    assert_eq!(memory.read_lock().await.unwrap().unwrap().owner, "other");
+}
+
+#[tokio::test]
+async fn a_create_whose_retries_would_pass_the_lease_is_not_sent_again() {
+    let env = Env::new("lease-retries");
+    let defs = [definition("pass")];
+    let project = json!({"passes":{"vip":{"name":"VIP"}}});
+    let mut state = State::new();
+    let clock = FakeClock::new();
+    let memory = Arc::new(MemoryStore::new());
+    let transport = TimingTransport::new(env.transport.clone(), clock.clone(), memory.clone());
+    let client = timing_client(transport.clone(), clock.clone());
+    let planned = plan(
+        &client,
+        &PlanInput {
+            definitions: &defs,
+            sections: project.as_object().unwrap(),
+            state: &state,
+            universe: "100",
+            project_dir: &env.dir,
+        },
+    )
+    .await
+    .unwrap();
+    // The check of the state takes 299 seconds, so 301 of the lease are left when the create is
+    // sent. Roblox answers 429 and asks for 120 seconds each time: the second wait ends at 539,
+    // the third would end at 659, after the lease.
+    let mut store = LeaseStore::new(memory.clone(), clock.clone());
+    store.read_advance = AtomicU64::new(299);
+    env.transport
+        .route_json_times(Method::Post, PASS_CREATE, 429, json!({}), 3);
+    env.route(Method::Post, PASS_CREATE, 200, json!({"gamePassId":11}));
+    let time_clock = clock.clone();
+    let report = apply_plan_timed(
+        &client,
+        &input(&env, &defs, &project),
+        &planned,
+        &mut state,
+        &mut None,
+        &store,
+        &move || 1000 + time_clock.now().as_secs(),
+    )
+    .await
+    .unwrap();
+    let sent = transport.requests_to(Method::Post, PASS_CREATE);
+    assert!(
+        sent.iter().all(|at| *at < lease_ends_at()),
+        "a request was dispatched after the lease ran out: {sent:?}"
+    );
+    assert_eq!(sent.len(), 3, "{sent:?}");
+    assert_eq!(transport.sent_after_the_lease(), Vec::new());
+    assert_eq!(report.resources[0].outcome, Outcome::Failed, "{report:?}");
+    let error = report.resources[0].error.as_deref().unwrap_or_default();
+    assert!(
+        error.contains("time allowed ran out before the request could be sent"),
+        "{error}"
+    );
+    // Nothing was made by those requests (429 refuses), and the run stops: it is a lost lease.
+    assert!(
+        !state.is_pending("passes.vip"),
+        "a create that was never made is not pending"
+    );
+    assert!(state.resource("passes.vip").is_none());
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.found.contains("the lock was lost")),
+        "{:?}",
+        report.warnings
+    );
+}
+
+#[tokio::test]
+async fn a_progress_call_of_a_wait_is_held_to_the_lease_too() {
+    let env = Env::new("lease-wait");
+    let defs = [definition("asset")];
+    env.file("model.rbxm", b"model");
+    let project = json!({"assets":{"model":{"name":"Model","description":"d","type":"Model","creator":{"user":"1"},"file":"model.rbxm"}}});
+    let mut state = State::new();
+    let clock = FakeClock::new();
+    let memory = Arc::new(MemoryStore::new());
+    let transport = TimingTransport::new(env.transport.clone(), clock.clone(), memory.clone());
+    let client = timing_client(transport.clone(), clock.clone());
+    let planned = plan(
+        &client,
+        &PlanInput {
+            definitions: &defs,
+            sections: project.as_object().unwrap(),
+            state: &state,
+            universe: "100",
+            project_dir: &env.dir,
+        },
+    )
+    .await
+    .unwrap();
+    env.route(
+        Method::Post,
+        "assets/v1/assets",
+        200,
+        json!({"operationId":"abc","done":false}),
+    );
+    // Every progress call is refused with a request to wait 120 seconds. Each one is held to the
+    // lease: the time left is at most 600 seconds, and a call that would start after it is not
+    // sent.
+    env.route(Method::Get, "operations/abc", 429, json!({}));
+    let store = LeaseStore::new(memory.clone(), clock.clone());
+    let time_clock = clock.clone();
+    let mut options = options();
+    options.allow_purchases = true;
+    // A short lease: a progress call can be sent with less time left than its retries take.
+    options.lock_seconds = 200;
+    let report = apply_plan_timed(
+        &client,
+        &ApplyInput {
+            definitions: &defs,
+            sections: project.as_object().unwrap(),
+            universe: "100",
+            project_dir: &env.dir,
+            options,
+        },
+        &planned,
+        &mut state,
+        &mut None,
+        &store,
+        &move || 1000 + time_clock.now().as_secs(),
+    )
+    .await
+    .unwrap();
+    // The lock was renewed as the wait went on, so the lease that counts is the renewed one, and
+    // no progress call is dispatched after the lease the store held when it was sent.
+    let polls = transport.requests_to(Method::Get, "operations/abc");
+    assert!(!polls.is_empty());
+    assert_eq!(transport.sent_after_the_lease(), Vec::new(), "{polls:?}");
+    // The wait ended, with the lease lost or the five minutes up, and the creation did not
+    // finish: the item may exist, so the address stays pending.
+    assert_eq!(report.resources[0].outcome, Outcome::Failed, "{report:?}");
+    assert!(state.is_pending("assets.model"));
+}
+
+// Finding B (third review): seeing the old item again says nothing of the replacement.
+
+#[tokio::test]
+async fn an_import_that_sees_only_the_old_item_leaves_the_pending_replacement_alone() {
+    let env = Env::new("import-pending-replacement");
+    let mut d = definition("thumbnail");
+    d.order = None;
+    let defs = [d];
+    env.file("hero.png", b"replacement");
+    let project = json!({"thumbnails":{"hero":{"image":"hero.png"}}});
+    let mut state = bound("thumbnails.hero", "10");
+    state.add_pending("thumbnails.hero", "t");
+    // The previous run's POST may have made item 20 and lost its response. This list shows only
+    // the old item 10, and says nothing about 20.
+    env.route(
+        Method::Get,
+        "source-language/games/100",
+        200,
+        json!({"languageCode":"en"}),
+    );
+    env.route(
+        Method::Get,
+        "game-thumbnails/games/100/images",
+        200,
+        json!({"data":[{"languageCode":"en","mediaAssets":[{"mediaAssetId":10,"mediaAssetAltText":"Hero"}]}]}),
+    );
+    assert!(!env.plan(&defs, project.clone(), &state).await.has_changes());
+    let imported = crate::import(
+        &env.client,
+        &crate::ImportInput {
+            definitions: &defs,
+            universe: "100",
+            project_dir: &env.dir,
+            state: &state,
+            options: crate::ImportOptions {
+                download_files: false,
+                overwrite_files: false,
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        imported
+            .bindings
+            .iter()
+            .any(|b| b.address == "thumbnails.hero" && b.id == "10")
+    );
+    // Import says the entry is still there, and how to settle it.
+    let said = imported
+        .warnings
+        .iter()
+        .find(|w| w.context == "thumbnails.hero" && w.found.contains("pending"))
+        .unwrap_or_else(|| panic!("no word of the pending create: {:?}", imported.warnings));
+    assert!(said.found.contains("still pending"), "{said:?}");
+    assert!(said.found.contains("rollout state bind thumbnails.hero"));
+    assert!(said.found.contains("rollout state unbind thumbnails.hero"));
+    crate::apply_to_state(&mut state, &imported);
+    assert!(state.is_pending("thumbnails.hero"));
+    assert_eq!(state.resource("thumbnails.hero").unwrap().id, "10");
+    // So the next plan does not offer another replacement.
+    let next = env.plan(&defs, project, &state).await;
+    assert!(!next.has_changes(), "{next:?}");
+    assert_ne!(next.resources[0].action, Action::Replace);
+}
+
+// Finding D (third review): a label that is empty cannot reach a request.
+
+#[tokio::test]
+async fn a_plan_with_an_empty_label_fails_before_any_request() {
+    let env = Env::new("empty-label");
+    let defs = [definition("pass")];
+    for label in ["", "  "] {
+        let project = json!({"passes":{label:{"name":"VIP"}}});
+        let error = plan(
+            &env.client,
+            &PlanInput {
+                definitions: &defs,
+                sections: project.as_object().unwrap(),
+                state: &State::new(),
+                universe: "100",
+                project_dir: &env.dir,
+            },
+        )
+        .await
+        .unwrap_err();
+        match error {
+            EngineError::Invalid { location, message } => {
+                assert_eq!(location, format!("passes.{label:?}"));
+                assert_eq!(message, "a label cannot be empty");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+    assert!(env.transport.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_project_with_an_empty_label_is_refused_where_it_is_read() {
+    let text = "environments:\n  test:\n    universe: '100'\npasses:\n  '':\n    name: VIP\n";
+    let error = crate::Project::from_yaml_str(text).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("passes.\"\": a label cannot be empty"),
+        "{error}"
+    );
+}
+
+// The known gap: a change the plan offers and apply always skips is a skip in the plan.
+
+#[tokio::test]
+async fn a_property_written_with_one_the_project_does_not_set_is_a_skip_in_the_plan() {
+    let env = Env::new("together-skip");
+    let defs = [definition("experience")];
+    env.route(
+        Method::Get,
+        "cloud/v2/universes/100",
+        200,
+        json!({"twitchSocialLink":{"title":"Old"}}),
+    );
+    let project = json!({"experience":{"socialLinks":{"twitch":{"title":"New"}}}});
+    let planned = env.plan(&defs, project.clone(), &State::new()).await;
+    // The live address cannot be read, and the project sets none: the title cannot be written
+    // alone, and the plan says so instead of offering it.
+    assert!(!planned.has_changes(), "{planned:?}");
+    assert_eq!(planned.resources[0].action, Action::None);
+    assert!(planned.resources[0].changes.is_empty());
+    let skip = planned.resources[0]
+        .skipped
+        .iter()
+        .find(|s| s.name == "socialLinks.twitch.title")
+        .unwrap_or_else(|| panic!("{:?}", planned.resources[0]));
+    assert!(
+        skip.reason.contains("socialLinks.twitch.uri"),
+        "the reason names the missing companion: {}",
+        skip.reason
+    );
+    // Apply agrees: nothing is sent, and it has no change to skip.
+    let report = env.apply(&defs, project, &mut State::new()).await;
+    assert!(env.writes().is_empty());
+    assert_eq!(report.resources[0].outcome, Outcome::Unchanged);
+    assert!(
+        report.resources[0]
+            .skipped
+            .iter()
+            .any(|s| s.name == "socialLinks.twitch.title")
+    );
+    env.assert_writes_are_among(&[]);
+}
+
+#[tokio::test]
+async fn a_skip_for_a_missing_companion_is_carried_to_every_change_that_depends_on_it() {
+    let env = Env::new("together-chain");
+    // p and q are written into the discord link, q and r into the twitch link: p, q and r go
+    // together. s is written on its own.
+    let d = Definition::from_yaml_str(
+        r#"
+kind: experience
+singleton: true
+read:
+  cloud:
+    op: GET apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+update:
+  cloud:
+    op: PATCH apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+    body: json
+    mask: updateMask
+properties:
+  p:
+    type: string
+    read: cloud:/discordSocialLink/title
+    write: cloud:/discordSocialLink/title
+  q:
+    type: string
+    read: cloud:/discordSocialLink/uri
+    write: [cloud:/discordSocialLink/uri, cloud:/twitchSocialLink/title]
+  r:
+    type: string
+    read: cloud:/twitchSocialLink/uri
+    write: cloud:/twitchSocialLink/uri
+  s:
+    type: string
+    read: cloud:/visibility
+    write: cloud:/visibility
+"#,
+    )
+    .unwrap();
+    env.route(
+        Method::Get,
+        "cloud/v2/universes/100",
+        200,
+        json!({"discordSocialLink":{"title":"old","uri":"old"},"twitchSocialLink":{"title":"old","uri":"old"},"visibility":"PRIVATE"}),
+    );
+    let defs = [d];
+    // p changes and q is set; r is not set, and r is written with q.
+    let project = json!({"experience":{"p":"new","q":"old","s":"PUBLIC"}});
+    let planned = env.plan(&defs, project.clone(), &State::new()).await;
+    let resource = &planned.resources[0];
+    let skipped: Vec<&str> = resource.skipped.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(skipped, ["p"], "{resource:?}");
+    assert!(resource.skipped[0].reason.contains("`r`"), "{resource:?}");
+    let changed: Vec<&str> = resource.changes.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(changed, ["s"]);
+    env.route(Method::Patch, "cloud/v2/universes/100", 200, json!({}));
+    let report = env.apply(&defs, project, &mut State::new()).await;
+    assert_eq!(env.writes().len(), 1);
+    assert_eq!(body(&env.writes()[0]), json!({"visibility":"PUBLIC"}));
+    assert_eq!(report.resources[0].outcome, Outcome::Updated, "{report:?}");
 }

@@ -29,7 +29,28 @@ pub enum StateError {
     NotAnObject,
     #[error("state format {found} is newer than supported format {supported}")]
     NewerFormat { found: u64, supported: u64 },
+    /// A key rollout relies on for safety is there and is not what it must be. The state is not
+    /// read at all: using it would lose what the key records.
+    #[error(
+        "`{key}` in the state must be {expected}, and it is {found}. The state must be repaired by hand, or rolled back to an earlier revision by hand, before rollout will read it"
+    )]
+    Malformed {
+        key: String,
+        expected: String,
+        found: String,
+    },
 }
+
+/// The keys of a state that rollout reads and writes itself. A kept copy of an unknown key is
+/// never written over one of these.
+const KNOWN_KEYS: [&str; 6] = [
+    "format",
+    "serial",
+    "writtenBy",
+    "writtenAt",
+    "resources",
+    "pendingCreates",
+];
 
 /// Recorded hash and remote ID for one uploaded file.
 #[derive(Debug, Clone, PartialEq)]
@@ -272,12 +293,15 @@ impl State {
                             pending.insert(address, PendingCreate { at });
                         }
                     }
+                    // The record that stops a create from being sent twice: if it cannot be read,
+                    // nothing can be said of what was started, and writing anything would hide it.
                     other => {
-                        warnings.push(LoadWarning {
-                            path: "pendingCreates".to_owned(),
-                            message: format!("expected object, found {}", kind_of(&other)),
+                        return Err(StateError::Malformed {
+                            key: "pendingCreates".to_owned(),
+                            expected: "an object of the creates that were started, by address"
+                                .to_owned(),
+                            found: kind_of(&other).to_owned(),
                         });
-                        extra.insert(key, other);
                     }
                 },
                 _ => {
@@ -347,7 +371,10 @@ impl State {
         }
 
         for (key, value) in &self.extra {
-            map.insert(key.clone(), value.clone());
+            // What was kept is for keys rollout does not know: never a copy of one it writes.
+            if !KNOWN_KEYS.contains(&key.as_str()) {
+                map.insert(key.clone(), value.clone());
+            }
         }
 
         Value::Object(map)
@@ -369,17 +396,23 @@ impl State {
     /// Record that `label` is the Roblox resource `id`. Keeps existing file bindings if the ID is
     /// unchanged; clears them if it changed.
     ///
-    /// Binding an address also ends its pending create: the item's ID is recorded now.
+    /// Binding an address to an ID it did not have (it was not bound, or it was bound to another
+    /// ID) ends its pending create: the new item's ID is recorded now. Binding it to the ID it
+    /// already has does not: a pending create of an address that is bound is a replacement that
+    /// was started, and it says the fate of the **new** item is unknown, which seeing the old one
+    /// again does not change. Whoever settles it by hand (`rollout state bind`, `unbind`) calls
+    /// [`State::clear_pending`] too.
     pub fn bind(&mut self, label: &str, id: &str) {
-        self.pending.remove(label);
         self.unparsed_resources.remove(label);
         if let Some(existing) = self.resources.get_mut(label) {
             if existing.id != id {
+                self.pending.remove(label);
                 existing.id = id.to_owned();
                 existing.files.clear();
                 existing.unparsed_files.clear();
             }
         } else {
+            self.pending.remove(label);
             self.resources
                 .insert(label.to_owned(), ResourceState::new(id));
         }

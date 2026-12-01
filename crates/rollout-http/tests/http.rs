@@ -410,7 +410,10 @@ async fn csrf_handshake_reuses_token_and_avoids_infinite_loops() {
     let first = sender
         .send(
             post_request("https://example.test/a"),
-            SendOptions { csrf: true },
+            SendOptions {
+                csrf: true,
+                ..SendOptions::default()
+            },
         )
         .await
         .unwrap();
@@ -420,7 +423,10 @@ async fn csrf_handshake_reuses_token_and_avoids_infinite_loops() {
     let second = sender
         .send(
             post_request("https://example.test/b"),
-            SendOptions { csrf: true },
+            SendOptions {
+                csrf: true,
+                ..SendOptions::default()
+            },
         )
         .await
         .unwrap();
@@ -463,7 +469,10 @@ async fn csrf_handshake_reuses_token_and_avoids_infinite_loops() {
     let third = sender
         .send(
             post_request("https://example.test/c"),
-            SendOptions { csrf: true },
+            SendOptions {
+                csrf: true,
+                ..SendOptions::default()
+            },
         )
         .await
         .unwrap();
@@ -484,7 +493,10 @@ async fn csrf_handshake_reuses_token_and_avoids_infinite_loops() {
     let drained = sender
         .send(
             post_request("https://example.test/drain"),
-            SendOptions { csrf: false },
+            SendOptions {
+                csrf: false,
+                ..SendOptions::default()
+            },
         )
         .await
         .unwrap();
@@ -500,7 +512,10 @@ async fn csrf_handshake_reuses_token_and_avoids_infinite_loops() {
     let fourth = sender
         .send(
             post_request("https://example.test/d"),
-            SendOptions { csrf: true },
+            SendOptions {
+                csrf: true,
+                ..SendOptions::default()
+            },
         )
         .await
         .unwrap();
@@ -528,7 +543,10 @@ async fn csrf_handshake_skipped_when_disabled_and_does_not_count_as_attempt() {
     let resp = sender
         .send(
             post_request("https://example.test/no-csrf"),
-            SendOptions { csrf: false },
+            SendOptions {
+                csrf: false,
+                ..SendOptions::default()
+            },
         )
         .await
         .unwrap();
@@ -555,7 +573,10 @@ async fn csrf_handshake_skipped_when_disabled_and_does_not_count_as_attempt() {
     let resp = sender
         .send(
             get_request("https://example.test/csrf-then-503"),
-            SendOptions { csrf: true },
+            SendOptions {
+                csrf: true,
+                ..SendOptions::default()
+            },
         )
         .await
         .unwrap();
@@ -575,7 +596,10 @@ async fn non_retryable_4xx_returned_immediately() {
         let resp = sender
             .send(
                 get_request("https://example.test/err"),
-                SendOptions { csrf: true },
+                SendOptions {
+                    csrf: true,
+                    ..SendOptions::default()
+                },
             )
             .await
             .unwrap();
@@ -848,4 +872,182 @@ async fn system_clock_basic() {
     clock.sleep(Duration::ZERO).await;
     let t1 = clock.now();
     assert!(t1 >= t0);
+}
+
+// `SendOptions::dispatch_by`: the time by which a request may still be dispatched.
+
+fn by(seconds: u64) -> SendOptions {
+    SendOptions {
+        dispatch_by: Some(Duration::from_secs(seconds)),
+        ..SendOptions::default()
+    }
+}
+
+#[tokio::test]
+async fn nothing_is_dispatched_at_or_after_the_time_allowed() {
+    for (now, allowed) in [(10, 10), (11, 10)] {
+        let transport = FakeTransport::new();
+        let clock = FakeClock::new();
+        clock.advance(Duration::from_secs(now));
+        transport.push_response(200, vec![], "ok");
+        let sender = Sender::new(transport.clone(), clock, RetryPolicy::default());
+        let error = sender
+            .send(post_request("https://example.test/w"), by(allowed))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            SendError::TooLate {
+                attempts: 0,
+                outcome_unknown: false
+            }
+        );
+        assert!(
+            error
+                .to_string()
+                .contains("time allowed ran out before the request could be sent")
+        );
+        assert!(transport.requests().is_empty());
+    }
+}
+
+#[tokio::test]
+async fn a_request_in_time_is_sent_and_a_wait_that_would_end_late_is_not_slept() {
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    for _ in 0..3 {
+        transport.push_response(
+            429,
+            vec![("retry-after".to_owned(), "120".to_owned())],
+            "slow down",
+        );
+    }
+    transport.push_response(200, vec![], "ok");
+    let sender = Sender::new(transport.clone(), clock.clone(), RetryPolicy::default());
+    // Attempts at 0 and 120 and 240 are in time; the wait after the third would end at 360, which
+    // is not before 300, so it is not slept and the fourth request is not sent.
+    let error = sender
+        .send(post_request("https://example.test/w"), by(300))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        SendError::TooLate {
+            attempts: 3,
+            outcome_unknown: false
+        }
+    );
+    assert_eq!(transport.requests().len(), 3);
+    assert_eq!(
+        clock.sleeps(),
+        vec![Duration::from_secs(120), Duration::from_secs(120)]
+    );
+    assert_eq!(clock.now(), Duration::from_secs(240));
+}
+
+#[tokio::test]
+async fn an_attempt_that_may_have_been_acted_on_is_reported_when_time_runs_out_after_it() {
+    // (the answer, its Retry-After, whether the attempt may have been acted on)
+    for (first, retry_after, expect_unknown) in [(503u16, None, true), (429, Some("50"), false)] {
+        let transport = FakeTransport::new();
+        let clock = FakeClock::new();
+        let headers = retry_after
+            .map(|seconds| vec![("retry-after".to_owned(), seconds.to_owned())])
+            .unwrap_or_default();
+        transport.push_response(first, headers, "no");
+        transport.push_response(200, vec![], "ok");
+        let sender = Sender::new(transport.clone(), clock, RetryPolicy::default());
+        // The backoff is 500 ms and the Retry-After 50 s: both end after 400 ms.
+        let options = SendOptions {
+            dispatch_by: Some(Duration::from_millis(400)),
+            ..SendOptions::default()
+        };
+        let error = sender
+            .send(get_request("https://example.test/r"), options)
+            .await
+            .unwrap_err();
+        assert_eq!(
+            error,
+            SendError::TooLate {
+                attempts: 1,
+                outcome_unknown: expect_unknown
+            },
+            "{first}"
+        );
+        assert_eq!(transport.requests().len(), 1);
+    }
+}
+
+#[tokio::test]
+async fn a_transport_error_is_reported_as_possibly_acted_on_when_time_runs_out() {
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    transport.push_error(TransportError::Timeout);
+    transport.push_response(200, vec![], "ok");
+    let sender = Sender::new(transport.clone(), clock, RetryPolicy::default());
+    let options = SendOptions {
+        dispatch_by: Some(Duration::from_millis(400)),
+        ..SendOptions::default()
+    };
+    let error = sender
+        .send(get_request("https://example.test/r"), options)
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        SendError::TooLate {
+            attempts: 1,
+            outcome_unknown: true
+        }
+    );
+}
+
+#[tokio::test]
+async fn a_rate_limit_wait_that_would_end_late_is_not_slept() {
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    transport.push_response(200, vec![], "ok");
+    transport.push_response(200, vec![], "ok");
+    let sender = Sender::new(transport.clone(), clock.clone(), RetryPolicy::default());
+    sender.rate_limiter().set_limit(
+        "op",
+        RateLimit {
+            max: 1,
+            per: Duration::from_secs(100),
+        },
+    );
+    let mut first = get_request("https://example.test/a");
+    first.rate_limit_key = Some("op".to_owned());
+    let mut second = get_request("https://example.test/b");
+    second.rate_limit_key = Some("op".to_owned());
+    assert_eq!(sender.send(first, by(60)).await.unwrap().status, 200);
+    // The next token is 100 seconds away, past the 60 allowed.
+    let error = sender.send(second, by(60)).await.unwrap_err();
+    assert_eq!(
+        error,
+        SendError::TooLate {
+            attempts: 0,
+            outcome_unknown: false
+        }
+    );
+    assert_eq!(transport.requests().len(), 1);
+    assert!(clock.sleeps().is_empty());
+}
+
+#[tokio::test]
+async fn a_request_with_no_time_limit_waits_as_before() {
+    let transport = FakeTransport::new();
+    let clock = FakeClock::new();
+    transport.push_response(429, vec![("retry-after".to_owned(), "120".to_owned())], "");
+    transport.push_response(200, vec![], "ok");
+    let sender = Sender::new(transport, clock.clone(), RetryPolicy::default());
+    let resp = sender
+        .send(
+            post_request("https://example.test/w"),
+            SendOptions::default(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(resp.status, 200);
+    assert_eq!(clock.sleeps(), vec![Duration::from_secs(120)]);
 }
