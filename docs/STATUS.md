@@ -1,10 +1,10 @@
 # Status
 
-Last updated: 2026-12-01 05:10
+Last updated: 2026-12-01 05:54
 
 ## Progress
 
-**Overall: about 67%.**
+**Overall: about 69%.**
 
 Each milestone's weight is its share of the estimated work, taken from the token estimate in `docs/12-build-agents.md`. That estimate has not been tested against a finished milestone, so treat the overall figure as rough. Overall is the sum of weight × done.
 
@@ -13,17 +13,17 @@ Each milestone's weight is its share of the estimated work, taken from the token
 | M0 Scaffold | 1% | 100% | Workspace, lints, pinned spec, CI file, `.env.example`. |
 | M1 Spec and generic client | 9% | 100% | Five crates built and reviewed. The live check passed through the real binary. The forgiveness suite covers three response shapes. |
 | M2 Spec watcher | 5% | 85% | The diff, the report and pin commands, the hourly workflow, and classification by what rollout uses are committed. The workflow has never run: it needs the repository pushed, with the workflow on the default branch. |
-| M3 State | 5% | 87% | The format, storage trait, lock logic, two local backends, the data store backend, rollback and renaming a label, and `rollout state show`, `history`, `rollback`, `mv` and `unlock` are committed. The data store backend is written from the documentation and is not used yet. Left: the live check of conditional writes, and switching the binary to it. |
+| M3 State | 5% | 92% | The format, storage trait, lock logic, two local backends, the data store backend, and every `rollout state` command: `show`, `history`, `rollback`, `mv`, `bind`, `unbind`, `unlock`, `push` and `pull`. A project can keep its state in a data store with `state: datastore`; it is off by default and warns, because the backend is written from the documentation and has never run against Roblox. Left: that live check, then making the data store the default. |
 | M4 Read-only resources | 15% | 100% | Definitions, reader, `plan` and `import`, in the engine and the binary. Live on the sandbox: import, then a plan with no changes. |
 | M5 Writes for the core resources | 15% | 65% | Everything is built and passes offline: the write model, multipart bodies, write keys for the five core definitions, `apply` in the engine, and `rollout apply` and `rollout outputs`. Every write test runs over a fake transport, and the contract check finds every written field in the pinned spec. **No write has been made against Roblox.** Left: the sandbox round trips this milestone's definition of done rests on, and whatever they contradict. |
 | M6 Cookie auth and legacy settings | 8% | 85% | Cookie auth, the cookie-only settings as reads, `auth: key-only`, skipping with a reason for reads and now for writes, and `rollout doctor` are done; the reads are checked live. The cookie-only settings have write keys, checked against the spec only. Left: the live check of those writes. |
 | M7 Patching in projects | 5% | 95% | Overlays for the spec and for definitions, three built-in ones, `rollout patch check` (which now reports a definition patch that changes nothing) and `rollout patch new`, and the worked example in the user guide. Pass-through `extra` fields are dropped by decision and rejected with a pointer to patches. Left: showing in the plan that a property comes from an undocumented operation. |
-| M8 The rest of the coverage table | 28% | 28% | Nine kinds beyond the core five are built in: secrets, notification strings, events, matchmaking player attributes, server attributes and scoring configurations, analytics alerts, log attribute rules, and thumbnails with their order and alt text. The experience has its source language and icon. The format gained what these needed: values read once and used to address other calls, choosing an array element, a value in a parameter, whole list and map values, ordered kinds, replacing an item, and filtered lists. Every definition validates against the pinned spec. Each list call has run live, read-only, where the key's scopes allow; nothing else of theirs has. The README table is generated and checked in CI: 14 kinds, 145 properties, 30 probed live, none verified by a write. Left, from `docs/14`: assets (in progress), the rest of localization, configs, experiments, plugins, homepage thumbnails, ad campaigns, and data that changes while a game runs. |
+| M8 The rest of the coverage table | 28% | 35% | Ten kinds beyond the core five are built in: secrets, notification strings, events, matchmaking player attributes, server attributes and scoring configurations, analytics alerts, log attribute rules, thumbnails with their order and alt text, and assets with upload, new versions, archive and restore. The experience has its source language and icon. The format gained what these needed (see `docs/13`). Every definition validates against the pinned spec. Each list call has run live, read-only, where the key's scopes allow; nothing else of theirs has. The README table is generated and checked in CI: 15 kinds, 153 properties, 30 probed live, none verified by a write; the hand-written tables of what Roblox allows were re-checked row by row. Left, from `docs/14`: the rest of localization, configs, experiments, plugins, the Creator Store listing, homepage thumbnails, ad campaigns, and data that changes while a game runs. |
 | M9 Hardening and release | 9% | 50% | A user guide of seven pages, written from the code, including moving from Mantle. `rollout check`, which reads a live experience through every definition and reports what does not match, with a nightly workflow that opens an issue. A release workflow for five targets. CI runs the contract and coverage checks. Six fixes from writing the guide. No workflow has run: the repository is not pushed. Left: a page on continuous deployment, which waits on state being shared between machines, and a first real release. |
 
 Work in progress counts as zero until the director has reviewed and committed it.
 
-How the figure has moved, by the time of the commit that changed it: 6% at 00:41, 25% at 01:15, 40% at 01:33, 50% at 02:09, 54% at 02:33, 56% at 03:20, 58% at 03:37, 62% at 04:09, 64% at 04:34, 67% at 05:10. The pace fell after 02:30 for three reasons. About 8 points wait on the owner's go-ahead to write to the sandbox. M8 is 28 points spread over some 32 resources, most of which need a format extension first, and those extensions pass through one crate. And hardening found by review and by live reads (a missing field read as unset; import stopping at one failed list) moves no milestone.
+How the figure has moved, by the time of the commit that changed it: 6% at 00:41, 25% at 01:15, 40% at 01:33, 50% at 02:09, 54% at 02:33, 56% at 03:20, 58% at 03:37, 62% at 04:09, 64% at 04:34, 67% at 05:10, 69% at 05:54. The pace fell after 02:30 for three reasons. About 8 points wait on the owner's go-ahead to write to the sandbox. M8 is 28 points spread over some 32 resources, most of which need a format extension first, and those extensions pass through one crate. And hardening found by review and by live reads (a missing field read as unset; import stopping at one failed list) moves no milestone.
 
 ## Done
 
@@ -47,17 +47,15 @@ The live results are in `docs/09-verification.md`.
 
 ## In progress
 
-| Work | Implementer | Milestone | Started |
-|---|---|---|---|
-| What assets need: waiting for an operation, a JSON document in a form field, kinds that cannot be listed, `rollout state bind` and `unbind`, and importing a file from an item's own URL. The specification is in `docs/13`, marked as not built. | Claude Sonnet | M8 | 05:10 |
+Nothing is running. The next briefs are listed below.
 
 ## Next
 
 1. With the owner's go-ahead, the sandbox round trips, in this order: conditional writes to the state data store; one experience setting through the key and one through the cookie; a place setting; then a pass, a product, a badge and a notification string, each created, updated and removed. Record each in `docs/09-verification.md`, and fix what the live API contradicts. Then probe which fields the pass, product and badge reads leave out when unset.
 2. `rollout doctor` should build its transport with `Redirects::None`, now that the HTTP crate has it.
-3. The asset definition, once the work in progress lands.
+3. Plugins as a kind (known IDs, no list), and the Creator Store listing of an asset.
 4. `rollout import` for a project with several environments: today it merges into the shared sections and its download paths leave out the environment, so each import has to be tidied by hand.
-5. Let a project choose the data store for its state, off by default, so it is ready the moment step 1 has checked it. Then a guide page on continuous deployment, which is not practical while state is a local folder.
+5. A guide page on continuous deployment, now that a project can keep its state in a data store; it must say that the data store has not been checked against Roblox.
 6. Make the data store the default for state, once step 1 has checked it.
 
 ## Waiting on the project owner
@@ -94,6 +92,8 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01,
 - **Renaming a label in the project file alone is a remove and a create.** For a pass that takes the old one off sale and makes a second. Run `rollout state mv` first.
 - **Thumbnails, the icon and the source language need a scope the test key lacks.** With an API key they go through the localization operations, which need `universe.localization:read`. Without it they are skipped with that reason. None of them has been read live.
 - **Three things about thumbnails the spec does not say.** Whether a thumbnail's ID is an asset ID (the import download assumes it is), whether the order call must list every image (rollout sends them all), and whether the list's order is the display order.
+- **An archived asset cannot be restored and edited in one apply.** A call chosen by a property's value runs after the calls that write fields, so the edit would reach the asset while it is still archived. Restore first, then edit.
+- **The spec does not say which asset types an upload accepts.** The definition lists all ninety, and Roblox will refuse some.
 - **A secret's value cannot be written.** Roblox wants it encrypted with the experience's public key, and rollout has no encryption yet. The definition leaves the value out, so rollout cannot create a secret, only change the domain of one that exists and delete one. Adding the encryption means a new dependency, which is the owner's call.
 - **A failed write may be sent up to four times.** The client treats PATCH, PUT and DELETE as safe to repeat and retries them on a 5xx. That is right for the writes defined so far, which set values rather than add to them. A POST is never retried.
 - **Matchmaking updates have no field mask.** The spec does not say whether a PATCH that omits nested defaults or weights keeps them or clears them. rollout sends only what changed. Check live before relying on it.
@@ -105,6 +105,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-01 05:54 | Claude (director) | Assets as a kind, with waiting for an operation, a JSON document in a form field, and kinds that cannot be listed. `state: datastore`, `state push`, `pull`, `bind`, `unbind`. The README's hand-written tables re-checked. | A kind with no `list` and an import entry with only a `url` each name no operation: anything that walks a definition's operations (doctor, the contract tool, `rollout check`) must skip them. When two workers' changes meet in the same files, gate them together and commit them together. |
 | 2026-12-01 05:10 | Claude (director) | The `json` type, ordered kinds, replacing an item, filtered lists; thumbnails as a kind; event and alert list fields; the Mantle page. | A kind that uses a new format feature breaks the tests that say "no built-in kind uses it": update those when registering. `rollout check` and `rollout import` against the sandbox are the two read-only live checks to run after registering a kind. |
 | 2026-12-01 04:34 | Claude (director) | `rollout check` with its nightly workflow, six fixes from the guide, `state mv`, a no-redirect transport, `rollout init` and `spec status`. | Commit only through a whole-workspace gate that checks the test result, not just formatting: one commit went in behind a failing run before that was in place. Tests that share a helper must not share a scratch directory. `rollout check --universe <id>` is the quickest read-only health check of every definition. |
 | 2026-12-01 04:09 | Claude (director) | Context values, array selection and a value in a parameter; the experience's source language and icon; the generated README table; `state rollback`; the user guide; the release workflow. | The guide's author listed fourteen places where behaviour surprised them; the ones worth fixing are item 2 under Next. A context value is read only when a read, list, import or write uses it: keep it that way, or every plan pays for it. Antigravity's headless mode sometimes refuses a file read and exits with no output; rerun it, and check the log's size before trusting a zero exit. |
