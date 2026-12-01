@@ -24,7 +24,7 @@ mod rollback_tests;
 mod tests;
 
 pub use bind::{BindError, Rebound, bind_binding, unbind_binding};
-pub use datastore::{DataStoreBackend, DataStoreNames};
+pub use datastore::{DATA_STORE_OPERATIONS, DataStoreBackend, DataStoreNames};
 pub use file::FileStore;
 pub use format::{FORMAT, FileBinding, LoadWarning, ResourceState, State, StateError};
 pub use lock::{acquire_lock, release_lock};

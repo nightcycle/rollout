@@ -18,6 +18,8 @@ pub struct Project {
     pub environments: Vec<Environment>,
     /// Authentication mode (`allow-cookie` by default).
     pub auth: AuthMode,
+    /// Where each environment keeps its state (`local` by default).
+    pub state: StateBackend,
     /// Resource sections (`experience`, `places`, `passes`, ...) in file order.
     pub sections: Map<String, Value>,
 }
@@ -37,6 +39,14 @@ pub enum AuthMode {
     #[default]
     AllowCookie,
     KeyOnly,
+}
+
+/// The storage selected for every environment in a project.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum StateBackend {
+    #[default]
+    Local,
+    DataStore,
 }
 
 /// Error returned while loading, saving, or selecting from a [`Project`].
@@ -73,6 +83,7 @@ impl Project {
 
         let mut environments: Option<Vec<Environment>> = None;
         let mut auth = AuthMode::default();
+        let mut state = StateBackend::default();
         let mut sections = Map::new();
 
         for (key_val, value) in root {
@@ -92,6 +103,13 @@ impl Project {
                 }
                 "auth" => {
                     auth = parse_auth(value)?;
+                }
+                "state" => {
+                    state = match value.as_str() {
+                        Some("local") => StateBackend::Local,
+                        Some("datastore") => StateBackend::DataStore,
+                        _ => return Err(invalid("state", "expected `local` or `datastore`")),
+                    };
                 }
                 _ => {
                     let YamlValue::Mapping(mapping) = value else {
@@ -116,11 +134,12 @@ impl Project {
         Ok(Project {
             environments,
             auth,
+            state,
             sections,
         })
     }
 
-    /// The file as YAML: `environments`, then `auth` only when it is not the default,
+    /// The file as YAML: `environments`, then non-default `auth` and `state`,
     /// then the sections in order.
     pub fn to_yaml_string(&self) -> Result<String, ProjectError> {
         let mut root = YamlMapping::new();
@@ -167,8 +186,15 @@ impl Project {
             );
         }
 
+        if self.state == StateBackend::DataStore {
+            root.insert(
+                YamlValue::String("state".to_owned()),
+                YamlValue::String("datastore".to_owned()),
+            );
+        }
+
         for (name, value) in &self.sections {
-            if name == "environments" || name == "auth" {
+            if matches!(name.as_str(), "environments" | "auth" | "state") {
                 return Err(invalid(name, format!("section name `{name}` is reserved")));
             }
             root.insert(YamlValue::String(name.clone()), json_to_yaml(value));

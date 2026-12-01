@@ -17,6 +17,16 @@ const OP_DELETE_ENTRY: &str =
     "DELETE apis/cloud/v2/universes/{universe_id}/data-stores/{data_store_id}/entries/{entry_id}";
 const OP_LIST_REVISIONS: &str = "GET apis/cloud/v2/universes/{universe_id}/data-stores/{data_store_id}/entries/{entry_id}:listRevisions";
 
+/// Operations used by this backend, including locking and history. Consumers can
+/// look up their authentication requirements in the same spec as the client.
+pub const DATA_STORE_OPERATIONS: [&str; 5] = [
+    OP_GET_ENTRY,
+    OP_CREATE_ENTRY,
+    OP_UPDATE_ENTRY,
+    OP_DELETE_ENTRY,
+    OP_LIST_REVISIONS,
+];
+
 const MAX_HISTORY_PAGES: usize = 20;
 
 /// What a non-success response to a write means.

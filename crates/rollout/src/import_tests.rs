@@ -370,10 +370,16 @@ fn new_report() -> String {
     let filled = ["places", "passes", "products", "badges"];
     let mut empty = String::new();
     for definition in rollout_resources::builtin().unwrap() {
-        if let Some(section) = definition.section
+        if let Some(section) = &definition.section
             && !filled.contains(&section.as_str())
         {
-            empty.push_str(&format!("{section}: none\n"));
+            if definition.list.is_none() {
+                empty.push_str(&format!(
+                    "{section}: none in state (Roblox cannot list these; adopt one with rollout state bind)\n"
+                ));
+            } else {
+                empty.push_str(&format!("{section}: none\n"));
+            }
         }
     }
     format!(
@@ -926,20 +932,15 @@ properties: {}
         );
         String::from_utf8(out).unwrap()
     };
-    // Nothing in state: the kind is skipped, with the reason.
+    // Nothing in state: the kind's own line says why there is nothing, and it is not a skip.
     let text = report(Vec::new());
     assert!(
         text.contains(
-            "assets: skipped
-"
+            "assets: none in state (Roblox cannot list these; adopt one with rollout state bind)"
         ),
         "{text}"
     );
-    assert!(
-        text.contains("  assets: Roblox cannot list these;"),
-        "{text}"
-    );
-    assert!(text.contains("rollout state bind"), "{text}");
+    assert!(!text.contains("Skipped"), "{text}");
     // Items in state are listed, and the reason is still given.
     let text = report(vec![Binding {
         address: "assets.logo".to_owned(),
@@ -952,8 +953,6 @@ properties: {}
         ),
         "{text}"
     );
-    assert!(
-        text.contains("  assets: Roblox cannot list these;"),
-        "{text}"
-    );
+    // With items in state there is nothing more to say about listing, and still no skip.
+    assert!(!text.contains("Skipped"), "{text}");
 }

@@ -9,7 +9,7 @@ my-game/
 ├── rollout.yml       the project file
 ├── assets/           files that rollout.yml points at (import puts them here)
 ├── patches/          your own fixes for Roblox API changes (optional)
-├── .rollout/state/   rollout's state, one folder per environment
+├── .rollout/state/   local state, if selected; one folder per environment
 └── .env              credentials; never commit this
 ```
 
@@ -28,6 +28,7 @@ environments:
         visibility: public
 
 auth: key-only        # optional
+state: local          # optional; datastore keeps state in each experience
 
 experience:
   visibility: private
@@ -45,9 +46,9 @@ passes:
     icon: passes/vip.png
 ```
 
-The top-level keys are `environments`, `auth`, and one key for each **section** (`experience`, `places`, `passes` and so on). The file is read as YAML. `environments` is required.
+The top-level keys are `environments`, `auth`, `state`, and one key for each **section** (`experience`, `places`, `passes` and so on). The file is read as YAML. `environments` is required.
 
-A top-level key that is not `environments`, `auth` or a known section is an error when you run `plan` or `apply`: `unknown section; known sections: ...`. This catches typos before any call is made.
+A top-level key that is not `environments`, `auth`, `state` or a known section is an error when you run `plan` or `apply`: `unknown section; known sections: ...`.
 
 ## Environments
 
@@ -103,6 +104,18 @@ auth: key-only
 ```
 
 `allow-cookie` is the default. `key-only` stops rollout from ever sending a cookie, even if one is set. A property that needs a cookie is then noted in `plan` as one apply will skip, skipped in `apply` with the reason, and makes `rollout doctor` report that the project needs a cookie. See [Authentication](authentication.md).
+
+## `state`
+
+```yaml
+state: datastore
+```
+
+`local` is the default: state stays in `.rollout/state/<env>/`. `datastore` keeps each environment's state in its `universe`, in the data store named `rollout`, under the entries `state` and `lock`. It does not read or write the local state folder. No other setting is accepted. This is a top-level setting for all environments, not a resource section or an environment override.
+
+**The data store backend has not yet been checked against Roblox.** Every command that uses it prints a warning. Keep a copy of `rollout state show --env production --json` until the live check has confirmed it. Each machine or CI run needs `ROLLOUT_API_KEY`, including for `outputs` and the `state` commands. `rollout doctor` lists the required data store scopes from the spec. Local state commands continue to work without credentials or requests.
+
+Changing the setting does not move existing state. Run `rollout state push --env production` to copy the local snapshot to the data store, then select `datastore`. Run `rollout state pull --env production` to copy back, then select `local`. Both commands accept `--project <dir>`, always need the API key, and use those directions whatever the setting says. They refuse an empty source or an occupied destination. `--force` allows replacing the destination as a new revision, still under its lock and version check. The source is kept. See [State](state.md) for the workflow and limits.
 
 ## Sections and properties
 

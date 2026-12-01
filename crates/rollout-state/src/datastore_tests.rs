@@ -16,6 +16,30 @@ use crate::{
 const UNIVERSE: &str = "123456789";
 const FAKE_API_KEY: &str = "sk-rollout-fake-api-key-987654321";
 
+#[test]
+fn advertised_operations_resolve_and_cover_state_locks_and_history() {
+    let spec = embedded_spec();
+    let operations: Vec<_> = crate::DATA_STORE_OPERATIONS
+        .iter()
+        .map(|id| spec.operation(id).unwrap())
+        .collect();
+    assert_eq!(operations.len(), 5);
+    let methods: Vec<_> = crate::DATA_STORE_OPERATIONS
+        .iter()
+        .map(|id| id.split_once(' ').unwrap().0)
+        .collect();
+    assert_eq!(methods, ["GET", "POST", "PATCH", "DELETE", "GET"]);
+    assert!(crate::DATA_STORE_OPERATIONS[4].ends_with(":listRevisions"));
+    for operation in operations {
+        let transport = operation
+            .transports
+            .iter()
+            .find(|t| t.auth.api_key)
+            .unwrap();
+        assert!(!transport.scopes.is_empty(), "{}", operation.id);
+    }
+}
+
 fn embedded_spec() -> Arc<Spec> {
     static SPEC: OnceLock<Arc<Spec>> = OnceLock::new();
     Arc::clone(SPEC.get_or_init(|| Arc::new(Spec::embedded().unwrap())))

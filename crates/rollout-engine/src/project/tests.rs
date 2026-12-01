@@ -41,6 +41,54 @@ passes:
     icon: passes/ship-of-the-line.png
 "#;
 
+#[test]
+fn state_defaults_to_local_and_explicit_local_is_omitted_on_write() {
+    for setting in ["", "state: local\n"] {
+        let project = Project::from_yaml_str(&format!("{EXAMPLE_YAML}{setting}")).unwrap();
+        assert_eq!(project.state, super::StateBackend::Local);
+        assert!(!project.sections.contains_key("state"));
+        let saved = project.to_yaml_string().unwrap();
+        assert!(!saved.contains("\nstate:"));
+        assert_eq!(Project::from_yaml_str(&saved).unwrap(), project);
+    }
+}
+
+#[test]
+fn datastore_setting_round_trips_after_auth_before_sections() {
+    let project = Project::from_yaml_str(&format!("{EXAMPLE_YAML}state: datastore\n")).unwrap();
+    assert_eq!(project.state, super::StateBackend::DataStore);
+    assert!(!project.sections.contains_key("state"));
+    let saved = project.to_yaml_string().unwrap();
+    assert!(saved.find("\nauth:").unwrap() < saved.find("\nstate:").unwrap());
+    assert!(saved.find("\nstate:").unwrap() < saved.find("\nexperience:").unwrap());
+    assert_eq!(Project::from_yaml_str(&saved).unwrap(), project);
+    for environment in &project.environments {
+        assert!(!project.resolved_sections(environment).contains_key("state"));
+    }
+}
+
+#[test]
+fn invalid_state_names_both_accepted_values() {
+    for value in ["s3", "DataStore", "null", "42", "true", "{}", "[]"] {
+        let message = assert_invalid_at(&format!("{EXAMPLE_YAML}state: {value}\n"), "state");
+        assert!(message.contains("`local`"), "{message}");
+        assert!(message.contains("`datastore`"), "{message}");
+    }
+}
+
+#[test]
+fn state_is_a_reserved_section_when_writing() {
+    let mut project = Project::from_yaml_str(EXAMPLE_YAML).unwrap();
+    project.sections.insert("state".to_owned(), json!({}));
+    assert!(
+        project
+            .to_yaml_string()
+            .unwrap_err()
+            .to_string()
+            .contains("reserved")
+    );
+}
+
 fn assert_invalid_at(yaml: &str, expected_location: &str) -> String {
     let err = Project::from_yaml_str(yaml).unwrap_err();
     match err {

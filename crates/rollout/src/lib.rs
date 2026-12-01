@@ -17,6 +17,7 @@ mod patch;
 mod plan;
 mod spec;
 mod state;
+mod state_store;
 
 use std::io::{BufRead, Write};
 
@@ -52,13 +53,13 @@ enum Command {
     Spec(spec::SpecArgs),
     /// Check the built-in and project overlays.
     Patch(patch::PatchArgs),
-    /// Build or extend rollout.yml from a live experience and record its state. Only reads from Roblox.
+    /// Build or extend rollout.yml from live resource values and save the selected state store.
     Import(import::ImportArgs),
     /// Compare the project with the live experience and print the changes. Writes nothing.
     Plan(plan::PlanArgs),
     /// Show a plan, ask for confirmation, and apply its changes.
     Apply(apply::ApplyArgs),
-    /// Print the environment's stored Roblox IDs. Needs no credentials.
+    /// Print the environment's stored Roblox IDs. Local state needs no credentials.
     Outputs(outputs::OutputsArgs),
     /// Check what the project needs and whether its credentials work. Writes nothing.
     Doctor(doctor::DoctorArgs),
@@ -209,7 +210,7 @@ async fn run_with_input_and_patches<T: Transport, C: Clock>(
             .await;
         }
         Some(Command::Outputs(args)) if !version => {
-            return outputs::run(args, out, err).await;
+            return outputs::run(args, env, transport, clock, out, err).await;
         }
         Some(Command::Doctor(args)) if !version => {
             return doctor::run(
@@ -256,7 +257,7 @@ async fn run_with_input_and_patches<T: Transport, C: Clock>(
             .await;
         }
         Some(Command::State(args)) if !version => {
-            return state::run(args, out, err).await;
+            return state::run_at(args, now(), env, transport, clock, out, err).await;
         }
         Some(Command::Patch(args)) if !version && args.is_new() => {
             return patch::run_new(args, now, out, err);

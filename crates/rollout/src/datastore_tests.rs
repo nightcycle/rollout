@@ -1,0 +1,1227 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Mutex};
+
+use rollout_client::{Client, Credentials, Secret};
+use rollout_http::testing::FakeClock;
+use rollout_http::{
+    Body, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
+};
+use rollout_state::{
+    DataStoreBackend, DataStoreNames, FileStore, LockRecord, Revision, State, StateStore,
+    StoreError, Versioned,
+};
+use serde_json::{Value, json};
+
+use crate::apply_tests::{Project, runtime};
+use crate::context::{DATA_STORE_KEY_ERROR, DATA_STORE_WARNING};
+
+const KEY: &str = "fake-datastore-cli-key";
+const COOKIE: &str = "fake-datastore-cli-cookie";
+const NOW: u64 = 1_800_000_000;
+const ROOT: &str = "https://apis.roblox.com/cloud/v2/universes/100/data-stores/rollout/entries";
+const CLOUD: &str = "https://apis.roblox.com/cloud/v2/universes/100";
+
+enum Reply {
+    Store,
+    Json(u16, Value),
+    Conflict,
+}
+
+struct Expected {
+    method: Method,
+    url: String,
+    reply: Reply,
+}
+
+#[derive(Default)]
+struct Script {
+    expected: VecDeque<Expected>,
+    requests: Vec<HttpRequest>,
+    state: Option<Value>,
+    version: u64,
+    history: BTreeMap<String, Value>,
+    lock: Option<Value>,
+}
+
+/// A scripted fake transport with an in-memory data store. Every request must
+/// match the next expected method and complete URL; there is no network fallback.
+#[derive(Clone, Default)]
+struct FakeDataStore(Arc<Mutex<Script>>);
+
+impl FakeDataStore {
+    fn seed(&self, state: &State) {
+        let mut script = self.0.lock().unwrap();
+        script.state = Some(state.to_value());
+        script.version = 1;
+        script.history.insert("r1".to_owned(), state.to_value());
+    }
+
+    fn state(&self) -> Option<State> {
+        self.0
+            .lock()
+            .unwrap()
+            .state
+            .clone()
+            .map(|v| State::from_value(v).unwrap().0)
+    }
+
+    fn expect(&self, method: Method, suffix: &str) {
+        self.step(method, &format!("{ROOT}{suffix}"), Reply::Store);
+    }
+
+    fn step(&self, method: Method, url: &str, reply: Reply) {
+        self.0.lock().unwrap().expected.push_back(Expected {
+            method,
+            url: url.to_owned(),
+            reply,
+        });
+    }
+
+    fn json(&self, method: Method, url: &str, status: u16, value: Value) {
+        self.step(method, url, Reply::Json(status, value));
+    }
+
+    fn acquire(&self) {
+        self.expect(Method::Get, "/lock");
+        self.expect(Method::Post, "?id=lock");
+    }
+
+    fn release(&self) {
+        self.expect(Method::Get, "/lock");
+        self.expect(Method::Delete, "/lock");
+    }
+
+    fn done(&self) {
+        let script = self.0.lock().unwrap();
+        assert!(
+            script.expected.is_empty(),
+            "unconsumed requests: {:?}",
+            script
+                .expected
+                .iter()
+                .map(|s| (&s.method, &s.url))
+                .collect::<Vec<_>>()
+        );
+    }
+}
+
+fn response(status: u16, body: Value) -> HttpResponse {
+    HttpResponse {
+        status,
+        headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+        body: serde_json::to_vec(&body).unwrap(),
+    }
+}
+
+impl Transport for FakeDataStore {
+    async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        let mut script = self.0.lock().unwrap();
+        let expected = script
+            .expected
+            .pop_front()
+            .unwrap_or_else(|| panic!("unexpected {:?} {}", request.method, request.url));
+        assert_eq!(
+            (request.method, &request.url),
+            (expected.method, &expected.url)
+        );
+        script.requests.push(request.clone());
+        match expected.reply {
+            Reply::Json(status, value) => return Ok(response(status, value)),
+            Reply::Conflict => {
+                // A writer that does not respect the lock beats this run's etag.
+                let mut winner = sample(90);
+                winner.bind("passes.concurrent", "777");
+                script.state = Some(winner.to_value());
+                script.version += 1;
+                let revision = format!("r{}", script.version);
+                script.history.insert(revision, winner.to_value());
+                return Ok(response(412, json!({"message": "etag mismatch"})));
+            }
+            Reply::Store => {}
+        }
+        let suffix = request.url.strip_prefix(ROOT).unwrap();
+        let body = match &request.body {
+            Some(Body::Json(value)) => value.clone(),
+            None => Value::Null,
+            _ => panic!("unexpected request body"),
+        };
+        let result = match (request.method, suffix) {
+            (Method::Get, "/state") => match &script.state {
+                Some(value) => response(
+                    200,
+                    json!({"etag": format!("e{}", script.version), "value": value}),
+                ),
+                None => response(404, json!({"message": "missing"})),
+            },
+            (Method::Post, "?id=state") | (Method::Patch, "/state") => {
+                if request.method == Method::Post {
+                    assert!(script.state.is_none(), "create must not overwrite");
+                    assert!(body.get("etag").is_none());
+                } else {
+                    assert_eq!(body["etag"], format!("e{}", script.version));
+                }
+                let state = body["value"].clone();
+                State::from_value(state.clone()).unwrap();
+                script.version += 1;
+                script.state = Some(state.clone());
+                let revision = format!("r{}", script.version);
+                script.history.insert(revision, state.clone());
+                response(
+                    200,
+                    json!({"etag": format!("e{}", script.version), "value": state}),
+                )
+            }
+            (Method::Get, "/lock") => match &script.lock {
+                Some(lock) => response(200, json!({"value": lock})),
+                None => response(404, json!({"message": "missing"})),
+            },
+            (Method::Post, "?id=lock") => {
+                assert!(script.lock.is_none());
+                script.lock = Some(body["value"].clone());
+                response(200, json!({"etag": "lock"}))
+            }
+            (Method::Delete, "/lock") => {
+                script.lock = None;
+                response(200, json!({}))
+            }
+            (Method::Get, "/state:listRevisions") => {
+                let entries: Vec<_> = script.history.keys().rev().map(|id| json!({"revisionId": id, "revisionCreateTime": "2026-12-01T10:00:00Z"})).collect();
+                response(200, json!({"dataStoreEntries": entries}))
+            }
+            (Method::Get, suffix) if suffix.starts_with("/state%40") => {
+                match script.history.get(&suffix[9..]) {
+                    Some(value) => response(200, json!({"value": value})),
+                    None => response(404, json!({"message": "missing"})),
+                }
+            }
+            _ => panic!("unexpected data store operation"),
+        };
+        Ok(result)
+    }
+}
+
+struct Output {
+    code: i32,
+    out: String,
+    err: String,
+}
+
+fn lookup(name: &str) -> Option<String> {
+    match name {
+        "ROLLOUT_API_KEY" => Some(KEY.to_owned()),
+        "ROBLOSECURITY" => Some(COOKIE.to_owned()),
+        _ => None,
+    }
+}
+
+fn run(project: &Project, args: &[&str], transport: &FakeDataStore) -> Output {
+    run_with(project, args, transport, &lookup)
+}
+
+fn run_with(
+    project: &Project,
+    args: &[&str],
+    transport: &FakeDataStore,
+    credentials: &dyn Fn(&str) -> Option<String>,
+) -> Output {
+    let mut argv = vec!["rollout".to_owned()];
+    argv.extend(args.iter().map(|s| (*s).to_owned()));
+    argv.extend([
+        "--project".to_owned(),
+        project.0.to_str().unwrap().to_owned(),
+    ]);
+    if !args.contains(&"--env") {
+        argv.extend(["--env".to_owned(), "production".to_owned()]);
+    }
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = runtime().block_on(crate::run_with_input_and_patches(
+        argv,
+        credentials,
+        transport.clone(),
+        FakeClock::new(),
+        &mut std::io::empty(),
+        &mut out,
+        &mut err,
+        None,
+        &|| NOW,
+    ));
+    transport.done();
+    let result = Output {
+        code,
+        out: String::from_utf8(out).unwrap(),
+        err: String::from_utf8(err).unwrap(),
+    };
+    for secret in [KEY, COOKIE] {
+        assert!(!result.out.contains(secret), "credential on stdout");
+        assert!(!result.err.contains(secret), "credential on stderr");
+    }
+    result
+}
+
+fn remote_project(extra: &str) -> Project {
+    Project::with(&format!("state: datastore\nauth: key-only\n{extra}"))
+}
+
+fn sample(serial: u64) -> State {
+    let mut state = State::new();
+    state.serial = serial;
+    state.bind("passes.vip", "555");
+    state
+}
+
+fn announced(result: &Output) {
+    assert_eq!(
+        result
+            .err
+            .matches("state: data store `rollout` in universe 100\n")
+            .count(),
+        1,
+        "{}",
+        result.err
+    );
+    assert_eq!(
+        result.err.matches(DATA_STORE_WARNING).count(),
+        1,
+        "{}",
+        result.err
+    );
+}
+
+#[test]
+fn datastore_show_outputs_history_and_revision_use_only_the_remote_store() {
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    let state = sample(7);
+    t.seed(&state);
+    for (args, suffix) in [
+        (vec!["state", "show", "--json"], "/state"),
+        (vec!["outputs"], "/state"),
+        (vec!["state", "history", "--json"], "/state:listRevisions"),
+        (
+            vec!["state", "show", "--revision", "r1", "--json"],
+            "/state%40r1",
+        ),
+    ] {
+        t.expect(Method::Get, suffix);
+        let result = run(&project, &args, &t);
+        assert_eq!(result.code, 0, "{}", result.err);
+        announced(&result);
+        let value: Value = serde_json::from_str(&result.out).unwrap();
+        match args[0] {
+            "outputs" => assert_eq!(value, json!({"passes": {"vip": "555"}})),
+            _ if args[1] == "history" => assert_eq!(value[0]["version"], "r1"),
+            _ => assert_eq!(value, state.to_value()),
+        }
+    }
+    assert!(!project.0.join(".rollout").exists());
+    assert_eq!(t.state(), Some(state));
+}
+
+#[test]
+fn datastore_plan_reads_bindings_and_never_treats_state_as_a_section() {
+    let project = remote_project("passes:\n  vip:\n    forSale: true\n");
+    let t = FakeDataStore::default();
+    t.seed(&sample(7));
+    t.expect(Method::Get, "/state");
+    t.json(
+        Method::Get,
+        "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/555/creator",
+        200,
+        json!({"gamePassId": 555, "isForSale": true}),
+    );
+    let result = run(&project, &["plan", "--json"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    announced(&result);
+    assert!(!result.err.contains("unknown section"));
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let pass = value["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|resource| resource["address"] == "passes.vip")
+        .unwrap();
+    assert_eq!(pass["id"], "555");
+    assert_eq!(value["summary"]["create"], 0);
+    assert!(!project.0.join(".rollout").exists());
+}
+
+#[test]
+fn datastore_apply_saves_a_removed_binding_under_the_lock() {
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    t.seed(&sample(7));
+    t.expect(Method::Get, "/state");
+    t.acquire();
+    t.json(
+        Method::Patch,
+        "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/555",
+        200,
+        json!({}),
+    );
+    t.json(
+        Method::Get,
+        "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/555/creator",
+        200,
+        json!({"gamePassId": 555, "isForSale": false}),
+    );
+    t.expect(Method::Patch, "/state");
+    t.release();
+    let result = run(&project, &["apply", "--yes", "--json"], &t);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    announced(&result);
+    let state = t.state().unwrap();
+    assert!(state.resources.is_empty());
+    assert_eq!(state.serial, 8);
+    assert_eq!(t.0.lock().unwrap().history.len(), 2);
+    assert!(!project.0.join(".rollout").exists());
+}
+
+#[test]
+fn datastore_mv_bind_and_unbind_write_new_revisions() {
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    t.seed(&sample(7));
+    for args in [
+        vec!["state", "mv", "passes.vip", "passes.founder"],
+        vec!["state", "bind", "passes.extra", "999"],
+        vec!["state", "unbind", "passes.extra"],
+    ] {
+        t.acquire();
+        t.expect(Method::Get, "/state");
+        t.expect(Method::Patch, "/state");
+        t.release();
+        let result = run(&project, &args, &t);
+        assert_eq!(result.code, 0, "{}", result.err);
+        announced(&result);
+        assert!(t.0.lock().unwrap().lock.is_none());
+    }
+    assert_eq!(t.state().unwrap().serial, 10);
+    assert_eq!(
+        t.state().unwrap().resource("passes.founder").unwrap().id,
+        "555"
+    );
+    assert!(t.state().unwrap().resource("passes.vip").is_none());
+    assert!(!project.0.join(".rollout").exists());
+}
+
+#[test]
+fn datastore_commands_require_the_key_before_making_any_request() {
+    let project = remote_project("");
+    for args in [
+        vec!["state", "show"],
+        vec!["state", "history"],
+        vec!["state", "rollback", "r1", "--yes"],
+        vec!["state", "mv", "passes.vip", "passes.founder"],
+        vec!["state", "bind", "passes.vip", "555"],
+        vec!["state", "unbind", "passes.vip"],
+        vec!["state", "unlock"],
+        vec!["outputs"],
+        vec!["plan"],
+        vec!["apply", "--yes"],
+        vec!["import", "--no-files"],
+        vec!["state", "push"],
+        vec!["state", "pull"],
+    ] {
+        let t = FakeDataStore::default();
+        // A cookie is not a substitute for the API key.
+        let result = run_with(&project, &args, &t, &|name| {
+            (name == "ROBLOSECURITY").then(|| COOKIE.to_owned())
+        });
+        assert_eq!(result.code, 1, "{args:?}");
+        assert_eq!(
+            result.err,
+            format!("error: {DATA_STORE_KEY_ERROR}\n"),
+            "{args:?}"
+        );
+        assert!(result.out.is_empty());
+        assert!(t.0.lock().unwrap().requests.is_empty());
+    }
+    assert!(!project.0.join(".rollout").exists());
+}
+
+#[test]
+fn transfers_always_need_the_key_even_when_the_project_uses_local_state() {
+    let project = Project::with("");
+    for command in ["push", "pull"] {
+        let result = run_with(
+            &project,
+            &["state", command],
+            &FakeDataStore::default(),
+            &|_| None,
+        );
+        assert_eq!(result.code, 1);
+        assert_eq!(result.err, format!("error: {DATA_STORE_KEY_ERROR}\n"));
+    }
+    assert!(!project.0.join(".rollout").exists());
+}
+
+#[test]
+fn local_state_commands_do_not_even_look_up_credentials_or_load_patches() {
+    let project = Project::with("state: local\n");
+    let state = sample(7);
+    runtime()
+        .block_on(project.store().write(&state, None))
+        .unwrap();
+    project.write("patches/broken.yml", "not: [valid");
+    for args in [
+        vec!["state", "show"],
+        vec!["state", "history"],
+        vec!["outputs"],
+        vec!["state", "mv", "passes.vip", "passes.founder"],
+        vec!["state", "bind", "passes.extra", "999"],
+        vec!["state", "unbind", "passes.extra"],
+        vec!["state", "rollback", "0000000007", "--yes"],
+        vec!["state", "unlock"],
+    ] {
+        let result = run_with(&project, &args, &FakeDataStore::default(), &|_| {
+            panic!("local state looked up credentials")
+        });
+        assert_eq!(result.code, 0, "{args:?}: {}", result.err);
+        assert_eq!(result.err.matches("state: local (").count(), 1);
+        assert!(!result.err.contains(DATA_STORE_WARNING));
+    }
+}
+
+#[test]
+fn datastore_errors_redact_echoed_credentials() {
+    let project = remote_project("");
+    for args in [vec!["state", "show"], vec!["outputs"], vec!["plan"]] {
+        let t = FakeDataStore::default();
+        t.json(
+            Method::Get,
+            &format!("{ROOT}/state"),
+            403,
+            json!({"message": format!("rejected {KEY} {COOKIE}")}),
+        );
+        let result = run(&project, &args, &t);
+        assert_eq!(result.code, 1);
+        assert!(result.err.contains("[redacted]"));
+        announced(&result);
+    }
+}
+
+#[test]
+fn remote_selection_does_not_read_or_change_an_existing_local_folder() {
+    let project = remote_project("");
+    project.write(
+        ".rollout/state/production/state.json",
+        "corrupt local state must be ignored",
+    );
+    let t = FakeDataStore::default();
+    t.seed(&sample(7));
+    t.expect(Method::Get, "/state");
+    let result = run(&project, &["state", "show"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        std::fs::read_to_string(project.0.join(".rollout/state/production/state.json")).unwrap(),
+        "corrupt local state must be ignored"
+    );
+}
+
+#[test]
+fn push_and_pull_copy_snapshots_as_destination_revisions_and_keep_the_source() {
+    // Both commands ignore the selected backend; exercise each with both settings.
+    for setting in ["state: local\n", "state: datastore\n"] {
+        for command in ["push", "pull"] {
+            let project = Project::with(setting);
+            let t = FakeDataStore::default();
+            let mut value = sample(7).to_value();
+            value["futureField"] = json!({"keep": true});
+            value["resources"]["passes.vip"]["files"] = json!({"icon": {
+                "sha256": "abc", "remoteId": "42", "lossy": true
+            }});
+            let source = State::from_value(value).unwrap().0;
+            if command == "push" {
+                runtime()
+                    .block_on(project.store().write(&source, None))
+                    .unwrap();
+                t.acquire();
+                t.expect(Method::Get, "/state");
+                t.expect(Method::Post, "?id=state");
+                t.release();
+            } else {
+                t.seed(&source);
+                t.expect(Method::Get, "/state");
+            }
+            let result = run(&project, &["state", command], &t);
+            assert_eq!(result.code, 0, "{}", result.err);
+            announced(&result);
+            let local = runtime()
+                .block_on(project.store().read())
+                .unwrap()
+                .unwrap()
+                .value;
+            let remote = t.state().unwrap();
+            let (original, copied, from, to) = if command == "push" {
+                (local, remote, "local", "data store")
+            } else {
+                (remote, local, "data store", "local")
+            };
+            assert_eq!(original, source);
+            assert_eq!(copied.resources, source.resources);
+            assert_eq!(
+                copied.to_value()["futureField"],
+                source.to_value()["futureField"]
+            );
+            assert_eq!(copied.serial, 1);
+            assert_eq!(copied.written_at, crate::import::rfc3339_utc(NOW));
+            assert_eq!(
+                result.out,
+                format!(
+                    "Copied state for production (serial 1, 1 resources) from {from} to {to}.\n"
+                )
+            );
+            assert!(t.0.lock().unwrap().lock.is_none());
+            assert!(
+                runtime()
+                    .block_on(project.store().read_lock())
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn transfers_refuse_existing_destinations_then_force_appends_using_their_versions() {
+    for command in ["push", "pull"] {
+        let project = Project::with("");
+        let t = FakeDataStore::default();
+        let local_before = sample(30);
+        let mut remote_before = sample(70);
+        remote_before.bind("passes.remote", "777");
+        runtime()
+            .block_on(project.store().write(&local_before, None))
+            .unwrap();
+        t.seed(&remote_before);
+        for force in [false, true] {
+            if command == "push" {
+                t.acquire();
+                t.expect(Method::Get, "/state");
+                if force {
+                    t.expect(Method::Patch, "/state");
+                }
+                t.release();
+            } else {
+                t.expect(Method::Get, "/state");
+            }
+            let args = if force {
+                vec!["state", command, "--force"]
+            } else {
+                vec!["state", command]
+            };
+            let result = run(&project, &args, &t);
+            announced(&result);
+            let local = runtime()
+                .block_on(project.store().read())
+                .unwrap()
+                .unwrap()
+                .value;
+            let remote = t.state().unwrap();
+            if force {
+                assert_eq!(result.code, 0, "{}", result.err);
+                if command == "push" {
+                    assert_eq!(local, local_before);
+                    assert_eq!(remote.serial, 71);
+                    assert_eq!(remote.resources, local_before.resources);
+                    assert_eq!(t.0.lock().unwrap().history.len(), 2);
+                } else {
+                    assert_eq!(remote, remote_before);
+                    assert_eq!(local.serial, 31);
+                    assert_eq!(local.resources, remote_before.resources);
+                    assert_eq!(
+                        runtime().block_on(project.store().history()).unwrap().len(),
+                        2
+                    );
+                }
+            } else {
+                assert_eq!(result.code, 1);
+                assert!(result.err.contains("destination already holds state"));
+                assert!(result.err.contains("--force"));
+                assert_eq!(local, local_before);
+                assert_eq!(remote, remote_before);
+            }
+            assert!(t.0.lock().unwrap().lock.is_none());
+            assert!(
+                runtime()
+                    .block_on(project.store().read_lock())
+                    .unwrap()
+                    .is_none()
+            );
+        }
+    }
+}
+
+#[test]
+fn transfers_refuse_empty_sources_even_with_force() {
+    for command in ["push", "pull"] {
+        let project = remote_project("");
+        let t = FakeDataStore::default();
+        for force in [false, true] {
+            if command == "pull" {
+                t.expect(Method::Get, "/state");
+            }
+            let args = if force {
+                vec!["state", command, "--force"]
+            } else {
+                vec!["state", command]
+            };
+            let result = run(&project, &args, &t);
+            assert_eq!(result.code, 1);
+            assert!(result.err.contains("source holds no state"));
+            announced(&result);
+            assert!(t.state().is_none());
+            assert!(t.0.lock().unwrap().lock.is_none());
+            assert!(!project.0.join(".rollout").exists());
+        }
+    }
+}
+
+#[test]
+fn push_reports_conflicts_without_overwriting_the_concurrent_state_or_the_source() {
+    for existing in [false, true] {
+        let project = Project::with("");
+        let t = FakeDataStore::default();
+        let source = sample(7);
+        runtime()
+            .block_on(project.store().write(&source, None))
+            .unwrap();
+        if existing {
+            t.seed(&sample(12));
+        }
+        t.acquire();
+        t.expect(Method::Get, "/state");
+        t.step(
+            if existing {
+                Method::Patch
+            } else {
+                Method::Post
+            },
+            &format!("{ROOT}{}", if existing { "/state" } else { "?id=state" }),
+            Reply::Conflict,
+        );
+        t.expect(Method::Get, "/state");
+        t.release();
+        let result = run(&project, &["state", "push", "--force"], &t);
+        assert_eq!(result.code, 1);
+        assert!(
+            result
+                .err
+                .contains("destination state changed while copying; nothing was written")
+        );
+        assert!(result.out.is_empty());
+        assert_eq!(
+            runtime()
+                .block_on(project.store().read())
+                .unwrap()
+                .unwrap()
+                .value,
+            source
+        );
+        assert_eq!(t.state().unwrap().serial, 90);
+        assert!(t.state().unwrap().resource("passes.concurrent").is_some());
+        assert!(t.0.lock().unwrap().lock.is_none());
+        assert_eq!(
+            t.0.lock().unwrap().history.len(),
+            if existing { 2 } else { 1 }
+        );
+    }
+}
+
+#[test]
+fn datastore_import_writes_only_remote_state_and_preserves_the_setting() {
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    t.expect(Method::Get, "/state");
+    t.json(
+        Method::Get,
+        "https://gameinternationalization.roblox.com/v1/source-language/games/100",
+        200,
+        json!({"languageCode": "en"}),
+    );
+    t.json(
+        Method::Get,
+        CLOUD,
+        200,
+        json!({"visibility": "PRIVATE", "displayName": "My Game"}),
+    );
+    t.json(
+        Method::Get,
+        "https://develop.roblox.com/v1/universes/100",
+        200,
+        json!({"isActive": true}),
+    );
+    t.json(
+        Method::Get,
+        "https://apis.roblox.com/legacy-develop/v1/universes/100/teamcreate",
+        200,
+        json!({"isEnabled": false}),
+    );
+    t.json(
+        Method::Get,
+        "https://apis.roblox.com/legacy-game-internationalization/v1/game-icon/games/100",
+        200,
+        json!({"data": []}),
+    );
+    for (url, body) in [
+        (
+            "https://develop.roblox.com/v1/universes/100/places?limit=100",
+            json!({"data": []}),
+        ),
+        (
+            "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/creator",
+            json!({"gamePasses": []}),
+        ),
+        (
+            "https://apis.roblox.com/developer-products/v2/universes/100/developer-products/creator",
+            json!({"developerProducts": []}),
+        ),
+        (
+            "https://badges.roblox.com/v1/universes/100/badges?limit=100",
+            json!({"data": []}),
+        ),
+        (
+            "https://apis.roblox.com/cloud/v2/universes/100/secrets",
+            json!({"secrets": []}),
+        ),
+        (
+            "https://apis.roblox.com/notifications/v1/developer-configuration/experience-notifications-list?UniverseId=100&Count=100",
+            json!({"notificationStringConfigs": []}),
+        ),
+        (
+            "https://apis.roblox.com/virtual-events/v3/universes/100/game-events?pageSize=100&endsAfter=1970-01-01T00%3A00%3A00Z",
+            json!({"gameEvents": []}),
+        ),
+        (
+            "https://apis.roblox.com/matchmaking-api/v1/matchmaking/player-attributes/100",
+            json!({"playerAttributeSchema": []}),
+        ),
+        (
+            "https://apis.roblox.com/matchmaking-api/v1/matchmaking/server-attributes/100",
+            json!({"serverAttributeSchema": []}),
+        ),
+        (
+            "https://apis.roblox.com/matchmaking-api/v1/matchmaking/scoring-configurations/100",
+            json!({"scoringConfigurations": []}),
+        ),
+        (
+            "https://apis.roblox.com/analytics-alert-control-plane/v1/resource/Universe/id/100/alerts",
+            json!([]),
+        ),
+        (
+            "https://apis.roblox.com/log-attribute-http-service/v1/universe-regexes?universeId=100&status=CreatorCreated",
+            json!({"universeRegexes": []}),
+        ),
+        (
+            "https://gameinternationalization.roblox.com/v1/source-language/games/100",
+            json!({"languageCode": "en"}),
+        ),
+        (
+            "https://gameinternationalization.roblox.com/v1/game-thumbnails/games/100/images",
+            json!({"data": [{"languageCode": "en", "mediaAssets": []}]}),
+        ),
+    ] {
+        t.json(Method::Get, url, 200, body);
+    }
+    t.expect(Method::Post, "?id=state");
+    let result = run(&project, &["import", "--no-files"], &t);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    announced(&result);
+    assert_eq!(t.state().unwrap().resource("experience").unwrap().id, "100");
+    assert_eq!(t.state().unwrap().serial, 1);
+    assert!(!project.0.join(".rollout").exists());
+    let saved = std::fs::read_to_string(project.0.join("rollout.yml")).unwrap();
+    let parsed = rollout_engine::Project::from_yaml_str(&saved).unwrap();
+    assert_eq!(
+        parsed.state,
+        rollout_engine::project::StateBackend::DataStore
+    );
+    assert!(!parsed.sections.contains_key("state"));
+}
+
+fn remote_backend(t: &FakeDataStore) -> DataStoreBackend<FakeDataStore, FakeClock> {
+    let client = Arc::new(Client::new(
+        Arc::new(rollout_spec::Spec::embedded().unwrap()),
+        Sender::new(t.clone(), FakeClock::new(), RetryPolicy::default()),
+        Credentials {
+            api_key: Some(Secret::new(KEY)),
+            cookie: None,
+        },
+    ));
+    DataStoreBackend::new(client, "100", DataStoreNames::default())
+}
+
+/// Deterministically insert a concurrent local revision after the copy has read
+/// the destination's version, using the same FileStore the copy will write.
+struct RacingFileStore(FileStore);
+
+impl StateStore for RacingFileStore {
+    async fn read(&self) -> Result<Option<Versioned<State>>, StoreError> {
+        self.0.read().await
+    }
+    async fn write(&self, state: &State, expected: Option<&str>) -> Result<String, StoreError> {
+        let mut winner = sample(90);
+        winner.bind("passes.concurrent", "777");
+        self.0.write(&winner, expected).await?;
+        self.0.write(state, expected).await
+    }
+    async fn read_lock(&self) -> Result<Option<LockRecord>, StoreError> {
+        self.0.read_lock().await
+    }
+    async fn create_lock(&self, lock: &LockRecord) -> Result<bool, StoreError> {
+        self.0.create_lock(lock).await
+    }
+    async fn delete_lock(&self) -> Result<(), StoreError> {
+        self.0.delete_lock().await
+    }
+    async fn history(&self) -> Result<Vec<Revision>, StoreError> {
+        self.0.history().await
+    }
+    async fn read_version(&self, version: &str) -> Result<Option<State>, StoreError> {
+        self.0.read_version(version).await
+    }
+}
+
+#[test]
+fn pull_detects_a_local_destination_conflict_and_keeps_both_stores_intact() {
+    for existing in [false, true] {
+        let project = Project::with("");
+        let t = FakeDataStore::default();
+        let source = sample(7);
+        t.seed(&source);
+        let local = project.store();
+        if existing {
+            runtime().block_on(local.write(&sample(12), None)).unwrap();
+        }
+        t.expect(Method::Get, "/state");
+        let error = runtime()
+            .block_on(super::copy_state(
+                &remote_backend(&t),
+                &RacingFileStore(local.clone()),
+                true,
+                NOW,
+            ))
+            .unwrap_err();
+        assert!(error.contains("destination state changed while copying; nothing was written"));
+        for secret in [KEY, COOKIE] {
+            assert!(!error.contains(secret));
+        }
+        t.done();
+        let destination = runtime().block_on(local.read()).unwrap().unwrap().value;
+        assert_eq!(destination.serial, 90);
+        assert!(destination.resource("passes.concurrent").is_some());
+        assert_eq!(
+            runtime().block_on(local.history()).unwrap().len(),
+            if existing { 2 } else { 1 }
+        );
+        assert!(runtime().block_on(local.read_lock()).unwrap().is_none());
+        assert_eq!(t.state(), Some(source));
+        assert_eq!(t.0.lock().unwrap().history.len(), 1);
+    }
+}
+
+#[test]
+fn transfers_respect_the_destination_lock_and_do_not_take_a_source_lock() {
+    for command in ["push", "pull"] {
+        let project = Project::with("");
+        let t = FakeDataStore::default();
+        let source = sample(7);
+        let holder = LockRecord {
+            owner: "other-run".to_owned(),
+            acquired_at: NOW,
+            expires_at: NOW + 600,
+            note: None,
+        };
+        if command == "push" {
+            runtime()
+                .block_on(project.store().write(&source, None))
+                .unwrap();
+            t.0.lock().unwrap().lock = Some(serde_json::to_value(&holder).unwrap());
+            t.expect(Method::Get, "/lock");
+        } else {
+            t.seed(&source);
+            runtime()
+                .block_on(project.store().create_lock(&holder))
+                .unwrap();
+            t.expect(Method::Get, "/state");
+        }
+        let result = run(&project, &["state", command, "--force"], &t);
+        assert_eq!(result.code, 1);
+        assert!(result.err.contains("other-run"));
+        assert!(result.out.is_empty());
+        if command == "push" {
+            assert!(t.state().is_none());
+            assert_eq!(
+                runtime()
+                    .block_on(project.store().read())
+                    .unwrap()
+                    .unwrap()
+                    .value,
+                source
+            );
+            assert!(
+                runtime()
+                    .block_on(project.store().read_lock())
+                    .unwrap()
+                    .is_none()
+            );
+        } else {
+            assert!(
+                runtime()
+                    .block_on(project.store().read())
+                    .unwrap()
+                    .is_none()
+            );
+            assert_eq!(t.state(), Some(source));
+            assert!(t.0.lock().unwrap().lock.is_none());
+        }
+    }
+}
+
+#[test]
+fn datastore_rollback_and_unlock_use_the_remote_store() {
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    let first = sample(7);
+    t.seed(&first);
+    let mut current = sample(9);
+    current.bind("passes.new", "777");
+    t.0.lock().unwrap().state = Some(current.to_value());
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/state%40r1");
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/state%40r1");
+    t.expect(Method::Patch, "/state");
+    t.release();
+    let result = run(&project, &["state", "rollback", "r1", "--yes"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    announced(&result);
+    assert_eq!(t.state().unwrap().resources, first.resources);
+    assert_eq!(t.state().unwrap().serial, 10);
+    t.0.lock().unwrap().lock =
+        Some(json!({"owner": "dead", "acquiredAt": NOW-20, "expiresAt": NOW-1}));
+    t.expect(Method::Get, "/lock");
+    t.expect(Method::Delete, "/lock");
+    let result = run(&project, &["state", "unlock"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    announced(&result);
+    assert!(t.0.lock().unwrap().lock.is_none());
+    assert!(!project.0.join(".rollout").exists());
+}
+
+#[test]
+fn doctor_adds_exactly_the_state_operations_and_spec_scopes_only_for_datastore() {
+    let local = Project::with("");
+    let remote = remote_project("");
+    let t = FakeDataStore::default();
+    let local_result = run(&local, &["doctor", "--offline", "--json"], &t);
+    let remote_result = run(&remote, &["doctor", "--offline", "--json"], &t);
+    // Resource diagnostics are independent of storage; selecting a backend must
+    // add its requirements without changing the resource health result.
+    assert_eq!(
+        remote_result.code, local_result.code,
+        "{}\n{}",
+        remote_result.err, remote_result.out
+    );
+    assert_eq!(remote_result.err.matches(DATA_STORE_WARNING).count(), 1);
+    let a: Value = serde_json::from_str(&local_result.out).unwrap();
+    let b: Value = serde_json::from_str(&remote_result.out).unwrap();
+    assert!(a.get("state").is_none());
+    assert_eq!(b["state"], "data store");
+    let added = &b["operations"].as_array().unwrap()[a["operations"].as_array().unwrap().len()..];
+    let spec = rollout_spec::Spec::embedded().unwrap();
+    let mut scopes = std::collections::BTreeSet::new();
+    assert_eq!(added.len(), 5);
+    for (item, id) in added.iter().zip(rollout_state::DATA_STORE_OPERATIONS) {
+        let operation = spec.operation(id).unwrap();
+        let expected = operation
+            .transports
+            .iter()
+            .find(|t| t.auth.api_key)
+            .unwrap();
+        assert_eq!(item["operation"], operation.id);
+        assert_eq!(item["usedBy"], json!(["state (data store)"]));
+        assert_eq!(item["scopes"], json!(expected.scopes));
+        assert_eq!(item["known"], true);
+        scopes.extend(expected.scopes.clone());
+    }
+    assert_eq!(
+        scopes,
+        [
+            "universe-datastores.objects:read",
+            "universe-datastores.objects:create",
+            "universe-datastores.objects:update",
+            "universe-datastores.objects:delete",
+            "universe-datastores.versions:list"
+        ]
+        .into_iter()
+        .map(str::to_owned)
+        .collect()
+    );
+    for scope in scopes {
+        assert!(b["scopes"].as_array().unwrap().contains(&json!(scope)));
+        assert!(!a["scopes"].as_array().unwrap().contains(&json!(scope)));
+    }
+    let text = run(&remote, &["doctor", "--offline"], &t);
+    assert_eq!(text.out.matches("state: data store\n").count(), 1);
+    assert_eq!(text.err.matches(DATA_STORE_WARNING).count(), 1);
+    assert!(!remote.0.join(".rollout").exists());
+}
+
+#[test]
+fn datastore_uses_the_selected_environments_universe() {
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    let state = sample(7);
+    let root = ROOT.replace("universes/100/", "universes/200/");
+    t.json(
+        Method::Get,
+        &format!("{root}/state"),
+        200,
+        json!({"etag": "staging", "value": state.to_value()}),
+    );
+    let result = run(
+        &project,
+        &["state", "show", "--json", "--env", "staging"],
+        &t,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.out).unwrap(),
+        state.to_value()
+    );
+    assert_eq!(
+        result
+            .err
+            .matches("state: data store `rollout` in universe 200\n")
+            .count(),
+        1
+    );
+    assert_eq!(result.err.matches(DATA_STORE_WARNING).count(), 1);
+    assert!(!project.0.join(".rollout").exists());
+}
+
+#[test]
+fn check_accepts_the_setting_without_opening_any_state_store() {
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    t.json(
+        Method::Get,
+        &format!("{CLOUD}/secrets"),
+        200,
+        json!({"secrets": []}),
+    );
+    let result = run(&project, &["check", "--kind", "secret", "--json"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.err.is_empty());
+    let report: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(report["kinds"][0]["kind"], "secret");
+    assert!(!project.0.join(".rollout").exists());
+}
+
+#[test]
+fn init_keeps_local_state_as_the_omitted_default() {
+    let project = Project::new();
+    let result = run_with(
+        &project,
+        &["init", "--universe", "100"],
+        &FakeDataStore::default(),
+        &|_| panic!("init looked up credentials"),
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    let text = std::fs::read_to_string(project.0.join("rollout.yml")).unwrap();
+    assert!(!text.contains("state:"));
+    let parsed = rollout_engine::Project::from_yaml_str(&text).unwrap();
+    assert_eq!(parsed.state, rollout_engine::project::StateBackend::Local);
+    assert!(!parsed.sections.contains_key("state"));
+    assert!(!project.0.join(".rollout").exists());
+}
+
+#[test]
+fn transfer_rejects_serial_overflow_and_releases_the_destination_lock() {
+    let project = Project::with("");
+    let t = FakeDataStore::default();
+    let source = sample(7);
+    runtime()
+        .block_on(project.store().write(&source, None))
+        .unwrap();
+    let destination = sample(u64::MAX);
+    t.seed(&destination);
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    t.release();
+    let result = run(&project, &["state", "push", "--force"], &t);
+    assert_eq!(result.code, 1);
+    assert!(result.err.contains("serial cannot be increased"));
+    assert_eq!(t.state(), Some(destination));
+    assert!(t.0.lock().unwrap().lock.is_none());
+    assert_eq!(
+        runtime()
+            .block_on(project.store().read())
+            .unwrap()
+            .unwrap()
+            .value,
+        source
+    );
+}
+
+#[test]
+fn transfer_reports_a_lock_release_failure_after_a_successful_copy() {
+    let project = Project::with("");
+    let t = FakeDataStore::default();
+    runtime()
+        .block_on(project.store().write(&sample(7), None))
+        .unwrap();
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Post, "?id=state");
+    t.expect(Method::Get, "/lock");
+    t.json(
+        Method::Delete,
+        &format!("{ROOT}/lock"),
+        403,
+        json!({"message": format!("rejected {KEY}")}),
+    );
+    let result = run(&project, &["state", "push"], &t);
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .err
+            .contains("state was copied, but the destination lock could not be released")
+    );
+    assert!(result.out.is_empty());
+    assert_eq!(t.state().unwrap().serial, 1);
+    assert_eq!(t.state().unwrap().resources, sample(7).resources);
+    assert!(t.0.lock().unwrap().lock.is_some());
+}
+
+#[test]
+fn transfer_reports_a_lost_destination_lock_after_copying() {
+    let project = Project::with("");
+    let t = FakeDataStore::default();
+    runtime()
+        .block_on(project.store().write(&sample(7), None))
+        .unwrap();
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Post, "?id=state");
+    t.json(
+        Method::Get,
+        &format!("{ROOT}/lock"),
+        200,
+        json!({"value": {"owner": "another-run", "acquiredAt": NOW, "expiresAt": NOW+600}}),
+    );
+    let result = run(&project, &["state", "push"], &t);
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .err
+            .contains("state was copied, but the destination lock is no longer owned")
+    );
+    assert!(result.out.is_empty());
+    assert_eq!(t.state().unwrap().serial, 1);
+}

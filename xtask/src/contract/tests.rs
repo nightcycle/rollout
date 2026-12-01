@@ -233,7 +233,7 @@ fn used_operations_include_list_every_read_and_file_import_with_canonical_ids() 
         }
         for (_, property) in definition.properties {
             if let PropertyKind::File { import, .. } = property.kind {
-                for source in import {
+                for source in import.iter().filter(|source| source.url.is_none()) {
                     assert!(used.contains(&spec.operation(&source.op).unwrap().id));
                 }
             }

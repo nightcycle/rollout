@@ -131,7 +131,13 @@ pub(crate) fn used_operations(definitions: &[Definition], specs: &[&Spec]) -> BT
         names.extend(definition.read.iter().map(|(_, source)| source.op.as_str()));
         for (_, property) in &definition.properties {
             if let PropertyKind::File { import, .. } = &property.kind {
-                names.extend(import.iter().map(|source| source.op.as_str()));
+                // An entry that downloads a URL the item already carries names no operation.
+                names.extend(
+                    import
+                        .iter()
+                        .filter(|source| source.url.is_none())
+                        .map(|source| source.op.as_str()),
+                );
             }
         }
         for name in names {

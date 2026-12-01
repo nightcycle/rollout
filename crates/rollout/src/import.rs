@@ -1,5 +1,5 @@
 //! `rollout import`: build or extend a project from a live experience.
-//! Reads from Roblox; writes only `rollout.yml`, downloaded files and local state.
+//! Reads resource values from Roblox; writes `rollout.yml`, downloads and the selected state store.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -168,6 +168,7 @@ fn resolve_project(args: &ImportArgs) -> Result<(Project, Environment, bool, boo
         let project = Project {
             environments: vec![environment.clone()],
             auth: AuthMode::default(),
+            state: Default::default(),
             sections: Map::new(),
         };
         return Ok((project, environment, true, true));
@@ -261,6 +262,12 @@ fn print_report(report: &Report<'_>, out: &mut dyn Write) {
             .any(|skipped| skipped.property.is_none() && skipped.address == section);
         if !labels.is_empty() {
             let _ = writeln!(out, "{section}: {} ({})", labels.len(), labels.join(", "));
+        } else if definition.list.is_none() {
+            // Not a failure: there is nothing to list. Say it here, not among the skips.
+            let _ = writeln!(
+                out,
+                "{section}: none in state (Roblox cannot list these; adopt one with rollout state bind)"
+            );
         } else if not_listed {
             let _ = writeln!(out, "{section}: skipped");
         } else {
@@ -280,9 +287,23 @@ fn print_report(report: &Report<'_>, out: &mut dyn Write) {
         }
         let _ = writeln!(out);
     }
-    if !result.skipped.is_empty() {
-        let _ = writeln!(out, "Skipped: {}", result.skipped.len());
-        for skipped in &result.skipped {
+    // A kind Roblox cannot list is reported on its own line above, not as something skipped.
+    let unlistable: Vec<&str> = report
+        .definitions
+        .iter()
+        .filter(|definition| !definition.singleton && definition.list.is_none())
+        .map(|definition| definition.section.as_deref().unwrap_or(&definition.kind))
+        .collect();
+    let skipped: Vec<_> = result
+        .skipped
+        .iter()
+        .filter(|skipped| {
+            !(skipped.property.is_none() && unlistable.contains(&skipped.address.as_str()))
+        })
+        .collect();
+    if !skipped.is_empty() {
+        let _ = writeln!(out, "Skipped: {}", skipped.len());
+        for skipped in skipped {
             match &skipped.property {
                 Some(property) => {
                     let _ = writeln!(out, "  {}.{property}: {}", skipped.address, skipped.reason);

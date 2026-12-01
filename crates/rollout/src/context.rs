@@ -1,18 +1,24 @@
 //! What every command that works on a project needs: the project, the chosen
 //! environment, the spec and resource definitions with overlays applied, a
-//! client, and the environment's state. Shared by `plan`, `import` and, later,
-//! `apply`.
+//! client, and the environment's state. Shared by `plan`, `import` and `apply`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rollout_client::{Client, CookiePolicy, Credentials};
+use rollout_engine::project::StateBackend;
 use rollout_engine::{AuthMode, Environment, Head, Project, git_head, select_environment_for_head};
 use rollout_http::{Clock, RetryPolicy, Sender, Transport};
 use rollout_resources::Definition;
-use rollout_state::{FileStore, State, StateStore};
+use rollout_state::{DataStoreBackend, DataStoreNames, FileStore, State, StateStore};
 use serde_json::{Map, Value};
+
+use crate::state_store::ProjectStore;
+
+pub(crate) const DATA_STORE_KEY_ERROR: &str =
+    "this project keeps its state in a Roblox data store, which needs ROLLOUT_API_KEY";
+pub(crate) const DATA_STORE_WARNING: &str = "warning: keeping state in a data store has not yet been checked against Roblox; keep a copy of rollout state show --json until it has.";
 
 /// Everything steps 1 to 5 produce.
 pub(crate) struct Context<T: Transport, C: Clock> {
@@ -21,10 +27,10 @@ pub(crate) struct Context<T: Transport, C: Clock> {
     /// The project's sections with the environment's overrides applied.
     pub(crate) sections: Map<String, Value>,
     pub(crate) definitions: Vec<Definition>,
-    pub(crate) client: Client<T, C>,
+    pub(crate) client: Arc<Client<T, C>>,
     pub(crate) state: State,
     /// The store the state was read from, for commands that write it back.
-    pub(crate) store: FileStore,
+    pub(crate) store: ProjectStore<T, C>,
     /// The version the state was read at; `None` when there was no state yet.
     pub(crate) state_version: Option<String>,
 }
@@ -102,6 +108,7 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
     clock: C,
     err: &mut dyn Write,
 ) -> Result<Context<T, C>, String> {
+    require_state_key(project.state, &credentials)?;
     let sections = project.resolved_sections(&environment);
 
     let patches = dir.join("patches");
@@ -116,7 +123,14 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
         client = client.with_cookie_policy(CookiePolicy::KeyOnly);
     }
 
-    let store = open_state(dir, &environment.name, err);
+    let client = Arc::new(client);
+    let store = open_state(
+        dir,
+        project.state,
+        &environment,
+        Some(Arc::clone(&client)),
+        err,
+    )?;
     let (state, state_version) = match store
         .read()
         .await
@@ -180,12 +194,75 @@ pub(crate) fn definitions(
     rollout_resources::builtin_with_patches(&patches).map_err(|error| error.to_string())
 }
 
-/// Where an environment's state lives. The one place to change when the data
-/// store backend arrives: for now it is a local file store.
-pub(crate) fn open_state(dir: &Path, environment: &str, err: &mut dyn Write) -> FileStore {
-    let path = dir.join(".rollout").join("state").join(environment);
-    let _ = writeln!(err, "state: local ({})", path.display());
-    FileStore::new(path)
+/// The single backend selection point, also used with explicit choices by push/pull.
+pub(crate) fn open_state<T: Transport, C: Clock>(
+    dir: &Path,
+    backend: StateBackend,
+    environment: &Environment,
+    client: Option<Arc<Client<T, C>>>,
+    err: &mut dyn Write,
+) -> Result<ProjectStore<T, C>, String> {
+    match backend {
+        StateBackend::Local => {
+            let path = dir.join(".rollout").join("state").join(&environment.name);
+            let _ = writeln!(err, "state: local ({})", path.display());
+            Ok(ProjectStore::Local(FileStore::new(path)))
+        }
+        StateBackend::DataStore => {
+            let client = client.ok_or_else(|| DATA_STORE_KEY_ERROR.to_owned())?;
+            let names = DataStoreNames::default();
+            let _ = writeln!(
+                err,
+                "state: data store `{}` in universe {}",
+                names.data_store, environment.universe
+            );
+            let _ = writeln!(err, "{DATA_STORE_WARNING}");
+            Ok(ProjectStore::DataStore(DataStoreBackend::new(
+                client,
+                &environment.universe,
+                names,
+            )))
+        }
+    }
+}
+
+pub(crate) fn require_state_key(
+    backend: StateBackend,
+    credentials: &Credentials,
+) -> Result<(), String> {
+    if backend == StateBackend::DataStore && credentials.api_key.is_none() {
+        return Err(DATA_STORE_KEY_ERROR.to_owned());
+    }
+    Ok(())
+}
+
+/// State-only commands load neither credentials nor overlays for local state.
+/// Transfers explicitly request DataStore even if the project's default is local.
+pub(crate) fn state_client<T: Transport, C: Clock>(
+    dir: &Path,
+    project: &Project,
+    backend: StateBackend,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    transport: T,
+    clock: C,
+) -> Result<Option<Arc<Client<T, C>>>, String> {
+    if backend == StateBackend::Local {
+        return Ok(None);
+    }
+    let credentials = Credentials::from_lookup(lookup);
+    require_state_key(backend, &credentials)?;
+    let patches = dir.join("patches");
+    let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
+        .map_err(|error| error.to_string())?;
+    let mut client = Client::new(
+        Arc::new(loaded.spec),
+        Sender::new(transport, clock, RetryPolicy::default()),
+        credentials,
+    );
+    if project.auth == AuthMode::KeyOnly {
+        client = client.with_cookie_policy(CookiePolicy::KeyOnly);
+    }
+    Ok(Some(Arc::new(client)))
 }
 
 /// What `plan` and `apply` say when no `--env` was given and the branch matches no environment.

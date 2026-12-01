@@ -80,6 +80,7 @@ fn starter(environment: &str, universe: &str) -> Result<String, String> {
             overrides: None,
         }],
         auth: AuthMode::default(),
+        state: Default::default(),
         sections: Map::new(),
     };
     let environment = project

@@ -1,0 +1,204 @@
+# An asset a developer uploads: an image, audio, model or the like, owned by a user or a group.
+# The format is documented in docs/13-resource-definitions.md.
+kind: asset
+section: assets
+
+# No list and no label: an asset belongs to its creator, not to an experience, and Roblox has no
+# dependable list of them. rollout manages the assets in its state: the ones it uploads, and
+# the ones adopted with `rollout state bind`. No call here needs the experience, so no parent.
+
+read:
+  main:
+    op: GET apis/assets/v1/assets/{assetId}
+    params: { assetId: $id }
+
+create:
+  op: POST apis/assets/v1/assets
+  body: multipart
+  # Uploading can cost Robux for some asset types. A fixed expected price of 0 makes Roblox
+  # refuse an upload that would charge, so nothing is spent unless the developer asks.
+  costs-robux: true
+  fixed: { /request/creationContext/expectedPrice: 0 }
+  wait:
+    op: GET apis/assets/v1/operations/{operationId}
+    operation: /operationId
+    param: operationId
+    done: /done
+    failed: /error/message
+  id: /response/assetId
+
+update:
+  main:
+    op: PATCH apis/assets/v1/assets/{assetId}
+    params: { assetId: $id }
+    body: multipart
+    mask: updateMask
+    wait:
+      op: GET apis/assets/v1/operations/{operationId}
+      operation: /operationId
+      param: operationId
+      done: /done
+      failed: /error/message
+    identity: /response/revisionId
+  archive:
+    op: POST apis/assets/v1/assets/{assetId}:archive
+    params: { assetId: $id }
+    body: none
+  # A call chosen by `state` always runs after the edit, so restoring and editing an archived
+  # asset in one apply edits it while it is still archived. The spec does not say whether that works.
+  restore:
+    op: POST apis/assets/v1/assets/{assetId}:restore
+    params: { assetId: $id }
+    body: none
+
+# Roblox cannot delete an asset. Removing the line only forgets the asset: archiving it would
+# make it unusable in every experience that uses it, which is a poor price for a slip of the pen.
+# Set `state: archived` to archive one on purpose.
+remove: none
+
+properties:
+  # The asset's type is chosen at creation and fixed afterwards. The spec's list is the whole
+  # of its enum, less `Unspecified`: the spec does not say which types an upload accepts, it only
+  # links to a guide, so some of these will be refused by Roblox.
+  type:
+    type: enum
+    read: main:/assetType
+    write: create:/request/assetType
+    values:
+      - { name: image, wire: Image }
+      - { name: tshirt, wire: Tshirt }
+      - { name: audio, wire: Audio }
+      - { name: mesh, wire: Mesh }
+      - { name: lua, wire: Lua }
+      - { name: html, wire: Html }
+      - { name: text, wire: Text }
+      - { name: hat, wire: Hat }
+      - { name: place, wire: Place }
+      - { name: model, wire: Model }
+      - { name: shirt, wire: Shirt }
+      - { name: pants, wire: Pants }
+      - { name: decal, wire: Decal }
+      - { name: avatar, wire: Avatar }
+      - { name: head, wire: Head }
+      - { name: face, wire: Face }
+      - { name: gear, wire: Gear }
+      - { name: badge, wire: Badge }
+      - { name: groupEmblem, wire: GroupEmblem }
+      - { name: animation, wire: Animation }
+      - { name: arms, wire: Arms }
+      - { name: legs, wire: Legs }
+      - { name: torso, wire: Torso }
+      - { name: rightArm, wire: RightArm }
+      - { name: leftArm, wire: LeftArm }
+      - { name: leftLeg, wire: LeftLeg }
+      - { name: rightLeg, wire: RightLeg }
+      - { name: package, wire: Package }
+      - { name: youtubeVideo, wire: YoutubeVideo }
+      - { name: gamePass, wire: GamePass }
+      - { name: app, wire: App }
+      - { name: code, wire: Code }
+      - { name: plugin, wire: Plugin }
+      - { name: solidModel, wire: SolidModel }
+      - { name: meshPart, wire: MeshPart }
+      - { name: hairAccessory, wire: HairAccessory }
+      - { name: faceAccessory, wire: FaceAccessory }
+      - { name: neckAccessory, wire: NeckAccessory }
+      - { name: shoulderAccessory, wire: ShoulderAccessory }
+      - { name: frontAccessory, wire: FrontAccessory }
+      - { name: backAccessory, wire: BackAccessory }
+      - { name: waistAccessory, wire: WaistAccessory }
+      - { name: climbAnimation, wire: ClimbAnimation }
+      - { name: deathAnimation, wire: DeathAnimation }
+      - { name: fallAnimation, wire: FallAnimation }
+      - { name: idleAnimation, wire: IdleAnimation }
+      - { name: jumpAnimation, wire: JumpAnimation }
+      - { name: runAnimation, wire: RunAnimation }
+      - { name: swimAnimation, wire: SwimAnimation }
+      - { name: walkAnimation, wire: WalkAnimation }
+      - { name: poseAnimation, wire: PoseAnimation }
+      - { name: localizationTableManifest, wire: LocalizationTableManifest }
+      - { name: localizationTableTranslation, wire: LocalizationTableTranslation }
+      - { name: emoteAnimation, wire: EmoteAnimation }
+      - { name: video, wire: Video }
+      - { name: texturePack, wire: TexturePack }
+      - { name: tshirtAccessory, wire: TshirtAccessory }
+      - { name: shirtAccessory, wire: ShirtAccessory }
+      - { name: pantsAccessory, wire: PantsAccessory }
+      - { name: jacketAccessory, wire: JacketAccessory }
+      - { name: sweaterAccessory, wire: SweaterAccessory }
+      - { name: shortsAccessory, wire: ShortsAccessory }
+      - { name: leftShoeAccessory, wire: LeftShoeAccessory }
+      - { name: rightShoeAccessory, wire: RightShoeAccessory }
+      - { name: dressSkirtAccessory, wire: DressSkirtAccessory }
+      - { name: fontFamily, wire: FontFamily }
+      - { name: fontFace, wire: FontFace }
+      - { name: meshHiddenSurfaceRemoval, wire: MeshHiddenSurfaceRemoval }
+      - { name: eyebrowAccessory, wire: EyebrowAccessory }
+      - { name: eyelashAccessory, wire: EyelashAccessory }
+      - { name: moodAnimation, wire: MoodAnimation }
+      - { name: dynamicHead, wire: DynamicHead }
+      - { name: codeSnippet, wire: CodeSnippet }
+      - { name: adsVideo, wire: AdsVideo }
+      - { name: otaUpdate, wire: OtaUpdate }
+      - { name: screenshot, wire: Screenshot }
+      - { name: runtimePropertySet, wire: RuntimePropertySet }
+      - { name: storePreviewVideo, wire: StorePreviewVideo }
+      - { name: gamePreviewVideo, wire: GamePreviewVideo }
+      - { name: creatorExperienceConfig, wire: CreatorExperienceConfig }
+      - { name: faceMakeup, wire: FaceMakeup }
+      - { name: lipMakeup, wire: LipMakeup }
+      - { name: eyeMakeup, wire: EyeMakeup }
+      - { name: voxelFragment, wire: VoxelFragment }
+      - { name: avatarBackground, wire: AvatarBackground }
+      - { name: textDocument, wire: TextDocument }
+      - { name: post, wire: Post }
+      - { name: animatedImage, wire: AnimatedImage }
+      - { name: computeFunction, wire: ComputeFunction }
+      - { name: voice, wire: Voice }
+  name:
+    type: string
+    read: main:/displayName
+    write: [create:/request/displayName, main:/request/displayName]
+  description:
+    type: string
+    read: main:/description
+    write: [create:/request/description, main:/request/description]
+    # The spec marks the field nullable, so a missing one is taken as unset.
+    omitted-when-unset: true
+    default: ""
+  # Who the asset is created for: a user or a group, never both, fixed at creation. The spec
+  # marks both fields nullable, since only the one that owns the asset is set.
+  creator.user:
+    type: string
+    read: main:/creationContext/creator/userId
+    write: create:/request/creationContext/creator/userId
+    omitted-when-unset: true
+  creator.group:
+    type: string
+    read: main:/creationContext/creator/groupId
+    write: create:/request/creationContext/creator/groupId
+    omitted-when-unset: true
+  # The spec documents updating content only for Models and Places.
+  file:
+    type: file
+    read: main:/revisionId
+    write: [create:/fileContent, main:/fileContent]
+    import:
+      - op: GET apis/asset-delivery-api/v1/assetId/{assetId}/version/{versionNumber}
+        params: { assetId: $id, versionNumber: $value }
+        location: /location
+  state:
+    type: enum
+    read: main:/state
+    write-when: { archived: archive, active: restore }
+    values:
+      - { name: active, wire: Active }
+      - { name: archived, wire: Archived }
+  moderation:
+    type: enum
+    read: main:/moderationResult/moderationState
+    read-only: true
+    values:
+      - { name: reviewing, wire: Reviewing }
+      - { name: rejected, wire: Rejected }
+      - { name: approved, wire: Approved }

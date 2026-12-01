@@ -279,6 +279,10 @@ pub fn operations_used(definitions: &[Definition], spec: &Spec) -> Vec<Operation
         for (prop_name, property) in &definition.properties {
             if let PropertyKind::File { import, .. } = &property.kind {
                 for source in import {
+                    // An entry that downloads a URL the item already carries makes no call.
+                    if source.url.is_some() {
+                        continue;
+                    }
                     record_operation(
                         &mut entries,
                         &mut index_by_id,

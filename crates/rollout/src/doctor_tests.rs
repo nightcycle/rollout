@@ -728,6 +728,7 @@ fn doctor_does_not_read_or_write_state() {
 #[test]
 fn empty_scope_and_cookie_lists_have_explicit_text() {
     let mut report = Report {
+        state: StateBackend::Local,
         doctor: DoctorReport {
             operations: Vec::new(),
             scopes: Vec::new(),
@@ -934,6 +935,7 @@ fn empty_apply_sections_are_omitted() {
     assert_eq!(value["cookieWrites"], json!([]));
 
     let mut report = Report {
+        state: StateBackend::Local,
         doctor: DoctorReport {
             operations: Vec::new(),
             scopes: vec!["a:read".to_owned()],

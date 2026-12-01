@@ -62,6 +62,9 @@ properties:
       - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
         params: { assetId: $value }
         location: /location
+      # The list gives each thumbnail its own URL.
+      - url: item:/mediaAssetUrl
+        lossy: true
   altText:
     type: string
     read: item:/mediaAssetAltText

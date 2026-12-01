@@ -1,14 +1,15 @@
-//! `rollout outputs`: export state bindings without loading credentials or a client.
+//! `rollout outputs`: export bindings from the selected state store.
 
 use std::io::Write;
 use std::path::PathBuf;
 
 use clap::{Args, ValueEnum};
 use rollout_engine::select_environment;
+use rollout_http::{Clock, Transport};
 use rollout_state::{State, StateStore};
 use serde_json::{Map, Value};
 
-use crate::context::{load_project, open_state};
+use crate::context::{load_project, open_state, state_client};
 
 #[derive(Debug, Args)]
 pub struct OutputsArgs {
@@ -30,8 +31,15 @@ enum Format {
     Luau,
 }
 
-pub(crate) async fn run(args: OutputsArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    match run_inner(args, out, err).await {
+pub(crate) async fn run<T: Transport, C: Clock>(
+    args: OutputsArgs,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    transport: T,
+    clock: C,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    match run_inner(args, lookup, transport, clock, out, err).await {
         Ok(()) => 0,
         Err(message) => {
             let _ = writeln!(err, "error: {message}");
@@ -40,8 +48,11 @@ pub(crate) async fn run(args: OutputsArgs, out: &mut dyn Write, err: &mut dyn Wr
     }
 }
 
-async fn run_inner(
+async fn run_inner<T: Transport, C: Clock>(
     args: OutputsArgs,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    transport: T,
+    clock: C,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), String> {
@@ -49,7 +60,15 @@ async fn run_inner(
     let environment = select_environment(&project, Some(&args.env), None)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("unknown environment `{}`", args.env))?;
-    let store = open_state(&args.project, &environment.name, err);
+    let client = state_client(
+        &args.project,
+        &project,
+        project.state,
+        lookup,
+        transport,
+        clock,
+    )?;
+    let store = open_state(&args.project, project.state, environment, client, err)?;
     let state = store.read().await.map_err(|error| error.to_string())?;
     let value = bindings(&state.map_or_else(State::new, |versioned| versioned.value))?;
     let text = match args.format {

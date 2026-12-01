@@ -7,10 +7,11 @@ use std::sync::Arc;
 use clap::Args;
 use rollout_client::{Client, CookiePolicy, Credentials};
 use rollout_engine::doctor::{
-    Check, CookieProperty, CookieWrite, CredentialReport, DoctorReport, check_credentials,
-    cookie_properties, cookie_writes, operations_used, properties_set, scopes_needed,
-    write_operations_for, write_operations_used,
+    AuthNeed, Check, CookieProperty, CookieWrite, CredentialReport, DoctorReport, OperationUse,
+    check_credentials, cookie_properties, cookie_writes, operations_used, properties_set,
+    scopes_needed, write_operations_for, write_operations_used,
 };
+use rollout_engine::project::StateBackend;
 use rollout_engine::{AuthMode, current_branch, select_environment};
 use rollout_http::{
     Clock, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
@@ -19,7 +20,7 @@ use rollout_overlay::Origin;
 use rollout_resources::Definition;
 use serde_json::{Value, json};
 
-use crate::context::{definitions, read_project};
+use crate::context::{DATA_STORE_WARNING, definitions, read_project};
 use crate::patch::{OverlayStatus, overlay_statuses};
 
 #[derive(Debug, Args)]
@@ -51,6 +52,9 @@ pub(crate) async fn run<T: Transport, C: Clock>(
 ) -> i32 {
     match diagnose(&args, credentials, transport, clock).await {
         Ok(report) => {
+            if report.state == StateBackend::DataStore {
+                let _ = writeln!(err, "{DATA_STORE_WARNING}");
+            }
             let printed = if args.json {
                 print_json(&report, out)
             } else {
@@ -70,6 +74,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
 }
 
 struct Report {
+    state: StateBackend,
     doctor: DoctorReport,
     environment: Option<String>,
     universe: Option<String>,
@@ -171,7 +176,23 @@ async fn diagnose<T: Transport, C: Clock>(
         .map_err(|error| error.to_string())?;
     let definitions = definitions(&loaded.overlays)?;
     let overlays = overlay_statuses(&loaded)?;
-    let operations = operations_used(&definitions, &loaded.spec);
+    let state = project
+        .as_ref()
+        .map_or(StateBackend::Local, |project| project.state);
+    let mut operations = operations_used(&definitions, &loaded.spec);
+    if state == StateBackend::DataStore {
+        for id in rollout_state::DATA_STORE_OPERATIONS {
+            let operation = loaded.spec.operation(id);
+            let transport = operation.and_then(|op| op.transports.iter().find(|t| t.auth.api_key));
+            operations.push(OperationUse {
+                operation: operation.map_or_else(|| id.to_owned(), |op| op.id.clone()),
+                used_by: vec!["state (data store)".to_owned()],
+                auth: AuthNeed::Key,
+                scopes: transport.map_or_else(Vec::new, |transport| transport.scopes.clone()),
+                known: operation.is_some(),
+            });
+        }
+    }
     let scopes = scopes_needed(&operations);
     let only = sections
         .as_ref()
@@ -219,6 +240,7 @@ async fn diagnose<T: Transport, C: Clock>(
     };
 
     Ok(Report {
+        state,
         doctor: DoctorReport {
             operations,
             scopes,
@@ -274,6 +296,9 @@ impl<T: Transport> Transport for CredentialTransport<T> {
 
 fn print_json(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {
     let mut value = report.doctor.to_json();
+    if report.state == StateBackend::DataStore {
+        value["state"] = json!("data store");
+    }
     value["environment"] = json!(report.environment);
     value["universe"] = json!(report.universe);
     value["overlays"] = Value::Array(
@@ -335,6 +360,9 @@ fn print_text(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {
     }
     if let Some(universe) = &report.universe {
         write!(out, " (universe {universe})")?;
+    }
+    if report.state == StateBackend::DataStore {
+        write!(out, "\nstate: data store")?;
     }
     writeln!(out, "\n\nCredentials")?;
     if let Some(credentials) = &report.doctor.credentials {

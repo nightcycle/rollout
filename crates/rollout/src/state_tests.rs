@@ -126,7 +126,15 @@ impl Project {
         };
         let mut out = Vec::new();
         let mut err = Vec::new();
-        let code = runtime().block_on(state::run_at(state_args, now, &mut out, &mut err));
+        let code = runtime().block_on(state::run_at(
+            state_args,
+            now,
+            &no_credentials,
+            FakeTransport::new(),
+            FakeClock::new(),
+            &mut out,
+            &mut err,
+        ));
         Outcome {
             code,
             out: String::from_utf8_lossy(&out).into_owned(),

@@ -1,20 +1,21 @@
 //! `rollout state`: inspect stored state, list revision history, remove
 //! stale locks, roll back to an earlier revision, move a binding to a new label, and bind or
-//! unbind a label by hand. Touches only the local state store; makes no network requests.
+//! unbind a label by hand, and copy state between local storage and a data store.
 
 use std::collections::BTreeSet;
 use std::io::Write;
-use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::path::PathBuf;
 
 use clap::{Args, Subcommand};
+use rollout_engine::project::StateBackend;
 use rollout_engine::select_environment;
+use rollout_http::{Clock, Transport};
 use rollout_state::{
-    BindError, FileStore, MoveError, RollbackError, RollbackOptions, State, StateStore, StoreError,
+    BindError, MoveError, RollbackError, RollbackOptions, State, StateStore, StoreError,
 };
 use serde_json::{Value, json};
 
-use crate::context::{load_project, open_state};
+use crate::context::{load_project, open_state, state_client};
 use crate::import::rfc3339_utc;
 
 #[derive(Debug, Args)]
@@ -39,6 +40,34 @@ enum StateCommand {
     Bind(BindArgs),
     /// Forget a label's binding, without touching anything on Roblox.
     Unbind(UnbindArgs),
+    /// Copy the local state to the experience's data store.
+    Push(CopyArgs),
+    /// Copy the experience's data store state to the local folder.
+    Pull(CopyArgs),
+}
+
+impl StateCommand {
+    fn target(&self) -> &TargetArgs {
+        match self {
+            Self::Show(args) => &args.target,
+            Self::History(args) => &args.target,
+            Self::Unlock(args) => &args.target,
+            Self::Rollback(args) => &args.target,
+            Self::Mv(args) => &args.target,
+            Self::Bind(args) => &args.target,
+            Self::Unbind(args) => &args.target,
+            Self::Push(args) | Self::Pull(args) => &args.target,
+        }
+    }
+}
+
+#[derive(Debug, Args)]
+struct CopyArgs {
+    #[command(flatten)]
+    target: TargetArgs,
+    /// Replace existing destination state, as a new revision.
+    #[arg(long)]
+    force: bool,
 }
 
 #[derive(Debug, Args)]
@@ -126,27 +155,18 @@ struct RollbackArgs {
     yes: bool,
 }
 
-pub(crate) async fn run(args: StateArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    run_at(args, now_unix_secs(), out, err).await
-}
-
-pub(crate) async fn run_at(
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run_at<T: Transport, C: Clock>(
     args: StateArgs,
     now: u64,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    transport: T,
+    clock: C,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
-    let result = match args.command {
-        StateCommand::Show(args) => run_show(args, out, err).await,
-        StateCommand::History(args) => run_history(args, out, err).await,
-        StateCommand::Unlock(args) => run_unlock(args, now, out, err).await,
-        StateCommand::Rollback(args) => return run_rollback(args, now, out, err).await,
-        StateCommand::Mv(args) => return run_mv(args, now, out, err).await,
-        StateCommand::Bind(args) => return run_bind(args, now, out, err).await,
-        StateCommand::Unbind(args) => return run_unbind(args, now, out, err).await,
-    };
-    match result {
-        Ok(()) => 0,
+    match run_command(args, now, lookup, transport, clock, out, err).await {
+        Ok(code) => code,
         Err(message) => {
             let _ = writeln!(err, "error: {message}");
             1
@@ -154,29 +174,140 @@ pub(crate) async fn run_at(
     }
 }
 
-fn now_unix_secs() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |duration| duration.as_secs())
-}
-
-fn open_environment_store(
-    dir: &Path,
-    env: &str,
+#[allow(clippy::too_many_arguments)]
+async fn run_command<T: Transport, C: Clock>(
+    args: StateArgs,
+    now: u64,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    transport: T,
+    clock: C,
+    out: &mut dyn Write,
     err: &mut dyn Write,
-) -> Result<(String, FileStore), String> {
-    let project = load_project(dir)?;
-    let environment = match select_environment(&project, Some(env), None) {
-        Ok(Some(environment)) => environment,
-        Ok(None) => return Err(format!("unknown environment `{env}`")),
-        Err(error) => return Err(error.to_string()),
+) -> Result<i32, String> {
+    let target = args.command.target();
+    let project = load_project(&target.project)?;
+    let environment = select_environment(&project, Some(&target.env), None)
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| format!("unknown environment `{}`", target.env))?;
+    let copying = matches!(args.command, StateCommand::Push(_) | StateCommand::Pull(_));
+    let backend = if copying {
+        StateBackend::DataStore
+    } else {
+        project.state
     };
-    let store = open_state(dir, &environment.name, err);
-    Ok((environment.name.clone(), store))
+    let client = state_client(&target.project, &project, backend, lookup, transport, clock)?;
+    if copying {
+        let local = open_state(&target.project, StateBackend::Local, environment, None, err)?;
+        let remote = open_state(
+            &target.project,
+            StateBackend::DataStore,
+            environment,
+            client,
+            err,
+        )?;
+        let (source, destination, source_name, destination_name, force) = match &args.command {
+            StateCommand::Push(args) => (&local, &remote, "local", "data store", args.force),
+            StateCommand::Pull(args) => (&remote, &local, "data store", "local", args.force),
+            _ => return Err("expected a state copy command".to_owned()),
+        };
+        let copied = copy_state(source, destination, force, now).await?;
+        let _ = writeln!(
+            out,
+            "Copied state for {} (serial {}, {} resources) from {source_name} to {destination_name}.",
+            environment.name,
+            copied.serial,
+            copied.resources.len()
+        );
+        return Ok(0);
+    }
+    let store = open_state(&target.project, project.state, environment, client, err)?;
+    let env = environment.name.as_str();
+    match args.command {
+        StateCommand::Show(args) => run_show(args, env, &store, out).await.map(|()| 0),
+        StateCommand::History(args) => run_history(args, env, &store, out).await.map(|()| 0),
+        StateCommand::Unlock(args) => run_unlock(args, env, &store, now, out).await.map(|()| 0),
+        StateCommand::Rollback(args) => Ok(run_rollback(args, env, &store, now, out, err).await),
+        StateCommand::Mv(args) => Ok(run_mv(args, env, &store, now, out, err).await),
+        StateCommand::Bind(args) => Ok(run_bind(args, env, &store, now, out, err).await),
+        StateCommand::Unbind(args) => Ok(run_unbind(args, env, &store, now, out, err).await),
+        StateCommand::Push(_) | StateCommand::Pull(_) => Err("expected a state command".to_owned()),
+    }
 }
 
-async fn run_show(args: ShowArgs, out: &mut dyn Write, err: &mut dyn Write) -> Result<(), String> {
-    let (env, store) = open_environment_store(&args.target.project, &args.target.env, err)?;
+/// Copy one snapshot under the destination's lock; its version and serial belong
+/// to the destination. The source and both stores' earlier revisions are retained.
+async fn copy_state<S: StateStore, D: StateStore>(
+    source: &S,
+    destination: &D,
+    force: bool,
+    now: u64,
+) -> Result<State, String> {
+    let mut state = source
+        .read()
+        .await
+        .map_err(|error| error.to_string())?
+        .ok_or_else(|| "the source holds no state; nothing was copied".to_owned())?
+        .value;
+    let owner = format!("rollout-{}-{now}", std::process::id());
+    rollout_state::acquire_lock(destination, &owner, now, 600, Some("state copy"))
+        .await
+        .map_err(|error| error.to_string())?;
+    let result = async {
+        let current = destination
+            .read()
+            .await
+            .map_err(|error| error.to_string())?;
+        if current.is_some() && !force {
+            return Err(
+                "the destination already holds state; pass --force to replace it as a new revision"
+                    .to_owned(),
+            );
+        }
+        state.serial = current
+            .as_ref()
+            .map_or(0, |versioned| versioned.value.serial);
+        if state.serial == u64::MAX {
+            return Err("the destination state serial cannot be increased".to_owned());
+        }
+        state.stamp(
+            &format!("rollout {}", env!("CARGO_PKG_VERSION")),
+            &rfc3339_utc(now),
+        );
+        destination
+            .write(
+                &state,
+                current.as_ref().map(|versioned| versioned.version.as_str()),
+            )
+            .await
+            .map_err(|error| match error {
+                StoreError::Conflict { .. } => {
+                    "the destination state changed while copying; nothing was written. Try again."
+                        .to_owned()
+                }
+                other => other.to_string(),
+            })?;
+        Ok(state)
+    }
+    .await;
+    let released = rollout_state::release_lock(destination, &owner).await;
+    match (result, released) {
+        (Err(message), _) => Err(message),
+        (Ok(state), Ok(true)) => Ok(state),
+        (Ok(_), Ok(false)) => Err(
+            "state was copied, but the destination lock is no longer owned by this run".to_owned(),
+        ),
+        (Ok(_), Err(error)) => Err(format!(
+            "state was copied, but the destination lock could not be released: {error}"
+        )),
+    }
+}
+
+async fn run_show(
+    args: ShowArgs,
+    env: &str,
+    store: &impl StateStore,
+    out: &mut dyn Write,
+) -> Result<(), String> {
     let state = match &args.revision {
         Some(version) => match store
             .read_version(version)
@@ -202,7 +333,7 @@ async fn run_show(args: ShowArgs, out: &mut dyn Write, err: &mut dyn Write) -> R
     if args.json {
         let _ = write!(out, "{}", state.to_json_string());
     } else {
-        print_state(&env, &state, out);
+        print_state(env, &state, out);
     }
     Ok(())
 }
@@ -261,10 +392,10 @@ fn short_hash(hash: &str) -> String {
 
 async fn run_history(
     args: HistoryArgs,
+    env: &str,
+    store: &impl StateStore,
     out: &mut dyn Write,
-    err: &mut dyn Write,
 ) -> Result<(), String> {
-    let (env, store) = open_environment_store(&args.target.project, &args.target.env, err)?;
     let revisions = store.history().await.map_err(|error| error.to_string())?;
     if args.json {
         let items: Vec<Value> = revisions
@@ -303,11 +434,11 @@ async fn run_history(
 
 async fn run_unlock(
     args: UnlockArgs,
+    env: &str,
+    store: &impl StateStore,
     now: u64,
     out: &mut dyn Write,
-    err: &mut dyn Write,
 ) -> Result<(), String> {
-    let (env, store) = open_environment_store(&args.target.project, &args.target.env, err)?;
     let Some(lock) = store.read_lock().await.map_err(|error| error.to_string())? else {
         let _ = writeln!(out, "no lock on {env}");
         return Ok(());
@@ -349,18 +480,12 @@ async fn run_unlock(
 
 async fn run_rollback(
     args: RollbackArgs,
+    env: &str,
+    store: &impl StateStore,
     now: u64,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
-    let (env, store) = match open_environment_store(&args.target.project, &args.target.env, err) {
-        Ok(opened) => opened,
-        Err(message) => {
-            let _ = writeln!(err, "error: {message}");
-            return 1;
-        }
-    };
-
     let current = match store.read().await {
         Ok(current) => current,
         Err(error) => {
@@ -427,7 +552,7 @@ async fn run_rollback(
         written_at: &written_at,
     };
 
-    match rollout_state::rollback(&store, &args.revision, &options).await {
+    match rollout_state::rollback(store, &args.revision, &options).await {
         Ok(rolled) => {
             let _ = writeln!(
                 out,
@@ -475,14 +600,14 @@ async fn run_rollback(
     }
 }
 
-async fn run_mv(args: MvArgs, now: u64, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    let (env, store) = match open_environment_store(&args.target.project, &args.target.env, err) {
-        Ok(opened) => opened,
-        Err(message) => {
-            let _ = writeln!(err, "error: {message}");
-            return 1;
-        }
-    };
+async fn run_mv(
+    args: MvArgs,
+    env: &str,
+    store: &impl StateStore,
+    now: u64,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
     let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
     let written_at = rfc3339_utc(now);
     let lock_owner = format!("rollout-{}-{now}", std::process::id());
@@ -493,7 +618,7 @@ async fn run_mv(args: MvArgs, now: u64, out: &mut dyn Write, err: &mut dyn Write
         written_by: &written_by,
         written_at: &written_at,
     };
-    match rollout_state::move_binding(&store, &args.from, &args.to, &options).await {
+    match rollout_state::move_binding(store, &args.from, &args.to, &options).await {
         Ok(_) => {
             let _ = writeln!(
                 out,
@@ -565,19 +690,19 @@ fn report_bind_error(error: BindError, env: &str, err: &mut dyn Write) -> i32 {
     1
 }
 
-async fn run_bind(args: BindArgs, now: u64, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    let (env, store) = match open_environment_store(&args.target.project, &args.target.env, err) {
-        Ok(opened) => opened,
-        Err(message) => {
-            let _ = writeln!(err, "error: {message}");
-            return 1;
-        }
-    };
+async fn run_bind(
+    args: BindArgs,
+    env: &str,
+    store: &impl StateStore,
+    now: u64,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
     let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
     let written_at = rfc3339_utc(now);
     let lock_owner = format!("rollout-{}-{now}", std::process::id());
     let options = write_options(now, &written_by, &written_at, &lock_owner);
-    match rollout_state::bind_binding(&store, &args.address, &args.id, &options).await {
+    match rollout_state::bind_binding(store, &args.address, &args.id, &options).await {
         Ok(bound) => {
             let _ = writeln!(
                 out,
@@ -586,23 +711,23 @@ async fn run_bind(args: BindArgs, now: u64, out: &mut dyn Write, err: &mut dyn W
             );
             0
         }
-        Err(error) => report_bind_error(error, &env, err),
+        Err(error) => report_bind_error(error, env, err),
     }
 }
 
-async fn run_unbind(args: UnbindArgs, now: u64, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
-    let (env, store) = match open_environment_store(&args.target.project, &args.target.env, err) {
-        Ok(opened) => opened,
-        Err(message) => {
-            let _ = writeln!(err, "error: {message}");
-            return 1;
-        }
-    };
+async fn run_unbind(
+    args: UnbindArgs,
+    env: &str,
+    store: &impl StateStore,
+    now: u64,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
     let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
     let written_at = rfc3339_utc(now);
     let lock_owner = format!("rollout-{}-{now}", std::process::id());
     let options = write_options(now, &written_by, &written_at, &lock_owner);
-    match rollout_state::unbind_binding(&store, &args.address, &options).await {
+    match rollout_state::unbind_binding(store, &args.address, &options).await {
         Ok(forgot) => {
             let _ = writeln!(
                 out,
@@ -611,7 +736,7 @@ async fn run_unbind(args: UnbindArgs, now: u64, out: &mut dyn Write, err: &mut d
             );
             0
         }
-        Err(error) => report_bind_error(error, &env, err),
+        Err(error) => report_bind_error(error, env, err),
     }
 }
 
@@ -656,3 +781,7 @@ fn state_diff(current: Option<&State>, target: &State) -> Vec<String> {
     }
     lines
 }
+
+#[cfg(test)]
+#[path = "datastore_tests.rs"]
+mod datastore_tests;

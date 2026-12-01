@@ -293,3 +293,22 @@ fn order_without_the_language_says_which_value_is_missing() {
     let error = plan_order(&thumbnail(), &["1".to_owned()], &context(&none)).unwrap_err();
     assert!(error.contains("language"), "{error}");
 }
+
+#[test]
+fn the_thumbnail_image_can_also_be_imported_from_the_url_the_list_gives() {
+    let d = thumbnail();
+    assert_eq!(validate(&d, &Spec::embedded().unwrap()), []);
+    let (_, property) = d.properties.iter().find(|(n, _)| n == "image").unwrap();
+    let PropertyKind::File { import, .. } = &property.kind else {
+        panic!("image is not a file");
+    };
+    assert_eq!(import.len(), 2);
+    assert!(!import[0].op.is_empty());
+    assert!(import[0].url.is_none());
+    assert!(!import[0].lossy);
+    assert!(import[1].op.is_empty());
+    assert!(import[1].lossy);
+    let url = import[1].url.as_ref().expect("a url entry");
+    assert_eq!(url.source, "item");
+    assert_eq!(url.pointer, "/mediaAssetUrl");
+}
