@@ -1,0 +1,766 @@
+use std::path::Path;
+
+use serde_json::{Map, Value, json};
+
+use crate::{
+    AuthMode, Project, ProjectError, current_branch, get_path, glob_match, leaves, merge,
+    remove_path, select_environment, set_path,
+};
+
+const EXAMPLE_YAML: &str = r#"environments:
+  staging:
+    universe: 1234567890
+    branches: [dev, dev/*]
+  production:
+    universe: 2345678901
+    branches: [main]
+    overrides:
+      experience:
+        visibility: public
+
+auth: key-only
+
+experience:
+  visibility: private
+  devices: [desktop, mobile, tablet]
+  socialLinks:
+    discord:
+      title: Join the Discord
+      uri: https://discord.gg/example
+
+places:
+  start:
+    file: build/lobby.rbxl
+    name: Pirate Wars
+    maxPlayers: 30
+
+passes:
+  shipOfTheLine:
+    name: Ship of the Line
+    price: 499
+    icon: passes/ship-of-the-line.png
+"#;
+
+fn assert_invalid_at(yaml: &str, expected_location: &str) -> String {
+    let err = Project::from_yaml_str(yaml).unwrap_err();
+    match err {
+        ProjectError::Invalid { location, message } => {
+            assert_eq!(location, expected_location, "unexpected error: {message}");
+            message
+        }
+        other => panic!("expected ProjectError::Invalid at `{expected_location}`, got {other:?}"),
+    }
+}
+
+#[test]
+fn example_project_loads() {
+    let project = Project::from_yaml_str(EXAMPLE_YAML).unwrap();
+
+    let env_names: Vec<&str> = project
+        .environments
+        .iter()
+        .map(|env| env.name.as_str())
+        .collect();
+    assert_eq!(env_names, ["staging", "production"]);
+
+    let staging = project.environment("staging").unwrap();
+    assert_eq!(staging.universe, "1234567890");
+    assert_eq!(staging.branches, ["dev", "dev/*"]);
+    assert_eq!(staging.overrides, None);
+
+    let production = project.environment("production").unwrap();
+    assert_eq!(production.universe, "2345678901");
+    assert_eq!(production.branches, ["main"]);
+    let overrides = production.overrides.as_ref().unwrap();
+    assert_eq!(
+        overrides.get("experience"),
+        Some(&json!({ "visibility": "public" }))
+    );
+
+    assert!(project.environment("missing").is_none());
+    assert_eq!(project.auth, AuthMode::KeyOnly);
+
+    let section_names: Vec<&str> = project.sections.keys().map(String::as_str).collect();
+    assert_eq!(section_names, ["experience", "places", "passes"]);
+
+    let experience = project.sections.get("experience").unwrap();
+    assert_eq!(get_path(experience, "visibility"), Some(&json!("private")));
+    assert_eq!(
+        get_path(experience, "devices"),
+        Some(&json!(["desktop", "mobile", "tablet"]))
+    );
+    assert_eq!(
+        get_path(experience, "socialLinks.discord.title"),
+        Some(&json!("Join the Discord"))
+    );
+    assert_eq!(
+        get_path(experience, "socialLinks.discord.uri"),
+        Some(&json!("https://discord.gg/example"))
+    );
+
+    let places = project.sections.get("places").unwrap();
+    assert_eq!(
+        get_path(places, "start.file"),
+        Some(&json!("build/lobby.rbxl"))
+    );
+    assert_eq!(get_path(places, "start.name"), Some(&json!("Pirate Wars")));
+    assert_eq!(get_path(places, "start.maxPlayers"), Some(&json!(30)));
+
+    let passes = project.sections.get("passes").unwrap();
+    assert_eq!(
+        get_path(passes, "shipOfTheLine.name"),
+        Some(&json!("Ship of the Line"))
+    );
+    assert_eq!(get_path(passes, "shipOfTheLine.price"), Some(&json!(499)));
+    assert_eq!(
+        get_path(passes, "shipOfTheLine.icon"),
+        Some(&json!("passes/ship-of-the-line.png"))
+    );
+}
+
+#[test]
+fn universe_as_digit_string_loads() {
+    let yaml = r#"environments:
+  staging:
+    universe: "1234567890"
+  huge:
+    universe: "99999999999999999999999999"
+"#;
+    let project = Project::from_yaml_str(yaml).unwrap();
+    assert_eq!(
+        project.environment("staging").unwrap().universe,
+        "1234567890"
+    );
+    assert_eq!(
+        project.environment("huge").unwrap().universe,
+        "99999999999999999999999999"
+    );
+
+    let saved = project.to_yaml_string().unwrap();
+    let reloaded = Project::from_yaml_str(&saved).unwrap();
+    assert_eq!(reloaded, project);
+}
+
+#[test]
+fn error_missing_environments() {
+    assert_invalid_at("experience:\n  visibility: private\n", "environments");
+}
+
+#[test]
+fn error_empty_environments() {
+    assert_invalid_at("environments: {}\n", "environments");
+}
+
+#[test]
+fn error_environment_not_a_map() {
+    assert_invalid_at("environments:\n  staging: 12345\n", "environments.staging");
+}
+
+#[test]
+fn error_missing_universe() {
+    assert_invalid_at(
+        "environments:\n  staging:\n    branches: [dev]\n",
+        "environments.staging.universe",
+    );
+}
+
+#[test]
+fn error_invalid_universes() {
+    let bad_values = [
+        "0",
+        "-42",
+        "12.5",
+        "12.0",
+        "\"abc\"",
+        "\"123abc\"",
+        "\"\"",
+        "\"0\"",
+        "\"000\"",
+        "\"-10\"",
+        "\"12.3\"",
+        "true",
+    ];
+    for raw in bad_values {
+        let yaml = format!("environments:\n  staging:\n    universe: {raw}\n");
+        assert_invalid_at(&yaml, "environments.staging.universe");
+    }
+}
+
+#[test]
+fn error_unknown_key_in_environment() {
+    let msg = assert_invalid_at(
+        "environments:\n  staging:\n    universe: 123\n    region: us-east\n",
+        "environments.staging.region",
+    );
+    assert!(msg.contains("region"), "expected key name in `{msg}`");
+}
+
+#[test]
+fn error_invalid_auth() {
+    assert_invalid_at(
+        "environments:\n  staging:\n    universe: 123\nauth: cookie-only\n",
+        "auth",
+    );
+    assert_invalid_at(
+        "environments:\n  staging:\n    universe: 123\nauth: 42\n",
+        "auth",
+    );
+}
+
+#[test]
+fn error_section_not_a_map() {
+    let msg = assert_invalid_at(
+        "environments:\n  staging:\n    universe: 123\npasses:\n  - a\n  - b\n",
+        "passes",
+    );
+    assert!(msg.contains("passes"), "expected section name in `{msg}`");
+}
+
+#[test]
+fn error_document_is_a_list() {
+    assert_invalid_at("- one\n- two\n", "");
+}
+
+#[test]
+fn error_invalid_yaml_text() {
+    let err = Project::from_yaml_str("environments:\n  staging: [unclosed\n").unwrap_err();
+    assert!(matches!(err, ProjectError::Yaml(_)), "got {err:?}");
+}
+
+#[test]
+fn error_non_json_yaml_and_invalid_env_fields() {
+    // Non-string map key inside a resource section.
+    assert_invalid_at(
+        "environments:\n  staging:\n    universe: 123\npasses:\n  123:\n    name: Bad\n",
+        "passes",
+    );
+
+    // Tagged YAML value.
+    assert_invalid_at(
+        "environments:\n  staging:\n    universe: 123\nexperience:\n  visibility: !custom private\n",
+        "experience.visibility",
+    );
+
+    // Non-finite floats cannot be represented in JSON.
+    assert_invalid_at(
+        "environments:\n  staging:\n    universe: 123\nexperience:\n  score: .nan\n",
+        "experience.score",
+    );
+    assert_invalid_at(
+        "environments:\n  staging:\n    universe: 123\nexperience:\n  score: .inf\n",
+        "experience.score",
+    );
+
+    // Invalid `branches` and `overrides`.
+    assert_invalid_at(
+        "environments:\n  staging:\n    universe: 123\n    branches: dev\n",
+        "environments.staging.branches",
+    );
+    assert_invalid_at(
+        "environments:\n  staging:\n    universe: 123\n    branches: [dev, 42]\n",
+        "environments.staging.branches.1",
+    );
+    assert_invalid_at(
+        "environments:\n  production:\n    universe: 123\n    overrides: [not, a, map]\n",
+        "environments.production.overrides",
+    );
+}
+
+#[test]
+fn default_auth_and_yaml_serialization() {
+    let yaml_without_auth = r#"environments:
+  staging:
+    universe: 1234567890
+experience:
+  visibility: private
+"#;
+    let project = Project::from_yaml_str(yaml_without_auth).unwrap();
+    assert_eq!(project.auth, AuthMode::AllowCookie);
+
+    let saved_default = project.to_yaml_string().unwrap();
+    assert!(
+        !saved_default.contains("auth:"),
+        "default auth should be omitted:\n{saved_default}"
+    );
+    assert_eq!(Project::from_yaml_str(&saved_default).unwrap(), project);
+
+    let yaml_explicit_default = r#"environments:
+  staging:
+    universe: 1234567890
+auth: allow-cookie
+"#;
+    let explicit_default = Project::from_yaml_str(yaml_explicit_default).unwrap();
+    assert_eq!(explicit_default.auth, AuthMode::AllowCookie);
+    assert!(!explicit_default.to_yaml_string().unwrap().contains("auth:"));
+
+    let mut key_only = project;
+    key_only.auth = AuthMode::KeyOnly;
+    let saved_key_only = key_only.to_yaml_string().unwrap();
+    assert!(
+        saved_key_only.contains("auth: key-only"),
+        "non-default auth should be written:\n{saved_key_only}"
+    );
+    assert_eq!(Project::from_yaml_str(&saved_key_only).unwrap(), key_only);
+}
+
+#[test]
+fn example_project_round_trip() {
+    let original = Project::from_yaml_str(EXAMPLE_YAML).unwrap();
+    let saved = original.to_yaml_string().unwrap();
+    let reloaded = Project::from_yaml_str(&saved).unwrap();
+
+    assert_eq!(reloaded, original);
+
+    let orig_envs: Vec<&str> = original
+        .environments
+        .iter()
+        .map(|env| env.name.as_str())
+        .collect();
+    let reloaded_envs: Vec<&str> = reloaded
+        .environments
+        .iter()
+        .map(|env| env.name.as_str())
+        .collect();
+    assert_eq!(reloaded_envs, orig_envs);
+
+    let orig_sections: Vec<&str> = original.sections.keys().map(String::as_str).collect();
+    let reloaded_sections: Vec<&str> = reloaded.sections.keys().map(String::as_str).collect();
+    assert_eq!(reloaded_sections, orig_sections);
+
+    // Top-level order: environments, then auth, then sections in order.
+    // Match keys at the start of a line: `experience:` also appears nested under an override.
+    let env_pos = saved.find("environments:").unwrap();
+    let auth_pos = saved
+        .find(
+            "
+auth:",
+        )
+        .unwrap();
+    let exp_pos = saved
+        .find(
+            "
+experience:",
+        )
+        .unwrap();
+    let places_pos = saved
+        .find(
+            "
+places:",
+        )
+        .unwrap();
+    let passes_pos = saved
+        .find(
+            "
+passes:",
+        )
+        .unwrap();
+    assert!(env_pos < auth_pos);
+    assert!(auth_pos < exp_pos);
+    assert!(exp_pos < places_pos);
+    assert!(places_pos < passes_pos);
+}
+
+#[test]
+fn whole_numbers_stay_integers_through_load_and_save() {
+    let yaml = r#"environments:
+  staging:
+    universe: 1234567890
+experience:
+  maxPlayers: 30
+  price: 0
+  offset: -7
+  ratio: 1.5
+"#;
+    let project = Project::from_yaml_str(yaml).unwrap();
+    let saved = project.to_yaml_string().unwrap();
+    let reloaded = Project::from_yaml_str(&saved).unwrap();
+
+    for p in [&project, &reloaded] {
+        let exp = p.sections.get("experience").unwrap();
+
+        let max_players = get_path(exp, "maxPlayers").unwrap().as_number().unwrap();
+        assert!(max_players.is_u64());
+        assert_eq!(max_players.as_u64(), Some(30));
+
+        let price = get_path(exp, "price").unwrap().as_number().unwrap();
+        assert!(price.is_u64());
+        assert_eq!(price.as_u64(), Some(0));
+
+        let offset = get_path(exp, "offset").unwrap().as_number().unwrap();
+        assert!(offset.is_i64());
+        assert!(!offset.is_f64());
+        assert_eq!(offset.as_i64(), Some(-7));
+
+        let ratio = get_path(exp, "ratio").unwrap().as_number().unwrap();
+        assert!(ratio.is_f64());
+        assert_eq!(ratio.as_f64(), Some(1.5));
+    }
+}
+
+#[test]
+fn select_environment_explicit_known_and_unknown() {
+    let project = Project::from_yaml_str(EXAMPLE_YAML).unwrap();
+
+    // Explicit known overrides branch.
+    let env = select_environment(&project, Some("production"), Some("dev"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(env.name, "production");
+
+    // Explicit unknown returns the known environment names in file order.
+    let err = select_environment(&project, Some("qa"), Some("main")).unwrap_err();
+    assert_eq!(
+        err,
+        ProjectError::UnknownEnvironment {
+            name: "qa".to_owned(),
+            known: vec!["staging".to_owned(), "production".to_owned()],
+        }
+    );
+    let rendered = err.to_string();
+    assert!(rendered.contains("qa"));
+    assert!(rendered.contains("staging, production"));
+}
+
+#[test]
+fn select_environment_by_branch() {
+    let yaml = r#"environments:
+  release:
+    universe: 111
+    branches: [release-?]
+  staging:
+    universe: 222
+    branches: [dev, dev/*]
+  fallback:
+    universe: 333
+    branches: [dev/*, main]
+"#;
+    let project = Project::from_yaml_str(yaml).unwrap();
+
+    // Exact match.
+    let env = select_environment(&project, None, Some("dev"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(env.name, "staging");
+
+    // `?` pattern match.
+    let env = select_environment(&project, None, Some("release-1"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(env.name, "release");
+    assert!(
+        select_environment(&project, None, Some("release-10"))
+            .unwrap()
+            .is_none()
+    );
+
+    // `*` pattern match: both `staging` and `fallback` match `dev/feature/ui`; first wins.
+    let env = select_environment(&project, None, Some("dev/feature/ui"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(env.name, "staging");
+
+    // Later environment matches when earlier ones do not.
+    let env = select_environment(&project, None, Some("main"))
+        .unwrap()
+        .unwrap();
+    assert_eq!(env.name, "fallback");
+
+    // No match returns Ok(None).
+    assert!(
+        select_environment(&project, None, Some("experiment"))
+            .unwrap()
+            .is_none()
+    );
+
+    // Neither explicit nor branch returns Ok(None).
+    assert!(select_environment(&project, None, None).unwrap().is_none());
+}
+
+#[test]
+fn glob_match_patterns() {
+    // Literal.
+    assert!(glob_match("main", "main"));
+    assert!(!glob_match("main", "main2"));
+    assert!(!glob_match("main", "pre-main"));
+
+    // `*` at start, middle, and end.
+    assert!(glob_match("*-rc", "v1-rc"));
+    assert!(glob_match("*-rc", "-rc"));
+    assert!(!glob_match("*-rc", "v1-rc2"));
+    assert!(glob_match("a*z", "az"));
+    assert!(glob_match("a*z", "a-middle-z"));
+    assert!(glob_match("dev/*", "dev/"));
+    assert!(glob_match("dev/*", "dev/a/b/c"));
+
+    // `?` matches exactly one char.
+    assert!(glob_match("v?", "v1"));
+    assert!(!glob_match("v?", "v"));
+    assert!(!glob_match("v?", "v12"));
+    assert!(glob_match("a?c?e", "abcde"));
+
+    // Several `*`.
+    assert!(glob_match("*foo*bar*baz*", "xxfooyybarzzbazww"));
+    assert!(glob_match("*foo*bar*baz*", "foobarbaz"));
+    assert!(!glob_match("*foo*bar*baz*", "foobazbar"));
+    assert!(glob_match("***", ""));
+    assert!(glob_match("***", "anything/at/all"));
+
+    // Pattern longer than text.
+    assert!(!glob_match("abcdef", "abc"));
+    assert!(!glob_match("a*b*c*d", "abc"));
+
+    // Empty pattern and text.
+    assert!(glob_match("", ""));
+    assert!(!glob_match("", "a"));
+    assert!(glob_match("*", ""));
+    assert!(!glob_match("?", ""));
+
+    // Non-ASCII characters.
+    assert!(glob_match("café/*", "café/日本語"));
+    assert!(glob_match("???", "日本語"));
+    assert!(!glob_match("??", "日本語"));
+
+    // Pathological pattern against a long string must finish without exponential blowup.
+    let long_as = "a".repeat(200);
+    assert!(!glob_match("*a*a*a*a*a*a*a*a*b", &long_as));
+}
+
+#[test]
+fn merge_behavior() {
+    // Nested maps, null removal preserving order, list replacement, new key added.
+    let mut base = json!({
+        "first": 1,
+        "removeMe": "bye",
+        "keepOrder": 2,
+        "nested": {
+            "a": 1,
+            "b": 2,
+            "drop": true
+        },
+        "list": [1, 2, 3],
+        "mapToScalar": { "k": "v" },
+        "scalarToMap": 10
+    });
+    let over = json!({
+        "removeMe": null,
+        "nested": {
+            "b": 20,
+            "c": 30,
+            "drop": null
+        },
+        "list": [99],
+        "mapToScalar": "replaced",
+        "scalarToMap": { "now": "map" },
+        "added": "fresh",
+        "addedNested": { "present": true, "ignored": null }
+    });
+
+    merge(&mut base, &over);
+
+    assert_eq!(
+        base,
+        json!({
+            "first": 1,
+            "keepOrder": 2,
+            "nested": {
+                "a": 1,
+                "b": 20,
+                "c": 30
+            },
+            "list": [99],
+            "mapToScalar": "replaced",
+            "scalarToMap": { "now": "map" },
+            "added": "fresh",
+            "addedNested": { "present": true }
+        })
+    );
+
+    let keys: Vec<&str> = base
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(
+        keys,
+        [
+            "first",
+            "keepOrder",
+            "nested",
+            "list",
+            "mapToScalar",
+            "scalarToMap",
+            "added",
+            "addedNested"
+        ]
+    );
+}
+
+#[test]
+fn resolved_sections_with_and_without_overrides() {
+    let yaml = r#"environments:
+  staging:
+    universe: 1234567890
+  production:
+    universe: 2345678901
+    overrides:
+      experience:
+        visibility: public
+        socialLinks:
+          discord: null
+      badges:
+        launch:
+          name: Launch Day
+
+experience:
+  visibility: private
+  devices: [desktop, mobile]
+  socialLinks:
+    discord:
+      title: Join
+    twitter:
+      title: Follow
+"#;
+    let project = Project::from_yaml_str(yaml).unwrap();
+    let original_sections = project.sections.clone();
+
+    let staging = project.environment("staging").unwrap();
+    assert_eq!(project.resolved_sections(staging), original_sections);
+
+    let production = project.environment("production").unwrap();
+    let resolved = project.resolved_sections(production);
+
+    let exp = resolved.get("experience").unwrap();
+    assert_eq!(get_path(exp, "visibility"), Some(&json!("public")));
+    assert_eq!(
+        get_path(exp, "devices"),
+        Some(&json!(["desktop", "mobile"]))
+    );
+    assert_eq!(get_path(exp, "socialLinks.discord"), None);
+    assert_eq!(
+        get_path(exp, "socialLinks.twitter.title"),
+        Some(&json!("Follow"))
+    );
+    assert_eq!(
+        resolved.get("badges"),
+        Some(&json!({ "launch": { "name": "Launch Day" } }))
+    );
+
+    // Original project must not have been mutated.
+    assert_eq!(project.sections, original_sections);
+}
+
+#[test]
+fn path_get_set_remove_and_leaves() {
+    let mut doc = json!({
+        "visibility": "private",
+        "socialLinks": {
+            "discord": {
+                "title": "Join the Discord",
+                "uri": "https://discord.gg/example"
+            }
+        },
+        "emptySection": {}
+    });
+
+    // get_path
+    assert_eq!(
+        get_path(&doc, "socialLinks.discord.title"),
+        Some(&json!("Join the Discord"))
+    );
+    assert_eq!(get_path(&doc, "socialLinks.discord.missing"), None);
+    assert_eq!(get_path(&doc, "visibility.nested"), None);
+    assert_eq!(get_path(&doc, ""), None);
+
+    // leaves: preserves insertion order and treats empty maps as leaves.
+    assert_eq!(
+        leaves(&doc),
+        [
+            ("visibility".to_owned(), json!("private")),
+            (
+                "socialLinks.discord.title".to_owned(),
+                json!("Join the Discord")
+            ),
+            (
+                "socialLinks.discord.uri".to_owned(),
+                json!("https://discord.gg/example")
+            ),
+            ("emptySection".to_owned(), json!({})),
+        ]
+    );
+    assert!(leaves(&json!({})).is_empty());
+    assert!(leaves(&json!(42)).is_empty());
+
+    // set_path creating intermediates.
+    assert!(set_path(
+        &mut doc,
+        "privateServers.pricing.robux",
+        json!(100)
+    ));
+    assert_eq!(
+        get_path(&doc, "privateServers.pricing.robux"),
+        Some(&json!(100))
+    );
+
+    // set_path refuses to go through a non-map and changes nothing.
+    let before = doc.clone();
+    assert!(!set_path(&mut doc, "visibility.child.leaf", json!(1)));
+    assert_eq!(doc, before);
+    assert!(!set_path(
+        &mut doc,
+        "socialLinks.discord.title.sub",
+        json!(1)
+    ));
+    assert_eq!(doc, before);
+
+    // set_path refuses non-map root.
+    let mut scalar = json!("hello");
+    assert!(!set_path(&mut scalar, "a.b", json!(1)));
+    assert_eq!(scalar, json!("hello"));
+
+    // remove_path on missing key inside existing empty map does NOT prune it.
+    assert_eq!(remove_path(&mut doc, "emptySection.missing"), None);
+    assert_eq!(get_path(&doc, "emptySection"), Some(&json!({})));
+
+    // remove_path removes leaf and prunes all maps left empty by that.
+    assert_eq!(
+        remove_path(&mut doc, "privateServers.pricing.robux"),
+        Some(json!(100))
+    );
+    assert_eq!(get_path(&doc, "privateServers"), None);
+
+    // Removing one sibling keeps the parent map.
+    assert_eq!(
+        remove_path(&mut doc, "socialLinks.discord.title"),
+        Some(json!("Join the Discord"))
+    );
+    assert_eq!(
+        get_path(&doc, "socialLinks.discord"),
+        Some(&json!({ "uri": "https://discord.gg/example" }))
+    );
+
+    // Removing the last sibling prunes both `discord` and `socialLinks`.
+    assert_eq!(
+        remove_path(&mut doc, "socialLinks.discord.uri"),
+        Some(json!("https://discord.gg/example"))
+    );
+    assert_eq!(get_path(&doc, "socialLinks"), None);
+
+    // Remaining keys stay in their original order.
+    let remaining_keys: Vec<&str> = doc
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    assert_eq!(remaining_keys, ["visibility", "emptySection"]);
+
+    // Sanity check empty Map helper works with leaves.
+    assert!(leaves(&Value::Object(Map::new())).is_empty());
+}
+
+#[test]
+fn current_branch_nonexistent_directory_returns_none() {
+    let missing = Path::new("this-directory-definitely-does-not-exist-rollout-engine-test");
+    assert_eq!(current_branch(missing), None);
+}
