@@ -1,3 +1,622 @@
 //! Calls any operation in Roblox's API document by ID.
 //!
+//! Turns "call this operation with these parameters" into one HTTP request and
+//! a decoded result. It picks the host and the credential, places each
+//! parameter where the spec says it goes, and hands the request to
+//! `rollout-http`. It knows nothing about resources.
+//!
 //! See `docs/04-api-client.md`.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::fmt;
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
+use rollout_http::{
+    Body, Clock, HttpRequest, HttpResponse, SendError, SendOptions, Sender, Transport, redact,
+};
+use rollout_lenient::{BodyProblem, Warning, Warnings, decode_error_body, parse_json_body};
+use rollout_spec::{Operation, ParamLocation, Period, Spec};
+use serde_json::{Map, Value};
+
+pub use rollout_http::Secret;
+
+/// Everything except the RFC 3986 unreserved characters is encoded.
+const ENCODE: &AsciiSet = &NON_ALPHANUMERIC
+    .remove(b'-')
+    .remove(b'.')
+    .remove(b'_')
+    .remove(b'~');
+
+const API_KEY_HEADER: &str = "x-api-key";
+const COOKIE_HEADER: &str = "cookie";
+
+/// The credentials a client may send.
+#[derive(Debug, Clone, Default)]
+pub struct Credentials {
+    pub api_key: Option<Secret>,
+    pub cookie: Option<Secret>,
+}
+
+impl Credentials {
+    /// No credentials at all.
+    pub fn none() -> Self {
+        Self::default()
+    }
+
+    /// Reads `ROLLOUT_API_KEY` and `ROBLOSECURITY` through `get`.
+    ///
+    /// A missing, empty or whitespace-only value is `None`. Surrounding
+    /// whitespace and one pair of surrounding quotes are stripped.
+    pub fn from_lookup(get: impl Fn(&str) -> Option<String>) -> Self {
+        Self {
+            api_key: get("ROLLOUT_API_KEY").and_then(|v| clean_value(&v)),
+            cookie: get("ROBLOSECURITY").and_then(|v| clean_value(&v)),
+        }
+    }
+
+    /// Like [`Credentials::from_lookup`] over the process environment.
+    pub fn from_env() -> Self {
+        Self::from_lookup(|name| std::env::var(name).ok())
+    }
+}
+
+fn clean_value(raw: &str) -> Option<Secret> {
+    let mut value = raw.trim();
+    for quote in ['"', '\''] {
+        if value.len() >= 2 && value.starts_with(quote) && value.ends_with(quote) {
+            value = value[1..value.len() - 1].trim();
+            break;
+        }
+    }
+    if value.is_empty() {
+        None
+    } else {
+        Some(Secret::new(value))
+    }
+}
+
+/// Which credential a request carries.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AuthUsed {
+    ApiKey,
+    Cookie,
+    None,
+}
+
+/// Whether the cookie may be used at all.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CookiePolicy {
+    Allow,
+    KeyOnly,
+}
+
+/// How to choose the credential.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum AuthOverride {
+    /// Choose by the rules in the docs. The default.
+    #[default]
+    Auto,
+    /// Send no credential at all, whatever the spec says.
+    Anonymous,
+}
+
+/// A request body.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum CallBody {
+    #[default]
+    None,
+    Json(Value),
+    Bytes {
+        content_type: String,
+        data: Vec<u8>,
+    },
+}
+
+/// Per-call options.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct CallOptions {
+    pub auth: AuthOverride,
+}
+
+/// What would be sent. Produced without touching the network.
+#[derive(Clone)]
+pub struct PlannedRequest {
+    pub operation_id: String,
+    pub transport_index: usize,
+    pub auth: AuthUsed,
+    pub request: HttpRequest,
+    pub csrf: bool,
+    pub warnings: Warnings,
+}
+
+impl fmt::Debug for PlannedRequest {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut request = self.request.clone();
+        for (name, value) in &mut request.headers {
+            if name.eq_ignore_ascii_case(API_KEY_HEADER) || name.eq_ignore_ascii_case(COOKIE_HEADER)
+            {
+                *value = "[redacted]".to_owned();
+            }
+        }
+        f.debug_struct("PlannedRequest")
+            .field("operation_id", &self.operation_id)
+            .field("transport_index", &self.transport_index)
+            .field("auth", &self.auth)
+            .field("request", &request)
+            .field("csrf", &self.csrf)
+            .field("warnings", &self.warnings)
+            .finish()
+    }
+}
+
+/// A decoded successful response.
+#[derive(Debug, Clone, PartialEq)]
+pub struct CallOutcome {
+    pub operation_id: String,
+    pub auth: AuthUsed,
+    pub status: u16,
+    pub headers: Vec<(String, String)>,
+    pub body: Vec<u8>,
+    /// The body as JSON, when it is JSON.
+    pub json: Option<Value>,
+    pub warnings: Warnings,
+}
+
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    #[error("unknown operation `{id}`")]
+    UnknownOperation { id: String },
+    #[error("{operation}: missing path parameter `{name}`")]
+    MissingParameter { operation: String, name: String },
+    /// No usable way to authenticate. `reason` says what would make it work.
+    #[error("{operation}: no usable credential: {reason}")]
+    NeedsCredential { operation: String, reason: String },
+    /// The server answered with a non-2xx status.
+    #[error("{operation}: HTTP {status}: {message}")]
+    Http {
+        operation: String,
+        status: u16,
+        message: String,
+        code: Option<String>,
+        excerpt: String,
+    },
+    #[error("{operation}: {source}")]
+    Transport {
+        operation: String,
+        #[source]
+        source: SendError,
+    },
+}
+
+/// Calls operations from a [`Spec`] through a [`Sender`].
+pub struct Client<T: Transport, C: Clock> {
+    spec: Arc<Spec>,
+    sender: Sender<T, C>,
+    credentials: Credentials,
+    cookie_policy: CookiePolicy,
+    /// Limits already given to the sender's limiter, so a bucket is not reset on every call.
+    limits: Mutex<HashMap<String, rollout_http::RateLimit>>,
+}
+
+impl<T: Transport, C: Clock> fmt::Debug for Client<T, C> {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Client")
+            .field("credentials", &self.credentials)
+            .field("cookie_policy", &self.cookie_policy)
+            .finish_non_exhaustive()
+    }
+}
+
+impl<T: Transport, C: Clock> Client<T, C> {
+    pub fn new(spec: Arc<Spec>, sender: Sender<T, C>, credentials: Credentials) -> Self {
+        Self {
+            spec,
+            sender,
+            credentials,
+            cookie_policy: CookiePolicy::Allow,
+            limits: Mutex::new(HashMap::new()),
+        }
+    }
+
+    pub fn with_cookie_policy(mut self, policy: CookiePolicy) -> Self {
+        self.cookie_policy = policy;
+        self
+    }
+
+    pub fn spec(&self) -> &Spec {
+        &self.spec
+    }
+
+    /// The scopes an API key needs to call all of these operations through
+    /// their API key transports, sorted and de-duplicated. Operations that are
+    /// unknown or have no API key transport contribute nothing.
+    pub fn required_scopes(&self, operations: &[&str]) -> Vec<String> {
+        let mut scopes = BTreeSet::new();
+        for id in operations {
+            let Some(operation) = self.spec.operation(id) else {
+                continue;
+            };
+            for transport in operation.transports.iter().filter(|t| t.auth.api_key) {
+                scopes.extend(transport.scopes.iter().cloned());
+            }
+        }
+        scopes.into_iter().collect()
+    }
+
+    /// Build the request without sending it.
+    pub fn plan(
+        &self,
+        operation: &str,
+        params: &Map<String, Value>,
+        body: CallBody,
+        options: &CallOptions,
+    ) -> Result<PlannedRequest, ClientError> {
+        let op = self
+            .spec
+            .operation(operation)
+            .ok_or_else(|| ClientError::UnknownOperation {
+                id: operation.to_owned(),
+            })?;
+        let (transport_index, auth) = self.choose(op, options)?;
+        let transport = &op.transports[transport_index];
+
+        let mut warnings = Warnings::new();
+        let mut used: HashSet<&str> = HashSet::new();
+
+        // Path.
+        let mut url = String::from(transport.base_url.trim_end_matches('/'));
+        let mut rest = transport.path.as_str();
+        while let Some((before, after)) = rest.split_once('{') {
+            let Some((name, tail)) = after.split_once('}') else {
+                break;
+            };
+            url.push_str(before);
+            let found = find_key(params, name)
+                .and_then(|key| params.get_key_value(key))
+                .filter(|(_, v)| !v.is_null());
+            let Some((key, value)) = found else {
+                return Err(ClientError::MissingParameter {
+                    operation: op.id.clone(),
+                    name: name.to_owned(),
+                });
+            };
+            used.insert(key.as_str());
+            url.push_str(&encode(&scalar_text(value)));
+            rest = tail;
+        }
+        url.push_str(rest);
+
+        // Query and headers, in spec order.
+        let mut query: Vec<(String, String)> = Vec::new();
+        let mut headers: Vec<(String, String)> = Vec::new();
+        for parameter in &transport.parameters {
+            let Some(key) = find_key(params, &parameter.name) else {
+                continue;
+            };
+            used.insert(key);
+            let Some(value) = params.get(key) else {
+                continue;
+            };
+            match parameter.location {
+                ParamLocation::Query => push_query(&mut query, &parameter.name, value),
+                ParamLocation::Header => {
+                    if let Some(text) = header_text(value) {
+                        headers.push((parameter.name.clone(), text));
+                    }
+                }
+                ParamLocation::Path | ParamLocation::Cookie => {}
+            }
+        }
+
+        // Parameters the spec does not list.
+        for (key, value) in params {
+            if used.contains(key.as_str()) {
+                continue;
+            }
+            warnings.push(Warning {
+                context: op.id.clone(),
+                pointer: key.clone(),
+                expected: "a parameter the spec lists".to_owned(),
+                found: "unknown parameter, sent as query".to_owned(),
+            });
+            push_query(&mut query, key, value);
+        }
+
+        if !query.is_empty() {
+            let joined = query
+                .iter()
+                .map(|(k, v)| format!("{}={}", encode(k), encode(v)))
+                .collect::<Vec<_>>()
+                .join("&");
+            url.push(if url.contains('?') { '&' } else { '?' });
+            url.push_str(&joined);
+        }
+
+        // Credential and fixed headers.
+        let mut csrf = false;
+        match auth {
+            AuthUsed::ApiKey => {
+                if let Some(key) = &self.credentials.api_key {
+                    headers.push((API_KEY_HEADER.to_owned(), key.expose().to_owned()));
+                }
+            }
+            AuthUsed::Cookie => {
+                if let Some(cookie) = &self.credentials.cookie {
+                    headers.push((
+                        COOKIE_HEADER.to_owned(),
+                        format!(".ROBLOSECURITY={}", cookie.expose()),
+                    ));
+                    csrf = true;
+                }
+            }
+            AuthUsed::None => {}
+        }
+        if !headers
+            .iter()
+            .any(|(name, _)| name.eq_ignore_ascii_case("accept"))
+        {
+            headers.push(("accept".to_owned(), "application/json".to_owned()));
+        }
+
+        let mut request = HttpRequest::new(convert_method(op.method), url);
+        request.headers = headers;
+        request.body = match body {
+            CallBody::None => None,
+            CallBody::Json(value) => Some(Body::Json(value)),
+            CallBody::Bytes { content_type, data } => Some(Body::Bytes { content_type, data }),
+        };
+        request.idempotent = op.method == rollout_spec::Method::Patch;
+        if transport.rate_limit.is_some() {
+            request.rate_limit_key = Some(op.id.clone());
+        }
+
+        Ok(PlannedRequest {
+            operation_id: op.id.clone(),
+            transport_index,
+            auth,
+            request,
+            csrf,
+            warnings,
+        })
+    }
+
+    /// Plan, send and decode.
+    pub async fn call(
+        &self,
+        operation: &str,
+        params: &Map<String, Value>,
+        body: CallBody,
+        options: &CallOptions,
+    ) -> Result<CallOutcome, ClientError> {
+        let plan = self.plan(operation, params, body, options)?;
+        let operation_id = plan.operation_id.clone();
+
+        let limit = self
+            .spec
+            .operation(&operation_id)
+            .and_then(|op| op.transports.get(plan.transport_index))
+            .and_then(|t| t.rate_limit);
+        if let Some(limit) = limit {
+            self.ensure_limit(&operation_id, limit);
+        }
+
+        let response = self
+            .sender
+            .send(plan.request, SendOptions { csrf: plan.csrf })
+            .await
+            .map_err(|source| ClientError::Transport {
+                operation: operation_id.clone(),
+                source,
+            })?;
+
+        let secrets = self.secrets();
+        let clean = |text: &str| redact(text, &secrets);
+
+        if !response.is_success() {
+            let info = decode_error_body(response.header("content-type"), &response.body);
+            return Err(ClientError::Http {
+                operation: operation_id,
+                status: response.status,
+                message: clean(&info.message),
+                code: info.code.as_deref().map(&clean),
+                excerpt: clean(&info.excerpt),
+            });
+        }
+
+        let mut warnings = plan.warnings;
+        let json = decode_success(&operation_id, &response, &mut warnings, &clean);
+        let HttpResponse {
+            status,
+            headers,
+            body,
+        } = response;
+        Ok(CallOutcome {
+            operation_id,
+            auth: plan.auth,
+            status,
+            headers,
+            body,
+            json,
+            warnings,
+        })
+    }
+
+    fn secrets(&self) -> Vec<&Secret> {
+        self.credentials
+            .api_key
+            .iter()
+            .chain(self.credentials.cookie.iter())
+            .collect()
+    }
+
+    fn ensure_limit(&self, key: &str, limit: rollout_spec::RateLimit) {
+        let seconds = match limit.period {
+            Period::Second => 1,
+            Period::Minute => 60,
+            Period::Hour => 3_600,
+            Period::Day => 86_400,
+        };
+        let limit = rollout_http::RateLimit {
+            max: limit.max,
+            per: Duration::from_secs(seconds),
+        };
+        let mut limits = self.limits.lock().unwrap_or_else(|e| e.into_inner());
+        if limits.get(key) != Some(&limit) {
+            self.sender.rate_limiter().set_limit(key, limit);
+            limits.insert(key.to_owned(), limit);
+        }
+    }
+
+    /// Pick the first usable transport and the credential it gets.
+    fn choose(
+        &self,
+        op: &Operation,
+        options: &CallOptions,
+    ) -> Result<(usize, AuthUsed), ClientError> {
+        let creds = &self.credentials;
+        let cookie_ok = creds.cookie.is_some() && self.cookie_policy == CookiePolicy::Allow;
+        match options.auth {
+            AuthOverride::Anonymous if !op.transports.is_empty() => {
+                return Ok((0, AuthUsed::None));
+            }
+            AuthOverride::Anonymous => {}
+            AuthOverride::Auto => {
+                for (index, transport) in op.transports.iter().enumerate() {
+                    if transport.auth.api_key && creds.api_key.is_some() {
+                        return Ok((index, AuthUsed::ApiKey));
+                    }
+                    if transport.auth.is_public() {
+                        return Ok((index, AuthUsed::None));
+                    }
+                    if transport.auth.cookie && cookie_ok {
+                        return Ok((index, AuthUsed::Cookie));
+                    }
+                }
+            }
+        }
+
+        let any_key = op.transports.iter().any(|t| t.auth.api_key);
+        let any_cookie = op.transports.iter().any(|t| t.auth.cookie);
+        let reason = if any_key && any_cookie && self.cookie_policy == CookiePolicy::Allow {
+            "set ROLLOUT_API_KEY, or set ROBLOSECURITY"
+        } else if any_key {
+            "set ROLLOUT_API_KEY"
+        } else if any_cookie && self.cookie_policy == CookiePolicy::KeyOnly {
+            "this operation only accepts a cookie, and the project is set to key-only"
+        } else if any_cookie {
+            "this operation only accepts a cookie; set ROBLOSECURITY"
+        } else {
+            "this operation accepts no credential that rollout can send"
+        };
+        Err(ClientError::NeedsCredential {
+            operation: op.id.clone(),
+            reason: reason.to_owned(),
+        })
+    }
+}
+
+fn decode_success(
+    operation_id: &str,
+    response: &HttpResponse,
+    warnings: &mut Warnings,
+    clean: &dyn Fn(&str) -> String,
+) -> Option<Value> {
+    if response.body.is_empty() {
+        return None;
+    }
+    let content_type = response.header("content-type");
+    match parse_json_body(content_type, &response.body) {
+        Ok(value) => Some(value),
+        Err(BodyProblem::Empty) => None,
+        Err(problem) => {
+            let lower = content_type.unwrap_or("").to_ascii_lowercase();
+            if lower.contains("json") || lower.contains("html") {
+                warnings.push(Warning {
+                    context: operation_id.to_owned(),
+                    pointer: String::new(),
+                    expected: "a JSON body".to_owned(),
+                    found: clean(&problem.to_string()),
+                });
+            }
+            None
+        }
+    }
+}
+
+fn convert_method(method: rollout_spec::Method) -> rollout_http::Method {
+    match method {
+        rollout_spec::Method::Get => rollout_http::Method::Get,
+        rollout_spec::Method::Post => rollout_http::Method::Post,
+        rollout_spec::Method::Put => rollout_http::Method::Put,
+        rollout_spec::Method::Patch => rollout_http::Method::Patch,
+        rollout_spec::Method::Delete => rollout_http::Method::Delete,
+    }
+}
+
+fn encode(text: &str) -> String {
+    utf8_percent_encode(text, ENCODE).to_string()
+}
+
+/// Find the given key that names `name`: exact, then ignoring case, then
+/// ignoring case and underscores.
+fn find_key<'a>(params: &'a Map<String, Value>, name: &str) -> Option<&'a str> {
+    if let Some((key, _)) = params.get_key_value(name) {
+        return Some(key.as_str());
+    }
+    let lower = name.to_lowercase();
+    if let Some(key) = params.keys().find(|k| k.to_lowercase() == lower) {
+        return Some(key.as_str());
+    }
+    let squashed = squash(name);
+    params
+        .keys()
+        .find(|k| squash(k) == squashed)
+        .map(String::as_str)
+}
+
+fn squash(name: &str) -> String {
+    name.chars()
+        .filter(|c| *c != '_')
+        .flat_map(char::to_lowercase)
+        .collect()
+}
+
+fn scalar_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        Value::Null => String::new(),
+        other => other.to_string(),
+    }
+}
+
+fn push_query(query: &mut Vec<(String, String)>, name: &str, value: &Value) {
+    match value {
+        Value::Null => {}
+        Value::Array(items) => {
+            for item in items.iter().filter(|item| !item.is_null()) {
+                query.push((name.to_owned(), scalar_text(item)));
+            }
+        }
+        other => query.push((name.to_owned(), scalar_text(other))),
+    }
+}
+
+fn header_text(value: &Value) -> Option<String> {
+    match value {
+        Value::Null => None,
+        Value::Array(items) => Some(
+            items
+                .iter()
+                .filter(|item| !item.is_null())
+                .map(scalar_text)
+                .collect::<Vec<_>>()
+                .join(","),
+        ),
+        other => Some(scalar_text(other)),
+    }
+}
+
+#[cfg(test)]
+mod tests;
