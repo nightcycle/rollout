@@ -48,6 +48,9 @@ pub struct ResourcePlan {
     pub action: Action,
     pub changes: Vec<PropertyChange>,
     pub skipped: Vec<Skipped>,
+    /// Every value the project sets for this resource, changed or not, normalized. Apply needs
+    /// the unchanged ones when a write must carry them along. Not part of the JSON output.
+    pub desired: Vec<(String, Value)>,
 }
 
 /// What would happen to a resource as a whole.
@@ -376,6 +379,7 @@ async fn plan_existing<T: Transport, C: Clock>(
         action,
         changes,
         skipped,
+        desired: desired.clone(),
     })
 }
 
@@ -423,6 +427,7 @@ fn plan_create(
         action: Action::Create,
         changes,
         skipped: Vec::new(),
+        desired: desired.clone(),
     })
 }
 
@@ -548,6 +553,7 @@ pub async fn plan<T: Transport, C: Clock>(
                 action: Action::Remove,
                 changes: Vec::new(),
                 skipped: Vec::new(),
+                desired: Vec::new(),
             });
         }
     }

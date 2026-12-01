@@ -25,6 +25,12 @@ pub enum EngineError {
     /// A file could not be read.
     #[error("{path}: {message}")]
     File { path: String, message: String },
+    /// The state store failed: a lock, a save or a conflict.
+    #[error("state: {message}")]
+    State { message: String },
+    /// Someone else holds the state lock.
+    #[error("state is locked by {holder} (until {expires_at})")]
+    Locked { holder: String, expires_at: u64 },
 }
 
 /// Values the `$experience.id` and `$parent.id` expressions stand for.

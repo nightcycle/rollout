@@ -2,6 +2,7 @@
 //!
 //! See `docs/02-architecture.md` and `docs/07-project-and-cli.md`.
 
+pub mod apply;
 pub mod doctor;
 pub mod import;
 pub mod plan;
@@ -11,6 +12,7 @@ pub mod reader;
 #[cfg(test)]
 mod testing;
 
+pub use apply::{ApplyInput, ApplyOptions, ApplyReport, Outcome, ResourceResult, apply};
 pub use doctor::{
     AuthNeed, Check, CookieProperty, CredentialReport, DoctorReport, OperationUse,
     check_credentials, cookie_properties, operations_used, properties_set, scopes_needed,

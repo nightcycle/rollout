@@ -1,0 +1,874 @@
+//! Makes Roblox match the project: plans, then creates, updates and removes what differs, reads
+//! each change back, and records in state what Roblox cannot report.
+//!
+//! See `docs/02-architecture.md` and the "Writes" section of `docs/13-resource-definitions.md`.
+
+use std::path::Path;
+
+use rollout_client::{CallBody, CallOptions, CallOutcome, Client, FormFile, content_type_for};
+use rollout_http::{Clock, Transport};
+use rollout_lenient::{Reader, Warning, Warnings};
+use rollout_resources::{
+    Definition, Difference, Observed, ParamContext, PropertyKind, RemoveDef, Sources, WriteBody,
+    WriteCall, compare, observe_property, plan_create, plan_update, sources_needed,
+    written_together,
+};
+use rollout_state::{FileBinding, State, StateStore, StoreError, acquire_lock, release_lock};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::plan::{Action, Plan, PlanInput, ResourcePlan, Skipped, plan};
+use crate::reader::{EngineError, ReadContext, read_sources};
+
+const PURCHASE_REASON: &str = "creating this can cost Robux; pass --allow-purchases";
+const PUBLISH_REASON: &str = "needs --publish";
+const CANNOT_WRITE_REASON: &str = "this property cannot be written";
+const UNCONFIRMED_REASON: &str = "written, but the live value did not change";
+const NO_IDENTITY_REASON: &str = "uploaded, but its new identity could not be read";
+/// The `name` of a skip that concerns the whole resource, not one property.
+const RESOURCE_CREATE: &str = "(create)";
+
+/// What apply may do beyond the ordinary.
+pub struct ApplyOptions<'a> {
+    /// Permit calls marked `costs-robux`.
+    pub allow_purchases: bool,
+    /// Permit `raw` uploads, which is how a place file is published. When false, a change that
+    /// needs one is skipped with a reason.
+    pub publish: bool,
+    /// Recorded in state on every save.
+    pub written_by: &'a str,
+    pub written_at: &'a str,
+    /// Lock owner, the current Unix time in seconds, and how long the lock lasts.
+    pub lock_owner: &'a str,
+    pub now: u64,
+    pub lock_seconds: u64,
+}
+
+/// What `apply` needs.
+pub struct ApplyInput<'a> {
+    pub definitions: &'a [Definition],
+    pub sections: &'a Map<String, Value>,
+    pub universe: &'a str,
+    pub project_dir: &'a Path,
+    pub options: ApplyOptions<'a>,
+}
+
+/// What happened to one resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Unchanged,
+    Created,
+    Updated,
+    Removed,
+    Skipped,
+    Failed,
+}
+
+impl Outcome {
+    fn name(self) -> &'static str {
+        match self {
+            Outcome::Unchanged => "unchanged",
+            Outcome::Created => "created",
+            Outcome::Updated => "updated",
+            Outcome::Removed => "removed",
+            Outcome::Skipped => "skipped",
+            Outcome::Failed => "failed",
+        }
+    }
+}
+
+/// The result for one resource.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResourceResult {
+    pub address: String,
+    pub kind: String,
+    pub id: Option<String>,
+    pub outcome: Outcome,
+    /// Properties written successfully, in the order written.
+    pub written: Vec<String>,
+    /// Written, but the value read back afterwards did not match.
+    pub unconfirmed: Vec<Skipped>,
+    /// Not attempted, with the reason.
+    pub skipped: Vec<Skipped>,
+    /// Why it failed, when the outcome is `Failed`.
+    pub error: Option<String>,
+}
+
+/// The result of an apply.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplyReport {
+    pub resources: Vec<ResourceResult>,
+    pub warnings: Warnings,
+    pub state_saves: u32,
+}
+
+impl ApplyReport {
+    /// True when no resource failed. Skips and unconfirmed values do not make it false.
+    pub fn succeeded(&self) -> bool {
+        self.resources.iter().all(|r| r.outcome != Outcome::Failed)
+    }
+
+    /// A stable shape another program can read.
+    pub fn to_json(&self) -> Value {
+        let reasons = |items: &[Skipped]| -> Vec<Value> {
+            items
+                .iter()
+                .map(|s| json!({"name": s.name, "reason": s.reason}))
+                .collect()
+        };
+        let resources: Vec<Value> = self
+            .resources
+            .iter()
+            .map(|r| {
+                json!({
+                    "address": r.address,
+                    "kind": r.kind,
+                    "id": r.id,
+                    "outcome": r.outcome.name(),
+                    "written": r.written,
+                    "unconfirmed": reasons(&r.unconfirmed),
+                    "skipped": reasons(&r.skipped),
+                    "error": r.error,
+                })
+            })
+            .collect();
+        let warnings: Vec<String> = self.warnings.iter().map(|w| w.to_string()).collect();
+        json!({
+            "succeeded": self.succeeded(),
+            "resources": resources,
+            "warnings": warnings,
+            "stateSaves": self.state_saves,
+        })
+    }
+}
+
+fn unchanged(rp: &ResourcePlan) -> ResourceResult {
+    ResourceResult {
+        address: rp.address.clone(),
+        kind: rp.kind.clone(),
+        id: rp.id.clone(),
+        outcome: Outcome::Unchanged,
+        written: Vec::new(),
+        unconfirmed: Vec::new(),
+        skipped: rp.skipped.clone(),
+        error: None,
+    }
+}
+
+/// Makes Roblox match the project.
+///
+/// `state` is the state as read; `version` is the store's version for it, or `None` if there was
+/// none. Both are updated in place as apply saves. Apply never retries a write itself, and it
+/// sends nothing the plan did not call for.
+pub async fn apply<T: Transport, C: Clock, S: StateStore>(
+    client: &Client<T, C>,
+    input: &ApplyInput<'_>,
+    state: &mut State,
+    version: &mut Option<String>,
+    store: &S,
+) -> Result<ApplyReport, EngineError> {
+    let planned = plan(
+        client,
+        &PlanInput {
+            definitions: input.definitions,
+            sections: input.sections,
+            state,
+            universe: input.universe,
+            project_dir: input.project_dir,
+        },
+    )
+    .await?;
+
+    if !planned.has_changes() {
+        return Ok(ApplyReport {
+            resources: planned.resources.iter().map(unchanged).collect(),
+            warnings: planned.warnings,
+            state_saves: 0,
+        });
+    }
+
+    let options = &input.options;
+    match acquire_lock(
+        store,
+        options.lock_owner,
+        options.now,
+        options.lock_seconds,
+        None,
+    )
+    .await
+    {
+        Ok(_) => {}
+        Err(StoreError::Locked { holder }) => {
+            return Err(EngineError::Locked {
+                holder: holder.owner,
+                expires_at: holder.expires_at,
+            });
+        }
+        Err(other) => {
+            return Err(EngineError::State {
+                message: format!("could not take the state lock: {other}"),
+            });
+        }
+    }
+
+    let mut applier = Applier {
+        client,
+        input,
+        store,
+        state,
+        version,
+        saves: 0,
+        warnings: planned.warnings.clone(),
+    };
+    let result = applier.run(&planned).await;
+    let Applier {
+        mut warnings,
+        saves,
+        ..
+    } = applier;
+
+    match release_lock(store, options.lock_owner).await {
+        Ok(true) => {}
+        Ok(false) => warnings.push(lock_warning("the lock was no longer held by this run")),
+        Err(error) => warnings.push(lock_warning(&format!(
+            "could not release the lock: {error}"
+        ))),
+    }
+
+    Ok(ApplyReport {
+        resources: result?,
+        warnings,
+        state_saves: saves,
+    })
+}
+
+fn lock_warning(found: &str) -> Warning {
+    Warning {
+        context: "state lock".to_owned(),
+        pointer: String::new(),
+        expected: "the lock to be released".to_owned(),
+        found: found.to_owned(),
+    }
+}
+
+/// A file a write call uploaded, waiting for its identity to be confirmed and recorded.
+struct PendingFile {
+    property: String,
+    hash: String,
+    /// From the write call's response, when the call has an `identity` pointer.
+    identity: Option<String>,
+}
+
+/// What one write call came to.
+enum Sent {
+    Made(CallOutcome, Vec<PendingFile>),
+    NotMade(String),
+    Failed(String),
+}
+
+/// Bookkeeping for one resource while its calls run.
+#[derive(Default)]
+struct Work {
+    /// The values the resource's writes were asked to make.
+    values: Vec<(String, Value)>,
+    pending: Vec<PendingFile>,
+    /// Calls that succeeded, creating included.
+    made: usize,
+    created: bool,
+    unbound: bool,
+    failed: bool,
+    /// Something was not attempted.
+    blocked: bool,
+    /// State changed since the last save.
+    unsaved: bool,
+}
+
+struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
+    client: &'a Client<T, C>,
+    input: &'a ApplyInput<'i>,
+    store: &'a S,
+    state: &'a mut State,
+    version: &'a mut Option<String>,
+    saves: u32,
+    warnings: Warnings,
+}
+
+impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
+    async fn run(&mut self, planned: &Plan) -> Result<Vec<ResourceResult>, EngineError> {
+        let mut out = Vec::with_capacity(planned.resources.len());
+        for rp in &planned.resources {
+            if rp.action == Action::None {
+                out.push(unchanged(rp));
+            } else {
+                out.push(self.resource(rp).await?);
+            }
+        }
+        Ok(out)
+    }
+
+    async fn save(&mut self) -> Result<(), EngineError> {
+        let options = &self.input.options;
+        self.state.stamp(options.written_by, options.written_at);
+        match self
+            .store
+            .write(&*self.state, self.version.as_deref())
+            .await
+        {
+            Ok(new_version) => {
+                *self.version = Some(new_version);
+                self.saves += 1;
+                Ok(())
+            }
+            Err(StoreError::Conflict { .. }) => Err(EngineError::State {
+                message: "the state changed while apply was running; someone else saved it"
+                    .to_owned(),
+            }),
+            Err(other) => Err(EngineError::State {
+                message: format!("could not save the state: {other}"),
+            }),
+        }
+    }
+
+    async fn resource(&mut self, rp: &ResourcePlan) -> Result<ResourceResult, EngineError> {
+        let mut result = unchanged(rp);
+        let mut work = Work::default();
+        let input = self.input;
+        let Some(definition) = input.definitions.iter().find(|d| d.kind == rp.kind) else {
+            fail(
+                &mut result,
+                &mut work,
+                format!("no definition for the kind `{}`", rp.kind),
+            );
+            result.outcome = Outcome::Failed;
+            return Ok(result);
+        };
+
+        match rp.action {
+            Action::None => {}
+            Action::Create => {
+                self.create(definition, rp, &mut result, &mut work).await?;
+            }
+            Action::Update => {
+                work.values = with_companions(definition, rp, &mut result, &mut work);
+                match rp.id.as_deref() {
+                    Some(_) if work.values.is_empty() => {}
+                    Some(id) => {
+                        let values = work.values.clone();
+                        self.update_calls(definition, id, &values, &mut result, &mut work)
+                            .await;
+                    }
+                    None => fail(&mut result, &mut work, "the plan has no ID".to_owned()),
+                }
+            }
+            Action::Remove => {
+                if let (RemoveDef::Set(values), Some(id)) = (&definition.remove, rp.id.as_deref()) {
+                    work.values = values.clone();
+                    self.update_calls(definition, id, values, &mut result, &mut work)
+                        .await;
+                }
+            }
+        }
+
+        if let Some(id) = result.id.clone() {
+            self.finish_files(definition, &mut result, &mut work);
+            self.confirm(definition, &id, &mut result, &mut work).await;
+        }
+
+        if rp.action == Action::Remove && !work.failed && !work.blocked {
+            self.state.unbind(&rp.address);
+            work.unbound = true;
+            work.unsaved = true;
+        }
+        if work.unsaved {
+            self.save().await?;
+        }
+
+        result.outcome = if work.failed {
+            Outcome::Failed
+        } else if work.unbound {
+            Outcome::Removed
+        } else if work.created {
+            Outcome::Created
+        } else if work.made > 0 {
+            Outcome::Updated
+        } else {
+            Outcome::Skipped
+        };
+        Ok(result)
+    }
+
+    async fn create(
+        &mut self,
+        definition: &Definition,
+        rp: &ResourcePlan,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) -> Result<(), EngineError> {
+        if definition.create.is_none() {
+            skip(
+                result,
+                work,
+                RESOURCE_CREATE,
+                format!(
+                    "rollout cannot create a {}; create it on Roblox, then run rollout import",
+                    definition.kind
+                ),
+            );
+            return Ok(());
+        }
+        let desired: Vec<(String, Value)> = rp
+            .changes
+            .iter()
+            .map(|c| (c.name.clone(), c.to.clone()))
+            .collect();
+        work.values = desired.clone();
+        let context = ParamContext {
+            id: None,
+            experience_id: Some(self.input.universe),
+            parent_id: parent_id(definition, self.input.universe),
+            value: None,
+        };
+        let (call, left) = match plan_create(definition, &desired, &context) {
+            Ok(found) => found,
+            Err(message) => {
+                fail(result, work, message);
+                return Ok(());
+            }
+        };
+        let (outcome, files) = match self.send(&call).await {
+            Sent::Made(outcome, files) => (outcome, files),
+            Sent::NotMade(reason) => {
+                skip(result, work, RESOURCE_CREATE, reason);
+                return Ok(());
+            }
+            Sent::Failed(message) => {
+                fail(result, work, message);
+                return Ok(());
+            }
+        };
+        let new_id = match (&call.id_pointer, &outcome.json) {
+            (Some(pointer), Some(body)) => Reader::new(body, call.op.clone(), &mut self.warnings)
+                .id(pointer)
+                .known(),
+            _ => None,
+        };
+        let Some(new_id) = new_id else {
+            fail(
+                result,
+                work,
+                format!(
+                    "{}: the create call succeeded, but its response has no usable ID at `{}`, so the new resource could not be recorded",
+                    call.op,
+                    call.id_pointer.as_deref().unwrap_or("(none)")
+                ),
+            );
+            return Ok(());
+        };
+
+        // Bind and save before anything else can fail, so the new resource is never orphaned.
+        self.state.bind(&rp.address, &new_id);
+        result.id = Some(new_id.clone());
+        work.created = true;
+        work.made += 1;
+        note_written(result, &call);
+        work.pending.extend(files);
+        self.save().await?;
+
+        let left_values: Vec<(String, Value)> = desired
+            .into_iter()
+            .filter(|(name, _)| left.contains(name))
+            .collect();
+        if !left_values.is_empty() {
+            self.update_calls(definition, &new_id, &left_values, result, work)
+                .await;
+        }
+        Ok(())
+    }
+
+    /// Write these properties to an existing resource through its update targets.
+    async fn update_calls(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        values: &[(String, Value)],
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let context = ParamContext {
+            id: Some(id),
+            experience_id: Some(self.input.universe),
+            parent_id: parent_id(definition, self.input.universe),
+            value: None,
+        };
+        let (calls, left) = match plan_update(definition, values, &context) {
+            Ok(found) => found,
+            Err(message) => {
+                fail(result, work, message);
+                return;
+            }
+        };
+        for name in left {
+            skip(result, work, &name, CANNOT_WRITE_REASON.to_owned());
+        }
+        for call in &calls {
+            match self.send(call).await {
+                Sent::Made(_, files) => {
+                    work.made += 1;
+                    note_written(result, call);
+                    work.pending.extend(files);
+                }
+                Sent::NotMade(reason) => {
+                    for property in &call.properties {
+                        skip(result, work, property, reason.clone());
+                    }
+                    work.blocked = true;
+                }
+                Sent::Failed(message) => {
+                    fail(result, work, message);
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Make one write call, unless a rule says it must not be made.
+    async fn send(&mut self, call: &WriteCall) -> Sent {
+        let options = &self.input.options;
+        if matches!(call.body, WriteBody::Raw { .. }) && !options.publish {
+            return Sent::NotMade(PUBLISH_REASON.to_owned());
+        }
+        if call.costs_robux && !options.allow_purchases {
+            return Sent::NotMade(PURCHASE_REASON.to_owned());
+        }
+        let (body, hashes) = match self.prepare(&call.body) {
+            Ok(prepared) => prepared,
+            Err(message) => return Sent::Failed(message),
+        };
+        match self
+            .client
+            .call(&call.op, &call.params, body, &CallOptions::default())
+            .await
+        {
+            Ok(outcome) => {
+                let identity = match (&call.identity_pointer, &outcome.json) {
+                    (Some(pointer), Some(json)) => {
+                        Reader::new(json, call.op.clone(), &mut self.warnings)
+                            .id(pointer)
+                            .known()
+                    }
+                    _ => None,
+                };
+                let files = hashes
+                    .into_iter()
+                    .map(|(property, hash)| PendingFile {
+                        property,
+                        hash,
+                        identity: identity.clone(),
+                    })
+                    .collect();
+                Sent::Made(outcome, files)
+            }
+            Err(error) => Sent::Failed(error.to_string()),
+        }
+    }
+
+    /// Build the body of a call, reading files from the project. Also returns the hash of each
+    /// file read, with its property.
+    fn prepare(&self, body: &WriteBody) -> Result<(CallBody, Vec<(String, String)>), String> {
+        let dir = self.input.project_dir;
+        match body {
+            WriteBody::None => Ok((CallBody::None, Vec::new())),
+            WriteBody::Json(value) => Ok((CallBody::Json(value.clone()), Vec::new())),
+            WriteBody::Multipart { fields, files } => {
+                let mut parts = Vec::new();
+                let mut hashes = Vec::new();
+                for part in files {
+                    let data = read_file(dir, &part.path)?;
+                    hashes.push((part.property.clone(), sha256_hex(&data)));
+                    let file_name = file_name_of(&part.path);
+                    parts.push(FormFile {
+                        field: part.field.clone(),
+                        content_type: content_type_for(&file_name).to_owned(),
+                        file_name,
+                        data,
+                    });
+                }
+                Ok((
+                    CallBody::Multipart {
+                        fields: fields.clone(),
+                        files: parts,
+                    },
+                    hashes,
+                ))
+            }
+            WriteBody::Raw { property, path } => {
+                let data = read_file(dir, path)?;
+                let hash = sha256_hex(&data);
+                let content_type = content_type_for(&file_name_of(path)).to_owned();
+                Ok((
+                    CallBody::Bytes { content_type, data },
+                    vec![(property.clone(), hash)],
+                ))
+            }
+        }
+    }
+
+    /// Record the uploads whose identity the write call already gave. The rest wait for
+    /// `confirm`.
+    fn finish_files(
+        &mut self,
+        definition: &Definition,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let address = result.address.clone();
+        let pending = std::mem::take(&mut work.pending);
+        let mut waiting = Vec::new();
+        for file in pending {
+            match file.identity {
+                Some(_) => self.bind_file(&address, file, result, work),
+                None if definition
+                    .property(&file.property)
+                    .is_some_and(|p| p.read_refs().next().is_some()) =>
+                {
+                    waiting.push(file);
+                }
+                None => unconfirmed(result, &file.property, NO_IDENTITY_REASON.to_owned()),
+            }
+        }
+        work.pending = waiting;
+    }
+
+    fn bind_file(
+        &mut self,
+        address: &str,
+        file: PendingFile,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let Some(identity) = file.identity else {
+            unconfirmed(result, &file.property, NO_IDENTITY_REASON.to_owned());
+            return;
+        };
+        let binding = FileBinding::new(&file.hash, &identity, false);
+        if self.state.bind_file(address, &file.property, binding) {
+            work.unsaved = true;
+        } else {
+            unconfirmed(
+                result,
+                &file.property,
+                "uploaded, but this resource is not recorded in state, so the upload cannot be"
+                    .to_owned(),
+            );
+        }
+    }
+
+    /// Read the resource back and compare it with what was written. Files that had no identity
+    /// from their write call take it from this read.
+    async fn confirm(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let is_file = |name: &str| {
+            definition
+                .property(name)
+                .is_some_and(|p| matches!(p.kind, PropertyKind::File { .. }))
+        };
+        let mut names: Vec<&str> = result
+            .written
+            .iter()
+            .map(String::as_str)
+            .filter(|n| !is_file(n))
+            .collect();
+        names.extend(work.pending.iter().map(|f| f.property.as_str()));
+        if names.is_empty() {
+            return;
+        }
+        let needed = sources_needed(definition, Some(&names));
+        let context = ReadContext {
+            experience_id: self.input.universe,
+            parent_id: parent_id(definition, self.input.universe),
+        };
+        let sources = read_sources(
+            self.client,
+            definition,
+            id,
+            &context,
+            None,
+            &needed,
+            &mut self.warnings,
+        )
+        .await;
+
+        let written = result.written.clone();
+        for name in &written {
+            let Some(property) = definition.property(name) else {
+                continue;
+            };
+            if is_file(name) {
+                continue;
+            }
+            let Some((_, desired)) = work.values.iter().find(|(n, _)| n == name) else {
+                continue;
+            };
+            let observed = observe_property(
+                name,
+                property,
+                &sources,
+                &result.address,
+                &mut self.warnings,
+            );
+            match compare(property, desired, &observed) {
+                Difference::Same => {}
+                Difference::Changed { .. } => {
+                    unconfirmed(result, name, UNCONFIRMED_REASON.to_owned());
+                }
+                Difference::Unknown => {
+                    unconfirmed(result, name, unknown_reason(definition, name, &sources));
+                }
+            }
+        }
+
+        let waiting = std::mem::take(&mut work.pending);
+        for mut file in waiting {
+            let Some(property) = definition.property(&file.property) else {
+                continue;
+            };
+            let observed = observe_property(
+                &file.property,
+                property,
+                &sources,
+                &result.address,
+                &mut self.warnings,
+            );
+            match observed {
+                Observed::Known(Value::String(identity)) if !identity.is_empty() => {
+                    file.identity = Some(identity);
+                    let address = result.address.clone();
+                    self.bind_file(&address, file, result, work);
+                }
+                _ => unconfirmed(result, &file.property, NO_IDENTITY_REASON.to_owned()),
+            }
+        }
+    }
+}
+
+/// The values an update writes: the plan's changes, plus the unchanged properties that must be
+/// sent with them (see `written_together`).
+///
+/// A companion's value comes from the project. When the project does not set it, or the plan
+/// could not read it, the change is skipped: sending it alone could clear the companion.
+fn with_companions(
+    definition: &Definition,
+    rp: &ResourcePlan,
+    result: &mut ResourceResult,
+    work: &mut Work,
+) -> Vec<(String, Value)> {
+    let mut values: Vec<(String, Value)> = Vec::new();
+    for change in &rp.changes {
+        let mut together: Vec<(String, Value)> = vec![(change.name.clone(), change.to.clone())];
+        let mut missing = None;
+        for companion in written_together(definition, &change.name) {
+            let unread = rp.skipped.iter().any(|s| s.name == companion);
+            match rp.desired.iter().find(|(name, _)| *name == companion) {
+                Some((name, value)) if !unread => together.push((name.clone(), value.clone())),
+                _ => {
+                    missing = Some((companion, unread));
+                    break;
+                }
+            }
+        }
+        match missing {
+            Some((companion, true)) => skip(
+                result,
+                work,
+                &change.name,
+                format!("`{companion}` is written with it, and its live value could not be read"),
+            ),
+            Some((companion, false)) => skip(
+                result,
+                work,
+                &change.name,
+                format!(
+                    "set `{companion}` in the project too: the two are written as one field, and writing this alone could clear it"
+                ),
+            ),
+            None => {
+                for (name, value) in together {
+                    if !values.iter().any(|(n, _)| *n == name) {
+                        values.push((name, value));
+                    }
+                }
+            }
+        }
+    }
+    values
+}
+
+fn parent_id<'u>(definition: &Definition, universe: &'u str) -> Option<&'u str> {
+    match definition.parent.as_deref() {
+        Some("experience") => Some(universe),
+        _ => None,
+    }
+}
+
+fn unknown_reason(definition: &Definition, name: &str, sources: &Sources) -> String {
+    definition
+        .property(name)
+        .and_then(|p| p.read_refs().find_map(|r| sources.failure(&r.source)))
+        .unwrap_or("the live value could not be read")
+        .to_owned()
+}
+
+fn note_written(result: &mut ResourceResult, call: &WriteCall) {
+    for property in &call.properties {
+        if !result.written.contains(property) {
+            result.written.push(property.clone());
+        }
+    }
+}
+
+fn skip(result: &mut ResourceResult, work: &mut Work, name: &str, reason: String) {
+    work.blocked = true;
+    result.skipped.push(Skipped {
+        name: name.to_owned(),
+        reason,
+    });
+}
+
+fn unconfirmed(result: &mut ResourceResult, name: &str, reason: String) {
+    result.unconfirmed.push(Skipped {
+        name: name.to_owned(),
+        reason,
+    });
+}
+
+fn fail(result: &mut ResourceResult, work: &mut Work, message: String) {
+    work.failed = true;
+    result.error = Some(message);
+}
+
+fn read_file(dir: &Path, path: &str) -> Result<Vec<u8>, String> {
+    std::fs::read(dir.join(path)).map_err(|e| format!("{path}: could not read the file: {e}"))
+}
+
+fn file_name_of(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path)
+        .to_owned()
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;

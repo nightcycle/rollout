@@ -1,0 +1,1443 @@
+//! Tests for `apply`. Every client here is built over a `RoutedTransport` with a `FakeClock`, and
+//! every store is a `MemoryStore`: nothing in this file can open a connection.
+
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
+
+use rollout_http::testing::RoutedTransport;
+use rollout_http::{Body, HttpRequest, Method};
+use rollout_state::{
+    LockRecord, MemoryStore, Revision, StoreError, Versioned, acquire_lock, release_lock,
+};
+use serde_json::json;
+
+use super::*;
+use crate::file_sha256;
+use crate::testing::{COOKIE, KEY, RoutedClient, routed_client};
+
+const NOW: u64 = 1_000;
+
+fn experience() -> Definition {
+    Definition::from_yaml_str(
+        r#"
+kind: experience
+singleton: true
+read:
+  cloud:
+    op: GET apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+update:
+  cloud:
+    op: PATCH apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+    body: json
+    mask: updateMask
+  legacy:
+    op: PATCH develop/v2/universes/{universeId}/configuration
+    params: { universeId: $id }
+    body: json
+properties:
+  visibility:
+    type: string
+    read: cloud:/visibility
+    write: cloud:/visibility
+  desktop:
+    type: boolean
+    read: cloud:/desktopEnabled
+    write: cloud:/desktopEnabled
+  chat:
+    type: boolean
+    read: cloud:/voiceChatEnabled
+    write: legacy:/voiceChatEnabled
+"#,
+    )
+    .unwrap()
+}
+
+/// A game pass kind. `create` is the whole `create:` block, or empty for a kind rollout cannot
+/// create; `remove` is the whole `remove:` block, or empty.
+fn pass(create: &str, remove: &str) -> Definition {
+    let text = format!(
+        r#"
+kind: pass
+section: passes
+parent: experience
+label:
+  from: main:/name
+list:
+  op: GET apis/game-passes/v1/universes/{{universeId}}/game-passes/creator
+  params: {{ universeId: $experience.id }}
+  items: /gamePasses
+  id: /gamePassId
+read:
+  main:
+    op: GET apis/game-passes/v1/universes/{{universeId}}/game-passes/{{gamePassId}}/creator
+    params: {{ universeId: $experience.id, gamePassId: $id }}
+{create}
+update:
+  main:
+    op: PATCH apis/game-passes/v1/universes/{{universeId}}/game-passes/{{gamePassId}}
+    params: {{ universeId: $experience.id, gamePassId: $id }}
+    body: multipart
+{remove}
+properties:
+  name:
+    type: string
+    read: main:/name
+    write: [create:/name, main:/name]
+  description:
+    type: string
+    read: main:/description
+    default: ""
+    write: [create:/description, main:/description]
+  forSale:
+    type: boolean
+    read: main:/isForSale
+    write: [create:/isForSale, main:/isForSale]
+  price:
+    type: integer
+    read: main:/priceInformation/defaultPriceInRobux
+    write: main:/price
+  icon:
+    type: file
+    read: main:/iconAssetId
+    extension: png
+    write: [create:/files, main:/file]
+"#
+    );
+    Definition::from_yaml_str(&text).unwrap()
+}
+
+const CREATE: &str = r#"create:
+  op: POST apis/game-passes/v1/universes/{universeId}/game-passes
+  params: { universeId: $experience.id }
+  body: multipart
+  id: /gamePassId"#;
+
+const CREATE_COSTS: &str = r#"create:
+  op: POST apis/game-passes/v1/universes/{universeId}/game-passes
+  params: { universeId: $experience.id }
+  body: multipart
+  id: /gamePassId
+  costs-robux: true"#;
+
+/// A place-like kind published as raw bytes.
+fn build() -> Definition {
+    Definition::from_yaml_str(
+        r#"
+kind: build
+section: builds
+parent: experience
+label:
+  from: main:/name
+list:
+  op: GET develop/v1/universes/{universeId}/places
+  params: { universeId: $experience.id }
+  items: /data
+  id: /id
+read:
+  main:
+    op: GET apis/cloud/v2/universes/{universeId}/places/{placeId}
+    params: { universeId: $experience.id, placeId: $id }
+update:
+  publish:
+    op: POST apis/universes/v1/{universeId}/places/{placeId}/versions
+    params: { universeId: $experience.id, placeId: $id, versionType: Published }
+    body: raw
+    identity: /versionNumber
+properties:
+  file:
+    type: file
+    read: main:/versionNumber
+    write: publish:/
+"#,
+    )
+    .unwrap()
+}
+
+type Hook = Box<dyn Fn() + Send>;
+
+/// A `StateStore` over a `MemoryStore` that records what apply does to it.
+#[derive(Clone)]
+struct SpyStore {
+    inner: MemoryStore,
+    transport: RoutedTransport,
+    log: Arc<Mutex<Vec<String>>>,
+    /// The number of requests seen, and the state, at each write.
+    writes: Arc<Mutex<Vec<(usize, State)>>>,
+    on_create_lock: Arc<Mutex<Option<Hook>>>,
+}
+
+impl SpyStore {
+    fn new(transport: &RoutedTransport) -> Self {
+        Self {
+            inner: MemoryStore::new(),
+            transport: transport.clone(),
+            log: Arc::default(),
+            writes: Arc::default(),
+            on_create_lock: Arc::default(),
+        }
+    }
+
+    fn log(&self) -> Vec<String> {
+        self.log.lock().unwrap().clone()
+    }
+
+    fn writes(&self) -> Vec<(usize, State)> {
+        self.writes.lock().unwrap().clone()
+    }
+
+    fn note(&self, what: &str) {
+        self.log.lock().unwrap().push(what.to_owned());
+    }
+}
+
+impl StateStore for SpyStore {
+    async fn read(&self) -> Result<Option<Versioned<State>>, StoreError> {
+        self.inner.read().await
+    }
+
+    async fn write(&self, state: &State, expected: Option<&str>) -> Result<String, StoreError> {
+        self.note("write");
+        let result = self.inner.write(state, expected).await;
+        if result.is_ok() {
+            self.writes
+                .lock()
+                .unwrap()
+                .push((self.transport.requests().len(), state.clone()));
+        }
+        result
+    }
+
+    async fn read_lock(&self) -> Result<Option<LockRecord>, StoreError> {
+        self.inner.read_lock().await
+    }
+
+    async fn create_lock(&self, lock: &LockRecord) -> Result<bool, StoreError> {
+        self.note("create_lock");
+        if let Some(hook) = self.on_create_lock.lock().unwrap().as_ref() {
+            hook();
+        }
+        self.inner.create_lock(lock).await
+    }
+
+    async fn delete_lock(&self) -> Result<(), StoreError> {
+        self.note("delete_lock");
+        self.inner.delete_lock().await
+    }
+
+    async fn history(&self) -> Result<Vec<Revision>, StoreError> {
+        self.inner.history().await
+    }
+
+    async fn read_version(&self, version: &str) -> Result<Option<State>, StoreError> {
+        self.inner.read_version(version).await
+    }
+}
+
+struct Harness {
+    client: RoutedClient,
+    transport: RoutedTransport,
+    store: SpyStore,
+    dir: PathBuf,
+    state: State,
+    version: Option<String>,
+}
+
+impl Harness {
+    /// `name` picks a directory of its own for the test's files.
+    fn new(name: &str) -> Self {
+        let (client, transport) = routed_client();
+        let store = SpyStore::new(&transport);
+        let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/w-engine-apply-tests")
+            .join(name);
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        Self {
+            client,
+            transport,
+            store,
+            dir,
+            state: State::new(),
+            version: None,
+        }
+    }
+
+    fn file(&self, name: &str, bytes: &[u8]) {
+        std::fs::write(self.dir.join(name), bytes).unwrap();
+    }
+
+    fn bind(&mut self, label: &str, id: &str) {
+        self.state.bind(label, id);
+    }
+
+    async fn run(
+        &mut self,
+        definitions: &[Definition],
+        project: Value,
+        allow_purchases: bool,
+        publish: bool,
+    ) -> Result<ApplyReport, EngineError> {
+        let sections = project.as_object().cloned().unwrap();
+        let input = ApplyInput {
+            definitions,
+            sections: &sections,
+            universe: "100",
+            project_dir: &self.dir,
+            options: ApplyOptions {
+                allow_purchases,
+                publish,
+                written_by: "test",
+                written_at: "2026-12-01T00:00:00Z",
+                lock_owner: "me",
+                now: NOW,
+                lock_seconds: 600,
+            },
+        };
+        apply(
+            &self.client,
+            &input,
+            &mut self.state,
+            &mut self.version,
+            &self.store,
+        )
+        .await
+    }
+
+    /// Every request that is not a GET, in order.
+    fn writes(&self) -> Vec<HttpRequest> {
+        self.transport
+            .requests()
+            .into_iter()
+            .filter(|r| r.method != Method::Get)
+            .collect()
+    }
+
+    /// The writes were exactly these, in order, and every request matched a route the test set up.
+    fn assert_writes(&self, expected: &[(Method, &str)]) {
+        let writes = self.writes();
+        assert_eq!(
+            writes.len(),
+            expected.len(),
+            "unexpected writes: {:?}",
+            writes
+                .iter()
+                .map(|r| format!("{} {}", r.method, r.url))
+                .collect::<Vec<_>>()
+        );
+        for (request, (method, fragment)) in writes.iter().zip(expected) {
+            assert_eq!(request.method, *method, "{}", request.url);
+            assert!(
+                request.url.contains(fragment),
+                "{} does not contain {fragment}",
+                request.url
+            );
+        }
+        assert!(
+            self.transport.unmatched().is_empty(),
+            "requests matched no route: {:?}",
+            self.transport
+                .unmatched()
+                .iter()
+                .map(|r| format!("{} {}", r.method, r.url))
+                .collect::<Vec<_>>()
+        );
+    }
+
+    async fn assert_unlocked(&self) {
+        assert_eq!(self.store.read_lock().await.unwrap(), None);
+    }
+}
+
+fn assert_no_secrets(text: &str) {
+    assert!(!text.contains(KEY), "an API key leaked: {text}");
+    assert!(!text.contains(COOKIE), "a cookie leaked: {text}");
+    assert!(!text.contains("cookievalue987"), "a cookie leaked: {text}");
+}
+
+/// No credential in any error, reason or warning text.
+fn assert_clean(report: &ApplyReport) {
+    assert_no_secrets(&report.to_json().to_string());
+    for resource in &report.resources {
+        assert_no_secrets(&format!("{resource:?}"));
+    }
+}
+
+fn find<'a>(report: &'a ApplyReport, address: &str) -> &'a ResourceResult {
+    report
+        .resources
+        .iter()
+        .find(|r| r.address == address)
+        .unwrap()
+}
+
+fn json_body(request: &HttpRequest) -> &Value {
+    match request.body.as_ref().unwrap() {
+        Body::Json(value) => value,
+        other => panic!("expected a JSON body, found {other:?}"),
+    }
+}
+
+fn bytes_body(request: &HttpRequest) -> (&str, &[u8]) {
+    match request.body.as_ref().unwrap() {
+        Body::Bytes { content_type, data } => (content_type, data),
+        other => panic!("expected a bytes body, found {other:?}"),
+    }
+}
+
+fn form_text(request: &HttpRequest) -> String {
+    let (content_type, data) = bytes_body(request);
+    assert!(
+        content_type.starts_with("multipart/form-data"),
+        "{content_type}"
+    );
+    String::from_utf8_lossy(data).into_owned()
+}
+
+const EXP: &str = "cloud/v2/universes/100";
+const PASS_ROOT: &str = "game-passes/v1/universes/100/game-passes";
+
+fn pass_url(id: &str) -> String {
+    format!("{PASS_ROOT}/{id}")
+}
+
+fn pass_read_url(id: &str) -> String {
+    format!("{PASS_ROOT}/{id}/creator")
+}
+
+fn pass_body(name: &str, price: i64, icon: i64) -> Value {
+    json!({
+        "gamePassId": 555,
+        "name": name,
+        "description": "",
+        "isForSale": true,
+        "priceInformation": {"defaultPriceInRobux": price},
+        "iconAssetId": icon,
+    })
+}
+
+#[tokio::test]
+async fn no_changes_takes_no_lock_saves_nothing_and_writes_nothing() {
+    let mut h = Harness::new("no_changes");
+    h.transport.route_json(
+        Method::Get,
+        EXP,
+        200,
+        json!({"visibility": "PRIVATE", "desktopEnabled": true}),
+    );
+    let report = h
+        .run(
+            &[experience()],
+            json!({"experience": {"visibility": "PRIVATE", "desktop": true}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.resources.len(), 1);
+    assert_eq!(report.resources[0].outcome, Outcome::Unchanged);
+    assert_eq!(report.state_saves, 0);
+    assert!(report.succeeded());
+    assert!(
+        h.store.log().is_empty(),
+        "the store was used: {:?}",
+        h.store.log()
+    );
+    assert_eq!(h.version, None);
+    h.assert_writes(&[]);
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn update_of_two_json_properties_is_one_patch_with_a_mask() {
+    let mut h = Harness::new("update_two");
+    let old = json!({"visibility": "PRIVATE", "desktopEnabled": true});
+    let new = json!({"visibility": "PUBLIC", "desktopEnabled": false});
+    h.transport.route_json_times(Method::Get, EXP, 200, old, 1);
+    h.transport.route_json(Method::Get, EXP, 200, new);
+    h.transport.route_json(Method::Patch, EXP, 200, json!({}));
+    let report = h
+        .run(
+            &[experience()],
+            json!({"experience": {"visibility": "PUBLIC", "desktop": false}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert_eq!(r.written, ["visibility", "desktop"]);
+    assert!(r.unconfirmed.is_empty() && r.skipped.is_empty() && r.error.is_none());
+    assert_eq!(r.id.as_deref(), Some("100"));
+    // Nothing in state changed, so nothing is saved.
+    assert_eq!(report.state_saves, 0);
+    assert_eq!(h.store.log(), ["create_lock", "delete_lock"]);
+    assert!(report.succeeded());
+
+    h.assert_writes(&[(Method::Patch, EXP)]);
+    let patch = &h.writes()[0];
+    assert_eq!(
+        json_body(patch),
+        &json!({"visibility": "PUBLIC", "desktopEnabled": false})
+    );
+    assert!(patch.url.contains("updateMask=visibility"), "{}", patch.url);
+    assert!(patch.url.contains("desktopEnabled"), "{}", patch.url);
+    // Two reads of the universe: the plan's and the confirm.
+    let gets = h
+        .transport
+        .requests()
+        .iter()
+        .filter(|r| r.method == Method::Get)
+        .count();
+    assert_eq!(gets, 2);
+
+    h.assert_unlocked().await;
+    assert_eq!(h.version, None);
+    assert_eq!(h.state.serial, 0);
+
+    let json = report.to_json();
+    assert_eq!(json["succeeded"], json!(true));
+    assert_eq!(json["stateSaves"], json!(0));
+    assert_eq!(json["resources"][0]["outcome"], json!("updated"));
+    assert_eq!(
+        json["resources"][0]["written"],
+        json!(["visibility", "desktop"])
+    );
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn read_back_that_still_shows_the_old_value_is_unconfirmed() {
+    let mut h = Harness::new("unconfirmed");
+    h.transport.route_json(
+        Method::Get,
+        EXP,
+        200,
+        json!({"visibility": "PRIVATE", "desktopEnabled": true}),
+    );
+    h.transport.route_json(Method::Patch, EXP, 200, json!({}));
+    let report = h
+        .run(
+            &[experience()],
+            json!({"experience": {"desktop": false}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Updated);
+    assert_eq!(r.written, ["desktop"]);
+    assert_eq!(
+        r.unconfirmed,
+        [Skipped {
+            name: "desktop".to_owned(),
+            reason: "written, but the live value did not change".to_owned()
+        }]
+    );
+    assert!(report.succeeded());
+    h.assert_writes(&[(Method::Patch, EXP)]);
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn create_sends_a_form_binds_before_any_other_call_and_records_the_file() {
+    let mut h = Harness::new("create_full");
+    h.file("icon.png", b"\x89PNGfake-icon-bytes");
+    h.transport
+        .route_json(Method::Post, PASS_ROOT, 200, json!({"gamePassId": 555}));
+    h.transport
+        .route_json(Method::Patch, &pass_url("555"), 200, json!({}));
+    h.transport.route_json(
+        Method::Get,
+        &pass_read_url("555"),
+        200,
+        pass_body("VIP", 100, 9001),
+    );
+    let report = h
+        .run(
+            &[pass(CREATE, "")],
+            json!({"passes": {"vip": {
+                "name": "VIP", "forSale": true, "price": 100, "icon": "icon.png"
+            }}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let r = find(&report, "passes.vip");
+    assert_eq!(r.outcome, Outcome::Created, "{r:?}");
+    assert_eq!(r.id.as_deref(), Some("555"));
+    assert!(r.error.is_none() && r.unconfirmed.is_empty(), "{r:?}");
+    assert_eq!(r.written, ["name", "forSale", "icon", "price"]);
+
+    h.assert_writes(&[(Method::Post, PASS_ROOT), (Method::Patch, &pass_url("555"))]);
+    let writes = h.writes();
+    let form = form_text(&writes[0]);
+    assert!(form.contains("name=\"name\"\r\n\r\nVIP"), "{form}");
+    assert!(form.contains("name=\"isForSale\"\r\n\r\ntrue"), "{form}");
+    assert!(
+        form.contains("name=\"files\"; filename=\"icon.png\"\r\nContent-Type: image/png"),
+        "{form}"
+    );
+    assert!(form.contains("fake-icon-bytes"), "{form}");
+    assert!(
+        !form.contains("price"),
+        "price belongs to the update: {form}"
+    );
+    let update = form_text(&writes[1]);
+    assert!(update.contains("name=\"price\"\r\n\r\n100"), "{update}");
+
+    // The ID was saved after the POST and before the PATCH.
+    let saved = h.store.writes();
+    assert_eq!(saved.len(), 2);
+    assert_eq!(saved[0].0, 1, "the first save came after exactly the POST");
+    assert_eq!(saved[0].1.resource("passes.vip").unwrap().id, "555");
+    assert!(saved[0].1.resource("passes.vip").unwrap().files.is_empty());
+    assert_eq!(report.state_saves, 2);
+
+    let hash = file_sha256(&h.dir.join("icon.png")).unwrap();
+    let binding = &h.state.resource("passes.vip").unwrap().files["icon"];
+    assert_eq!(binding, &FileBinding::new(&hash, "9001", false));
+    assert_eq!(
+        saved[1].1.resource("passes.vip").unwrap().files["icon"],
+        *binding
+    );
+    h.assert_unlocked().await;
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn create_without_an_id_in_the_response_fails_and_binds_nothing() {
+    let mut h = Harness::new("create_no_id");
+    h.transport
+        .route_json(Method::Post, PASS_ROOT, 200, json!({"other": 1}));
+    let report = h
+        .run(
+            &[pass(CREATE, "")],
+            json!({"passes": {"vip": {"name": "VIP", "price": 5}}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Failed);
+    assert!(
+        r.error.as_deref().unwrap().contains("no usable ID"),
+        "{r:?}"
+    );
+    assert!(r.written.is_empty());
+    assert!(!report.succeeded());
+    assert!(h.state.resources.is_empty());
+    assert_eq!(report.state_saves, 0);
+    assert!(h.store.writes().is_empty());
+    h.assert_writes(&[(Method::Post, PASS_ROOT)]);
+    h.assert_unlocked().await;
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn create_then_update_with_the_new_id_for_a_property_only_an_update_carries() {
+    let mut h = Harness::new("create_then_update");
+    h.transport
+        .route_json(Method::Post, PASS_ROOT, 200, json!({"gamePassId": 777}));
+    h.transport
+        .route_json(Method::Patch, &pass_url("777"), 200, json!({}));
+    h.transport.route_json(
+        Method::Get,
+        &pass_read_url("777"),
+        200,
+        pass_body("VIP", 250, 0),
+    );
+    let report = h
+        .run(
+            &[pass(CREATE, "")],
+            json!({"passes": {"vip": {"name": "VIP", "price": 250}}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Created, "{r:?}");
+    assert_eq!(r.id.as_deref(), Some("777"));
+    assert_eq!(r.written, ["name", "price"]);
+    assert!(r.unconfirmed.is_empty(), "{r:?}");
+    h.assert_writes(&[(Method::Post, PASS_ROOT), (Method::Patch, &pass_url("777"))]);
+    let writes = h.writes();
+    assert!(!form_text(&writes[0]).contains("price"));
+    assert!(form_text(&writes[1]).contains("name=\"price\"\r\n\r\n250"));
+    assert_eq!(h.state.resource("passes.vip").unwrap().id, "777");
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn a_kind_with_no_create_is_skipped_with_a_reason_and_no_request() {
+    let mut h = Harness::new("no_create");
+    let report = h
+        .run(
+            &[pass("", "")],
+            json!({"passes": {"vip": {"name": "VIP"}}}),
+            true,
+            true,
+        )
+        .await
+        .unwrap();
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Skipped);
+    assert_eq!(
+        r.skipped[0].reason,
+        "rollout cannot create a pass; create it on Roblox, then run rollout import"
+    );
+    assert!(r.error.is_none());
+    assert!(report.succeeded());
+    assert!(h.transport.requests().is_empty());
+    assert!(h.state.resources.is_empty());
+    assert_eq!(report.state_saves, 0);
+    h.assert_unlocked().await;
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn a_create_that_costs_robux_needs_allow_purchases() {
+    let mut h = Harness::new("costs_robux_no");
+    let report = h
+        .run(
+            &[pass(CREATE_COSTS, "")],
+            json!({"passes": {"vip": {"name": "VIP"}}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Skipped);
+    assert_eq!(
+        r.skipped[0].reason,
+        "creating this can cost Robux; pass --allow-purchases"
+    );
+    assert!(h.transport.requests().is_empty());
+    assert!(h.state.resources.is_empty());
+    h.assert_unlocked().await;
+    assert_clean(&report);
+
+    let mut h = Harness::new("costs_robux_yes");
+    h.transport
+        .route_json(Method::Post, PASS_ROOT, 200, json!({"gamePassId": 555}));
+    h.transport.route_json(
+        Method::Get,
+        &pass_read_url("555"),
+        200,
+        pass_body("VIP", 0, 0),
+    );
+    let report = h
+        .run(
+            &[pass(CREATE_COSTS, "")],
+            json!({"passes": {"vip": {"name": "VIP"}}}),
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.resources[0].outcome, Outcome::Created);
+    h.assert_writes(&[(Method::Post, PASS_ROOT)]);
+    assert_eq!(h.state.resource("passes.vip").unwrap().id, "555");
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn an_update_that_costs_robux_is_skipped_without_allow_purchases() {
+    let costly_update = format!("{}\n    costs-robux: true", "");
+    let mut text = pass(CREATE, "");
+    // Rebuild the kind with a costly update call.
+    let _ = costly_update;
+    text.update[0].1.costs_robux = true;
+    let mut h = Harness::new("costs_robux_update");
+    h.bind("passes.vip", "555");
+    h.transport.route_json(
+        Method::Get,
+        &pass_read_url("555"),
+        200,
+        pass_body("Old", 1, 0),
+    );
+    let report = h
+        .run(
+            std::slice::from_ref(&text),
+            json!({"passes": {"vip": {"name": "New"}}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Skipped);
+    assert_eq!(r.skipped[0].name, "name");
+    assert_eq!(
+        r.skipped[0].reason,
+        "creating this can cost Robux; pass --allow-purchases"
+    );
+    h.assert_writes(&[]);
+    assert_eq!(report.state_saves, 0);
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn a_failed_update_is_reported_and_the_next_resource_is_still_applied() {
+    let mut h = Harness::new("failed_update");
+    h.bind("passes.a", "555");
+    h.bind("passes.b", "556");
+    for id in ["555", "556"] {
+        h.transport.route_json_times(
+            Method::Get,
+            &pass_read_url(id),
+            200,
+            pass_body("Old", 1, 0),
+            1,
+        );
+    }
+    h.transport.route_json(
+        Method::Get,
+        &pass_read_url("556"),
+        200,
+        pass_body("New", 1, 0),
+    );
+    h.transport.route_json(
+        Method::Patch,
+        &pass_url("555"),
+        500,
+        json!({"message": "boom"}),
+    );
+    h.transport
+        .route_json(Method::Patch, &pass_url("556"), 200, json!({}));
+    let report = h
+        .run(
+            &[pass(CREATE, "")],
+            json!({"passes": {"a": {"name": "New"}, "b": {"name": "New"}}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let a = find(&report, "passes.a");
+    assert_eq!(a.outcome, Outcome::Failed);
+    let message = a.error.as_deref().unwrap();
+    assert!(
+        message.contains("HTTP 500") && message.contains("boom"),
+        "{message}"
+    );
+    assert!(a.written.is_empty());
+    let b = find(&report, "passes.b");
+    assert_eq!(b.outcome, Outcome::Updated, "{b:?}");
+    assert_eq!(b.written, ["name"]);
+    assert!(!report.succeeded());
+    assert_eq!(report.state_saves, 0);
+    h.assert_writes(&[
+        (Method::Patch, &pass_url("555")),
+        (Method::Patch, &pass_url("556")),
+    ]);
+    h.assert_unlocked().await;
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn when_the_second_call_fails_the_first_calls_properties_stay_written() {
+    let mut h = Harness::new("second_call_fails");
+    h.transport.route_json_times(
+        Method::Get,
+        EXP,
+        200,
+        json!({"visibility": "PRIVATE", "voiceChatEnabled": false}),
+        1,
+    );
+    h.transport.route_json(
+        Method::Get,
+        EXP,
+        200,
+        json!({"visibility": "PUBLIC", "voiceChatEnabled": false}),
+    );
+    h.transport.route_json(Method::Patch, EXP, 200, json!({}));
+    h.transport.route_json(
+        Method::Patch,
+        "v2/universes/100/configuration",
+        500,
+        json!({"message": "nope"}),
+    );
+    let report = h
+        .run(
+            &[experience()],
+            json!({"experience": {"visibility": "PUBLIC", "chat": true}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Failed);
+    assert_eq!(r.written, ["visibility"]);
+    assert!(r.error.as_deref().unwrap().contains("HTTP 500"), "{r:?}");
+    assert!(r.unconfirmed.is_empty(), "{r:?}");
+    h.assert_writes(&[
+        (Method::Patch, EXP),
+        (Method::Patch, "v2/universes/100/configuration"),
+    ]);
+    assert_eq!(report.state_saves, 0);
+    h.assert_unlocked().await;
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn a_raw_upload_is_skipped_without_publish() {
+    let mut h = Harness::new("raw_no_publish");
+    h.file("place.rbxl", b"binary-place");
+    h.bind("builds.main", "7");
+    let report = h
+        .run(
+            &[build()],
+            json!({"builds": {"main": {"file": "place.rbxl"}}}),
+            true,
+            false,
+        )
+        .await
+        .unwrap();
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Skipped);
+    assert_eq!(
+        r.skipped,
+        [Skipped {
+            name: "file".to_owned(),
+            reason: "needs --publish".to_owned()
+        }]
+    );
+    assert!(h.transport.requests().is_empty());
+    assert!(h.state.resource("builds.main").unwrap().files.is_empty());
+    assert_eq!(report.state_saves, 0);
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn a_raw_upload_sends_the_files_bytes_and_binds_the_identity_from_the_response() {
+    let mut h = Harness::new("raw_publish");
+    let bytes = b"<roblox>place</roblox>";
+    h.file("place.rbxlx", bytes);
+    h.bind("builds.main", "7");
+    h.transport.route_json(
+        Method::Post,
+        "universes/v1/100/places/7/versions",
+        200,
+        json!({"versionNumber": 12}),
+    );
+    let report = h
+        .run(
+            &[build()],
+            json!({"builds": {"main": {"file": "place.rbxlx"}}}),
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert_eq!(r.written, ["file"]);
+    assert!(r.unconfirmed.is_empty());
+    h.assert_writes(&[(Method::Post, "universes/v1/100/places/7/versions")]);
+    let request = &h.writes()[0];
+    assert!(
+        request.url.contains("versionType=Published"),
+        "{}",
+        request.url
+    );
+    let (content_type, data) = bytes_body(request);
+    assert_eq!(content_type, "application/xml");
+    assert_eq!(data, bytes);
+    let hash = file_sha256(&h.dir.join("place.rbxlx")).unwrap();
+    assert_eq!(
+        h.state.resource("builds.main").unwrap().files["file"],
+        FileBinding::new(&hash, "12", false)
+    );
+    // The identity came with the response, so nothing was read back.
+    assert_eq!(h.transport.requests().len(), 1);
+    assert_eq!(report.state_saves, 1);
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn an_identity_that_cannot_be_found_is_unconfirmed_and_no_binding_is_recorded() {
+    let mut h = Harness::new("no_identity");
+    h.file("place.rbxl", b"x");
+    h.bind("builds.main", "7");
+    h.transport.route_json(
+        Method::Post,
+        "universes/v1/100/places/7/versions",
+        200,
+        json!({}),
+    );
+    h.transport.route_json(
+        Method::Get,
+        "cloud/v2/universes/100/places/7",
+        200,
+        json!({"path": "somewhere"}),
+    );
+    let report = h
+        .run(
+            &[build()],
+            json!({"builds": {"main": {"file": "place.rbxl"}}}),
+            false,
+            true,
+        )
+        .await
+        .unwrap();
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert_eq!(
+        r.unconfirmed,
+        [Skipped {
+            name: "file".to_owned(),
+            reason: "uploaded, but its new identity could not be read".to_owned()
+        }]
+    );
+    assert!(h.state.resource("builds.main").unwrap().files.is_empty());
+    assert!(report.succeeded());
+    h.assert_writes(&[(Method::Post, "universes/v1/100/places/7/versions")]);
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn removing_with_set_writes_the_values_then_unbinds() {
+    let mut h = Harness::new("remove_set");
+    h.bind("passes.old", "555");
+    h.transport
+        .route_json(Method::Patch, &pass_url("555"), 200, json!({}));
+    h.transport.route_json(
+        Method::Get,
+        &pass_read_url("555"),
+        200,
+        json!({"gamePassId": 555, "isForSale": false}),
+    );
+    let report = h
+        .run(
+            &[pass(CREATE, "remove:\n  set: { forSale: false }")],
+            json!({}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Removed, "{r:?}");
+    assert_eq!(r.written, ["forSale"]);
+    assert!(r.unconfirmed.is_empty(), "{r:?}");
+    h.assert_writes(&[(Method::Patch, &pass_url("555"))]);
+    assert!(form_text(&h.writes()[0]).contains("name=\"isForSale\"\r\n\r\nfalse"));
+    assert!(h.state.resource("passes.old").is_none());
+    assert_eq!(report.state_saves, 1);
+    let saved = h.store.writes();
+    assert!(saved[0].1.resource("passes.old").is_none());
+    h.assert_unlocked().await;
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn a_failed_removal_write_keeps_the_resource_bound() {
+    let mut h = Harness::new("remove_set_fails");
+    h.bind("passes.old", "555");
+    h.transport.route_json(
+        Method::Patch,
+        &pass_url("555"),
+        500,
+        json!({"message": "no"}),
+    );
+    let report = h
+        .run(
+            &[pass(CREATE, "remove:\n  set: { forSale: false }")],
+            json!({}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    assert_eq!(report.resources[0].outcome, Outcome::Failed);
+    assert!(h.state.resource("passes.old").is_some());
+    assert_eq!(report.state_saves, 0);
+    h.assert_writes(&[(Method::Patch, &pass_url("555"))]);
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn removing_with_none_makes_no_call_and_unbinds() {
+    let mut h = Harness::new("remove_none");
+    h.bind("passes.old", "555");
+    let report = h
+        .run(&[pass(CREATE, "")], json!({}), false, false)
+        .await
+        .unwrap();
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Removed);
+    assert!(r.written.is_empty());
+    assert!(h.transport.requests().is_empty());
+    assert!(h.state.resource("passes.old").is_none());
+    assert_eq!(report.state_saves, 1);
+    assert_eq!(h.store.log(), ["create_lock", "write", "delete_lock"]);
+    // The save is stamped, and the store's version is carried forward.
+    assert_eq!(h.version.as_deref(), Some("1"));
+    assert_eq!(h.state.serial, 1);
+    assert_eq!(h.state.written_by, "test");
+    assert_eq!(h.state.written_at, "2026-12-01T00:00:00Z");
+    assert_eq!(report.to_json()["stateSaves"], json!(1));
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn a_file_missing_at_write_time_fails_that_resource_only() {
+    let mut h = Harness::new("missing_file");
+    h.file("a.png", b"a");
+    // The file exists when the plan hashes it and is gone when the lock is taken.
+    let path = h.dir.join("a.png");
+    *h.store.on_create_lock.lock().unwrap() = Some(Box::new(move || {
+        let _ = std::fs::remove_file(&path);
+    }));
+    h.transport
+        .route_json(Method::Post, PASS_ROOT, 200, json!({"gamePassId": 555}));
+    h.transport.route_json(
+        Method::Get,
+        &pass_read_url("555"),
+        200,
+        pass_body("B", 0, 0),
+    );
+    let report = h
+        .run(
+            &[pass(CREATE, "")],
+            json!({"passes": {
+                "a": {"name": "A", "icon": "a.png"},
+                "b": {"name": "B"}
+            }}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let a = find(&report, "passes.a");
+    assert_eq!(a.outcome, Outcome::Failed);
+    assert!(a.error.as_deref().unwrap().contains("a.png"), "{a:?}");
+    assert!(h.state.resource("passes.a").is_none());
+    let b = find(&report, "passes.b");
+    assert_eq!(b.outcome, Outcome::Created, "{b:?}");
+    // Only b reached the network.
+    h.assert_writes(&[(Method::Post, PASS_ROOT)]);
+    assert!(form_text(&h.writes()[0]).contains("\r\n\r\nB"));
+    assert!(!report.succeeded());
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn a_lock_held_by_someone_else_stops_apply_before_any_write() {
+    let mut h = Harness::new("locked");
+    h.transport
+        .route_json(Method::Get, EXP, 200, json!({"visibility": "PRIVATE"}));
+    acquire_lock(&h.store, "someone-else", NOW, 600, None)
+        .await
+        .unwrap();
+    let error = h
+        .run(
+            &[experience()],
+            json!({"experience": {"visibility": "PUBLIC"}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        EngineError::Locked {
+            holder: "someone-else".to_owned(),
+            expires_at: NOW + 600
+        }
+    );
+    h.assert_writes(&[]);
+    assert!(h.store.writes().is_empty());
+    // The other run's lock is left alone.
+    assert_eq!(
+        h.store.read_lock().await.unwrap().map(|l| l.owner),
+        Some("someone-else".to_owned())
+    );
+    assert_no_secrets(&error.to_string());
+    let _ = release_lock(&h.store, "someone-else").await;
+}
+
+#[tokio::test]
+async fn a_conflicting_save_is_a_state_error_and_the_lock_is_still_released() {
+    let mut h = Harness::new("conflict");
+    // Removing a pass changes state, so apply has to save.
+    h.bind("passes.old", "555");
+    // Someone else saved state first; apply thinks there was none.
+    h.store.inner.write(&State::new(), None).await.unwrap();
+    let error = h
+        .run(&[pass(CREATE, "")], json!({}), false, false)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, EngineError::State { message } if message.contains("someone else")),
+        "{error:?}"
+    );
+    h.assert_unlocked().await;
+    assert_eq!(
+        h.store.log().last().map(String::as_str),
+        Some("delete_lock")
+    );
+    assert_no_secrets(&error.to_string());
+}
+
+#[tokio::test]
+async fn a_plan_error_is_returned_before_any_lock_or_write() {
+    let mut h = Harness::new("plan_error");
+    let error = h
+        .run(
+            &[experience()],
+            json!({"experience": {"nonsense": 1}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&error, EngineError::Invalid { location, .. } if location == "experience.nonsense"),
+        "{error:?}"
+    );
+    assert!(h.transport.requests().is_empty());
+    assert!(h.store.log().is_empty());
+}
+
+#[tokio::test]
+async fn a_property_with_no_write_is_skipped_as_unwritable() {
+    let definition = Definition::from_yaml_str(
+        r#"
+kind: experience
+singleton: true
+read:
+  cloud:
+    op: GET apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+update:
+  cloud:
+    op: PATCH apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+    body: json
+    mask: updateMask
+properties:
+  visibility:
+    type: string
+    read: cloud:/visibility
+    write: cloud:/visibility
+  desktop:
+    type: boolean
+    read: cloud:/desktopEnabled
+"#,
+    )
+    .unwrap();
+    let mut h = Harness::new("unwritable");
+    h.transport.route_json_times(
+        Method::Get,
+        EXP,
+        200,
+        json!({"visibility": "PRIVATE", "desktopEnabled": true}),
+        1,
+    );
+    h.transport.route_json(
+        Method::Get,
+        EXP,
+        200,
+        json!({"visibility": "PUBLIC", "desktopEnabled": true}),
+    );
+    h.transport.route_json(Method::Patch, EXP, 200, json!({}));
+    let report = h
+        .run(
+            &[definition],
+            json!({"experience": {"visibility": "PUBLIC", "desktop": false}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Updated);
+    assert_eq!(r.written, ["visibility"]);
+    assert_eq!(
+        r.skipped,
+        [Skipped {
+            name: "desktop".to_owned(),
+            reason: "this property cannot be written".to_owned()
+        }]
+    );
+    h.assert_writes(&[(Method::Patch, EXP)]);
+    assert_eq!(json_body(&h.writes()[0]), &json!({"visibility": "PUBLIC"}));
+    assert_clean(&report);
+}
+
+// ------------------------------------------------------------ written together
+
+/// Two properties that write into one masked field, as a social link's title and address do.
+fn linked() -> Definition {
+    Definition::from_yaml_str(
+        r#"
+kind: experience
+singleton: true
+read:
+  cloud:
+    op: GET apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+update:
+  cloud:
+    op: PATCH apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+    body: json
+    mask: updateMask
+properties:
+  visibility:
+    type: string
+    read: cloud:/visibility
+    write: cloud:/visibility
+  title:
+    type: string
+    read: cloud:/twitchSocialLink/title
+    write: cloud:/twitchSocialLink/title
+  uri:
+    type: string
+    read: cloud:/twitchSocialLink/uri
+    write: cloud:/twitchSocialLink/uri
+"#,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn a_change_carries_the_unchanged_property_it_shares_a_field_with() {
+    let mut h = Harness::new("companion_sent");
+    let link = |title: &str| json!({"twitchSocialLink": {"title": title, "uri": "https://t.tv/x"}});
+    h.transport
+        .route_json_times(Method::Get, EXP, 200, link("Old"), 1);
+    h.transport.route_json(Method::Get, EXP, 200, link("New"));
+    h.transport.route_json(Method::Patch, EXP, 200, json!({}));
+    let report = h
+        .run(
+            &[linked()],
+            json!({"experience": {"title": "New", "uri": "https://t.tv/x"}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert!(r.skipped.is_empty() && r.unconfirmed.is_empty(), "{r:?}");
+    h.assert_writes(&[(Method::Patch, EXP)]);
+    let patch = &h.writes()[0];
+    // The address did not change, and is sent anyway: the mask replaces the link as a whole.
+    assert_eq!(
+        json_body(patch),
+        &json!({"twitchSocialLink": {"title": "New", "uri": "https://t.tv/x"}})
+    );
+    assert!(
+        patch.url.contains("updateMask=twitchSocialLink"),
+        "{}",
+        patch.url
+    );
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn a_change_is_skipped_when_the_project_does_not_set_its_companion() {
+    let mut h = Harness::new("companion_missing");
+    h.transport.route_json(
+        Method::Get,
+        EXP,
+        200,
+        json!({"visibility": "PRIVATE", "twitchSocialLink": {"title": "Old", "uri": "https://t.tv/x"}}),
+    );
+    h.transport.route_json(Method::Patch, EXP, 200, json!({}));
+    let report = h
+        .run(
+            &[linked()],
+            json!({"experience": {"title": "New", "visibility": "PUBLIC"}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let r = &report.resources[0];
+    // The other change still goes through; the title is not sent alone.
+    assert_eq!(r.written, ["visibility"], "{r:?}");
+    assert_eq!(r.skipped.len(), 1, "{r:?}");
+    assert_eq!(r.skipped[0].name, "title");
+    assert!(
+        r.skipped[0].reason.contains("set `uri` in the project too"),
+        "{r:?}"
+    );
+    h.assert_writes(&[(Method::Patch, EXP)]);
+    let patch = &h.writes()[0];
+    assert_eq!(json_body(patch), &json!({"visibility": "PUBLIC"}));
+    assert!(patch.url.contains("updateMask=visibility"), "{}", patch.url);
+    assert!(!patch.url.contains("twitchSocialLink"), "{}", patch.url);
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn a_change_whose_only_property_is_skipped_makes_no_request() {
+    let mut h = Harness::new("companion_only");
+    h.transport.route_json(
+        Method::Get,
+        EXP,
+        200,
+        json!({"twitchSocialLink": {"title": "Old", "uri": "https://t.tv/x"}}),
+    );
+    let report = h
+        .run(
+            &[linked()],
+            json!({"experience": {"title": "New"}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Skipped, "{r:?}");
+    assert!(r.written.is_empty());
+    assert_eq!(r.skipped[0].name, "title");
+    h.assert_writes(&[]);
+    assert_eq!(report.state_saves, 0);
+    h.assert_unlocked().await;
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn a_change_is_skipped_when_its_companion_could_not_be_read() {
+    let mut h = Harness::new("companion_unread");
+    // The address comes back as a number, so the plan cannot compare it and skips it.
+    h.transport.route_json(
+        Method::Get,
+        EXP,
+        200,
+        json!({"twitchSocialLink": {"title": "Old", "uri": {"nested": true}}}),
+    );
+    let report = h
+        .run(
+            &[linked()],
+            json!({"experience": {"title": "New", "uri": "https://t.tv/x"}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let r = &report.resources[0];
+    assert!(r.written.is_empty(), "{r:?}");
+    let title = r.skipped.iter().find(|s| s.name == "title").unwrap();
+    assert!(title.reason.contains("could not be read"), "{r:?}");
+    h.assert_writes(&[]);
+    assert_clean(&report);
+}

@@ -72,7 +72,7 @@ The detailed rules are in [04-api-client.md](04-api-client.md).
 
 ### `rollout apply`
 
-Runs the plan, takes the state lock, executes the writes in dependency order, and saves state after every successful write. A failed write stops that resource and everything that depends on it; unrelated resources continue.
+Runs the plan, takes the state lock, executes the writes in dependency order, and saves state after every resource whose state changed: a new ID, an upload's identity, or a removal. A write that changes nothing in state saves nothing. A failed write stops that resource and everything that depends on it; unrelated resources continue.
 
 ### `rollout import`
 
