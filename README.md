@@ -294,15 +294,15 @@ The sections below describe what Roblox's API allows, property by property, whet
 
 ### Where these marks come from
 
-- They are derived from Roblox's OpenAPI document at [`Roblox/creator-docs`](https://github.com/Roblox/creator-docs/blob/main/content/en-us/reference/cloud/openapi.json), commit `47ec857d6a` (2026-11-25), as read on 2026-11-30.
-- Live results are recorded in [`docs/09-verification.md`](docs/09-verification.md), and the Checked column above shows how far each implemented property has been proven. Each row is re-checked against live calls as its resource is built; see [`docs/09-verification.md`](docs/09-verification.md).
-- The document over-reports cookie requirements. Where an anonymous request succeeded on 2026-11-30, the row is marked ✅ even though the document says cookie. That applies to badge reads, the experience media list, and the icon, thumbnail and developer product thumbnail downloads.
+- Derived on 2026-11-30 from Roblox's [pinned OpenAPI document](spec/openapi.json), commit `47ec857d6a` (2026-11-25); re-checked on 2026-12-01 with the built-in overlays and [remaining-resource survey](docs/14-remaining-resources.md). Credentials come from the merged operation's transports.
+- Live results are in [verification](docs/09-verification.md). No write has been checked live; these marks describe API capability, not implementation or verification status.
+- Anonymous probes overrode cookie labels for badge reads, the experience media list, and experience icon, thumbnail and developer product thumbnail downloads. Localization reads also succeeded anonymously, but a key without `universe.localization:read` received 403.
 - Many endpoints used here are marked BETA or EXPERIMENTAL by Roblox. Stability is listed per section.
 
 ### Experience
 
 Cloud v2: `GET` and `PATCH /cloud/v2/universes/{id}` (STABLE, API key).
-Legacy: `GET develop/v1/universes/{id}/configuration` and `PATCH develop/v2/universes/{id}/configuration` (EXPERIMENTAL, cookie).
+Legacy: `GET develop/v1/universes/{id}/configuration`, `PATCH develop/v1/universes/{id}/configuration` and its v2 counterpart (EXPERIMENTAL, cookie).
 
 | Operation | | Notes |
 |---|---|---|
@@ -312,7 +312,7 @@ Legacy: `GET develop/v1/universes/{id}/configuration` and `PATCH develop/v2/univ
 | Delete an experience | ❌ | Roblox has no delete. Archive it instead. |
 | Archive or unarchive | 🍪 | `isArchived` on the legacy configuration. |
 | Activate or deactivate | ✅ | `POST legacy-develop/v1/universes/{id}/activate` and `/deactivate`. |
-| Transfer ownership to a group | ✅ | `ownership-transfer/v1` (EXPERIMENTAL). A one-way action, never reconciled. |
+| Transfer ownership to a group | ❌ | `ownership-transfer/v1` inspects, cancels and rejects transfers; no operation initiates or accepts one. |
 | Restart or shut down servers | ✅ | `:restartServers` and `server-management/v1`. Asked for in Mantle #72. |
 | Publish a message to live servers | ✅ | `:publishMessage`. |
 
@@ -325,49 +325,49 @@ Legacy: `GET develop/v1/universes/{id}/configuration` and `PATCH develop/v2/univ
 | Active | `isActive` | ✅ | ✅ | ✅ | Read from `GET develop/v1/universes/{id}`. Written with activate and deactivate. |
 | Playable devices | `desktopEnabled`, `mobileEnabled`, `tabletEnabled`, `consoleEnabled`, `vrEnabled` | ✅ | ✅ | ✅ | |
 | Voice chat | `voiceChatEnabled` | ✅ | ✅ | ✅ | |
-| Private server price | `privateServerPriceRobux` | ✅ | ✅ | ✅ | Unset disables private servers. |
+| Private server price | `privateServerPriceRobux` | ✅ | ✅ | ✅ | Unset means private servers are unsupported. Disabling needs a field mask; changing price cancels subscriptions. |
 | Private servers allowed | `allowPrivateServers` | 🍪 | 🍪 | 🍪 | Legacy. The price field above covers the same setting with an API key. |
-| Social links | `facebookSocialLink`, `twitterSocialLink`, `youtubeSocialLink`, `twitchSocialLink`, `discordSocialLink`, `robloxGroupSocialLink`, `guildedSocialLink` | ✅ | ✅ | ✅ | Each has a `title` and a `uri`. |
-| Age rating | `ageRating` | ✅ | ✅ | ❌ | Comes from Roblox's maturity questionnaire. The document does not mark the field read-only, so this needs checking. |
-| Owner | `user`, `group` | ✅ | ✅ | ❌ | Changing the owner is the transfer action above. |
+| Social links | `facebookSocialLink`, `twitterSocialLink`, `youtubeSocialLink`, `twitchSocialLink`, `discordSocialLink`, `robloxGroupSocialLink`, `guildedSocialLink` | ✅ | ✅ | ✅ | Each has `title` and `uri`; removal needs a field mask. Unset links were omitted in the live read. |
+| Age rating | `ageRating` | ✅ | ✅ | ❌ | The referenced age-rating enum explicitly says this field is read-only. |
+| Owner | `user`, `group` | ✅ | ✅ | ❌ | `user` is read-only. The document does not say whether PATCH can set `group`; no transfer-initiation operation is published. |
 | Start place | `rootPlace` | ✅ | ✅ | ❌ | |
 | Genre | `genre` | 🍪 | 🍪 | 🍪 | Legacy. |
 | Avatar type | `universeAvatarType` | 🍪 | 🍪 | 🍪 | Legacy. |
 | Avatar animation type | `universeAnimationType` | 🍪 | 🍪 | 🍪 | Legacy. |
 | Avatar collision type | `universeCollisionType` | 🍪 | 🍪 | 🍪 | Legacy. |
 | Avatar joint positioning | `universeJointPositioningType` | 🍪 | 🍪 | 🍪 | Legacy. |
-| Avatar body and scale type | `universeBodyType`, `universeScaleType` | 🍪 | 🍪 | ❌ | In the read response only. |
-| Avatar scale limits | `universeAvatarMinScales`, `universeAvatarMaxScales` | ❌ | ❌ | 🍪 | Not returned by the configuration read, checked live on 2026-12-01. |
-| Avatar asset overrides | `universeAvatarAssetOverrides` | ❌ | ❌ | 🍪 | Not returned by the configuration read, checked live on 2026-12-01. |
+| Avatar body and scale type | `universeBodyType`, `universeScaleType` | 🍪 | 🍪 | 🍪 | Read from legacy v1 configuration; writable through its v1 PATCH, not v2. |
+| Avatar scale limits | `universeAvatarMinScales`, `universeAvatarMaxScales` | 🍪 | 🍪 | 🍪 | `GET avatar/v1/game-start-info?universeId=...` documents this read, with a mixed-mode reliability warning; untested. The legacy configuration read omitted it live. |
+| Avatar asset overrides | `universeAvatarAssetOverrides` | 🍪 | 🍪 | 🍪 | `GET avatar/v1/game-start-info?universeId=...` documents this read, with a mixed-mode reliability warning; untested. The legacy configuration read omitted it live. |
 | Paid access in Robux | `isForSale`, `price` | 🍪 | 🍪 | 🍪 | Legacy. |
-| Paid access in real currency | `isForSaleInFiat`, `fiatBasePriceId` | 🍪 | 🍪 | 🍪 | Legacy. |
+| Paid access in real currency | `isForSaleInFiat` (read), `fiatProductChangeType` (write), `fiatBasePriceId` | 🍪 | 🍪 | 🍪 | Legacy. The write action activates, changes the price or deactivates the product. |
 | Studio access to API services | `isStudioAccessToApisAllowed` (read), `studioAccessToApisAllowed` (write) | 🍪 | 🍪 | 🍪 | The read and write use different field names. |
 | Third-party teleports, sales and assets; client teleports | `permissions.*` | ❌ | ❌ | 🍪 | Not returned by the configuration read, checked live on 2026-12-01. |
 | Mesh and texture API access | `isMeshTextureApiAccessAllowed` | 🍪 | 🍪 | 🍪 | Legacy. |
 | Rewarded on-demand ads | `isRewardedOnDemandAdsAllowed` | 🍪 | 🍪 | 🍪 | Legacy. |
 | Promotional text | `promotionalText` | 🍪 | 🍪 | 🍪 | Legacy. |
-| Audiences | `audiences` | 🍪 | 🍪 | 🍪 | Legacy. |
+| Audiences | `audiences` | ✅ | ✅ | 🍪 | Public `GET develop/v1/universes/{id}` reads it; legacy v2 PATCH replaces the audience set. |
 | Demo mode | `demoModeEnabled` | 🍪 | 🍪 | 🍪 | Legacy. |
 | Region opt-in and opt-out | `optInRegions`, `optOutRegions` | ❌ | ❌ | 🍪 | Not returned by the configuration read, checked live on 2026-12-01. |
 | Team Create enabled | `isEnabled` | ✅ | ✅ | ✅ | `legacy-develop/v1/universes/{id}/teamcreate` (EXPERIMENTAL). |
-| Collaborators and their permissions | none | ❌ | ❌ | ❌ | Asked for in Mantle #116. The API only says whether the caller can manage or edit. Team Create members can be removed but not added. |
+| Collaborators and their permissions | `userId` (removal only) | ❌ | ❌ | ✅ (remove only) | No complete collaborator-permission list or add API. Caller permissions and active Team Create members are readable; `DELETE legacy-develop/v1/universes/{id}/teamcreate/memberships` removes a user. |
 | Playtesters | `playtesters` | 🍪 | 🍪 | 🍪 | Legacy. |
 | Start place override | `dataStoreLocation`, `enabled` | 🍪 | 🍪 | 🍪 | `matchmaking-api/v1/.../start-place` (BETA). |
 | Camera setting ("Enable Camera") | none | ❌ | ❌ | ❌ | Asked for in Mantle #198. No such field in the document. |
-| Subscription products | none | ❌ | ❌ | ❌ | Asked for in Mantle #199. Only one user's subscription status is readable. |
+| Subscription products | none | ❌ | ❌ | ❌ | No product-management API. Individual subscriptions are readable; `universe:write` permits reading other users' subscriptions. Asked for in Mantle #199. |
 
 ### Icon and thumbnails
 
-`legacy-game-internationalization/v1/game-icon/...` and `/game-thumbnails/...` (EXPERIMENTAL, API key). Downloads come from `thumbnails.roblox.com` with no credentials.
+Icon reads and writes use `legacy-game-internationalization/v1/game-icon/...`; thumbnail writes use `/game-thumbnails/...` (EXPERIMENTAL, API key). The localized thumbnail list is `gameinternationalization/v1/game-thumbnails/.../images`, with scope `universe.localization:read`. Rendered downloads also come from `thumbnails.roblox.com` without credentials.
 
 | Property | API field | Import | Read | Write | Notes |
 |---|---|---|---|---|---|
-| Icon | image file, read back as `imageId` | ✅ | ✅ | ✅ | Read is ID only. Import is a thumbnail of at most 512×512. Set per language. |
-| Thumbnail images | image file, read back as `mediaAssetId` | ✅ | ✅ | ✅ | Read is ID only. Import is a thumbnail of at most 768×432. |
-| Thumbnail order | `mediaAssetIds` | ✅ | ✅ | ✅ | |
-| Thumbnail alt text | `altText` | ✅ | ✅ | ✅ | Asked for in Mantle #167. |
-| Video thumbnails | `videoHash`, `videoTitle` | ✅ | ✅ | ❌ | Listed by `games/v2/games/{id}/media`. No operation attaches a video. Asked for in Mantle #217. |
-| Homepage thumbnails | image file, read back as `assetId` | ✅ | ✅ | ✅ | `thumbnail-personalization-api/v1` (EXPERIMENTAL). Read is ID only. Import is untested. |
+| Icon | `Files` (write), `imageId`, `imageUrl` (read) | ✅ | ✅ | ✅ | ID-only read per language; rendered import defaults to 512×512. Upload returns no image ID; re-list. Icon listing uses `legacy-universe:manage`. |
+| Thumbnail images | `Files` (write), `mediaAssetId`, `mediaAssetUrl` (read) | ✅ | ✅ | ✅ | ID-only read per language; rendered import defaults to 768×432. Upload returns an ID; replacement needs upload and delete. Key reads need `universe.localization:read`. |
+| Thumbnail order | `mediaAssetIds` (write) | ✅ | ✅ | ✅ | Read as the order in which the thumbnail list returns the images. The document does not say that this is the display order, or what an order write does with IDs it leaves out; both are untested. rollout sends every ID. |
+| Thumbnail alt text | `mediaAssetAltText` (localized read), `altText` (write and public media read) | ✅ | ✅ | ✅ | Localized reads need `universe.localization:read`; writes use `thumbnailId` and language. The document does not say which language the public media list represents. |
+| Video thumbnails | `videoHash`, `videoTitle`, `videoId` | ✅ | ✅ | ❌ | Metadata only from `games/v2/games/{id}/media`; no video attachment, update or removal operation. The document does not say how to download the video. Asked for in Mantle #217. |
+| Homepage thumbnails | `files` (write), `assetId` (read) | ✅ | ✅ | ✅ | `thumbnail-personalization-api/v1` (EXPERIMENTAL). ID-only read; upload needs polling. Import uses asset delivery and is untested for these images. Personalization selects up to five thumbnails. |
 
 ### Places
 
@@ -381,8 +381,8 @@ Legacy: `GET` and `PATCH develop/v2/places/{placeId}` (EXPERIMENTAL, cookie).
 | Create a place | ❌ | No published operation. Mantle used an undocumented cookie endpoint. |
 | Remove a place from an experience | ❌ | No published operation. |
 | Publish a place file | ✅ | `POST /universes/v1/{id}/places/{placeId}/versions` (BETA), as Saved or Published. |
-| Roll back to an earlier version | ❌ | No published operation. Publish the older file again. |
-| Run a Luau script against a place | ✅ | `luau-execution-session-tasks` (BETA). |
+| Roll back to an earlier version | ✅ | Assets API `.../versions:rollback` accepts an asset-version path. The document does not say whether rollback republishes a place. |
+| Run a Luau script against a place | ✅ | `luau-execution-session-tasks` (STABLE). Creation returns a task; poll its state for completion. |
 
 | Property | API field | Import | Read | Write | Notes |
 |---|---|---|---|---|---|
@@ -391,17 +391,17 @@ Legacy: `GET` and `PATCH develop/v2/places/{placeId}` (EXPERIMENTAL, cookie).
 | Maximum players | `serverSize` | ✅ | ✅ | ✅ | |
 | Server fill | `socialSlotType`, `customSocialSlotsCount` | 🍪 | 🍪 | 🍪 | Legacy. |
 | Allow copying | `allowCopying` | 🍪 | 🍪 | 🍪 | Legacy. |
-| Gear settings | `allowedGearTypes`, `isAllGenresAllowed` | 🍪 | 🍪 | 🍪 | Legacy. |
+| Gear settings | `allowedGearTypes`, `isAllGenresAllowed` | 🍪 | 🍪 | 🍪 | Legacy. `allowedGearTypes` is an integer enum on read and strings on write; the document does not give their mapping. |
 | Place file contents | `.rbxl` or `.rbxlx` file, read back as a version number | ✅ | ✅ | ✅ | Read is ID only. Import uses asset delivery, which returned a valid binary place file on 2026-12-01. Whether the bytes match what was last published is untested. |
 | Version history | `version`, `isPublished`, `createdBy`, `createdTime` | ✅ | ✅ | ❌ | `place-version-history-api/v1` (EXPERIMENTAL). |
-| Instances in the data model | `engineInstance` | ✅ | ✅ | ✅ | `.../instances/{id}` (BETA). Not planned as a declarative resource. |
-| Matchmaking scoring configuration | `scoringConfigurationId` | ✅ | ✅ | ✅ | `matchmaking-api/v1` (BETA). |
+| Instances in the data model | `engineInstance` | ✅ | ✅ | ✅ | `.../instances/{id}` (BETA), through asynchronous operations. The update schema covers Folder, Script, LocalScript and ModuleScript details; no instance create/delete operation. |
+| Matchmaking scoring configuration | `placeScoringConfigurations[placeId].id` (read), `scoringConfigurationId` (write) | ✅ | ✅ | ✅ | `matchmaking-api/v1` (BETA). Read from the experience's assignment map; assign or remove by place ID. |
 | Direct-join permission per place | none | ❌ | ❌ | ❌ | Asked for in Mantle #225. |
 | Place template | `templatePlace` | ❌ | ❌ | ❌ | Asked for in Mantle #164. The field only applies when a place is created, and creation is not published. |
 
 ### Game passes
 
-`POST` and `PATCH /game-passes/v1/universes/{id}/game-passes`, read with `GET .../game-passes/{passId}/creator` (BETA, API key).
+`POST /game-passes/v1/universes/{id}/game-passes`, `PATCH .../game-passes/{passId}`, read with `GET .../game-passes/{passId}/creator` (BETA, API key).
 
 | Operation | | Notes |
 |---|---|---|
@@ -419,11 +419,11 @@ Legacy: `GET` and `PATCH develop/v2/places/{placeId}` (EXPERIMENTAL, cookie).
 | Regional pricing | `isManagedPricingEnabled` | ✅ | ✅ | ✅ | |
 | Trial | `isTrialEnabled` | ✅ | ✅ | ✅ | |
 | Icon | `imageFile`, read back as `iconAssetId` | ✅ | ✅ | ✅ | Read is ID only. Import is a thumbnail of at most 150×150. |
-| Translated name, description and icon | per `languageCode` | ✅ | ✅ | ✅ | `legacy-game-internationalization/v1/game-passes/...` (EXPERIMENTAL). |
+| Translated name, description and icon | `name`, `description`, `imageId`, `imageUrl` per `languageCode`; icon write `Files` | ✅ | ✅ | ✅ | `legacy-game-internationalization/v1/game-passes/...` (EXPERIMENTAL). Icon read is ID only; import uses rendered `imageUrl`. Icon upload returns no ID; re-list. |
 
 ### Developer products
 
-`POST` and `PATCH /developer-products/v2/universes/{id}/developer-products`, read with `GET .../developer-products/{productId}/creator` (BETA, API key).
+`POST /developer-products/v2/universes/{id}/developer-products`, `PATCH .../developer-products/{productId}`, read with `GET .../developer-products/{productId}/creator` (BETA, API key).
 
 | Operation | | Notes |
 |---|---|---|
@@ -440,7 +440,7 @@ Legacy: `GET` and `PATCH develop/v2/places/{placeId}` (EXPERIMENTAL, cookie).
 | Price | `price` (write), `priceInformation.defaultPriceInRobux` (read) | ✅ | ✅ | ✅ | The read and write use different field names. |
 | Regional pricing | `isManagedPricingEnabled` | ✅ | ✅ | ✅ | |
 | Icon | `imageFile`, read back as `iconImageAssetId` | ✅ | ✅ | ✅ | Read is ID only. Import is a thumbnail of at most 420×420. |
-| Translated name, description and icon | per `languageCode` | ✅ | ✅ | ✅ | `legacy-game-internationalization/v1/developer-products/...` (EXPERIMENTAL). |
+| Translated name, description and icon | `name`, `description`, `imageId`, `imageUrl` per `languageCode`; icon write `Files` | ✅ | ✅ | ✅ | `legacy-game-internationalization/v1/developer-products/...` (EXPERIMENTAL). Icon read is ID only; import uses rendered `imageUrl`. Icon upload returns no ID; re-list. |
 
 ### Badges
 
@@ -459,70 +459,78 @@ Legacy: `GET` and `PATCH develop/v2/places/{placeId}` (EXPERIMENTAL, cookie).
 | Name | `name` | ✅ | ✅ | ✅ | |
 | Description | `description` | ✅ | ✅ | ✅ | |
 | Enabled | `isActive` (create), `enabled` (update and read) | ✅ | ✅ | ✅ | Create uses a different field name. |
-| Icon | `files`, read back as `iconImageId` | ✅ | ✅ | ✅ | Read is ID only. Import is a thumbnail; 150×150 is documented, and 420×420 was served on request. Written with `POST legacy-publish/v1/badges/{badgeId}/icon`. |
-| Translated name, description and icon | per `languageCode` | ✅ | ✅ | ✅ | `legacy-game-internationalization/v1/badges/...` (EXPERIMENTAL). |
+| Icon | `files` (create), `Files` (icon update), `iconImageId` (read) | ✅ | ✅ | ✅ | Read is ID only. Import is a thumbnail; the document lists 150×150. Written with `POST legacy-publish/v1/badges/{badgeId}/icon`. |
+| Translated name, description and icon | `name`, `description`, `imageId`, `imageUrl` per `languageCode`; icon write `Files` | ✅ | ✅ | ✅ | `legacy-game-internationalization/v1/badges/...` (EXPERIMENTAL). Icon read is ID only; import uses rendered `imageUrl`. Icon upload returns no ID; re-list. |
 
 ### Assets
 
-`POST /assets/v1/assets`, `PATCH` and `GET /assets/v1/assets/{assetId}` (BETA, API key). The document's asset type list includes images, audio, models, meshes, animations and video. Which of those the upload accepts has not been checked yet.
+`POST /assets/v1/assets`, `PATCH` and `GET /assets/v1/assets/{assetId}` (BETA, API key). The asset-type enum is not a list of supported uploads. Content updates are documented for Models and Places; no asset upload has been checked live.
 
 | Operation | | Notes |
 |---|---|---|
 | Upload a new asset | ✅ | Asynchronous. The result is polled from `GET /assets/v1/operations/{id}`. |
-| Upload a new version | ✅ | |
-| Download | ✅ | `GET /asset-delivery-api/v1/assetId/{assetId}` (EXPERIMENTAL). Untested. |
-| List versions and roll back | ✅ | `.../versions` and `.../versions:rollback`. |
-| Archive and restore | ✅ | `:archive` and `:restore`. |
+| Upload a new version | ✅ | Content updates are documented for Models and Places. Poll the returned operation; Place publication uses `published=true`. |
+| Download | ✅ | `GET /asset-delivery-api/v1/assetId/{assetId}` (EXPERIMENTAL, `legacy-asset:manage`). Documented for all asset types; only a place file was downloaded live. |
+| List versions and roll back | ✅ | `.../versions` lists version resource paths; `.../versions:rollback` takes one as `assetVersion`. The document does not say whether rollback republishes a Place revision. |
+| Archive and restore | ✅ | `:archive` and `:restore`. Archived assets become unusable or invisible in experiences. |
 | Delete | ❌ | Roblox has no delete. Archive it. |
-| Check the upload quota | ✅ | `GET /cloud/v2/users/{id}/asset-quotas`. |
+| Check the upload quota | ✅ | `GET /cloud/v2/users/{id}/asset-quotas`; also covers Creator Store distribution. Read-only. |
+| Revoke an asset permission | ❌ | The permissions API grants access; no revoke operation is documented. |
 
 | Property | API field | Import | Read | Write | Notes |
 |---|---|---|---|---|---|
-| Display name | `displayName` | ✅ | ✅ | ✅ | |
-| Description | `description` | ✅ | ✅ | ✅ | |
-| File contents | `fileContent`, read back as `revisionId` | ✅ | ✅ | ✅ | Read is ID only. |
-| Asset type | `assetType` | ✅ | ✅ | ❌ | Chosen at creation and fixed afterwards. |
-| Creator | `creationContext.creator` | ✅ | ✅ | ❌ | Chosen at creation and fixed afterwards. |
+| Display name | `displayName` | ✅ | ✅ | ✅ | Include this field in `readMask`; writes put metadata in multipart `request`. |
+| Description | `description` | ✅ | ✅ | ✅ | Include this field in `readMask`; writes put metadata in multipart `request`. |
+| File contents | `fileContent`, read back as `revisionId` | ✅ | ✅ | ✅ (Models and Places on update) | Read is ID only; every asset change creates a revision, including metadata changes. Download uses asset delivery. |
+| Asset type | `assetType` | ✅ | ✅ | ✅ (at creation) | Required on create; supported upload types are not established by the enum. No type-change operation is described. |
+| Creator | `creationContext.creator` | ✅ | ✅ | ✅ (at creation) | Supply one creator ID on create. No creator-change operation is described. |
+| Asset privacy on creation | `creationContext.assetPrivacy` | ❌ | ❌ | ✅ (at creation) | Write-only; applies only to types supporting privacy override. |
 | Moderation state | `moderationResult.moderationState` | ✅ | ✅ | ❌ | |
 | Archived | `state` | ✅ | ✅ | ✅ | Written with the archive and restore actions. |
-| Creator Store listing | `published`, `icon`, `previews`, social link fields | ✅ | ✅ | ✅ | Social links can only be added on update, not on create. |
-| Permission to use the asset | `subjectType`, `subjectId`, `action` | ❌ | ❌ | ✅ | `PATCH /asset-permissions-api/v1/assets/permissions` (BETA). There is no read operation. |
-| Named asset aliases (`rbxgameasset://`) | none | ❌ | ❌ | ❌ | Not in the document. Mantle used an undocumented cookie endpoint. |
+| Creator Store listing | `published`, `basePrice` (Store product); `icon`, `previews`, social links (asset) | ✅ | ✅ | ✅ | Store distribution uses `/cloud/v2/creator-store-products`, separate from asset-version publication. Asset metadata needs `readMask`; social links are update-only. Video-preview schema and PATCH prose disagree. |
+| Permission to use the asset | `subjectType`, `subjectId`, `action` | ❌ | ❌ | ✅ | `PATCH /asset-permissions-api/v1/assets/permissions` grants only; no read or revoke. Check per-asset successes and errors, even on HTTP 200. |
+| Named asset aliases (`rbxgameasset://`) | none | ❌ | ❌ | ❌ | No list/create/update/delete or target-ID read contract. Cookie-only `assetdelivery/v1` and `v2/alias/{universeId}/{assetName}` resolve known names, but document no response schema. |
 
 ### Localization
 
-`legacy-game-internationalization/v1/...` and `legacy-localization-tables/v1/...` (EXPERIMENTAL, API key). Asked for in Mantle #80.
+Reads use `gameinternationalization/v1/...`; writes and table operations also use `legacy-game-internationalization/v1/...` and `legacy-localization-tables/v1/...` (EXPERIMENTAL, API key unless noted). Asked for in Mantle #80.
 
 | Property | API field | Import | Read | Write | Notes |
 |---|---|---|---|---|---|
-| Source language | `languageCode` | ✅ | ✅ | ✅ | |
-| Supported languages | `languageCode`, `languageCodeType` | ✅ | ✅ | ✅ | |
-| Translated experience name and description | `name`, `description` per `languageCode` | ✅ | ✅ | ✅ | |
-| Automatic translation settings | per `languageCode` | ✅ | ✅ | ✅ | |
-| Localization table entries | not yet broken down by field | ✅ | ✅ | ✅ | |
-| Translator roles | `role`, assignees | ✅ | ✅ | ✅ | `translationroles/v1`. |
+| Source language | `languageCode` | ✅ | ✅ | ✅ | Key reads need `universe.localization:read`; the sandbox key returned 403 without it, while anonymous reads succeeded. Write `languageCode` in the query. |
+| Supported languages | `languageCode`, `languageCodeType` | ✅ | ✅ | ✅ | Key reads need `universe.localization:read` (403 without it live). PATCH adds/removes language-and-type pairs in a root array; returns no IDs. |
+| Translated experience name and description | `name`, `description` per `languageCode` | ✅ | ✅ | ✅ | Key reads need `universe.localization:read` (403 without it live). PATCH returns per-language successes/failures; the document does not say how to reset a translation. |
+| Automatic translation settings | `isAutomaticTranslationEnabled`, `isImageTranslationEnabled`, `isUniverseDisplayInfoAutomaticTranslationEnabled` per language | ✅ | ✅ | ✅ | Per-language writes are JSON booleans. Table settings come from a POST; the document does not say whether it has side effects. |
+| Localization table entries | not yet broken down by field | ✅ | ✅ (list only) | ✅ (text entries) | Entries/translations use composite identifiers and per-entry failure results. Creating a table does not attach it; ordinary association needs a cookie, automatic-table selection accepts a key. |
+| Image localization source fields | `sourceAssetId`, `sourceAssetVersion`, `assetType`, `assetClass`, `assetProp` | ✅ | ✅ (list only) | ❌ | The asset-entry list exposes these fields; no matching mutation schema is documented. |
+| Translator roles | `id`, `type` (read); `assigneeId`, `assigneeType`, `role`, `revoke` (write) | ✅ | ✅ | ✅ | `translationroles/v1`; only the `translator` role is documented. List users, groups or group roles; grant/revoke by type and ID. |
 
 ### Other experience resources
 
-These are not yet broken down by field. Each row is the whole resource.
+These are not yet broken down by field. Each resource stays in one row; exceptions below it name specific API limits. A list-only read can return properties without a single-resource GET; partial writes cover only the cases in the note.
 
 | Resource | Import | Read | Write | Notes |
 |---|---|---|---|---|
-| Secret name and domain | ✅ | ✅ | ✅ | `/cloud/v2/universes/{id}/secrets` (BETA). |
-| Secret value | ❌ | ❌ | ✅ | Roblox never returns secret content. |
-| Notification strings | ✅ | ✅ | ✅ | `notifications/v1/developer-configuration` (EXPERIMENTAL). Removal is an archive. |
-| Configs | ✅ | ✅ | ✅ | `creator-configs-public-api/v1/configs` (BETA). Written as a draft, then published. |
-| Experiments | ✅ | ✅ | ✅ | `creator-configs-public-api/v1/experimentation`. |
-| Data store entries | ✅ | ✅ | ✅ | `/cloud/v2/.../data-stores` (STABLE). Seeding was asked for in Mantle #95. |
-| Ordered data store entries | ✅ | ✅ | ✅ | |
-| Memory store items | ✅ | ✅ | ✅ | Sorted maps, hash maps and queues. |
-| User restrictions (bans) | ✅ | ✅ | ✅ | `/cloud/v2/.../user-restrictions` (BETA). |
-| Matchmaking attributes and scoring configurations | ✅ | ✅ | ✅ | `matchmaking-api/v1` (BETA). |
-| Game events | ✅ | ✅ | ✅ | `virtual-events/v3` (EXPERIMENTAL). |
-| Analytics alerts and custom dashboards | ✅ | ✅ | ✅ | |
-| Log attribute rules | ✅ | ✅ | ✅ | `log-attribute-http-service/v1`. |
-| Ad campaigns and creatives | ✅ | ✅ | ✅ | `ads-management/v1`. Asked about in Mantle #65. |
-| Plugins as a deploy target | ✅ | ✅ | 🍪 | Asked for in Mantle #85. Details are public; updating details and the icon needs a cookie. Uploading plugin content through the Assets API is untested. |
+| Secret name and domain | ✅ (list only) | ✅ (list only) | ✅ (partial) | `/cloud/v2/universes/{id}/secrets` (BETA). Name is `id`, set only at creation; domain can be updated. No single-secret GET; list needs `universe.secret:read`. |
+| Secret value | ❌ | ❌ | ✅ | Write-only. Fetch the universe public key, encrypt with a LibSodium sealed box, base64-encode and send `secret` plus `key_id`. List prose excludes content despite the shared schema. |
+| Notification strings | ✅ | ✅ | ✅ | `notifications/v1/developer-configuration` (EXPERIMENTAL). List requires `Count` 1–100, confirmed live; removal is an archive. |
+| Configs | ✅ | ✅ | ✅ (partial) | `creator-configs-public-api/v1/configs` (BETA). Stage then publish using `draftHash`; null deletes, overwrite removes omissions. Entry descriptions are readable but have no documented writer. |
+| Experiments | ✅ | ✅ | ✅ (partial) | `creator-configs-public-api/v1/experimentation` (EXPERIMENTAL). Poll mutations; PATCH replaces mutable fields. Start/schedule/complete are transitions; completion rolls out a variant, deletion retains a Deleted record. |
+| Data store entries | ✅ | ✅ | ✅ | `/cloud/v2/.../data-stores` (STABLE). Lists return keys only; GET returns values. PATCH requires the value and clears omitted users/attributes; use the live etag for conditional writes. |
+| Ordered data store entries | ✅ | ✅ | ✅ | Cloud v2 (STABLE) lists/reads/writes numeric entries within a supplied store and scope. This family has no store/scope enumeration. |
+| Memory store items | ✅ (maps) | ✅ (maps) | ✅ (partial) | Sorted/hash maps have CRUD; hash lists return keys only. Queues support add/read/discard, not item updates. Queue reads use an invisibility window; sorted-map/queue TTL is write-only, expiry is readable. |
+| Non-mutating queue inventory | ❌ | ❌ | ❌ | No queue inventory or individual-item GET. Queue read uses dequeue scope and an invisibility window. |
+| User restrictions (bans) | ✅ | ✅ | ✅ (ban/unban) | `/cloud/v2/.../user-restrictions` (BETA). PATCH sets `active`; no create/delete. Start time and inheritance are read-only; lists include past bans. |
+| Matchmaking attributes and scoring configurations | ✅ (attributes: list only) | ✅ (attributes: list only) | ✅ (partial) | `matchmaking-api/v1` (BETA). Attribute names/types are create-only; scoring template is write-only at creation. Configurations also have a single-resource GET; custom signals have separate writes. |
+| Game events | ✅ | ✅ | ✅ (partial) | `virtual-events/v3` (EXPERIMENTAL). Group host is create-only; display text is read-only. PATCH null/omitted fields stay unchanged; default listing excludes ended events. Deletion is permanent. |
+| Analytics alerts and custom dashboards | ✅ (alerts: list only) | ✅ (alerts: list only) | ✅ (partial) | Alerts (EXPERIMENTAL) need PerformanceMonitoringV2 enrolment (403 live); firing status is read-only. Dashboards (BETA) have a single-resource GET; metadata/publish/delete use the live `headEtag`. |
+| Log attribute rules | ✅ (list only) | ✅ (list only) | ✅ (partial) | `log-attribute-http-service/v1` (EXPERIMENTAL). List requires one `status`, confirmed live; no single-rule GET. Create returns only `order`; ignore has no documented inverse. |
+| Create a log rule and get its ID | ❌ | ❌ | ❌ | Create returns no ID. The list returns IDs, but the document gives no unique match to the newly created rule. |
+| Ad campaigns and creatives | ✅ | ✅ | ✅ (partial) | `ads-management/v1` (BETA; some actions EXPERIMENTAL). Targeting and budget type are create-only; creative IDs append. Running budget decreases wait until next midnight in the account time zone; cancellation is permanent. Creative paths use `assetId`, not registration `id`. |
+| Remove a creative from a campaign | ❌ | ❌ | ❌ | Campaign creative IDs are append-only; an empty update is a no-op. Ads can be paused, not removed. |
+| Plugins as a deploy target | ✅ (known IDs) | ✅ (known IDs) | 🍪 (details/icon) | Public `GET develop/v1/plugins` reads supplied IDs, not owner inventory. Details and icon writes need a cookie; the document does not establish a Plugin inventory filter. |
+| Plugin icon | ❌ | ❌ | 🍪 | Plugin details expose no icon identity. The document does not establish equivalence with the Assets API's `icon`. |
+| Plugin content | ✅ | ✅ | ❌ | Asset delivery documents downloads; plugin details return `versionId`. Assets content updates are documented only for Models and Places. |
 
 ### Not tracked here
 
