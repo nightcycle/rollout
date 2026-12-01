@@ -1,2 +1,8 @@
+# Every text file is checked out with LF line endings, on every platform. The definitions,
+# the patch files and the documents are compiled into the binary and compared by tests, so they
+# must be the same bytes everywhere: with Git's default on Windows they arrive with CRLF, and
+# the first CI run on Windows that reached these tests failed three of them for it.
+* text=auto eol=lf
+
 # The pinned spec must stay byte-identical to upstream, so its checksum in spec/pin.json holds on every platform.
 spec/openapi.json -text linguist-generated=true
