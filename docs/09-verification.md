@@ -333,7 +333,20 @@ All twelve were fixed in two commits the same morning, each finding first brough
 | 8 | The order of a kind named by the project includes an item whose create was skipped. |
 | 9 | A change that needs an unreadable property the project does not set is offered on every plan and skipped on every apply. |
 
-Being fixed in a third round; the reviewer reads again after it.
+All nine were fixed in a third commit.
+
+**The third reading.** Of the nine, it judged seven fixed and two partly (1 and 2), and the five that had been partial now fixed. It found five more, each reproduced, and agreed that one gap known to the director is a bug:
+
+| | Finding |
+|---|---|
+| A | A write can still leave after the lease has run out: a renewal that returns late is judged by the time before it, and a call the engine has handed over can wait on a 429, or retry, for longer than the lease has left. |
+| B | An import that finds the old item of a replacement again clears the record that the new one may exist. |
+| C | A `pendingCreates` in state that is not a map is kept as an unknown key and written over the real one on the next save. |
+| D | An empty label is accepted, and leaves a pending entry that neither `bind` nor `unbind` can name. |
+| E | Two runs that read the same expired lock can both take it: the takeover deletes whatever lock is there. Older than this review. |
+| | A property that must be written with another under a mask, when the other is neither set nor readable, is offered by every plan and skipped by every apply. |
+
+Its judgement: not yet fit for a first supervised write, because of A, E and B. Being fixed in a fourth round; the reviewer reads again after it.
 
 ## Tests
 

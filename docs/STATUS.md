@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 12:20
+Last updated: 2026-12-01 12:31
 
 ## Progress
 
@@ -47,13 +47,13 @@ The live results are in `docs/09-verification.md`.
 
 ## In progress
 
-**No live write until the reviewer finds nothing of weight.** The write engine has been reviewed twice: twelve findings, then nine more. All are fixed, in commits at 11:24, 11:43 and 12:20, each finding first as a failing test. `docs/09-verification.md` lists both sets.
+**No live write until the reviewer finds nothing of weight.** The write engine has been reviewed three times: twelve findings, nine, then six. The first two sets are fixed (11:24, 11:43, 12:20). The third reading, finished 12:30, says the engine is not yet fit for a first supervised write. `docs/09-verification.md` lists all three sets.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The reviewer's third reading: the nine fixes checked, the new mechanisms (pending creates, the lease, the file hash in the plan, the live identity read for every file) read for bugs of their own, and its judgement on whether the engine is fit for a first supervised live write. Read-only. | Codex | M5 | 12:20 |
+| The third reading's findings: two runs that can both take an expired lock; a write that can leave after the lease has run out (a late renewal, and retries or waits inside the HTTP sender); an import that clears a pending create; a malformed `pendingCreates` that defeats the protection; an empty label; a change offered forever and never applied | Claude Sonnet | M5 | 12:31 |
 
-Known and left for the next round: a property that must be written together with another, when the other is neither set nor readable, is still shown by the plan as a change and skipped by apply.
+After it: the reviewer reads a fourth time.
 
 ## Next
 
@@ -86,7 +86,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01,
 
 ## Known problems
 
-- **The write engine's reviewed bugs are fixed, and the reviewer is reading it a third time.** See "In progress". Until it finds nothing of weight, do not apply to a real experience.
+- **The write engine has six known bugs from its third review, being fixed.** They concern the state lock and the record of creates in progress. See "In progress". Until the reviewer finds nothing of weight, do not apply to a real experience.
 - **Roblox's document says the writes of the source language's icon and thumbnails will be refused.** rollout sends them through the per-language calls, each of which lists the error "You can't update translations for source language". The reads are sound, and were seen live. The document has one other thumbnail upload, with no language and a cookie only, and nothing else for ordering, deleting or the icon; Mantle used calls that are not in the document. Nothing has been changed on that evidence alone: the writes are marked as in doubt, and one live upload settles it. `docs/09-verification.md` has the record, and `docs/15-first-live-writes.md` the steps.
 - **Antigravity cannot run commands in one-shot mode.** `agy -p` denies every shell command, and a `command(cargo)` allow rule passed with `--settings` did not change that. It still writes code and tests, so the director runs them and feeds back failures. Its last three pieces compiled first time; two had one wrong test each, which the director fixed. `--dangerously-skip-permissions` would lift the limit; it has not been used, and needs the project owner's say-so.
 - **Responses with no schema in the spec.** Asset delivery and the three thumbnail endpoints have no response schema, so the contract test cannot check the pointers the definitions use on them. Only a live call can.
