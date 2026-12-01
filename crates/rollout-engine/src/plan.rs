@@ -1,0 +1,542 @@
+//! Compares the project with live values and says what would change. Writes nothing.
+//!
+//! See `docs/02-architecture.md`.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use rollout_client::Client;
+use rollout_http::{Clock, Transport};
+use rollout_lenient::Warnings;
+use rollout_resources::{
+    Definition, Difference, Observed, PropertyDef, PropertyKind, Sources, compare,
+    normalize_desired, observe_property, sources_needed,
+};
+use rollout_state::{ResourceState, State};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::project::leaves;
+use crate::reader::{EngineError, ReadContext, read_sources};
+
+/// What `plan` needs.
+pub struct PlanInput<'a> {
+    pub definitions: &'a [Definition],
+    /// The project's sections with the environment's overrides already applied.
+    pub sections: &'a Map<String, Value>,
+    pub state: &'a State,
+    pub universe: &'a str,
+    /// File paths in the project are relative to this directory.
+    pub project_dir: &'a Path,
+}
+
+/// The result of planning.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub universe: String,
+    pub resources: Vec<ResourcePlan>,
+    pub warnings: Warnings,
+}
+
+/// What would happen to one resource.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResourcePlan {
+    /// `experience` or `passes.vip`.
+    pub address: String,
+    pub kind: String,
+    pub id: Option<String>,
+    pub action: Action,
+    pub changes: Vec<PropertyChange>,
+    pub skipped: Vec<Skipped>,
+}
+
+/// What would happen to a resource as a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    None,
+    Update,
+    Create,
+    Remove,
+}
+
+impl Action {
+    fn name(self) -> &'static str {
+        match self {
+            Action::None => "none",
+            Action::Update => "update",
+            Action::Create => "create",
+            Action::Remove => "remove",
+        }
+    }
+}
+
+/// One property that would change.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PropertyChange {
+    pub name: String,
+    pub from: Option<Value>,
+    pub to: Value,
+    pub note: Option<String>,
+}
+
+/// One property that could not be compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skipped {
+    pub name: String,
+    pub reason: String,
+}
+
+impl Plan {
+    /// Whether any resource would be created, updated or removed.
+    pub fn has_changes(&self) -> bool {
+        self.resources.iter().any(|r| r.action != Action::None)
+    }
+
+    /// A stable shape another program can read.
+    pub fn to_json(&self) -> Value {
+        let resources: Vec<Value> = self
+            .resources
+            .iter()
+            .map(|r| {
+                json!({
+                    "address": r.address,
+                    "kind": r.kind,
+                    "id": r.id,
+                    "action": r.action.name(),
+                    "changes": r.changes.iter().map(|c| json!({
+                        "name": c.name,
+                        "from": c.from,
+                        "to": c.to,
+                        "note": c.note,
+                    })).collect::<Vec<_>>(),
+                    "skipped": r.skipped.iter().map(|s| json!({
+                        "name": s.name,
+                        "reason": s.reason,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let warnings: Vec<String> = self.warnings.iter().map(|w| w.to_string()).collect();
+        json!({
+            "universe": self.universe,
+            "resources": resources,
+            "warnings": warnings,
+        })
+    }
+}
+
+/// Lower-case hex SHA-256 of a file's contents.
+pub fn file_sha256(path: &Path) -> Result<String, EngineError> {
+    let bytes = std::fs::read(path).map_err(|e| EngineError::File {
+        path: path.display().to_string(),
+        message: e.to_string(),
+    })?;
+    let digest = Sha256::digest(&bytes);
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut current = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let substitute = previous[j] + usize::from(ca != cb);
+            let delete = previous[j + 1] + 1;
+            let insert = current[j] + 1;
+            current.push(substitute.min(delete).min(insert));
+        }
+        previous = current;
+    }
+    previous[b.len()]
+}
+
+fn nearest_property<'a>(definition: &'a Definition, name: &str) -> Option<&'a str> {
+    let lowered = name.to_lowercase();
+    definition
+        .properties
+        .iter()
+        .map(|(n, _)| (edit_distance(&lowered, &n.to_lowercase()), n.as_str()))
+        .min_by_key(|(d, _)| *d)
+        .filter(|(d, n)| *d <= (n.chars().count().max(name.chars().count()) / 3).max(2))
+        .map(|(_, n)| n)
+}
+
+/// A desired property: its name and normalized value.
+type Desired = Vec<(String, Value)>;
+
+fn parse_desired(
+    definition: &Definition,
+    location: &str,
+    value: &Value,
+) -> Result<Desired, EngineError> {
+    if !value.is_null() && !value.is_object() {
+        return Err(EngineError::Invalid {
+            location: location.to_owned(),
+            message: "expected a map of properties".to_owned(),
+        });
+    }
+    let mut out = Vec::new();
+    for (path, leaf) in leaves(value) {
+        if path == "extra" || path.starts_with("extra.") {
+            continue;
+        }
+        let here = format!("{location}.{path}");
+        let Some(property) = definition.property(&path) else {
+            let hint = match nearest_property(definition, &path) {
+                Some(near) => format!("did you mean `{near}`?"),
+                None => format!(
+                    "known properties: {}",
+                    definition
+                        .properties
+                        .iter()
+                        .map(|(n, _)| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            return Err(EngineError::Invalid {
+                location: here,
+                message: format!("unknown property; {hint}"),
+            });
+        };
+        if property.read_only {
+            return Err(EngineError::Invalid {
+                location: here,
+                message: "this property is read-only and cannot be set".to_owned(),
+            });
+        }
+        let normalized =
+            normalize_desired(&path, property, &leaf).map_err(|message| EngineError::Invalid {
+                location: here.clone(),
+                message,
+            })?;
+        if matches!(property.kind, PropertyKind::File { .. }) && normalized.is_null() {
+            return Err(EngineError::Invalid {
+                location: here,
+                message: "expected a path; found null".to_owned(),
+            });
+        }
+        out.push((path, normalized));
+    }
+    Ok(out)
+}
+
+fn is_file(property: &PropertyDef) -> bool {
+    matches!(property.kind, PropertyKind::File { .. })
+}
+
+/// What a file property's local hash says, before any live read.
+enum FileCheck {
+    /// Needs the live identity to decide.
+    NeedsLive {
+        remote_id: String,
+    },
+    Settled(PropertyChange),
+}
+
+fn check_file(
+    name: &str,
+    path_text: &str,
+    project_dir: &Path,
+    state: Option<&ResourceState>,
+) -> Result<FileCheck, EngineError> {
+    let hash = file_sha256(&project_dir.join(path_text))?;
+    let to = Value::String(path_text.to_owned());
+    let change = |from: Option<Value>, note: &str| {
+        FileCheck::Settled(PropertyChange {
+            name: name.to_owned(),
+            from,
+            to: to.clone(),
+            note: Some(note.to_owned()),
+        })
+    };
+    Ok(match state.and_then(|s| s.files.get(name)) {
+        None => change(None, "not uploaded by rollout yet"),
+        Some(binding) if binding.sha256 != hash => change(
+            Some(Value::String(binding.remote_id.clone())),
+            "the local file changed",
+        ),
+        Some(binding) => FileCheck::NeedsLive {
+            remote_id: binding.remote_id.clone(),
+        },
+    })
+}
+
+fn unknown_reason(property: &PropertyDef, sources: &Sources) -> String {
+    property
+        .read_refs()
+        .find_map(|r| sources.failure(&r.source))
+        .unwrap_or("the live value could not be read")
+        .to_owned()
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn plan_existing<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    address: &str,
+    id: &str,
+    desired: &Desired,
+    state: Option<&ResourceState>,
+    input: &PlanInput<'_>,
+    warnings: &mut Warnings,
+) -> Result<ResourcePlan, EngineError> {
+    // Hash files first, so a missing file stops the plan before any call.
+    let mut files: BTreeMap<&str, FileCheck> = BTreeMap::new();
+    for (name, value) in desired {
+        let Some(property) = definition.property(name) else {
+            continue;
+        };
+        if is_file(property)
+            && let Value::String(path) = value
+        {
+            files.insert(
+                name,
+                check_file(name, path, input.project_dir, state).map_err(|e| match e {
+                    EngineError::File { path, message } => EngineError::File {
+                        path,
+                        message: format!("{address}.{name}: {message}"),
+                    },
+                    other => other,
+                })?,
+            );
+        }
+    }
+
+    let needed_properties: Vec<&str> = desired
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .filter(|n| !matches!(files.get(n), Some(FileCheck::Settled(_))))
+        .collect();
+    let names = sources_needed(definition, Some(&needed_properties));
+    let context = ReadContext {
+        experience_id: input.universe,
+        parent_id: parent_id(definition, input),
+    };
+    let sources = read_sources(client, definition, id, &context, None, &names, warnings).await;
+
+    let mut changes = Vec::new();
+    let mut skipped = Vec::new();
+    for (name, value) in desired {
+        let Some(property) = definition.property(name) else {
+            continue;
+        };
+        if let Some(FileCheck::Settled(change)) = files.get(name.as_str()) {
+            changes.push(change.clone());
+            continue;
+        }
+        let observed = observe_property(name, property, &sources, address, warnings);
+        if let Some(FileCheck::NeedsLive { remote_id }) = files.get(name.as_str()) {
+            match observed {
+                Observed::Known(Value::String(live)) if &live == remote_id => {}
+                Observed::Known(live) => changes.push(PropertyChange {
+                    name: name.clone(),
+                    from: Some(live),
+                    to: value.clone(),
+                    note: Some("changed on Roblox since the last apply".to_owned()),
+                }),
+                Observed::Absent => changes.push(PropertyChange {
+                    name: name.clone(),
+                    from: None,
+                    to: value.clone(),
+                    note: Some("changed on Roblox since the last apply".to_owned()),
+                }),
+                Observed::Unknown => skipped.push(Skipped {
+                    name: name.clone(),
+                    reason: unknown_reason(property, &sources),
+                }),
+            }
+            continue;
+        }
+        match compare(property, value, &observed) {
+            Difference::Same => {}
+            Difference::Changed { from, to } => changes.push(PropertyChange {
+                name: name.clone(),
+                from,
+                to,
+                note: None,
+            }),
+            Difference::Unknown => skipped.push(Skipped {
+                name: name.clone(),
+                reason: unknown_reason(property, &sources),
+            }),
+        }
+    }
+    let action = if changes.is_empty() {
+        Action::None
+    } else {
+        Action::Update
+    };
+    Ok(ResourcePlan {
+        address: address.to_owned(),
+        kind: definition.kind.clone(),
+        id: Some(id.to_owned()),
+        action,
+        changes,
+        skipped,
+    })
+}
+
+fn parent_id<'a>(definition: &Definition, input: &PlanInput<'a>) -> Option<&'a str> {
+    match definition.parent.as_deref() {
+        Some("experience") => Some(input.universe),
+        _ => None,
+    }
+}
+
+fn plan_create(
+    definition: &Definition,
+    address: &str,
+    desired: &Desired,
+    input: &PlanInput<'_>,
+) -> Result<ResourcePlan, EngineError> {
+    let mut changes = Vec::new();
+    for (name, value) in desired {
+        let is_file_property = definition.property(name).is_some_and(is_file);
+        let note = if is_file_property {
+            if let Value::String(path) = value {
+                file_sha256(&input.project_dir.join(path)).map_err(|e| match e {
+                    EngineError::File { path, message } => EngineError::File {
+                        path,
+                        message: format!("{address}.{name}: {message}"),
+                    },
+                    other => other,
+                })?;
+            }
+            Some("not uploaded by rollout yet".to_owned())
+        } else {
+            None
+        };
+        changes.push(PropertyChange {
+            name: name.clone(),
+            from: None,
+            to: value.clone(),
+            note,
+        });
+    }
+    Ok(ResourcePlan {
+        address: address.to_owned(),
+        kind: definition.kind.clone(),
+        id: None,
+        action: Action::Create,
+        changes,
+        skipped: Vec::new(),
+    })
+}
+
+/// Work out what would change. Reads from Roblox through `client`; writes nothing anywhere.
+pub async fn plan<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    input: &PlanInput<'_>,
+) -> Result<Plan, EngineError> {
+    let known: Vec<&str> = input
+        .definitions
+        .iter()
+        .map(|d| {
+            if d.singleton {
+                d.kind.as_str()
+            } else {
+                d.section.as_deref().unwrap_or(d.kind.as_str())
+            }
+        })
+        .collect();
+    for key in input.sections.keys() {
+        if !known.contains(&key.as_str()) {
+            return Err(EngineError::Invalid {
+                location: key.clone(),
+                message: format!("unknown section; known sections: {}", known.join(", ")),
+            });
+        }
+    }
+
+    let mut warnings = Warnings::new();
+    let mut resources = Vec::new();
+    for definition in input.definitions {
+        let section_key = if definition.singleton {
+            definition.kind.as_str()
+        } else {
+            definition.section.as_deref().unwrap_or(&definition.kind)
+        };
+        let section = input.sections.get(section_key).unwrap_or(&Value::Null);
+
+        if definition.singleton {
+            let desired = parse_desired(definition, section_key, section)?;
+            resources.push(
+                plan_existing(
+                    client,
+                    definition,
+                    section_key,
+                    input.universe,
+                    &desired,
+                    None,
+                    input,
+                    &mut warnings,
+                )
+                .await?,
+            );
+            continue;
+        }
+
+        let labels: Vec<(&String, &Value)> = match section {
+            Value::Null => Vec::new(),
+            Value::Object(map) => map.iter().collect(),
+            _ => {
+                return Err(EngineError::Invalid {
+                    location: section_key.to_owned(),
+                    message: "expected a map from label to properties".to_owned(),
+                });
+            }
+        };
+        let mut parsed = Vec::new();
+        for (label, value) in labels {
+            let address = format!("{section_key}.{label}");
+            let desired = parse_desired(definition, &address, value)?;
+            parsed.push((label.clone(), address, desired));
+        }
+        for (_, address, desired) in &parsed {
+            match input.state.resource(address) {
+                None => resources.push(plan_create(definition, address, desired, input)?),
+                Some(bound) => resources.push(
+                    plan_existing(
+                        client,
+                        definition,
+                        address,
+                        &bound.id,
+                        desired,
+                        Some(bound),
+                        input,
+                        &mut warnings,
+                    )
+                    .await?,
+                ),
+            }
+        }
+        let prefix = format!("{section_key}.");
+        for (address, bound) in &input.state.resources {
+            let Some(label) = address.strip_prefix(&prefix) else {
+                continue;
+            };
+            if parsed.iter().any(|(l, _, _)| l == label) {
+                continue;
+            }
+            resources.push(ResourcePlan {
+                address: address.clone(),
+                kind: definition.kind.clone(),
+                id: Some(bound.id.clone()),
+                action: Action::Remove,
+                changes: Vec::new(),
+                skipped: Vec::new(),
+            });
+        }
+    }
+    Ok(Plan {
+        universe: input.universe.to_owned(),
+        resources,
+        warnings,
+    })
+}
+
+#[cfg(test)]
+mod tests;

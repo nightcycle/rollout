@@ -2,9 +2,16 @@
 //!
 //! See `docs/02-architecture.md` and `docs/07-project-and-cli.md`.
 
+pub mod plan;
 pub mod project;
+pub mod reader;
 
+#[cfg(test)]
+mod testing;
+
+pub use plan::{Action, Plan, PlanInput, PropertyChange, ResourcePlan, Skipped, file_sha256, plan};
 pub use project::{
     AuthMode, Environment, Project, ProjectError, current_branch, get_path, glob_match, leaves,
     merge, remove_path, select_environment, set_path,
 };
+pub use reader::{EngineError, LiveItem, ReadContext, list_items, read_sources};
