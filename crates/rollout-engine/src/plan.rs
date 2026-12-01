@@ -10,14 +10,14 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::Warnings;
 use rollout_resources::{
     Definition, Difference, Observed, PropertyDef, PropertyKind, Sources, compare,
-    normalize_desired, observe_property, sources_needed,
+    normalize_desired, observe_property, reads_item, sources_needed,
 };
 use rollout_state::{ResourceState, State};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::project::leaves;
-use crate::reader::{EngineError, ReadContext, read_sources};
+use crate::reader::{EngineError, ItemRead, LiveItem, ReadContext, list_items, read_sources};
 
 /// What `plan` needs.
 pub struct PlanInput<'a> {
@@ -283,6 +283,7 @@ async fn plan_existing<T: Transport, C: Clock>(
     id: &str,
     desired: &Desired,
     state: Option<&ResourceState>,
+    item: &ItemRead,
     input: &PlanInput<'_>,
     warnings: &mut Warnings,
 ) -> Result<ResourcePlan, EngineError> {
@@ -318,7 +319,17 @@ async fn plan_existing<T: Transport, C: Clock>(
         experience_id: input.universe,
         parent_id: parent_id(definition, input),
     };
-    let sources = read_sources(client, definition, id, &context, None, &names, warnings).await;
+    let mut sources = read_sources(
+        client,
+        definition,
+        id,
+        &context,
+        item.value(),
+        &names,
+        warnings,
+    )
+    .await;
+    item.note_failure(&mut sources);
 
     let mut changes = Vec::new();
     let mut skipped = Vec::new();
@@ -510,7 +521,8 @@ pub async fn plan<T: Transport, C: Clock>(
                         address,
                         input.universe,
                         desired,
-                        None,
+                        input.state.resource(address),
+                        &ItemRead::NotNeeded,
                         input,
                         &mut warnings,
                     )
@@ -520,22 +532,47 @@ pub async fn plan<T: Transport, C: Clock>(
             continue;
         }
 
+        // A kind whose properties read from the list is listed once, the first time one of
+        // its resources needs it.
+        let mut listed: Option<Result<Vec<LiveItem>, String>> = None;
         for (_, address, desired) in parsed {
             match input.state.resource(address) {
                 None => resources.push(plan_create(definition, address, desired, input)?),
-                Some(bound) => resources.push(
-                    plan_existing(
-                        client,
-                        definition,
-                        address,
-                        &bound.id,
-                        desired,
-                        Some(bound),
-                        input,
-                        &mut warnings,
-                    )
-                    .await?,
-                ),
+                Some(bound) => {
+                    let names: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
+                    let item = if reads_item(definition, Some(&names)) {
+                        if listed.is_none() {
+                            let context = ReadContext {
+                                experience_id: input.universe,
+                                parent_id: parent_id(definition, input),
+                            };
+                            listed = Some(
+                                list_items(client, definition, &context, &mut warnings)
+                                    .await
+                                    .map_err(|e| e.to_string()),
+                            );
+                        }
+                        listed
+                            .as_ref()
+                            .map_or(ItemRead::NotNeeded, |l| ItemRead::from_list(l, &bound.id))
+                    } else {
+                        ItemRead::NotNeeded
+                    };
+                    resources.push(
+                        plan_existing(
+                            client,
+                            definition,
+                            address,
+                            &bound.id,
+                            desired,
+                            Some(bound),
+                            &item,
+                            input,
+                            &mut warnings,
+                        )
+                        .await?,
+                    );
+                }
             }
         }
         let prefix = format!("{section_key}.");

@@ -768,3 +768,609 @@ fn doctor_report_to_json_shape() {
     };
     assert_eq!(no_creds.to_json()["credentials"], Value::Null);
 }
+
+#[test]
+fn write_operations_used_order_auth_scopes_and_read_only_kind() {
+    let spec = embedded_spec();
+    let create_op = spec
+        .operation("POST apis/game-passes/v1/universes/{universeId}/game-passes")
+        .unwrap()
+        .id
+        .clone();
+    let product_op = spec
+        .operation(
+            "PATCH apis/developer-products/v2/universes/{universeId}/developer-products/{productId}",
+        )
+        .unwrap()
+        .id
+        .clone();
+    let legacy_op = spec
+        .operation("PATCH develop/v2/universes/{universeId}/configuration")
+        .unwrap()
+        .id
+        .clone();
+
+    let writable = Definition::from_yaml_str(
+        "
+kind: widget
+singleton: true
+read:
+  main:
+    op: GET apis/cloud/v2/universes/{universeId}
+create:
+  op: POST apis/game-passes/v1/universes/{universeId}/game-passes
+  body: multipart
+update:
+  product:
+    op: PATCH apis/developer-products/v2/universes/{universeId}/developer-products/{productId}
+    body: multipart
+  legacy:
+    op: PATCH develop/v2/universes/{universeId}/configuration
+    body: json
+properties:
+  name:
+    type: string
+    read: main:/displayName
+    write: [create:/name, product:/name]
+",
+    )
+    .unwrap();
+
+    let read_only = Definition::from_yaml_str(
+        "
+kind: readOnlyWidget
+singleton: true
+read:
+  main:
+    op: GET apis/cloud/v2/universes/{universeId}
+properties:
+  name:
+    type: string
+    read: main:/displayName
+",
+    )
+    .unwrap();
+
+    assert!(write_operations_used(std::slice::from_ref(&read_only), &spec).is_empty());
+
+    let uses = write_operations_used(&[writable, read_only], &spec);
+    assert_eq!(uses.len(), 3);
+
+    assert_eq!(uses[0].operation, create_op);
+    assert_eq!(uses[0].used_by, vec!["widget (create)"]);
+    assert_eq!(uses[0].auth, AuthNeed::Key);
+    assert!(uses[0].known);
+    assert!(uses[0].scopes.contains(&"game-pass:write".to_owned()));
+
+    assert_eq!(uses[1].operation, product_op);
+    assert_eq!(uses[1].used_by, vec!["widget (update product)"]);
+    assert_eq!(uses[1].auth, AuthNeed::Key);
+    assert!(uses[1].known);
+    assert!(
+        uses[1]
+            .scopes
+            .contains(&"developer-product:write".to_owned())
+    );
+
+    assert_eq!(uses[2].operation, legacy_op);
+    assert_eq!(uses[2].used_by, vec!["widget (update legacy)"]);
+    assert_eq!(uses[2].auth, AuthNeed::Cookie);
+    assert!(uses[2].known);
+    assert!(uses[2].scopes.is_empty());
+
+    let scopes = scopes_needed(&uses);
+    assert!(scopes.contains(&"game-pass:write".to_owned()));
+    assert!(scopes.contains(&"developer-product:write".to_owned()));
+    assert!(scopes.windows(2).all(|pair| pair[0] < pair[1]));
+}
+
+#[test]
+fn write_operations_used_unknown_target_operation() {
+    let spec = embedded_spec();
+    let def = Definition::from_yaml_str(
+        "
+kind: widget
+singleton: true
+read:
+  main:
+    op: GET apis/cloud/v2/universes/{universeId}
+create:
+  op: POST nonexistent/v1/things
+  body: json
+update:
+  main:
+    op: PATCH nonexistent/v1/things/{id}
+    body: json
+properties:
+  name:
+    type: string
+    read: main:/name
+    write: [create:/name, main:/name]
+",
+    )
+    .unwrap();
+
+    let uses = write_operations_used(&[def], &spec);
+    assert_eq!(uses.len(), 2);
+
+    assert_eq!(uses[0].operation, "POST nonexistent/v1/things");
+    assert!(!uses[0].known);
+    assert_eq!(uses[0].auth, AuthNeed::Cookie);
+    assert!(uses[0].scopes.is_empty());
+    assert_eq!(uses[0].used_by, vec!["widget (create)"]);
+
+    assert_eq!(uses[1].operation, "PATCH nonexistent/v1/things/{id}");
+    assert!(!uses[1].known);
+    assert_eq!(uses[1].auth, AuthNeed::Cookie);
+    assert!(uses[1].scopes.is_empty());
+    assert_eq!(uses[1].used_by, vec!["widget (update main)"]);
+
+    assert!(scopes_needed(&uses).is_empty());
+}
+
+#[test]
+fn write_operations_used_shared_operation_across_kinds() {
+    let spec = embedded_spec();
+    let shared_op = spec
+        .operation("PATCH apis/cloud/v2/universes/{universeId}")
+        .unwrap()
+        .id
+        .clone();
+    let legacy_op = spec
+        .operation("PATCH develop/v2/universes/{universeId}/configuration")
+        .unwrap()
+        .id
+        .clone();
+
+    let beta = Definition::from_yaml_str(
+        "
+kind: beta
+singleton: true
+read:
+  main:
+    op: GET apis/cloud/v2/universes/{universeId}
+update:
+  cloud:
+    op: PATCH apis/cloud/v2/universes/{universeId}
+    body: json
+properties:
+  a:
+    type: string
+    read: main:/a
+    write: cloud:/a
+",
+    )
+    .unwrap();
+
+    let alpha = Definition::from_yaml_str(
+        "
+kind: alpha
+singleton: true
+read:
+  main:
+    op: GET apis/cloud/v2/universes/{universeId}
+create:
+  op: PATCH apis/cloud/v2/universes/{universeId}
+  body: json
+update:
+  legacy:
+    op: PATCH develop/v2/universes/{universeId}/configuration
+    body: json
+properties:
+  b:
+    type: string
+    read: main:/b
+    write: [create:/b, legacy:/b]
+",
+    )
+    .unwrap();
+
+    let uses = write_operations_used(&[beta, alpha], &spec);
+    assert_eq!(uses.len(), 2);
+    assert_eq!(uses[0].operation, shared_op);
+    assert_eq!(
+        uses[0].used_by,
+        vec!["alpha (create)", "beta (update cloud)"]
+    );
+    assert_eq!(uses[0].auth, AuthNeed::Key);
+    assert_eq!(uses[1].operation, legacy_op);
+    assert_eq!(uses[1].used_by, vec!["alpha (update legacy)"]);
+    assert_eq!(uses[1].auth, AuthNeed::Cookie);
+}
+
+#[test]
+fn read_and_write_operations_are_reported_independently() {
+    let spec = embedded_spec();
+    let shared_op = spec
+        .operation("PATCH apis/cloud/v2/universes/{universeId}")
+        .unwrap()
+        .id
+        .clone();
+
+    let def = Definition::from_yaml_str(
+        "
+kind: dual
+singleton: true
+read:
+  main:
+    op: PATCH apis/cloud/v2/universes/{universeId}
+update:
+  main:
+    op: PATCH apis/cloud/v2/universes/{universeId}
+    body: json
+properties:
+  name:
+    type: string
+    read: main:/name
+    write: main:/name
+",
+    )
+    .unwrap();
+
+    let reads = operations_used(std::slice::from_ref(&def), &spec);
+    assert_eq!(reads.len(), 1);
+    assert_eq!(reads[0].operation, shared_op);
+    assert_eq!(reads[0].used_by, vec!["dual (source main)"]);
+
+    let writes = write_operations_used(&[def], &spec);
+    assert_eq!(writes.len(), 1);
+    assert_eq!(writes[0].operation, shared_op);
+    assert_eq!(writes[0].used_by, vec!["dual (update main)"]);
+}
+
+#[test]
+fn cookie_writes_targets_write_when_flags_and_only_filter() {
+    let spec = embedded_spec();
+    let cookie_op = spec
+        .operation("PATCH develop/v2/universes/{universeId}/configuration")
+        .unwrap()
+        .id
+        .clone();
+    let place_cookie_op = spec
+        .operation("PATCH develop/v2/places/{placeId}")
+        .unwrap()
+        .id
+        .clone();
+
+    let def = Definition::from_yaml_str(
+        "
+kind: sample
+singleton: true
+read:
+  main:
+    op: GET apis/cloud/v2/universes/{universeId}
+create:
+  op: PATCH develop/v2/places/{placeId}
+  body: json
+update:
+  cookie:
+    op: PATCH develop/v2/universes/{universeId}/configuration
+    body: json
+  key:
+    op: PATCH apis/cloud/v2/universes/{universeId}
+    body: json
+  cookieAction:
+    op: PATCH develop/v2/universes/{universeId}/configuration
+    body: none
+  keyAction:
+    op: PATCH apis/cloud/v2/universes/{universeId}
+    body: none
+properties:
+  cookieOnly:
+    type: string
+    read: main:/a
+    write: cookie:/a
+  keyOnly:
+    type: string
+    read: main:/b
+    write: key:/b
+  bothTargets:
+    type: string
+    read: main:/c
+    write: [key:/c, cookie:/c]
+  twoCookieTargets:
+    type: string
+    read: main:/d
+    write: [create:/d, cookie:/d]
+  toggle:
+    type: boolean
+    read: main:/e
+    write-when: { true: keyAction, false: cookieAction }
+  cookieFlags:
+    type: flags
+    members:
+      a: { read: main:/fa, write: cookie:/fa }
+      b: { read: main:/fb, write: cookie:/fb }
+      c: { read: main:/fc, write: key:/fc }
+  keyFlags:
+    type: flags
+    members:
+      a: { read: main:/ga, write: key:/ga }
+      b: main:/gb
+  notWritten:
+    type: string
+    read: main:/h
+",
+    )
+    .unwrap();
+
+    let all = cookie_writes(std::slice::from_ref(&def), &spec, None);
+    assert_eq!(
+        all,
+        vec![
+            CookieWrite {
+                kind: "sample".to_owned(),
+                property: "cookieOnly".to_owned(),
+                operation: cookie_op.clone(),
+                target: "cookie".to_owned(),
+            },
+            CookieWrite {
+                kind: "sample".to_owned(),
+                property: "bothTargets".to_owned(),
+                operation: cookie_op.clone(),
+                target: "cookie".to_owned(),
+            },
+            CookieWrite {
+                kind: "sample".to_owned(),
+                property: "twoCookieTargets".to_owned(),
+                operation: place_cookie_op,
+                target: "create".to_owned(),
+            },
+            CookieWrite {
+                kind: "sample".to_owned(),
+                property: "twoCookieTargets".to_owned(),
+                operation: cookie_op.clone(),
+                target: "cookie".to_owned(),
+            },
+            CookieWrite {
+                kind: "sample".to_owned(),
+                property: "toggle".to_owned(),
+                operation: cookie_op.clone(),
+                target: "cookieAction".to_owned(),
+            },
+            CookieWrite {
+                kind: "sample".to_owned(),
+                property: "cookieFlags".to_owned(),
+                operation: cookie_op.clone(),
+                target: "cookie".to_owned(),
+            },
+        ]
+    );
+
+    let only = [
+        ("sample".to_owned(), "toggle".to_owned()),
+        ("sample".to_owned(), "keyOnly".to_owned()),
+    ];
+    let filtered = cookie_writes(std::slice::from_ref(&def), &spec, Some(&only));
+    assert_eq!(
+        filtered,
+        vec![CookieWrite {
+            kind: "sample".to_owned(),
+            property: "toggle".to_owned(),
+            operation: cookie_op,
+            target: "cookieAction".to_owned(),
+        }]
+    );
+
+    let other_only = [("other".to_owned(), "cookieOnly".to_owned())];
+    assert!(cookie_writes(std::slice::from_ref(&def), &spec, Some(&other_only)).is_empty());
+    assert!(cookie_writes(&[def], &spec, Some(&[])).is_empty());
+}
+
+#[test]
+fn write_operations_for_filters_targets_includes_create_and_handles_empty() {
+    let spec = embedded_spec();
+    let cloud_op = spec
+        .operation("PATCH apis/cloud/v2/universes/{universeId}")
+        .unwrap()
+        .id
+        .clone();
+    let legacy_op = spec
+        .operation("PATCH develop/v2/universes/{universeId}/configuration")
+        .unwrap()
+        .id
+        .clone();
+    let create_op = spec
+        .operation("POST apis/game-passes/v1/universes/{universeId}/game-passes")
+        .unwrap()
+        .id
+        .clone();
+    let extra_op = spec
+        .operation("PATCH develop/v2/places/{placeId}")
+        .unwrap()
+        .id
+        .clone();
+
+    let singleton_kind = Definition::from_yaml_str(
+        "
+kind: singletonKind
+singleton: true
+read:
+  main:
+    op: GET apis/cloud/v2/universes/{universeId}
+update:
+  cloud:
+    op: PATCH apis/cloud/v2/universes/{universeId}
+    body: json
+  legacy:
+    op: PATCH develop/v2/universes/{universeId}/configuration
+    body: json
+properties:
+  cloudProp:
+    type: string
+    read: main:/a
+    write: cloud:/a
+  legacyProp:
+    type: string
+    read: main:/b
+    write: legacy:/b
+  flagProp:
+    type: flags
+    members:
+      x: { read: main:/x, write: legacy:/x }
+",
+    )
+    .unwrap();
+
+    let creatable = Definition::from_yaml_str(
+        "
+kind: creatable
+singleton: true
+read:
+  main:
+    op: GET apis/cloud/v2/universes/{universeId}
+create:
+  op: POST apis/game-passes/v1/universes/{universeId}/game-passes
+  body: multipart
+update:
+  main:
+    op: PATCH apis/game-passes/v1/universes/{universeId}/game-passes/{gamePassId}
+    body: multipart
+  extra:
+    op: PATCH develop/v2/places/{placeId}
+    body: json
+properties:
+  name:
+    type: string
+    read: main:/name
+    write: [create:/name, main:/name]
+  extraField:
+    type: string
+    read: main:/extra
+    write: extra:/extra
+  readOnly:
+    type: string
+    read: main:/ro
+",
+    )
+    .unwrap();
+
+    let defs = [singleton_kind, creatable];
+
+    // Empty `only` returns nothing.
+    assert!(write_operations_for(&defs, &spec, &[]).is_empty());
+
+    // One property on one of two update targets returns only that target.
+    let only_cloud = [("singletonKind".to_owned(), "cloudProp".to_owned())];
+    let uses = write_operations_for(&defs, &spec, &only_cloud);
+    assert_eq!(uses.len(), 1);
+    assert_eq!(uses[0].operation, cloud_op);
+    assert_eq!(uses[0].used_by, vec!["singletonKind (update cloud)"]);
+
+    // Flags member writes select their target too.
+    let only_flag = [("singletonKind".to_owned(), "flagProp".to_owned())];
+    let uses = write_operations_for(&defs, &spec, &only_flag);
+    assert_eq!(uses.len(), 1);
+    assert_eq!(uses[0].operation, legacy_op);
+    assert_eq!(uses[0].used_by, vec!["singletonKind (update legacy)"]);
+
+    // Any property on a kind with `create` includes `create`, plus only the update targets it
+    // writes to.
+    let only_extra = [("creatable".to_owned(), "extraField".to_owned())];
+    let uses = write_operations_for(&defs, &spec, &only_extra);
+    assert_eq!(uses.len(), 2);
+    assert_eq!(uses[0].operation, create_op);
+    assert_eq!(uses[0].used_by, vec!["creatable (create)"]);
+    assert_eq!(uses[1].operation, extra_op);
+    assert_eq!(uses[1].used_by, vec!["creatable (update extra)"]);
+
+    // Even a property without an update target still includes `create` for its kind.
+    let only_ro = [("creatable".to_owned(), "readOnly".to_owned())];
+    let uses = write_operations_for(&defs, &spec, &only_ro);
+    assert_eq!(uses.len(), 1);
+    assert_eq!(uses[0].operation, create_op);
+    assert_eq!(uses[0].used_by, vec!["creatable (create)"]);
+}
+
+#[test]
+fn write_operations_and_cookie_writes_on_builtin_definitions() {
+    let spec = embedded_spec();
+    let definitions = builtin().unwrap();
+
+    let uses = write_operations_used(&definitions, &spec);
+    assert!(!uses.is_empty());
+    assert!(uses.iter().all(|u| u.known));
+
+    let exp_cloud = &spec
+        .operation("PATCH apis/cloud/v2/universes/{universeId}")
+        .unwrap()
+        .id;
+    let exp_legacy = &spec
+        .operation("PATCH develop/v2/universes/{universeId}/configuration")
+        .unwrap()
+        .id;
+    let place_legacy = &spec
+        .operation("PATCH develop/v2/places/{placeId}")
+        .unwrap()
+        .id;
+    let pass_create = &spec
+        .operation("POST apis/game-passes/v1/universes/{universeId}/game-passes")
+        .unwrap()
+        .id;
+    let pass_update = &spec
+        .operation("PATCH apis/game-passes/v1/universes/{universeId}/game-passes/{gamePassId}")
+        .unwrap()
+        .id;
+
+    assert_eq!(
+        find_op(&uses, exp_cloud).used_by,
+        vec!["experience (update cloud)"]
+    );
+    assert_eq!(find_op(&uses, exp_cloud).auth, AuthNeed::Key);
+    assert_eq!(
+        find_op(&uses, exp_legacy).used_by,
+        vec!["experience (update legacy)"]
+    );
+    assert_eq!(find_op(&uses, exp_legacy).auth, AuthNeed::Cookie);
+    assert_eq!(find_op(&uses, pass_create).used_by, vec!["pass (create)"]);
+
+    let scopes = scopes_needed(&uses);
+    assert!(scopes.contains(&"game-pass:write".to_owned()));
+    assert!(scopes.contains(&"developer-product:write".to_owned()));
+    assert!(scopes.windows(2).all(|pair| pair[0] < pair[1]));
+
+    let cookies = cookie_writes(&definitions, &spec, None);
+    assert!(cookies.contains(&CookieWrite {
+        kind: "experience".to_owned(),
+        property: "genre".to_owned(),
+        operation: exp_legacy.clone(),
+        target: "legacy".to_owned(),
+    }));
+    assert!(cookies.contains(&CookieWrite {
+        kind: "place".to_owned(),
+        property: "serverFill".to_owned(),
+        operation: place_legacy.clone(),
+        target: "legacy".to_owned(),
+    }));
+    assert!(
+        !cookies
+            .iter()
+            .any(|w| w.kind == "experience" && w.property == "visibility")
+    );
+    assert!(
+        !cookies
+            .iter()
+            .any(|w| w.kind == "pass" && w.property == "name")
+    );
+
+    let project_sections = sections(json!({
+        "experience": {
+            "visibility": "public"
+        },
+        "passes": {
+            "vip": {
+                "name": "VIP"
+            }
+        }
+    }));
+    let only = properties_set(&definitions, &project_sections);
+    let filtered_ops = write_operations_for(&definitions, &spec, &only);
+    assert_eq!(filtered_ops.len(), 3);
+    assert_eq!(filtered_ops[0].operation, *exp_cloud);
+    assert_eq!(filtered_ops[0].used_by, vec!["experience (update cloud)"]);
+    assert_eq!(filtered_ops[1].operation, *pass_create);
+    assert_eq!(filtered_ops[1].used_by, vec!["pass (create)"]);
+    assert_eq!(filtered_ops[2].operation, *pass_update);
+    assert_eq!(filtered_ops[2].used_by, vec!["pass (update main)"]);
+    assert!(cookie_writes(&definitions, &spec, Some(&only)).is_empty());
+}

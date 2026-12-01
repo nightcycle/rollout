@@ -1505,3 +1505,295 @@ async fn apply_plan_carries_out_the_plan_it_is_given_without_reading_again() {
     h.assert_unlocked().await;
     assert_clean(&report);
 }
+
+// ------------------------------------------------------------ a file on a singleton
+
+/// A singleton with an uploaded file, as the experience's icon will be.
+fn singleton_with_file() -> Definition {
+    Definition::from_yaml_str(
+        r#"
+kind: world
+singleton: true
+read:
+  main:
+    op: GET apis/cloud/v2/universes/{universeId}/places/{placeId}
+    params: { universeId: $id, placeId: $id }
+update:
+  publish:
+    op: POST apis/universes/v1/{universeId}/places/{placeId}/versions
+    params: { universeId: $id, placeId: $id, versionType: Published }
+    body: raw
+    identity: /versionNumber
+properties:
+  file:
+    type: file
+    read: main:/versionNumber
+    write: publish:/
+"#,
+    )
+    .unwrap()
+}
+
+#[tokio::test]
+async fn an_upload_on_a_singleton_is_recorded_so_the_next_plan_has_no_changes() {
+    let mut h = Harness::new("singleton_file");
+    h.file("world.rbxl", b"<roblox!world");
+    let read = "cloud/v2/universes/100/places/100";
+    let upload = "universes/v1/100/places/100/versions";
+    h.transport
+        .route_json(Method::Get, read, 200, json!({"versionNumber": 7}));
+    h.transport
+        .route_json(Method::Post, upload, 200, json!({"versionNumber": 7}));
+    let project = json!({"world": {"file": "world.rbxl"}});
+
+    let first = h
+        .run(&[singleton_with_file()], project.clone(), false, true)
+        .await
+        .unwrap();
+    let r = &first.resources[0];
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert!(r.unconfirmed.is_empty(), "{r:?}");
+    assert_eq!(first.state_saves, 1);
+    let bound = h.state.resource("world").unwrap();
+    assert_eq!(bound.id, "100");
+    let file = bound.files.get("file").unwrap();
+    assert_eq!(file.remote_id, "7");
+    assert_eq!(file.sha256, file_sha256(&h.dir.join("world.rbxl")).unwrap());
+    h.assert_writes(&[(Method::Post, upload)]);
+
+    // The same file again: the hash matches state and the live version matches the binding.
+    let second = h
+        .run(&[singleton_with_file()], project, false, true)
+        .await
+        .unwrap();
+    assert_eq!(second.resources[0].outcome, Outcome::Unchanged);
+    assert_eq!(second.state_saves, 0);
+    h.assert_writes(&[(Method::Post, upload)]);
+    assert_clean(&second);
+}
+
+// ------------------------------------------------------------ list-only kinds and removal by a call
+
+/// A kind Roblox can list but not read one at a time, removed by a delete call.
+fn secret() -> Definition {
+    Definition::from_yaml_str(
+        r#"
+kind: secret
+section: secrets
+parent: experience
+label:
+  from: item:/id
+list:
+  op: GET apis/cloud/v2/universes/{universeId}/secrets
+  params: { universeId: $experience.id }
+  items: /secrets
+  id: /id
+update:
+  main:
+    op: PATCH apis/cloud/v2/universes/{universeId}/secrets/{secretId}
+    params: { universeId: $experience.id, secretId: $id }
+    body: json
+remove:
+  op: DELETE apis/cloud/v2/universes/{universeId}/secrets/{secretId}
+  params: { universeId: $experience.id, secretId: $id }
+  body: none
+properties:
+  domain:
+    type: string
+    read: item:/domain
+    write: main:/domain
+"#,
+    )
+    .unwrap()
+}
+
+const SECRETS: &str = "cloud/v2/universes/100/secrets";
+const ONE_SECRET: &str = "cloud/v2/universes/100/secrets/stripeKey";
+
+fn secret_list(domain: &str) -> Value {
+    json!({"secrets": [
+        {"id": "other", "domain": "other.example.com"},
+        {"id": "stripeKey", "domain": domain},
+    ]})
+}
+
+#[tokio::test]
+async fn a_list_only_kind_is_read_from_its_list_before_and_after_the_write() {
+    let mut h = Harness::new("item_update");
+    h.bind("secrets.stripe", "stripeKey");
+    h.transport
+        .route_json_times(Method::Get, SECRETS, 200, secret_list("old.example.com"), 1);
+    h.transport
+        .route_json(Method::Get, SECRETS, 200, secret_list("new.example.com"));
+    h.transport
+        .route_json(Method::Patch, ONE_SECRET, 200, json!({}));
+    let report = h
+        .run(
+            &[secret()],
+            json!({"secrets": {"stripe": {"domain": "new.example.com"}}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+
+    let r = find(&report, "secrets.stripe");
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert_eq!(r.written, ["domain"]);
+    assert!(r.unconfirmed.is_empty() && r.skipped.is_empty(), "{r:?}");
+    h.assert_writes(&[(Method::Patch, ONE_SECRET)]);
+    assert_eq!(
+        json_body(&h.writes()[0]),
+        &json!({"domain": "new.example.com"})
+    );
+    // One list for the plan, the write, and one list to confirm.
+    let methods: Vec<Method> = h.transport.requests().iter().map(|r| r.method).collect();
+    assert_eq!(methods, [Method::Get, Method::Patch, Method::Get]);
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn two_resources_of_a_list_only_kind_share_one_list_call() {
+    let mut h = Harness::new("item_shared");
+    h.bind("secrets.stripe", "stripeKey");
+    h.bind("secrets.other", "other");
+    h.transport
+        .route_json(Method::Get, SECRETS, 200, secret_list("a.example.com"));
+    let report = h
+        .run(
+            &[secret()],
+            json!({"secrets": {
+                "stripe": {"domain": "a.example.com"},
+                "other": {"domain": "other.example.com"},
+            }}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    assert!(
+        report
+            .resources
+            .iter()
+            .all(|r| r.outcome == Outcome::Unchanged && r.skipped.is_empty()),
+        "{report:?}"
+    );
+    assert_eq!(h.transport.requests().len(), 1);
+    h.assert_writes(&[]);
+}
+
+#[tokio::test]
+async fn a_failed_list_skips_the_properties_read_from_it_and_writes_nothing() {
+    let mut h = Harness::new("item_list_fails");
+    h.bind("secrets.stripe", "stripeKey");
+    h.transport.route_json(
+        Method::Get,
+        SECRETS,
+        500,
+        json!({"errors": [{"message": "boom"}]}),
+    );
+    let report = h
+        .run(
+            &[secret()],
+            json!({"secrets": {"stripe": {"domain": "new.example.com"}}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let r = find(&report, "secrets.stripe");
+    assert_eq!(r.outcome, Outcome::Unchanged, "{r:?}");
+    assert_eq!(r.skipped.len(), 1, "{r:?}");
+    assert_eq!(r.skipped[0].name, "domain");
+    assert!(r.skipped[0].reason.contains("500"), "{r:?}");
+    h.assert_writes(&[]);
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn a_resource_missing_from_the_list_is_skipped_with_that_reason() {
+    let mut h = Harness::new("item_gone");
+    h.bind("secrets.stripe", "noLongerThere");
+    h.transport
+        .route_json(Method::Get, SECRETS, 200, secret_list("a.example.com"));
+    let report = h
+        .run(
+            &[secret()],
+            json!({"secrets": {"stripe": {"domain": "new.example.com"}}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let r = find(&report, "secrets.stripe");
+    assert_eq!(r.skipped.len(), 1, "{r:?}");
+    assert!(r.skipped[0].reason.contains("no longer has it"), "{r:?}");
+    h.assert_writes(&[]);
+}
+
+#[tokio::test]
+async fn removing_by_a_call_makes_the_call_then_unbinds() {
+    let mut h = Harness::new("remove_call");
+    h.bind("secrets.stripe", "stripeKey");
+    h.transport
+        .route_json(Method::Delete, ONE_SECRET, 200, json!({}));
+    let report = h.run(&[secret()], json!({}), false, false).await.unwrap();
+    let r = find(&report, "secrets.stripe");
+    assert_eq!(r.outcome, Outcome::Removed, "{r:?}");
+    assert!(r.error.is_none() && r.skipped.is_empty());
+    h.assert_writes(&[(Method::Delete, ONE_SECRET)]);
+    assert!(h.writes()[0].body.is_none());
+    assert!(h.state.resource("secrets.stripe").is_none());
+    assert_eq!(report.state_saves, 1);
+    // The call comes before the save that forgets the resource.
+    assert_eq!(h.store.writes()[0].0, 1);
+    h.assert_unlocked().await;
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn a_failed_removal_call_keeps_the_resource_bound() {
+    let mut h = Harness::new("remove_call_fails");
+    h.bind("secrets.stripe", "stripeKey");
+    h.transport.route_json(
+        Method::Delete,
+        ONE_SECRET,
+        500,
+        json!({"errors": [{"message": "boom"}]}),
+    );
+    let report = h.run(&[secret()], json!({}), false, false).await.unwrap();
+    let r = find(&report, "secrets.stripe");
+    assert_eq!(r.outcome, Outcome::Failed, "{r:?}");
+    assert!(r.error.as_deref().unwrap().contains("HTTP 500"), "{r:?}");
+    assert!(h.state.resource("secrets.stripe").is_some());
+    assert_eq!(report.state_saves, 0);
+    assert!(!report.succeeded());
+    h.assert_unlocked().await;
+    assert_clean(&report);
+}
+
+#[tokio::test]
+async fn removing_something_already_gone_unbinds_it_and_warns() {
+    let mut h = Harness::new("remove_call_gone");
+    h.bind("secrets.stripe", "stripeKey");
+    h.transport.route_json(
+        Method::Delete,
+        ONE_SECRET,
+        404,
+        json!({"errors": [{"message": "not found"}]}),
+    );
+    let report = h.run(&[secret()], json!({}), false, false).await.unwrap();
+    let r = find(&report, "secrets.stripe");
+    assert_eq!(r.outcome, Outcome::Removed, "{r:?}");
+    assert!(h.state.resource("secrets.stripe").is_none());
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.to_string().contains("already gone")),
+        "{:?}",
+        report.warnings
+    );
+    assert!(report.succeeded());
+    assert_clean(&report);
+}

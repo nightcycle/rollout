@@ -16,8 +16,9 @@ pub use apply::{
     ApplyInput, ApplyOptions, ApplyReport, Outcome, ResourceResult, apply, apply_plan,
 };
 pub use doctor::{
-    AuthNeed, Check, CookieProperty, CredentialReport, DoctorReport, OperationUse,
-    check_credentials, cookie_properties, operations_used, properties_set, scopes_needed,
+    AuthNeed, Check, CookieProperty, CookieWrite, CredentialReport, DoctorReport, OperationUse,
+    check_credentials, cookie_properties, cookie_writes, operations_used, properties_set,
+    scopes_needed, write_operations_for, write_operations_used,
 };
 pub use import::{
     Binding, ImportInput, ImportOptions, ImportResult, ImportedFile, SkippedImport, apply_to_state,
@@ -28,4 +29,4 @@ pub use project::{
     AuthMode, Environment, Project, ProjectError, current_branch, get_path, glob_match, leaves,
     merge, remove_path, select_environment, set_path,
 };
-pub use reader::{EngineError, LiveItem, ReadContext, list_items, read_sources};
+pub use reader::{EngineError, ItemRead, LiveItem, ReadContext, list_items, read_sources};

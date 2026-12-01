@@ -8,7 +8,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 
 use rollout_client::{CallBody, CallOptions, Client, ClientError, CookiePolicy};
 use rollout_http::{Clock, Transport};
-use rollout_resources::{Definition, PropertyKind};
+use rollout_resources::{Definition, PropertyDef, PropertyKind};
 use rollout_spec::{Operation, Spec};
 use serde_json::{Map, Value, json};
 
@@ -59,6 +59,17 @@ pub struct CookieProperty {
     pub kind: String,
     pub property: String,
     pub operation: String,
+}
+
+/// A property that cannot be written without a cookie.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct CookieWrite {
+    pub kind: String,
+    pub property: String,
+    /// The cookie-only operation it is written through.
+    pub operation: String,
+    /// The update target's name, or `create`.
+    pub target: String,
 }
 
 /// The outcome of one credential check.
@@ -215,6 +226,26 @@ fn record_operation(
     });
 }
 
+fn finish_operations(entries: Vec<OperationEntry>) -> Vec<OperationUse> {
+    entries
+        .into_iter()
+        .map(|entry| {
+            let (auth, scopes) = if entry.all_anonymous {
+                (AuthNeed::Public, Vec::new())
+            } else {
+                (entry.spec_auth, entry.spec_scopes)
+            };
+            OperationUse {
+                operation: entry.operation,
+                used_by: entry.used_by.into_iter().collect(),
+                auth,
+                scopes,
+                known: entry.known,
+            }
+        })
+        .collect()
+}
+
 /// Every operation these definitions name, in order of first use: `list`, each `read` source,
 /// each file `import` source.
 ///
@@ -261,23 +292,43 @@ pub fn operations_used(definitions: &[Definition], spec: &Spec) -> Vec<Operation
         }
     }
 
-    entries
-        .into_iter()
-        .map(|entry| {
-            let (auth, scopes) = if entry.all_anonymous {
-                (AuthNeed::Public, Vec::new())
-            } else {
-                (entry.spec_auth, entry.spec_scopes)
-            };
-            OperationUse {
-                operation: entry.operation,
-                used_by: entry.used_by.into_iter().collect(),
-                auth,
-                scopes,
-                known: entry.known,
-            }
-        })
-        .collect()
+    finish_operations(entries)
+}
+
+/// Every operation these definitions would call to write, in order of first use: `create`,
+/// then each update target. `used_by` reads like `"pass (create)"` and `"experience (update cloud)"`.
+/// The result has the same shape and the same rules as `operations_used`.
+///
+/// The API key scopes needed to write are `scopes_needed(&write_operations_used(..))`.
+pub fn write_operations_used(definitions: &[Definition], spec: &Spec) -> Vec<OperationUse> {
+    let mut entries = Vec::new();
+    let mut index_by_id = HashMap::new();
+
+    for definition in definitions {
+        let kind = &definition.kind;
+        if let Some(create) = &definition.create {
+            record_operation(
+                &mut entries,
+                &mut index_by_id,
+                spec,
+                &create.op,
+                false,
+                format!("{kind} (create)"),
+            );
+        }
+        for (target_name, target) in &definition.update {
+            record_operation(
+                &mut entries,
+                &mut index_by_id,
+                spec,
+                &target.op,
+                false,
+                format!("{kind} (update {target_name})"),
+            );
+        }
+    }
+
+    finish_operations(entries)
 }
 
 /// The API key scopes needed to read everything these definitions read, sorted and de-duplicated.
@@ -362,6 +413,140 @@ pub fn cookie_properties(
         }
     }
     out
+}
+
+fn property_write_targets(property: &PropertyDef) -> Vec<&str> {
+    let mut targets = Vec::new();
+    let all = property
+        .write
+        .iter()
+        .map(|w| w.target.as_str())
+        .chain(
+            property
+                .write_when
+                .iter()
+                .map(|(_, target)| target.as_str()),
+        )
+        .chain(property.flag_writes.iter().map(|(_, w)| w.target.as_str()));
+    for target in all {
+        if !targets.contains(&target) {
+            targets.push(target);
+        }
+    }
+    targets
+}
+
+fn target_op<'a>(definition: &'a Definition, target_name: &str) -> Option<&'a str> {
+    if target_name == "create" {
+        definition.create.as_ref().map(|target| target.op.as_str())
+    } else {
+        definition
+            .update
+            .iter()
+            .find(|(name, _)| name == target_name)
+            .map(|(_, target)| target.op.as_str())
+    }
+}
+
+fn cookie_only_target_operation(
+    definition: &Definition,
+    target_name: &str,
+    spec: &Spec,
+) -> Option<String> {
+    let op_id = target_op(definition, target_name)?;
+    let op = spec.operation(op_id)?;
+    let (auth, _) = transport_auth(op);
+    (auth == AuthNeed::Cookie).then(|| op.id.clone())
+}
+
+/// Properties with at least one write that goes to a cookie-only operation. In definition
+/// order; one entry per property and target.
+///
+/// `only`, when given, restricts the result to these `(kind, property)` pairs: the ones a
+/// project actually sets.
+pub fn cookie_writes(
+    definitions: &[Definition],
+    spec: &Spec,
+    only: Option<&[(String, String)]>,
+) -> Vec<CookieWrite> {
+    let mut out = Vec::new();
+    for definition in definitions {
+        for (prop_name, property) in &definition.properties {
+            if let Some(allowed) = only
+                && !allowed
+                    .iter()
+                    .any(|(kind, prop)| kind == &definition.kind && prop == prop_name)
+            {
+                continue;
+            }
+            for target in property_write_targets(property) {
+                if let Some(operation) = cookie_only_target_operation(definition, target, spec) {
+                    out.push(CookieWrite {
+                        kind: definition.kind.clone(),
+                        property: prop_name.clone(),
+                        operation,
+                        target: target.to_owned(),
+                    });
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The operations a project's own settings would be written through: `write_operations_used`,
+/// keeping an update target only when at least one property in `only` writes to it, and
+/// `create` only when at least one property of that kind is in `only`.
+pub fn write_operations_for(
+    definitions: &[Definition],
+    spec: &Spec,
+    only: &[(String, String)],
+) -> Vec<OperationUse> {
+    let mut entries = Vec::new();
+    let mut index_by_id = HashMap::new();
+
+    for definition in definitions {
+        let mut has_property = false;
+        let mut used_targets = HashSet::new();
+        for (prop_name, property) in &definition.properties {
+            if !only
+                .iter()
+                .any(|(kind, prop)| kind == &definition.kind && prop == prop_name)
+            {
+                continue;
+            }
+            has_property = true;
+            for target in property_write_targets(property) {
+                used_targets.insert(target);
+            }
+        }
+
+        let kind = &definition.kind;
+        if has_property && let Some(create) = &definition.create {
+            record_operation(
+                &mut entries,
+                &mut index_by_id,
+                spec,
+                &create.op,
+                false,
+                format!("{kind} (create)"),
+            );
+        }
+        for (target_name, target) in &definition.update {
+            if used_targets.contains(target_name.as_str()) {
+                record_operation(
+                    &mut entries,
+                    &mut index_by_id,
+                    spec,
+                    &target.op,
+                    false,
+                    format!("{kind} (update {target_name})"),
+                );
+            }
+        }
+    }
+
+    finish_operations(entries)
 }
 
 fn collect_section_properties(

@@ -47,6 +47,45 @@ pub struct LiveItem {
     pub item: Value,
 }
 
+/// What reading `item` came to for one resource. A kind Roblox can list but cannot read one at
+/// a time has its properties read from the list.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ItemRead {
+    /// None of the properties wanted reads from `item`.
+    NotNeeded,
+    Found(Value),
+    /// The list failed, or no longer has the resource. The text says which.
+    Missing(String),
+}
+
+impl ItemRead {
+    /// Find one resource in the result of listing its kind.
+    pub fn from_list(listed: &Result<Vec<LiveItem>, String>, id: &str) -> Self {
+        match listed {
+            Ok(items) => match items.iter().find(|i| i.id == id) {
+                Some(found) => ItemRead::Found(found.item.clone()),
+                None => ItemRead::Missing("Roblox's list no longer has it".to_owned()),
+            },
+            Err(reason) => ItemRead::Missing(reason.clone()),
+        }
+    }
+
+    /// The item, to hand to `read_sources`.
+    pub fn value(&self) -> Option<&Value> {
+        match self {
+            ItemRead::Found(item) => Some(item),
+            _ => None,
+        }
+    }
+
+    /// Record why `item` could not be read, so a skipped property can say so.
+    pub fn note_failure(&self, sources: &mut Sources) {
+        if let ItemRead::Missing(reason) = self {
+            sources.insert_failure("item", reason);
+        }
+    }
+}
+
 fn failure_reason(error: &ClientError) -> String {
     match error {
         ClientError::NeedsCredential { reason, .. } => reason.clone(),

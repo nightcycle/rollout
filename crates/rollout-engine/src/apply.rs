@@ -5,20 +5,22 @@
 
 use std::path::Path;
 
-use rollout_client::{CallBody, CallOptions, CallOutcome, Client, FormFile, content_type_for};
+use rollout_client::{
+    CallBody, CallOptions, CallOutcome, Client, ClientError, FormFile, content_type_for,
+};
 use rollout_http::{Clock, Transport};
 use rollout_lenient::{Reader, Warning, Warnings};
 use rollout_resources::{
     Definition, Difference, Observed, ParamContext, PropertyKind, RemoveDef, Sources, WriteBody,
-    WriteCall, compare, observe_property, plan_create, plan_update, sources_needed,
-    written_together,
+    WriteCall, compare, observe_property, plan_create, plan_remove, plan_update, reads_item,
+    sources_needed, written_together,
 };
 use rollout_state::{FileBinding, State, StateStore, StoreError, acquire_lock, release_lock};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::plan::{Action, Plan, PlanInput, ResourcePlan, Skipped, plan};
-use crate::reader::{EngineError, ReadContext, read_sources};
+use crate::reader::{EngineError, ItemRead, ReadContext, list_items, read_sources};
 
 const PURCHASE_REASON: &str = "creating this can cost Robux; pass --allow-purchases";
 const PUBLISH_REASON: &str = "needs --publish";
@@ -27,6 +29,7 @@ const UNCONFIRMED_REASON: &str = "written, but the live value did not change";
 const NO_IDENTITY_REASON: &str = "uploaded, but its new identity could not be read";
 /// The `name` of a skip that concerns the whole resource, not one property.
 const RESOURCE_CREATE: &str = "(create)";
+const RESOURCE_REMOVE: &str = "(remove)";
 
 /// What apply may do beyond the ordinary.
 pub struct ApplyOptions<'a> {
@@ -277,7 +280,8 @@ struct PendingFile {
 enum Sent {
     Made(CallOutcome, Vec<PendingFile>),
     NotMade(String),
-    Failed(String),
+    /// The message, and the HTTP status when the server answered.
+    Failed(String, Option<u16>),
 }
 
 /// Bookkeeping for one resource while its calls run.
@@ -374,13 +378,18 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     None => fail(&mut result, &mut work, "the plan has no ID".to_owned()),
                 }
             }
-            Action::Remove => {
-                if let (RemoveDef::Set(values), Some(id)) = (&definition.remove, rp.id.as_deref()) {
+            Action::Remove => match (&definition.remove, rp.id.as_deref()) {
+                (RemoveDef::Set(values), Some(id)) => {
                     work.values = values.clone();
                     self.update_calls(definition, id, values, &mut result, &mut work)
                         .await;
                 }
-            }
+                (RemoveDef::Call(_), Some(id)) => {
+                    self.remove_call(definition, id, &mut result, &mut work)
+                        .await;
+                }
+                _ => {}
+            },
         }
 
         if let Some(id) = result.id.clone() {
@@ -455,7 +464,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 skip(result, work, RESOURCE_CREATE, reason);
                 return Ok(());
             }
-            Sent::Failed(message) => {
+            Sent::Failed(message, _) => {
                 fail(result, work, message);
                 return Ok(());
             }
@@ -537,11 +546,48 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     }
                     work.blocked = true;
                 }
-                Sent::Failed(message) => {
+                Sent::Failed(message, _) => {
                     fail(result, work, message);
                     return;
                 }
             }
+        }
+    }
+
+    /// Remove a resource by calling the operation its definition names for that.
+    async fn remove_call(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let context = ParamContext {
+            id: Some(id),
+            experience_id: Some(self.input.universe),
+            parent_id: parent_id(definition, self.input.universe),
+            value: None,
+        };
+        let call = match plan_remove(definition, &context) {
+            Ok(Some(call)) => call,
+            Ok(None) => return,
+            Err(message) => {
+                fail(result, work, message);
+                return;
+            }
+        };
+        match self.send(&call).await {
+            Sent::Made(..) => work.made += 1,
+            Sent::NotMade(reason) => skip(result, work, RESOURCE_REMOVE, reason),
+            // Nothing is left to remove, so state may forget it. Said aloud, in case the
+            // operation's address is what was wrong.
+            Sent::Failed(message, Some(404)) => self.warnings.push(Warning {
+                context: result.address.clone(),
+                pointer: String::new(),
+                expected: "the resource to be there to remove".to_owned(),
+                found: format!("it was already gone ({message})"),
+            }),
+            Sent::Failed(message, _) => fail(result, work, message),
         }
     }
 
@@ -556,7 +602,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
         let (body, hashes) = match self.prepare(&call.body) {
             Ok(prepared) => prepared,
-            Err(message) => return Sent::Failed(message),
+            Err(message) => return Sent::Failed(message, None),
         };
         match self
             .client
@@ -582,7 +628,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     .collect();
                 Sent::Made(outcome, files)
             }
-            Err(error) => Sent::Failed(error.to_string()),
+            Err(error) => {
+                let status = match &error {
+                    ClientError::Http { status, .. } => Some(*status),
+                    _ => None,
+                };
+                Sent::Failed(error.to_string(), status)
+            }
         }
     }
 
@@ -664,6 +716,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             unconfirmed(result, &file.property, NO_IDENTITY_REASON.to_owned());
             return;
         };
+        // A singleton has no state entry until it has something to record. Give it one now.
+        if self.state.resource(address).is_none()
+            && let Some(id) = result.id.as_deref()
+        {
+            self.state.bind(address, id);
+        }
         let binding = FileBinding::new(&file.hash, &identity, false);
         if self.state.bind_file(address, &file.property, binding) {
             work.unsaved = true;
@@ -671,7 +729,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             unconfirmed(
                 result,
                 &file.property,
-                "uploaded, but this resource is not recorded in state, so the upload cannot be"
+                "uploaded, but the resource has no ID, so the upload could not be recorded"
                     .to_owned(),
             );
         }
@@ -706,16 +764,26 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             experience_id: self.input.universe,
             parent_id: parent_id(definition, self.input.universe),
         };
-        let sources = read_sources(
+        // A kind read from its list is listed again, to see what the write left behind.
+        let item = if reads_item(definition, Some(&names)) {
+            let listed = list_items(self.client, definition, &context, &mut self.warnings)
+                .await
+                .map_err(|e| e.to_string());
+            ItemRead::from_list(&listed, id)
+        } else {
+            ItemRead::NotNeeded
+        };
+        let mut sources = read_sources(
             self.client,
             definition,
             id,
             &context,
-            None,
+            item.value(),
             &needed,
             &mut self.warnings,
         )
         .await;
+        item.note_failure(&mut sources);
 
         let written = result.written.clone();
         for name in &written {
