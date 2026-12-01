@@ -748,9 +748,23 @@ fn invalid_inputs_fail_before_any_requests() {
         assert!(!result.err.is_empty());
     }
     project.write("rollout.yml", BASE);
+    // A repository of its own, on a branch no environment deploys from. Without one, git finds
+    // the repository these tests run in, and the answer depends on what that has checked out: on
+    // a branch it is "no universe selected", and with a detached HEAD, as in a pull request's
+    // checkout, it is another error.
+    let init = std::process::Command::new("git")
+        .args(["init", "--quiet", "--initial-branch=a-branch-nothing-deploys-from"])
+        .current_dir(&project.0)
+        .output()
+        .unwrap();
+    assert!(init.status.success());
     let result = project.run(&["--kind", "pass"], RoutedTransport::new());
     assert_eq!(result.code, 1);
-    assert!(result.err.contains("no universe selected"));
+    assert!(
+        result.err.contains("no universe selected"),
+        "{}",
+        result.err
+    );
 }
 
 #[test]
