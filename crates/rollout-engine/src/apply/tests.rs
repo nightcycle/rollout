@@ -166,6 +166,10 @@ struct SpyStore {
     /// The number of requests seen, and the state, at each write.
     writes: Arc<Mutex<Vec<(usize, State)>>>,
     on_create_lock: Arc<Mutex<Option<Hook>>>,
+    /// The lock as stored at each write.
+    locks_at_write: Arc<Mutex<Vec<Option<LockRecord>>>>,
+    /// A lock to put in place of the run's after its next write, as if another run took it.
+    steal_after_write: Arc<Mutex<Option<LockRecord>>>,
 }
 
 impl SpyStore {
@@ -176,6 +180,8 @@ impl SpyStore {
             log: Arc::default(),
             writes: Arc::default(),
             on_create_lock: Arc::default(),
+            locks_at_write: Arc::default(),
+            steal_after_write: Arc::default(),
         }
     }
 
@@ -205,6 +211,13 @@ impl StateStore for SpyStore {
                 .lock()
                 .unwrap()
                 .push((self.transport.requests().len(), state.clone()));
+            let lock = self.inner.read_lock().await?;
+            self.locks_at_write.lock().unwrap().push(lock);
+            let stolen = self.steal_after_write.lock().unwrap().take();
+            if let Some(other) = stolen {
+                self.inner.delete_lock().await?;
+                self.inner.create_lock(&other).await?;
+            }
         }
         result
     }
@@ -311,6 +324,40 @@ impl Harness {
             &mut self.state,
             &mut self.version,
             &self.store,
+        )
+        .await
+    }
+
+    /// As `run`, with the time the lock is measured against given by `time`.
+    async fn run_timed(
+        &mut self,
+        definitions: &[Definition],
+        project: Value,
+        time: &(dyn Fn() -> u64 + Send + Sync),
+    ) -> Result<ApplyReport, EngineError> {
+        let sections = project.as_object().cloned().unwrap();
+        let input = ApplyInput {
+            definitions,
+            sections: &sections,
+            universe: "100",
+            project_dir: &self.dir,
+            options: ApplyOptions {
+                allow_purchases: false,
+                publish: false,
+                written_by: "test",
+                written_at: "2026-12-01T00:00:00Z",
+                lock_owner: "me",
+                now: NOW,
+                lock_seconds: 600,
+            },
+        };
+        apply_timed(
+            &self.client,
+            &input,
+            &mut self.state,
+            &mut self.version,
+            &self.store,
+            time,
         )
         .await
     }
@@ -1913,5 +1960,118 @@ async fn with_a_cookie_both_the_key_call_and_the_cookie_call_are_made() {
         (Method::Patch, EXP),
         (Method::Patch, "v2/universes/100/configuration"),
     ]);
+    assert_clean(&report);
+}
+
+/// Routes for creating the passes `ids` (named "A", "B", ...) one after another.
+fn route_pass_creates(h: &Harness, ids: &[&str]) {
+    for id in ids {
+        h.transport.route_json_times(
+            Method::Post,
+            PASS_ROOT,
+            200,
+            json!({"gamePassId": id.parse::<i64>().unwrap()}),
+            1,
+        );
+        h.transport
+            .route_json(Method::Get, &pass_read_url(id), 200, pass_body("X", 1, 0));
+    }
+}
+
+const THREE_PASSES: &str =
+    r#"{"passes": {"a": {"name": "X"}, "b": {"name": "X"}, "c": {"name": "X"}}}"#;
+
+/// A clock that moves forward by `step` seconds each time it is read.
+fn stepping(step: u64) -> impl Fn() -> u64 + Send + Sync {
+    let now = std::sync::atomic::AtomicU64::new(0);
+    move || now.fetch_add(step, std::sync::atomic::Ordering::SeqCst)
+}
+
+#[tokio::test]
+async fn a_long_apply_renews_its_lock_and_finishes() {
+    let mut h = Harness::new("lock_renewed");
+    route_pass_creates(&h, &["555", "556", "557"]);
+    let project: Value = serde_json::from_str(THREE_PASSES).unwrap();
+    let report = h
+        .run_timed(&[pass(CREATE, "")], project, &stepping(400))
+        .await
+        .unwrap();
+    assert!(report.succeeded(), "{report:?}");
+    assert_eq!(report.resources.len(), 3);
+    assert!(
+        report
+            .resources
+            .iter()
+            .all(|r| r.outcome == Outcome::Created)
+    );
+    let locks = h.store.locks_at_write.lock().unwrap().clone();
+    assert_eq!(locks.len(), 3);
+    let expiries: Vec<u64> = locks
+        .iter()
+        .map(|l| l.clone().unwrap().expires_at)
+        .collect();
+    assert!(expiries[0] > NOW + 600, "{expiries:?}");
+    assert!(expiries[1] > expiries[0], "{expiries:?}");
+    assert!(expiries[2] > expiries[1], "{expiries:?}");
+    let creates = h.store.log().iter().filter(|l| *l == "create_lock").count();
+    assert!(creates > 1, "no renewal was made: {:?}", h.store.log());
+    h.assert_unlocked().await;
+}
+
+#[tokio::test]
+async fn a_short_apply_makes_no_renewal() {
+    let mut h = Harness::new("lock_not_renewed");
+    route_pass_creates(&h, &["555", "556", "557"]);
+    let project: Value = serde_json::from_str(THREE_PASSES).unwrap();
+    let report = h
+        .run_timed(&[pass(CREATE, "")], project, &stepping(1))
+        .await
+        .unwrap();
+    assert!(report.succeeded(), "{report:?}");
+    let creates = h.store.log().iter().filter(|l| *l == "create_lock").count();
+    assert_eq!(creates, 1, "{:?}", h.store.log());
+    let locks = h.store.locks_at_write.lock().unwrap().clone();
+    assert!(
+        locks
+            .iter()
+            .all(|l| l.as_ref().unwrap().expires_at == NOW + 600)
+    );
+    h.assert_unlocked().await;
+}
+
+#[tokio::test]
+async fn a_lock_taken_away_mid_run_stops_before_the_next_write() {
+    let mut h = Harness::new("lock_lost");
+    route_pass_creates(&h, &["555"]);
+    *h.store.steal_after_write.lock().unwrap() = Some(LockRecord {
+        owner: "other".to_owned(),
+        acquired_at: NOW,
+        expires_at: NOW + 100_000,
+        note: None,
+    });
+    let project: Value = serde_json::from_str(THREE_PASSES).unwrap();
+    let report = h
+        .run_timed(&[pass(CREATE, "")], project, &stepping(400))
+        .await
+        .unwrap();
+    assert!(!report.succeeded());
+    let a = find(&report, "passes.a");
+    assert_eq!(a.outcome, Outcome::Created, "{a:?}");
+    let b = find(&report, "passes.b");
+    assert_eq!(b.outcome, Outcome::Failed, "{b:?}");
+    let message = b.error.as_deref().unwrap();
+    assert!(
+        message.contains("lock was lost") && message.contains("another run may be writing"),
+        "{message}"
+    );
+    assert_eq!(find(&report, "passes.c").outcome, Outcome::Skipped);
+    // Only the first pass was created, and it was saved.
+    h.assert_writes(&[(Method::Post, PASS_ROOT)]);
+    assert_eq!(report.state_saves, 1);
+    assert_eq!(h.state.resource("passes.a").unwrap().id, "555");
+    assert!(h.state.resource("passes.b").is_none());
+    // The other run's lock was left alone.
+    let held = h.store.read_lock().await.unwrap().unwrap();
+    assert_eq!(held.owner, "other");
     assert_clean(&report);
 }

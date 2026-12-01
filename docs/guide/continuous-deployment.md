@@ -160,7 +160,7 @@ The report is for review, not an input to a later apply. The deploy command make
 rollout apply --env staging --yes
 ```
 
-Apply prints a plan and carries out that plan. Use `--yes` because, when changes exist, apply otherwise reads a confirmation line from standard input. It does not detect the absence of a terminal and approve automatically: end of input or anything other than lower-case `yes` prints `Cancelled. Nothing was changed.` and exits 1. An open input stream can leave it waiting. With no changes it exits 0 without asking.
+Apply prints a plan and carries out that plan. Use `--yes`. When changes exist and standard input is not a terminal, as in CI, apply without `--yes` does not wait for an answer and never approves by itself: it prints the plan, then `Not applying: there is no terminal to ask. Run again with --yes to apply this plan without asking.`, makes no write and exits 1. Only at a terminal does it ask, and then anything other than lower-case `yes` prints `Cancelled. Nothing was changed.` and exits 1. With no changes it exits 0 without asking.
 
 A successful property update ends like this:
 
@@ -170,7 +170,7 @@ experience: updated
 Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.
 ```
 
-Exit 0 means no resource or order write was reported as failed. Skips and `unconfirmed` values still allow exit 0; read them before declaring a deployment complete. Exit 1 covers a failed resource or order write, setup or state errors, a held lock, and declined confirmation. Usage errors exit 2; requesting JSON without `--yes` also exits 2. To keep a machine-readable report, use both flags:
+Exit 0 means no resource or order write was reported as failed. Skips and `unconfirmed` values still allow exit 0; read them before declaring a deployment complete. Exit 1 covers a failed resource or order write, setup or state errors, a held lock, declined confirmation, and no terminal to ask when `--yes` is missing. Usage errors exit 2; requesting JSON without `--yes` also exits 2. To keep a machine-readable report, use both flags:
 
 ```
 rollout apply --env staging --yes --json
@@ -189,7 +189,7 @@ error: another apply holds the lock on staging (owner other-run, expires 2027-01
 Some changes may have been made before this error. Run rollout plan to see where things stand.
 ```
 
-The lock lasts ten minutes and is not renewed during apply. Keep CI concurrency control as well, including for long jobs; the example does not cancel a running deploy when a newer push arrives.
+The lock lasts ten minutes, and apply renews it as it runs: when less than half of it remains, before each resource and before each wait for an operation. A run that finds its lock gone or taken by someone else stops before its next write, leaves that lock alone, and reports that another run may be writing. Keep CI concurrency control as well, including for long jobs; the example does not cancel a running deploy when a newer push arrives.
 
 A killed run can leave its lock behind. Once you know the run has stopped:
 

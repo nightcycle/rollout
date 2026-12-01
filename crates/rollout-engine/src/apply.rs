@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use rollout_client::{
     CallBody, CallOptions, CallOutcome, Client, ClientError, FormFile, content_type_for,
@@ -18,7 +18,9 @@ use rollout_resources::{
     plan_remove, plan_update, read_failure, reading_uses_context, reads_item, sources_needed,
     writing_uses_context, written_together,
 };
-use rollout_state::{FileBinding, State, StateStore, StoreError, acquire_lock, release_lock};
+use rollout_state::{
+    FileBinding, State, StateStore, StoreError, acquire_lock, release_lock, renew_lock,
+};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
@@ -41,6 +43,19 @@ const RESOURCE_REMOVE: &str = "(remove)";
 const WAIT_STEPS: [u64; 4] = [1, 2, 4, 8];
 const WAIT_EVERY: u64 = 15;
 const WAIT_LIMIT: u64 = 5 * 60;
+/// The `name` of a skip that concerns the whole run.
+const RUN_LOCK: &str = "(apply)";
+const LOCK_LOST: &str =
+    "the state lock was lost, so another run may be writing; apply stopped before its next write";
+
+/// The current Unix time in seconds, from the system clock. The lock's length is measured against
+/// this while an apply runs. A clock that cannot be read counts as time standing still.
+fn system_seconds() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
 
 /// What apply may do beyond the ordinary.
 pub struct ApplyOptions<'a> {
@@ -246,6 +261,19 @@ pub async fn apply<T: Transport, C: Clock, S: StateStore>(
     version: &mut Option<String>,
     store: &S,
 ) -> Result<ApplyReport, EngineError> {
+    apply_timed(client, input, state, version, store, &system_seconds).await
+}
+
+/// As `apply`, with the time the lock's length is measured against given by `time` (Unix seconds)
+/// instead of the system clock. A test passes a clock it can advance.
+pub async fn apply_timed<T: Transport, C: Clock, S: StateStore>(
+    client: &Client<T, C>,
+    input: &ApplyInput<'_>,
+    state: &mut State,
+    version: &mut Option<String>,
+    store: &S,
+    time: &(dyn Fn() -> u64 + Send + Sync),
+) -> Result<ApplyReport, EngineError> {
     let planned = plan(
         client,
         &PlanInput {
@@ -257,7 +285,7 @@ pub async fn apply<T: Transport, C: Clock, S: StateStore>(
         },
     )
     .await?;
-    apply_plan(client, input, &planned, state, version, store).await
+    apply_plan_timed(client, input, &planned, state, version, store, time).await
 }
 
 /// Carries out a plan that was already made, so a caller can show it and ask before anything is
@@ -265,6 +293,10 @@ pub async fn apply<T: Transport, C: Clock, S: StateStore>(
 /// state as `input` and `state` here.
 ///
 /// Apply never retries a write itself, and it sends nothing the plan did not call for.
+///
+/// The lock is held for as long as the run lasts: when less than half of its length remains,
+/// apply renews it before the next resource, write or wait. If the lock has been taken by someone
+/// else, apply stops before its next write and does not release it.
 pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
     client: &Client<T, C>,
     input: &ApplyInput<'_>,
@@ -272,6 +304,29 @@ pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
     state: &mut State,
     version: &mut Option<String>,
     store: &S,
+) -> Result<ApplyReport, EngineError> {
+    apply_plan_timed(
+        client,
+        input,
+        planned,
+        state,
+        version,
+        store,
+        &system_seconds,
+    )
+    .await
+}
+
+/// As `apply_plan`, with the time the lock's length is measured against given by `time` (Unix
+/// seconds) instead of the system clock.
+pub async fn apply_plan_timed<T: Transport, C: Clock, S: StateStore>(
+    client: &Client<T, C>,
+    input: &ApplyInput<'_>,
+    planned: &Plan,
+    state: &mut State,
+    version: &mut Option<String>,
+    store: &S,
+    time: &(dyn Fn() -> u64 + Send + Sync),
 ) -> Result<ApplyReport, EngineError> {
     if !planned.has_changes() {
         return Ok(ApplyReport {
@@ -317,20 +372,32 @@ pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
         caches: BTreeMap::new(),
         deleted: BTreeSet::new(),
         changed: BTreeSet::new(),
+        time,
+        locked_at: time(),
+        lock_expires_at: options.now.saturating_add(options.lock_seconds),
+        lock_lost: false,
     };
     let result = applier.run(planned).await;
     let Applier {
         mut warnings,
         saves,
+        lock_lost,
         ..
     } = applier;
 
-    match release_lock(store, options.lock_owner).await {
-        Ok(true) => {}
-        Ok(false) => warnings.push(lock_warning("the lock was no longer held by this run")),
-        Err(error) => warnings.push(lock_warning(&format!(
-            "could not release the lock: {error}"
-        ))),
+    // A lock someone else holds is not this run's to release.
+    if lock_lost {
+        warnings.push(lock_warning(
+            "the lock was lost during the run; it was left as it is",
+        ));
+    } else {
+        match release_lock(store, options.lock_owner).await {
+            Ok(true) => {}
+            Ok(false) => warnings.push(lock_warning("the lock was no longer held by this run")),
+            Err(error) => warnings.push(lock_warning(&format!(
+                "could not release the lock: {error}"
+            ))),
+        }
     }
 
     let (resources, orders) = result?;
@@ -399,9 +466,43 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     deleted: BTreeSet<(String, String)>,
     /// The kinds that had an item created or taken off Roblox in this run.
     changed: BTreeSet<String>,
+    /// Unix seconds now. Only the difference from `locked_at` is used.
+    time: &'a (dyn Fn() -> u64 + Send + Sync),
+    /// What `time` said when the lock was taken.
+    locked_at: u64,
+    /// When the lock now expires, in the same Unix time as `ApplyOptions::now`.
+    lock_expires_at: u64,
+    /// A renewal found the lock gone or someone else's.
+    lock_lost: bool,
 }
 
 impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
+    /// Make sure the run still holds its lock, renewing it when less than half its length is left.
+    /// False when the lock is lost; the run must then write nothing more.
+    async fn keep_lock(&mut self) -> bool {
+        if self.lock_lost {
+            return false;
+        }
+        let options = &self.input.options;
+        let now = options
+            .now
+            .saturating_add((self.time)().saturating_sub(self.locked_at));
+        let remaining = self.lock_expires_at.saturating_sub(now);
+        if remaining.saturating_mul(2) >= options.lock_seconds {
+            return true;
+        }
+        match renew_lock(self.store, options.lock_owner, now, options.lock_seconds).await {
+            Ok(true) => {
+                self.lock_expires_at = now.saturating_add(options.lock_seconds);
+                true
+            }
+            Ok(false) | Err(_) => {
+                self.lock_lost = true;
+                false
+            }
+        }
+    }
+
     /// The context values of this resource's kind, read once for the kind.
     async fn context_for(&mut self, definition: &Definition, rp: &ResourcePlan) -> ContextRead {
         let id = if definition.singleton {
@@ -446,6 +547,24 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         for (index, rp) in planned.resources.iter().enumerate() {
             if rp.action == Action::None {
                 out.push(unchanged(rp));
+            } else if !self.keep_lock().await {
+                // Stop here: this resource and every one after it are left alone.
+                let mut stopped = unchanged(rp);
+                stopped.outcome = Outcome::Failed;
+                stopped.error = Some(LOCK_LOST.to_owned());
+                out.push(stopped);
+                for later in planned.resources.iter().skip(index + 1) {
+                    let mut result = unchanged(later);
+                    if later.action != Action::None {
+                        result.outcome = Outcome::Skipped;
+                        result.skipped.push(Skipped {
+                            name: RUN_LOCK.to_owned(),
+                            reason: LOCK_LOST.to_owned(),
+                        });
+                    }
+                    out.push(result);
+                }
+                return Ok((out, orders));
             } else {
                 out.push(self.resource(rp).await?);
             }
@@ -983,6 +1102,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         if call.costs_robux && !options.allow_purchases {
             return Sent::NotMade(PURCHASE_REASON.to_owned());
         }
+        if !self.keep_lock().await {
+            return Sent::Failed(LOCK_LOST.to_owned(), None);
+        }
         let (body, hashes) = match self.prepare(&call.body) {
             Ok(prepared) => prepared,
             Err(message) => return Sent::Failed(message, None),
@@ -1101,6 +1223,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     "operation {operation} had not finished after {} minutes. The item may still appear on Roblox; if it does, `rollout state bind` can adopt it",
                     WAIT_LIMIT / 60
                 ));
+            }
+            if !self.keep_lock().await {
+                return Err(LOCK_LOST.to_owned());
             }
             self.client.sleep(Duration::from_secs(delay)).await;
             waited += delay;

@@ -223,7 +223,7 @@ Forgot assets.logo (was 123456) in state for production. Nothing on Roblox was c
 
 ## `rollout state unlock`
 
-While an apply runs, it holds a lock for that environment, so two applies cannot write state at once. The lock expires after ten minutes. If an apply was killed, the lock can stay behind, and the next apply stops with:
+While an apply runs, it holds a lock for that environment, so two applies cannot write state at once. The lock expires after ten minutes, and the apply renews it while it runs. If an apply was killed, the lock can stay behind, and the next apply stops with:
 
 ```
 error: another apply holds the lock on production (owner rollout-4242-1796119200, expires 2026-12-01T10:10:00Z). If that run is dead, run rollout state unlock --env production.

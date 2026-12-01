@@ -393,7 +393,7 @@ Body kinds:
 ### What `apply` does with them
 
 - **Create.** Build the `create` body from every desired property that writes to `create`, call it, and read the new ID at `id`. Any desired property that only writes to an update target is then written by that target.
-- **Update.** Group the changed properties by target and make one call per target, in the order the targets are written. With `mask`, list only the fields being written.
+- **Update.** Group the changed properties by target and make one call per target. The calls run in the order the targets are written under `update`, whether a property chose its target with `write` or `write-when`, so the author of a definition controls the order by where each target is written. With `mask`, list only the fields being written.
 - **Confirm.** After writing, read the resource again and compare. A property that still differs is reported as "written, but the live value did not change".
 - **Files.** After an upload, the identity read back is stored in state beside the local file's hash.
 - **Remove.** `remove: none` means the resource is only dropped from state. `remove: { set: {...} }` writes those property values first, through the update targets. Each property named there must be one an update target writes. `remove: { op: ..., params: ..., body: ..., fixed: ... }` is a target like `create`, for a resource Roblox can delete or archive: apply calls it, and drops the resource from state when the call succeeds. Its body is `none` or `json`, no property writes to it, and it takes `fixed` but not `mask`, `id` or `identity`. `remove` joins `create` and `item` as a reserved name.

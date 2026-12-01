@@ -1,5 +1,6 @@
 //! The `rollout` binary. All logic lives in the library so it can be tested.
 
+use std::io::IsTerminal;
 use std::process::ExitCode;
 use std::time::Duration;
 
@@ -28,12 +29,15 @@ async fn main() -> ExitCode {
         };
 
     let stdin = std::io::stdin();
-    let code = rollout::run_with_input(
+    // In CI the input is closed or held open by nobody; `apply` must not wait on it.
+    let is_terminal = stdin.is_terminal();
+    let code = rollout::run_with_terminal(
         std::env::args(),
         &|name| std::env::var(name).ok(),
         transport,
         SystemClock::new(),
         &mut stdin.lock(),
+        is_terminal,
         &mut std::io::stdout(),
         &mut std::io::stderr(),
     )

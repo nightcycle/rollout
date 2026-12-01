@@ -239,7 +239,7 @@ Plan: 1 to update.
 Apply these changes to production (universe 5678901234)? Type "yes" to continue: 
 ```
 
-Only `yes`, in lower case, continues. Anything else, including an empty answer, prints `Cancelled. Nothing was changed.` and exits 1. Apply carries out the plan it printed, not a fresh one.
+Only `yes`, in lower case, continues. Anything else, including an empty answer, prints `Cancelled. Nothing was changed.` and exits 1. Apply carries out the plan it printed, not a fresh one. The question is asked only when standard input is a terminal. In a script or a CI job without `--yes`, apply prints the plan and `Not applying: there is no terminal to ask. Run again with --yes to apply this plan without asking.`, and exits 1 without writing anything.
 
 After the changes, it prints a report:
 
@@ -264,7 +264,7 @@ The exit code is 1 if any resource failed and 0 otherwise. Skipped items do not 
 
 | Flag | What it does |
 |---|---|
-| `--yes` | Skip the question. Use it for scripts. |
+| `--yes` | Skip the question. Needed in scripts and CI, where there is no terminal to ask. |
 | `--publish` | Include changed place files. Without it, a changed place file is skipped with `file - needs --publish`. A published place file becomes the live version of that place. |
 | `--allow-purchases` | Allow creates that can cost Robux. Today that is creating a badge. Without it, the create is skipped with `creating this can cost Robux; pass --allow-purchases`. |
 | `--json` | Print one JSON object on standard output, and the readable report on standard error. Needs `--yes`. |

@@ -1016,13 +1016,14 @@ fn plan_update_write_when() {
 }
 
 #[test]
-fn plan_update_write_when_calls_come_after_target_calls() {
+fn plan_update_write_when_calls_run_where_their_targets_are_written() {
     let text = "kind: thing\nsingleton: true\nread:\n  m: { op: GET x/ID }\nupdate:\n  go: { op: POST x/go, body: none }\n  main: { op: PATCH x/ID, params: { id: $id }, body: json }\nproperties:\n  a: { type: boolean, write-when: { true: go } }\n  b: { type: string, write: 'main:/b' }\n";
     let def = Definition::from_yaml_str(text).unwrap();
     let changed = desired(&[("a", json!(true)), ("b", json!("x"))]);
     let (calls, _) = plan_update(&def, &changed, &ctx()).unwrap();
     let targets: Vec<&str> = calls.iter().map(|c| c.target.as_str()).collect();
-    assert_eq!(targets, ["main", "go"]);
+    // `go` is written before `main`, so it runs first, though a property's value chose it.
+    assert_eq!(targets, ["go", "main"]);
 }
 
 #[test]
@@ -1728,4 +1729,64 @@ fn reads_item_tells_whether_the_list_item_is_needed() {
     assert!(reads_item(&mixed, None));
     assert!(reads_item(&mixed, Some(&["other", "domain"])));
     assert!(!reads_item(&mixed, Some(&["other"])));
+}
+
+// ------------------------------------------------------------ order of an update's calls
+
+fn order_of(def: &Definition, changed: &[(&str, Value)]) -> Vec<String> {
+    let (calls, _) = plan_update(def, &desired(changed), &ctx()).unwrap();
+    calls.iter().map(|c| c.target.clone()).collect()
+}
+
+fn ordered(targets: &str) -> Definition {
+    let text = format!(
+        "kind: thing\nsingleton: true\nread:\n  main: {{ op: GET x/ID }}\nupdate:\n{targets}properties:\n  name:\n    type: string\n    read: main:/name\n    write: main:/name\n  active:\n    type: boolean\n    write-when: {{ true: on, false: off }}\n"
+    );
+    Definition::from_yaml_str(&text).unwrap()
+}
+
+#[test]
+fn a_write_when_target_written_first_runs_first() {
+    let def = ordered(
+        "  on: { op: POST x/ID/on, body: none }\n  off: { op: POST x/ID/off, body: none }\n  main: { op: PATCH x/ID, body: json }\n",
+    );
+    let changed = [("name", json!("N")), ("active", json!(true))];
+    assert_eq!(order_of(&def, &changed), ["on", "main"]);
+}
+
+#[test]
+fn a_write_when_target_written_last_runs_last() {
+    let def = ordered(
+        "  main: { op: PATCH x/ID, body: json }\n  on: { op: POST x/ID/on, body: none }\n  off: { op: POST x/ID/off, body: none }\n",
+    );
+    let changed = [("name", json!("N")), ("active", json!(false))];
+    assert_eq!(order_of(&def, &changed), ["main", "off"]);
+}
+
+#[test]
+fn a_write_when_target_between_two_others_runs_between_them() {
+    let def = Definition::from_yaml_str(
+        "kind: thing\nsingleton: true\nread:\n  main: { op: GET x/ID }\nupdate:\n  one: { op: PATCH x/ID, body: json }\n  on: { op: POST x/ID/on, body: none }\n  two: { op: POST x/ID/f, body: multipart }\nproperties:\n  a:\n    type: string\n    read: main:/a\n    write: one:/a\n  b:\n    type: string\n    read: main:/b\n    write: two:/b\n  active:\n    type: boolean\n    write-when: { true: on }\n",
+    )
+    .unwrap();
+    let changed = [
+        ("b", json!("x")),
+        ("active", json!(true)),
+        ("a", json!("y")),
+    ];
+    assert_eq!(order_of(&def, &changed), ["one", "on", "two"]);
+}
+
+#[test]
+fn a_value_target_keeps_its_place_among_the_others() {
+    let def = Definition::from_yaml_str(
+        "kind: thing\nsingleton: true\nread:\n  main: { op: GET x/ID }\nupdate:\n  lang: { op: 'PATCH x/ID/{languageCode}', params: { languageCode: $value }, body: none }\n  on: { op: POST x/ID/on, body: none }\n  main: { op: PATCH x/ID, body: json }\nproperties:\n  language:\n    type: string\n    read: main:/language\n    write: lang:/\n  name:\n    type: string\n    read: main:/name\n    write: main:/name\n  active:\n    type: boolean\n    write-when: { true: on }\n",
+    )
+    .unwrap();
+    let changed = [
+        ("name", json!("N")),
+        ("active", json!(true)),
+        ("language", json!("fr")),
+    ];
+    assert_eq!(order_of(&def, &changed), ["lang", "on", "main"]);
 }

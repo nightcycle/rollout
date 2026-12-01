@@ -540,8 +540,9 @@ fn matches_key(key: &Value, desired: &Value) -> bool {
 }
 
 /// The calls that write these properties to an existing resource: one per update target that at
-/// least one of them writes to, in the order the targets appear in the definition, then the
-/// `write-when` calls. Properties that no call carries are returned as the second value.
+/// least one of them writes to, and the calls a property's value chooses with `write-when`, all in
+/// the order the targets appear under `update` in the definition. Properties that no call carries
+/// are returned as the second value.
 pub fn plan_update(
     definition: &Definition,
     changed: &[(String, Value)],
@@ -605,6 +606,15 @@ pub fn plan_update(
         call.properties.push(property_name.clone());
         calls.push(call);
     }
+    // However a call was chosen, it runs where its target stands under `update`, so the author of
+    // a definition controls the order by where each target is written. The sort is stable.
+    calls.sort_by_key(|call| {
+        definition
+            .update
+            .iter()
+            .position(|(name, _)| *name == call.target)
+            .unwrap_or(usize::MAX)
+    });
     let left = definition
         .properties
         .iter()

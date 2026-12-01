@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use crate::{
     FORMAT, FileBinding, FileStore, LockRecord, MemoryStore, ResourceState, Revision, State,
-    StateError, StateStore, StoreError, Versioned, acquire_lock, release_lock,
+    StateError, StateStore, StoreError, Versioned, acquire_lock, release_lock, renew_lock,
 };
 
 struct TempDir(PathBuf);
@@ -697,6 +697,31 @@ async fn release_lock_behaves_for_holder_other_and_unlocked() {
     // alice can release it.
     assert!(release_lock(&store, "alice").await.unwrap());
     assert_eq!(store.read_lock().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn renew_lock_extends_a_lock_it_owns() {
+    let store = MemoryStore::new();
+    acquire_lock(&store, "alice", 100, 60, Some("note"))
+        .await
+        .unwrap();
+    assert!(renew_lock(&store, "alice", 130, 60).await.unwrap());
+    let held = store.read_lock().await.unwrap().unwrap();
+    assert_eq!(held.owner, "alice");
+    assert_eq!(held.acquired_at, 100);
+    assert_eq!(held.expires_at, 190);
+    assert_eq!(held.note.as_deref(), Some("note"));
+}
+
+#[tokio::test]
+async fn renew_lock_refuses_another_owners_lock_and_no_lock() {
+    let store = MemoryStore::new();
+    assert!(!renew_lock(&store, "alice", 100, 60).await.unwrap());
+    assert_eq!(store.read_lock().await.unwrap(), None);
+
+    let lock = acquire_lock(&store, "bob", 100, 60, None).await.unwrap();
+    assert!(!renew_lock(&store, "alice", 130, 60).await.unwrap());
+    assert_eq!(store.read_lock().await.unwrap(), Some(lock));
 }
 
 #[tokio::test]

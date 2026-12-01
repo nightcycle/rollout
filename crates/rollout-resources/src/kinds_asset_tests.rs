@@ -62,7 +62,7 @@ fn it_is_an_unlisted_kind_with_no_parent() {
     let reads: Vec<&str> = d.read.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(reads, ["main"]);
     let targets: Vec<&str> = d.update.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(targets, ["main", "archive", "restore"]);
+    assert_eq!(targets, ["restore", "main", "archive"]);
     // Roblox cannot delete an asset, and archiving it would break experiences using it, so
     // removing the line only forgets it.
     assert!(matches!(d.remove, RemoveDef::None), "{:?}", d.remove);
@@ -207,7 +207,7 @@ fn the_state_calls_the_archive_and_restore_operations_with_no_body() {
 }
 
 #[test]
-fn the_calls_chosen_by_state_run_after_the_edit() {
+fn the_calls_chosen_by_state_run_where_their_targets_are_written() {
     let edit = ("name", json!("N"));
     let (calls, _) = plan_update(
         &asset(),
@@ -216,8 +216,8 @@ fn the_calls_chosen_by_state_run_after_the_edit() {
     )
     .unwrap();
     let order: Vec<&str> = calls.iter().map(|c| c.target.as_str()).collect();
-    // The format puts a call chosen by `write-when` after the edit targets.
-    assert_eq!(order, ["main", "restore"]);
+    // An archived asset is restored before it is renamed.
+    assert_eq!(order, ["restore", "main"]);
     let (calls, _) = plan_update(
         &asset(),
         &desired(&[("state", json!("archived")), edit]),
@@ -225,6 +225,7 @@ fn the_calls_chosen_by_state_run_after_the_edit() {
     )
     .unwrap();
     let order: Vec<&str> = calls.iter().map(|c| c.target.as_str()).collect();
+    // An asset is renamed before it is archived.
     assert_eq!(order, ["main", "archive"]);
 }
 

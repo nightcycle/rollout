@@ -162,7 +162,37 @@ pub async fn run_with_input<T: Transport, C: Clock>(
     .await
 }
 
-// Inject project-independent patches and wall time without changing global state.
+/// As [`run_with_input`], and says whether `input` is a terminal someone is typing at. When it
+/// is not, `rollout apply` without `--yes` does not wait for an answer: it prints the plan, says
+/// why it is not applying, and exits 1.
+#[allow(clippy::too_many_arguments)]
+pub async fn run_with_terminal<T: Transport, C: Clock>(
+    args: impl IntoIterator<Item = String>,
+    env: &dyn Fn(&str) -> Option<String>,
+    transport: T,
+    clock: C,
+    input: &mut dyn BufRead,
+    input_is_terminal: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    run_command(
+        args,
+        env,
+        transport,
+        clock,
+        input,
+        input_is_terminal,
+        out,
+        err,
+        Some(std::path::Path::new("patches")),
+        &apply::now_unix_secs,
+    )
+    .await
+}
+
+// Inject project-independent patches and wall time without changing global state. The input
+// counts as a terminal, so a test that passes answers gets asked.
 #[allow(clippy::too_many_arguments)]
 async fn run_with_input_and_patches<T: Transport, C: Clock>(
     args: impl IntoIterator<Item = String>,
@@ -170,6 +200,25 @@ async fn run_with_input_and_patches<T: Transport, C: Clock>(
     transport: T,
     clock: C,
     input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    patches: Option<&std::path::Path>,
+    now: &dyn Fn() -> u64,
+) -> i32 {
+    run_command(
+        args, env, transport, clock, input, true, out, err, patches, now,
+    )
+    .await
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn run_command<T: Transport, C: Clock>(
+    args: impl IntoIterator<Item = String>,
+    env: &dyn Fn(&str) -> Option<String>,
+    transport: T,
+    clock: C,
+    input: &mut dyn BufRead,
+    input_is_terminal: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
     patches: Option<&std::path::Path>,
@@ -203,6 +252,7 @@ async fn run_with_input_and_patches<T: Transport, C: Clock>(
                 transport,
                 clock,
                 input,
+                input_is_terminal,
                 out,
                 err,
                 now,

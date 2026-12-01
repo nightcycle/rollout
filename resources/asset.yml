@@ -28,6 +28,12 @@ create:
   id: /response/assetId
 
 update:
+  # The calls of an update run in the order written here, however a property chose them. So an
+  # archived asset is restored before it is edited, and an edited asset is archived after.
+  restore:
+    op: POST apis/assets/v1/assets/{assetId}:restore
+    params: { assetId: $id }
+    body: none
   main:
     op: PATCH apis/assets/v1/assets/{assetId}
     params: { assetId: $id }
@@ -42,12 +48,6 @@ update:
     identity: /response/revisionId
   archive:
     op: POST apis/assets/v1/assets/{assetId}:archive
-    params: { assetId: $id }
-    body: none
-  # A call chosen by `state` always runs after the edit, so restoring and editing an archived
-  # asset in one apply edits it while it is still archived. The spec does not say whether that works.
-  restore:
-    op: POST apis/assets/v1/assets/{assetId}:restore
     params: { assetId: $id }
     body: none
 

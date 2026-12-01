@@ -876,3 +876,99 @@ fn replacements_and_order_writes_are_printed_and_counted() {
     );
     assert_eq!(failed.to_json()["orders"][0]["reason"], "HTTP 500: boom");
 }
+
+/// A reader that records that something read it.
+struct Untouched(Rc<Cell<bool>>);
+impl Read for Untouched {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        self.0.set(true);
+        Ok(0)
+    }
+}
+impl BufRead for Untouched {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        self.0.set(true);
+        Ok(&[])
+    }
+    fn consume(&mut self, _: usize) {}
+}
+
+fn apply_without_a_terminal(p: &Project, flags: &[&str], t: &RoutedTransport) -> (Result, bool) {
+    let read = Rc::new(Cell::new(false));
+    let mut reader = Untouched(read.clone());
+    let mut argv = vec!["rollout", "apply", "--project", p.0.to_str().unwrap()];
+    argv.extend_from_slice(flags);
+    let mut out = Output::default();
+    let mut err = Vec::new();
+    let code = runtime().block_on(crate::run_command(
+        argv.into_iter().map(str::to_owned),
+        &lookup,
+        t.clone(),
+        FakeClock::new(),
+        &mut reader,
+        false,
+        &mut out,
+        &mut err,
+        None,
+        &|| NOW,
+    ));
+    let result = Result {
+        code,
+        out: out.text(),
+        err: String::from_utf8(err).unwrap(),
+        requests: t.requests(),
+    };
+    (result, read.get())
+}
+
+#[test]
+fn without_a_terminal_apply_prints_the_plan_and_says_why_it_does_not_ask() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    let t = transport();
+    let (result, read) = apply_without_a_terminal(&p, &["--env", "production"], &t);
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert_eq!(
+        result.out,
+        format!(
+            "{PLAN}Not applying: there is no terminal to ask. Run again with --yes to apply this plan without asking.\n"
+        )
+    );
+    assert!(!read, "the input was read");
+    assert!(
+        result.requests.iter().all(|r| r.method == Method::Get),
+        "a write was sent"
+    );
+    assert!(!result.out.contains(QUESTION));
+    assert!(!p.0.join(".rollout").exists());
+}
+
+#[test]
+fn without_a_terminal_yes_still_applies() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    let t = transport();
+    let (result, read) = apply_without_a_terminal(&p, &["--env", "production", "--yes"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, format!("{PLAN}{REPORT}"));
+    assert!(!read);
+    assert_eq!(
+        result
+            .requests
+            .iter()
+            .filter(|r| r.method == Method::Patch)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn without_a_terminal_and_nothing_to_change_apply_says_nothing_extra() {
+    let p = Project::with("experience:\n  visibility: private\n");
+    let t = transport();
+    let (result, read) = apply_without_a_terminal(&p, &["--env", "production"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\nPlan: no changes.\n"
+    );
+    assert!(!read);
+}

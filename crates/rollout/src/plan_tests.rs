@@ -678,3 +678,126 @@ fn the_rename_hint_follows_the_warnings_and_only_when_there_are_some() {
     assert_eq!(result.code, 0, "{}", result.err);
     assert!(!result.err.contains(HINT), "{}", result.err);
 }
+
+// ---------------------------------------------------------- undocumented
+
+const TRIAL_PATCH: &str =
+    "rollout-patch: {reason: Roblox returns trialDays but does not document it}
+resources:
+  experience:
+    properties:
+      trialDays:
+        type: integer
+        read: cloud:/trialDays
+        write: cloud:/trialDays
+        undocumented: true
+";
+
+fn trial_body(days: i64) -> Value {
+    let mut body = cloud_body();
+    body["trialDays"] = json!(days);
+    body
+}
+
+#[test]
+fn a_changed_undocumented_property_is_labelled_and_the_plan_says_why() {
+    let project = Project::with_yml(&project_text("experience:\n  trialDays: 7\n"));
+    project.write("patches/trial.yml", TRIAL_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, trial_body(3));
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        concat!(
+            "rollout plan: production (universe 100)\n\n",
+            "~ experience\n",
+            "    trialDays (undocumented): 3 \u{2192} 7\n\n",
+            "Plan: 1 to update.\n",
+            "Some of these properties use fields or operations Roblox does not document. They may change without notice.\n"
+        )
+    );
+}
+
+#[test]
+fn json_marks_each_change_as_undocumented_or_not() {
+    let project = Project::with_yml(&project_text(
+        "experience:\n  trialDays: 7\n  visibility: public\n",
+    ));
+    project.write("patches/trial.yml", TRIAL_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, trial_body(3));
+    let result = project.plan(&["--env", "production", "--json"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let changes = value["resources"][0]["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    for change in changes {
+        let expected = change["name"] == "trialDays";
+        assert_eq!(change["undocumented"], json!(expected), "{change}");
+    }
+}
+
+#[test]
+fn a_plan_with_no_undocumented_change_shows_none_of_it() {
+    // The patch is in place, but the property it adds does not change.
+    let project = Project::with_yml(&project_text(
+        "experience:\n  trialDays: 3\n  visibility: public\n",
+    ));
+    project.write("patches/trial.yml", TRIAL_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, trial_body(3));
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(!result.out.contains("undocumented"), "{}", result.out);
+    assert!(!result.out.contains("does not document"), "{}", result.out);
+    assert!(result.out.contains("visibility: private"), "{}", result.out);
+
+    let project = Project::with_yml(&project_text(
+        "experience:\n  trialDays: 3\n  visibility: public\n",
+    ));
+    project.write("patches/trial.yml", TRIAL_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, trial_body(3));
+    let result = project.plan(&["--env", "production", "--json"], transport);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(value["resources"][0]["changes"][0]["undocumented"], false);
+}
+
+const TRIAL_OPERATION_PATCH: &str =
+    "rollout-patch: {reason: Read the trial days from an endpoint Roblox does not document}
+spec:
+  paths:
+    /v1/rollout-trial:
+      get:
+        operationId: RolloutTrial
+        servers: [{url: https://develop.roblox.com}]
+        security: []
+        x-rollout-source: undocumented
+resources:
+  experience:
+    read:
+      trial: {op: 'GET develop/v1/rollout-trial'}
+    properties:
+      trialDays:
+        type: integer
+        read: trial:/trialDays
+";
+
+#[test]
+fn a_property_read_through_an_undocumented_operation_is_labelled_too() {
+    let project = Project::with_yml(&project_text("experience:\n  trialDays: 7\n"));
+    project.write("patches/trial.yml", TRIAL_OPERATION_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, json!({"trialDays": 3}));
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .out
+            .contains("    trialDays (undocumented): 3 \u{2192} 7\n"),
+        "{}",
+        result.out
+    );
+    assert!(result.out.contains("does not document"), "{}", result.out);
+}

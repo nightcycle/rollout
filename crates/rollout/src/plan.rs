@@ -1,6 +1,7 @@
 //! `rollout plan`: compare the project with the live experience and print
 //! what would change. Read-only.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::PathBuf;
 
@@ -9,6 +10,7 @@ use rollout_client::Credentials;
 use rollout_engine::{Action, EngineError, OrderPlan, Plan, PlanInput, ResourcePlan};
 use rollout_http::{Clock, Transport};
 use rollout_resources::{Definition, PropertyKind};
+use rollout_spec::Spec;
 use serde_json::{Value, json};
 
 use crate::api::print_warnings;
@@ -77,12 +79,19 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         }
     };
 
+    let undocumented = undocumented_properties(&context.definitions, context.client.spec());
     if args.json {
-        let value = plan_json(&plan, &context.environment.name);
+        let value = plan_json(&plan, &context.environment.name, &undocumented);
         let text = serde_json::to_string_pretty(&value).unwrap_or_default();
         let _ = writeln!(out, "{text}");
     } else {
-        print_text(&plan, &context.environment.name, &context.definitions, out);
+        print_text(
+            &plan,
+            &context.environment.name,
+            &context.definitions,
+            &undocumented,
+            out,
+        );
     }
     print_warnings(&plan.warnings, err);
     if !plan.warnings.is_empty() {
@@ -173,8 +182,98 @@ fn summary_json(summary: &Summary) -> Value {
     })
 }
 
-pub(crate) fn plan_json(plan: &Plan, environment: &str) -> Value {
+/// The properties, as (kind, property name), that rest on something Roblox does not document: the
+/// definition marks the property `undocumented`, or a call that reads or writes it is an
+/// operation the spec marks `x-rollout-source: undocumented` (one an overlay added).
+pub(crate) type Undocumented = BTreeSet<(String, String)>;
+
+fn operation_undocumented(spec: &Spec, op: &str) -> bool {
+    let Some(operation) = spec.operation(op) else {
+        return false;
+    };
+    operation.transports.iter().any(|transport| {
+        spec.pointer(&transport.pointer)
+            .and_then(|value| value.get("x-rollout-source"))
+            .and_then(Value::as_str)
+            == Some("undocumented")
+    })
+}
+
+pub(crate) fn undocumented_properties(definitions: &[Definition], spec: &Spec) -> Undocumented {
+    let mut found = Undocumented::new();
+    for definition in definitions {
+        let read_op = |source: &str| -> Option<&str> {
+            if source == "item" {
+                definition.list.as_ref().map(|list| list.op.as_str())
+            } else {
+                definition.source(source).map(|s| s.op.as_str())
+            }
+        };
+        let target_op = |target: &str| -> Option<&str> {
+            if target == "create" {
+                definition.create.as_ref().map(|t| t.op.as_str())
+            } else {
+                definition
+                    .update
+                    .iter()
+                    .find(|(name, _)| name == target)
+                    .map(|(_, t)| t.op.as_str())
+            }
+        };
+        for (name, property) in &definition.properties {
+            let mut ops: Vec<&str> = Vec::new();
+            ops.extend(property.read.iter().filter_map(|r| read_op(&r.source)));
+            ops.extend(property.write.iter().filter_map(|w| target_op(&w.target)));
+            ops.extend(
+                property
+                    .write_when
+                    .iter()
+                    .filter_map(|(_, target)| target_op(target)),
+            );
+            ops.extend(
+                property
+                    .flag_writes
+                    .iter()
+                    .filter_map(|(_, w)| target_op(&w.target)),
+            );
+            if let PropertyKind::Flags { members } = &property.kind {
+                ops.extend(members.iter().filter_map(|(_, r)| read_op(&r.source)));
+            }
+            if property.undocumented || ops.into_iter().any(|op| operation_undocumented(spec, op)) {
+                found.insert((definition.kind.clone(), name.clone()));
+            }
+        }
+    }
+    found
+}
+
+/// Whether any change in the plan rests on something Roblox does not document.
+fn any_undocumented(plan: &Plan, undocumented: &Undocumented) -> bool {
+    plan.resources.iter().any(|resource| {
+        resource
+            .changes
+            .iter()
+            .any(|c| undocumented.contains(&(resource.kind.clone(), c.name.clone())))
+    })
+}
+
+const UNDOCUMENTED_NOTE: &str = "Some of these properties use fields or operations Roblox does not document. They may change without notice.";
+
+pub(crate) fn plan_json(plan: &Plan, environment: &str, undocumented: &Undocumented) -> Value {
     let mut value = plan.to_json();
+    for (resource, planned) in plan.resources.iter().enumerate() {
+        for (change, planned_change) in planned.changes.iter().enumerate() {
+            let flag = undocumented.contains(&(planned.kind.clone(), planned_change.name.clone()));
+            if let Some(entry) = value
+                .get_mut("resources")
+                .and_then(|r| r.get_mut(resource))
+                .and_then(|r| r.get_mut("changes"))
+                .and_then(|c| c.get_mut(change))
+            {
+                entry["undocumented"] = json!(flag);
+            }
+        }
+    }
     value["environment"] = json!(environment);
     value["summary"] = summary_json(&Summary::of(plan));
     value
@@ -184,6 +283,7 @@ pub(crate) fn print_text(
     plan: &Plan,
     environment: &str,
     definitions: &[Definition],
+    undocumented: &Undocumented,
     out: &mut dyn Write,
 ) {
     let _ = writeln!(
@@ -196,7 +296,7 @@ pub(crate) fn print_text(
         if resource.action == Action::None && resource.skipped.is_empty() {
             continue;
         }
-        print_resource(resource, definitions, out);
+        print_resource(resource, definitions, undocumented, out);
         let _ = writeln!(out);
     }
     for order in &plan.orders {
@@ -204,9 +304,17 @@ pub(crate) fn print_text(
         let _ = writeln!(out);
     }
     let _ = writeln!(out, "{}", Summary::of(plan).line());
+    if any_undocumented(plan, undocumented) {
+        let _ = writeln!(out, "{UNDOCUMENTED_NOTE}");
+    }
 }
 
-fn print_resource(resource: &ResourcePlan, definitions: &[Definition], out: &mut dyn Write) {
+fn print_resource(
+    resource: &ResourcePlan,
+    definitions: &[Definition],
+    undocumented: &Undocumented,
+    out: &mut dyn Write,
+) {
     let address = &resource.address;
     match resource.action {
         Action::Create => {
@@ -228,13 +336,17 @@ fn print_resource(resource: &ResourcePlan, definitions: &[Definition], out: &mut
             .and_then(|d| d.property(&change.name))
             .map(|p| &p.kind);
         let to = show_property_value(&change.to, kind);
+        let label = if undocumented.contains(&(resource.kind.clone(), change.name.clone())) {
+            format!("{} (undocumented)", change.name)
+        } else {
+            change.name.clone()
+        };
         let mut line = match &change.from {
             Some(from) => format!(
-                "    {}: {} \u{2192} {to}",
-                change.name,
+                "    {label}: {} \u{2192} {to}",
                 show_property_value(from, kind)
             ),
-            None => format!("    {}: {to}", change.name),
+            None => format!("    {label}: {to}"),
         };
         if let Some(note) = &change.note {
             line.push_str(&format!("  ({note})"));
@@ -382,7 +494,13 @@ mod json_tests {
             warnings: Default::default(),
         };
         let mut output = Vec::new();
-        print_text(&plan, "production", &[definition], &mut output);
+        print_text(
+            &plan,
+            "production",
+            &[definition],
+            &Undocumented::new(),
+            &mut output,
+        );
         assert_eq!(
             String::from_utf8(output).unwrap(),
             concat!(
@@ -435,7 +553,13 @@ mod order_text_tests {
     fn text(plan: &Plan) -> String {
         let definition = Definition::from_yaml_str(THUMBNAIL).unwrap();
         let mut output = Vec::new();
-        print_text(plan, "production", &[definition], &mut output);
+        print_text(
+            plan,
+            "production",
+            &[definition],
+            &Undocumented::new(),
+            &mut output,
+        );
         String::from_utf8(output).unwrap()
     }
 
@@ -516,7 +640,7 @@ mod order_text_tests {
             orders: vec![order(&["second", "hero"], &["hero", "second"])],
             warnings: Default::default(),
         };
-        let value = plan_json(&plan, "production");
+        let value = plan_json(&plan, "production", &Undocumented::new());
         assert_eq!(value["resources"][0]["action"], "replace");
         assert_eq!(value["resources"][0]["id"], "10");
         assert_eq!(

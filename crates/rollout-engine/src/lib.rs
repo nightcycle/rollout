@@ -22,7 +22,7 @@ mod testing;
 
 pub use apply::{
     ApplyInput, ApplyOptions, ApplyReport, OrderOutcome, OrderResult, Outcome, ResourceResult,
-    apply, apply_plan,
+    apply, apply_plan, apply_plan_timed, apply_timed,
 };
 pub use doctor::{
     AuthNeed, Check, CookieProperty, CookieWrite, CredentialReport, DoctorReport, OperationUse,

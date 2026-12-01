@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use crate::api::print_warnings;
 use crate::context::{Loaded, load_context, no_environment_message};
 use crate::import::rfc3339_utc;
-use crate::plan::{engine_message, plan_json, print_text};
+use crate::plan::{engine_message, plan_json, print_text, undocumented_properties};
 
 #[derive(Debug, Args)]
 pub struct ApplyArgs {
@@ -55,6 +55,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     transport: T,
     clock: C,
     reader: &mut dyn BufRead,
+    input_is_terminal: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
     now: &dyn Fn() -> u64,
@@ -130,11 +131,13 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         }
     };
     let environment = &context.environment.name;
-    let plan_value = plan_json(&planned, environment);
+    let undocumented = undocumented_properties(&context.definitions, context.client.spec());
+    let plan_value = plan_json(&planned, environment, &undocumented);
     print_text(
         &planned,
         environment,
         &context.definitions,
+        &undocumented,
         if args.json { err } else { out },
     );
     print_warnings(&planned.warnings, err);
@@ -145,6 +148,13 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         return 0;
     }
 
+    if !args.yes && !input_is_terminal {
+        let _ = writeln!(
+            out,
+            "Not applying: there is no terminal to ask. Run again with --yes to apply this plan without asking."
+        );
+        return 1;
+    }
     if !args.yes {
         if write!(
             out,

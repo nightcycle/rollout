@@ -58,3 +58,34 @@ pub async fn release_lock<S: StateStore>(store: &S, owner: &str) -> Result<bool,
     }
     Ok(false)
 }
+
+/// Extend the lock `owner` holds so it expires at `now + seconds`. Returns `true` when the lock
+/// was still this owner's and has been replaced. Returns `false`, and changes nothing, when there
+/// is no lock or it is someone else's.
+///
+/// A store can only create a lock that does not exist and delete one, so a renewal deletes the
+/// lock and creates it again. For that instant there is no lock, and another run could take it. So
+/// the lock is read again afterwards, and a lock that is not this owner's makes the result `false`.
+pub async fn renew_lock<S: StateStore>(
+    store: &S,
+    owner: &str,
+    now: u64,
+    seconds: u64,
+) -> Result<bool, StoreError> {
+    let Some(existing) = store.read_lock().await? else {
+        return Ok(false);
+    };
+    if existing.owner != owner {
+        return Ok(false);
+    }
+    let renewed = LockRecord {
+        expires_at: now.saturating_add(seconds),
+        ..existing
+    };
+    store.delete_lock().await?;
+    if store.create_lock(&renewed).await? {
+        return Ok(true);
+    }
+    let held = store.read_lock().await?;
+    Ok(held.is_some_and(|lock| lock.owner == owner))
+}
