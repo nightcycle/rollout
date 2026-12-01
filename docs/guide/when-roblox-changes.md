@@ -160,7 +160,7 @@ You can combine `--omitted-when-unset` with `--read` and `--write` in one patch.
 rollout patch check
 ```
 
-It lists every patch rollout has loaded, built-in and yours, with whether it still does anything. There are five built-in patch files: `legacy-settings-text`, `localization-reads-cookie`, `log-rule-list-status`, `place-list-items` and `public-reads`. They correct read schemas, authentication and a required list parameter; none verifies a write. For the first read-only example, an excerpt of the report:
+It lists every patch rollout has loaded, built-in and yours, with whether it still does anything. There are eight built-in patch files. Five record what a live read showed: `legacy-settings-text`, `localization-reads-cookie`, `log-rule-list-status`, `place-list-items` and `public-reads` correct read schemas, authentication and a required list parameter. Three record what Roblox's document says in words and leaves out of its schemas: `asset-create-required`, `analytics-alert-create-required` and `event-create-required` mark the fields a create must carry, so that a plan can say one is missing. None verifies a write. For the first read-only example, an excerpt of the report:
 
 ```
 public-reads (built-in): active - On 2026-12-01 these six operations, which the document labels cookie-only, answered 200 to requests with no credentials.

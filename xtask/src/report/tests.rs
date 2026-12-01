@@ -578,6 +578,9 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
     assert_eq!(
         report["stale_overlays"],
         json!([
+            "analytics-alert-create-required",
+            "asset-create-required",
+            "event-create-required",
             "legacy-settings-text",
             "localization-reads-cookie",
             "log-rule-list-status",
@@ -586,6 +589,9 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
         ])
     );
     let body = report["body"].as_str().unwrap();
+    assert!(body.contains("- analytics-alert-create-required: can be deleted"));
+    assert!(body.contains("- asset-create-required: can be deleted"));
+    assert!(body.contains("- event-create-required: can be deleted"));
     assert!(body.contains("- legacy-settings-text: can be deleted"));
     assert!(body.contains("- localization-reads-cookie: can be deleted"));
     assert!(body.contains("- place-list-items: can be deleted"));

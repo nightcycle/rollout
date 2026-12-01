@@ -521,6 +521,9 @@ fn json_is_only_the_engine_report_plus_environment_universe_overlays_and_health(
     assert_eq!(
         value["overlays"],
         json!([
+            {"name": "analytics-alert-create-required", "origin": "built-in", "active": true},
+            {"name": "asset-create-required", "origin": "built-in", "active": true},
+            {"name": "event-create-required", "origin": "built-in", "active": true},
             {"name": "legacy-settings-text", "origin": "built-in", "active": true},
             {"name": "localization-reads-cookie", "origin": "built-in", "active": true},
             {"name": "log-rule-list-status", "origin": "built-in", "active": true},

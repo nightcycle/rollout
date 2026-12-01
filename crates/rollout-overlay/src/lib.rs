@@ -222,6 +222,18 @@ fn section_map(
 // One file and one entry here is all a new built-in overlay needs.
 const BUILTIN: &[(&str, &str)] = &[
     (
+        "analytics-alert-create-required.yml",
+        include_str!("../../../overlays/analytics-alert-create-required.yml"),
+    ),
+    (
+        "asset-create-required.yml",
+        include_str!("../../../overlays/asset-create-required.yml"),
+    ),
+    (
+        "event-create-required.yml",
+        include_str!("../../../overlays/event-create-required.yml"),
+    ),
+    (
         "legacy-settings-text.yml",
         include_str!("../../../overlays/legacy-settings-text.yml"),
     ),

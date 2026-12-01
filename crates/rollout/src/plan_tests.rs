@@ -433,6 +433,85 @@ fn json_output_holds_only_the_plan_with_environment_and_summary() {
 }
 
 #[test]
+fn prose_required_fields_skip_incomplete_creates_but_allow_complete_projects() {
+    for (section, complete, parent, field, property) in [
+        (
+            "assets",
+            json!({"name": "Logo", "description": "Logo image", "type": "decal", "file": "logo.png"}),
+            "",
+            "description",
+            "description",
+        ),
+        (
+            "analyticsAlerts",
+            json!({
+                "name": "Traffic", "metric": "dau", "severity": "SEV_0",
+                "interval": "OneHour", "consecutiveOccurrences": 1,
+                "condition": {"operator": "Gt", "threshold": 1.5, "evaluationMode": "Absolute"}
+            }),
+            "/condition",
+            "threshold",
+            "condition.threshold",
+        ),
+        (
+            "events",
+            json!({
+                "title": "Launch", "subtitle": "Join us",
+                "startTime": "2026-12-02T10:00:00.000Z", "endTime": "2026-12-02T11:00:00.000Z"
+            }),
+            "",
+            "subtitle",
+            "subtitle",
+        ),
+    ] {
+        let project = Project::new();
+        project.write("logo.png", "fake local upload");
+        for missing in [false, true] {
+            let mut desired = complete.clone();
+            if missing {
+                assert!(
+                    desired
+                        .pointer_mut(parent)
+                        .unwrap()
+                        .as_object_mut()
+                        .unwrap()
+                        .remove(field)
+                        .is_some()
+                );
+            }
+            let sections = serde_yaml_ng::to_string(&json!({section: {"new": desired}})).unwrap();
+            project.write("rollout.yml", &project_text(&sections));
+            let result = project.plan(&["--env", "production", "--json"], FakeTransport::new());
+            assert_eq!(result.code, 0, "{section}: {}", result.err);
+            assert!(
+                result.requests().is_empty(),
+                "{section}: plan needs no calls"
+            );
+            let plan: Value = serde_json::from_str(&result.out).unwrap();
+            assert_eq!(
+                plan["summary"]["create"],
+                json!(usize::from(!missing)),
+                "{section}: {plan}"
+            );
+            assert_eq!(
+                plan["summary"]["skipped"],
+                json!(usize::from(missing)),
+                "{section}: {plan}"
+            );
+            if missing {
+                assert!(
+                    result
+                        .out
+                        .contains(&format!("set {section}.new.{property}")),
+                    "{}",
+                    result.out
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn values_are_shown_bare_or_as_json() {
     use super::plan::show_value;
     assert_eq!(show_value(&json!("public"), false), "public");

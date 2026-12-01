@@ -74,6 +74,197 @@ fn every_builtin_passes_the_contract_with_builtin_overlays() {
     }
 }
 
+fn prose_context() -> rollout_resources::ParamContext<'static> {
+    rollout_resources::ParamContext {
+        id: Some("123"),
+        experience_id: Some("100"),
+        ..Default::default()
+    }
+}
+
+/// Check the actual definition and both write planners against each isolated overlay.
+fn assert_prose_create_requirements(
+    patch: &str,
+    kind: &str,
+    values: &[(&str, Value)],
+    required: &[(&str, &str)],
+) {
+    use rollout_resources::{missing_required, plan_create, plan_update};
+
+    let before = pinned();
+    let mut spec = before.clone();
+    let patch = rollout_overlay::builtin()
+        .unwrap()
+        .into_iter()
+        .find(|overlay| overlay.name == patch)
+        .unwrap();
+    apply_to_spec(&mut spec, &[patch]).unwrap();
+    let definition = rollout_resources::builtin_definition(kind)
+        .unwrap()
+        .unwrap();
+    assert_eq!(validate(&definition, &spec), [], "{kind}: contract");
+    let values: Vec<(String, Value)> = values
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), value.clone()))
+        .collect();
+    let (complete, left) = plan_create(&definition, &values, &prose_context()).unwrap();
+    assert!(left.is_empty(), "{kind}: {left:?}");
+    assert_eq!(missing_required(&complete, &spec), [], "{kind}: complete");
+
+    for (property, pointer) in required {
+        let partial: Vec<_> = values
+            .iter()
+            .filter(|(name, _)| name != property)
+            .cloned()
+            .collect();
+        let (create, left) = plan_create(&definition, &partial, &prose_context()).unwrap();
+        assert!(left.is_empty());
+        assert_eq!(missing_required(&create, &before), [], "{kind}: {property}");
+        let missing: Vec<_> = missing_required(&create, &spec)
+            .into_iter()
+            .map(|field| field.pointer)
+            .collect();
+        assert_eq!(missing, [*pointer], "{kind}: {property}");
+
+        let (updates, _) = plan_update(&definition, &partial, &prose_context()).unwrap();
+        assert!(!updates.is_empty(), "{kind}: {property}");
+        for mut update in updates {
+            assert_eq!(missing_required(&update, &spec), [], "{kind}: {property}");
+            // Also check without the mask exemption so it cannot hide a create
+            // requirement accidentally applied to the update's shared model.
+            update.masked = false;
+            assert_eq!(missing_required(&update, &spec), [], "{kind}: {property}");
+        }
+    }
+}
+
+#[test]
+fn asset_prose_requirements_pass_contract_and_apply_only_to_create() {
+    assert_prose_create_requirements(
+        "asset-create-required",
+        "asset",
+        &[
+            ("name", json!("Logo")),
+            ("description", json!("")),
+            ("type", json!("decal")),
+            ("file", json!("logo.png")),
+        ],
+        &[
+            ("name", "/request/displayName"),
+            ("description", "/request/description"),
+            ("type", "/request/assetType"),
+        ],
+    );
+    // A file-only update sends no mask parameter and needs none of the create metadata.
+    let definition = rollout_resources::builtin_definition("asset")
+        .unwrap()
+        .unwrap();
+    let (mut updates, left) = rollout_resources::plan_update(
+        &definition,
+        &[("file".to_owned(), json!("logo.png"))],
+        &prose_context(),
+    )
+    .unwrap();
+    assert!(left.is_empty());
+    assert_eq!(updates.len(), 1);
+    assert!(!updates[0].params.contains_key("updateMask"));
+    updates[0].masked = false;
+    let spec = rollout_overlay::load_spec(None).unwrap().spec;
+    assert_eq!(rollout_resources::missing_required(&updates[0], &spec), []);
+}
+
+#[test]
+fn alert_prose_requirements_pass_contract_and_apply_only_to_create() {
+    assert_prose_create_requirements(
+        "analytics-alert-create-required",
+        "analyticsAlert",
+        &[
+            ("name", json!("Traffic")),
+            ("metric", json!("dau")),
+            ("severity", json!("SEV_0")),
+            ("interval", json!("OneHour")),
+            ("consecutiveOccurrences", json!(1)),
+            ("condition.operator", json!("Gt")),
+            ("condition.threshold", json!(1.5)),
+            ("condition.evaluationMode", json!("Absolute")),
+        ],
+        &[
+            ("condition.operator", "/condition/operator"),
+            ("condition.threshold", "/condition/threshold"),
+            ("condition.evaluationMode", "/condition/evaluationMode"),
+        ],
+    );
+}
+
+#[test]
+fn event_prose_requirements_pass_contract_and_apply_only_to_create() {
+    assert_prose_create_requirements(
+        "event-create-required",
+        "event",
+        &[
+            ("title", json!("Launch")),
+            ("subtitle", json!("Join us")),
+            ("startTime", json!("2026-12-02T10:00:00.000Z")),
+            ("endTime", json!("2026-12-02T11:00:00.000Z")),
+        ],
+        &[
+            ("title", "/title"),
+            ("subtitle", "/subtitle"),
+            ("startTime", "/startTime"),
+            ("endTime", "/endTime"),
+        ],
+    );
+}
+
+#[test]
+fn asset_metadata_read_resolves_the_documented_mask_and_passes_contract() {
+    let definition = rollout_resources::builtin_definition("asset")
+        .unwrap()
+        .unwrap();
+    let spec = rollout_overlay::load_spec(None).unwrap().spec;
+    assert_eq!(validate(&definition, &spec), []);
+    let (_, source) = definition
+        .read
+        .iter()
+        .find(|(name, _)| name == "main")
+        .unwrap();
+    let params = rollout_resources::resolve_params(&source.params, &prose_context()).unwrap();
+    // The document uses an array with explode: false. A literal comma-separated value
+    // preserves that wire form; the client sends a literal array as repeated query keys.
+    assert_eq!(
+        Value::Object(params),
+        json!({"assetId": "123", "readMask": "description,displayName"})
+    );
+    for transport in &spec.operation(&source.op).unwrap().transports {
+        let operation = spec.pointer(&transport.pointer).unwrap();
+        assert!(
+            operation["summary"]
+                .as_str()
+                .unwrap()
+                .contains("Include the `readMask` parameter for additional asset metadata.")
+        );
+        let mask = operation["parameters"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|parameter| parameter["name"] == "readMask")
+            .unwrap();
+        assert_eq!(mask["in"], "query");
+        assert_eq!(
+            mask["schema"],
+            json!({"type": "array", "items": {"type": "string"}})
+        );
+        assert_eq!(mask["style"], "form");
+        assert_eq!(mask["explode"], false);
+        assert!(
+            mask["description"]
+                .as_str()
+                .unwrap()
+                .contains("`description%2CdisplayName`")
+        );
+    }
+}
+
 #[test]
 fn place_list_overlay_is_active_and_preserves_the_referenced_response_fields() {
     let mut spec = pinned();

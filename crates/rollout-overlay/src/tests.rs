@@ -611,6 +611,9 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
     assert_eq!(
         names,
         [
+            "analytics-alert-create-required",
+            "asset-create-required",
+            "event-create-required",
             "legacy-settings-text",
             "localization-reads-cookie",
             "log-rule-list-status",
@@ -620,7 +623,12 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
     );
     for overlay in &overlays {
         assert_eq!(overlay.origin, Origin::Builtin);
-        assert_eq!(overlay.verified.as_deref(), Some("2026-12-01"));
+        let verified = if overlay.name.ends_with("-create-required") {
+            None
+        } else {
+            Some("2026-12-01")
+        };
+        assert_eq!(overlay.verified.as_deref(), verified, "{}", overlay.name);
     }
     let reports = apply_to_spec(&mut Spec::embedded().unwrap(), &overlays).unwrap();
     assert!(
@@ -635,11 +643,138 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
             .map(|report| report.changed_operations.len())
     };
     // It changes a model two responses share, and no operation's own entry.
+    assert_eq!(changed("analytics-alert-create-required"), Some(1));
+    assert_eq!(changed("asset-create-required"), Some(1));
+    assert_eq!(changed("event-create-required"), Some(1));
     assert_eq!(changed("legacy-settings-text"), Some(0));
     assert_eq!(changed("localization-reads-cookie"), Some(2));
     assert_eq!(changed("log-rule-list-status"), Some(1));
     assert_eq!(changed("place-list-items"), Some(1));
     assert_eq!(changed("public-reads"), Some(6));
+}
+
+/// A prose correction changes only this operation's request, keeps the original fields,
+/// covers every offered media type, and becomes stale on a second application.
+fn assert_create_requirement_patch(
+    name: &str,
+    operation: &str,
+    required_at: &str,
+    fields: &[&str],
+    quotes_at: &[&str],
+) {
+    let before = Spec::embedded().unwrap();
+    let overlay = builtin()
+        .unwrap()
+        .into_iter()
+        .find(|overlay| overlay.name == name)
+        .unwrap();
+    assert_eq!(overlay.origin, Origin::Builtin);
+    assert_eq!(overlay.verified, None);
+    assert!(overlay.reason.contains("document's words"));
+    assert!(
+        overlay
+            .reason
+            .contains("schema does not mark them required")
+    );
+    for pointer in quotes_at {
+        let description = before.pointer(pointer).unwrap().as_str().unwrap();
+        let words = description.split_whitespace().collect::<Vec<_>>().join(" ");
+        assert!(overlay.reason.contains(&words), "{name}: {words}");
+    }
+    let mut after = before.clone();
+    let reports = apply_to_spec(&mut after, std::slice::from_ref(&overlay)).unwrap();
+    assert!(reports[0].changed);
+    assert!(!reports[0].is_stale());
+    assert!(reports[0].added_operations.is_empty());
+    assert_eq!(reports[0].changed_operations, [operation]);
+
+    let mut restored = after.document().clone();
+    for transport in &before.operation(operation).unwrap().transports {
+        let request = format!("{}/requestBody", transport.pointer);
+        let content = after.pointer(&request).unwrap()["content"]
+            .as_object()
+            .unwrap();
+        for (media, body) in content {
+            assert_eq!(
+                body["schema"].pointer(required_at),
+                Some(&json!(fields)),
+                "{name}: {media}"
+            );
+        }
+        assert_eq!(
+            rollout_spec::request_fields(&after, transport),
+            rollout_spec::request_fields(&before, transport),
+            "{name}: original field schemas must remain available"
+        );
+        *restored.pointer_mut(&request).unwrap() = before.pointer(&request).unwrap().clone();
+    }
+    assert_eq!(&restored, before.document(), "{name}: request-only change");
+    let reports = apply_to_spec(&mut after, &[overlay]).unwrap();
+    assert!(!reports[0].changed);
+    assert!(reports[0].is_stale());
+    assert!(reports[0].changed_operations.is_empty());
+}
+
+#[test]
+fn asset_create_requirements_change_only_its_request_and_become_stale() {
+    assert_create_requirement_patch(
+        "asset-create-required",
+        "POST apis/assets/v1/assets",
+        "/properties/request/required",
+        &["displayName", "description", "assetType"],
+        &[
+            "/components/schemas/AssetsUploadApi.Asset/properties/displayName/description",
+            "/components/schemas/AssetsUploadApi.Asset/properties/description/description",
+            "/components/schemas/AssetsUploadApi.Asset/properties/assetType/description",
+        ],
+    );
+}
+
+#[test]
+fn alert_create_requirements_change_only_its_request_and_become_stale() {
+    assert_create_requirement_patch(
+        "analytics-alert-create-required",
+        "POST apis/analytics-alert-control-plane/v1/resource/{resourceType}/id/{resourceId}/alerts",
+        "/allOf/1/properties/condition/required",
+        &["operator", "threshold", "evaluationMode"],
+        &[],
+    );
+    let before = Spec::embedded().unwrap();
+    let description = before.document()["components"]["schemas"]
+        ["AnalyticsAlertControlPlane.Models.AlertConditionInput"]["description"]
+        .as_str()
+        .unwrap()
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ");
+    let overlay = builtin()
+        .unwrap()
+        .into_iter()
+        .find(|overlay| overlay.name == "analytics-alert-create-required")
+        .unwrap();
+    for quote in [
+        "On create, `operator`, `threshold`, and `evaluationMode` are all required.",
+        "On update (PATCH), the entire `condition` object is optional; when included, any sub-field can be omitted to keep its current value.",
+    ] {
+        assert!(description.contains(quote));
+        assert!(overlay.reason.contains(quote));
+    }
+}
+
+#[test]
+fn event_create_requirements_change_only_its_request_and_become_stale() {
+    assert_create_requirement_patch(
+        "event-create-required",
+        "POST apis/virtual-events/v3/universes/{universeId}/game-events",
+        "/required",
+        &["title", "subtitle", "startTime", "endTime"],
+        &[
+            "/components/schemas/CreateGameEventRequest/properties/title/description",
+            "/components/schemas/CreateGameEventRequest/properties/subtitle/description",
+            "/components/schemas/CreateGameEventRequest/properties/startTime/description",
+            "/components/schemas/CreateGameEventRequest/properties/endTime/description",
+        ],
+    );
 }
 
 #[test]

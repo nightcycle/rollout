@@ -100,7 +100,7 @@ Points to note:
 | `rollout outputs --env <name>` | Prints the Roblox IDs for each label, as JSON, YAML or a Luau module, from the selected state backend. |
 | `rollout api call <operation>` | Calls any operation in the spec. `rollout api list` and `rollout api describe` browse them. Built. |
 | `rollout spec status` | Shows the pinned spec and overlay counts. `pull` and `diff` are not CLI subcommands. |
-| `rollout patch new`, `check` | Writes a property patch from `--read`, `--write` or `--omitted-when-unset`, or lists every loaded patch as active or stale. Five patch files are built in. |
+| `rollout patch new`, `check` | Writes a property patch from `--read`, `--write` or `--omitted-when-unset`, or lists every loaded patch as active or stale. Eight patch files are built in. |
 | `rollout state show`, `history`, `rollback`, `mv`, `bind`, `unbind`, `unlock`, `push`, `pull` | Inspects, repairs or copies state; all require `--env <name>`. `bind` adopts a known ID, and `unbind` forgets it without changing the managed resource. |
 | `rollout doctor` | Checks that the credentials work, lists the key scopes the project needs for reading and for applying (Roblox offers no way to ask which scopes a key has), lists what needs a cookie, and reports stale patches. |
 | `rollout check --project <dir> --env <name>` | Reads definitions with GET requests only, without comparing desired values or writing anything. Includes unlistable kinds from state and project-named kinds without a list from the resolved project. Kinds with a list use it. |

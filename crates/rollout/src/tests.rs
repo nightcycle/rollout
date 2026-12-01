@@ -742,14 +742,20 @@ fn describe_names_builtin_overlay_for_ids_and_alias_style_lookup() {
 fn patch_check_lists_builtin_origin_reason_and_active_status() {
     let result = run_plain(&["patch", "check"]);
     assert_eq!(result.code, 0, "{}", result.err);
-    for name in ["legacy-settings-text", "localization-reads-cookie"] {
+    for name in [
+        "analytics-alert-create-required",
+        "asset-create-required",
+        "event-create-required",
+        "legacy-settings-text",
+        "localization-reads-cookie",
+    ] {
         assert!(
             result
                 .out()
                 .contains(&format!("{name} (built-in): active - "))
         );
     }
-    assert_eq!(result.out().lines().count(), 5);
+    assert_eq!(result.out().lines().count(), 8);
     // Built-in overlays are listed in file-name order.
     let first = rollout_overlay::builtin().unwrap()[0].name.clone();
     assert!(

@@ -10,7 +10,8 @@ section: assets
 read:
   main:
     op: GET apis/assets/v1/assets/{assetId}
-    params: { assetId: $id }
+    # "Include the `readMask` parameter for additional asset metadata."
+    params: { assetId: $id, readMask: "description,displayName" }
 
 create:
   op: POST apis/assets/v1/assets
