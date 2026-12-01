@@ -242,24 +242,27 @@ badges:
 
 ## `secrets`
 
-A secret stored for the experience. The value cannot be written until rollout can encrypt it.
+A secret stored for the experience, whose value is sealed from an environment variable.
 
-The label is your choice. `rollout import` derives a label from `item` at `/id`, in lower camel case.
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `DISCORD_WEBHOOK`.
 
 `rollout import` can discover items of this kind.
-rollout cannot create one.
+rollout can create one.
 Removing one from the project calls Roblox to remove it (`DELETE apis/cloud/v2/universes/{universeId}/secrets/{secretId}`), then drops it from state. Roblox's document says deleting a secret is permanent and cannot be undone.
 rollout does not manage the order of items.
 
 ```yaml
 secrets:
-  example:
+  DISCORD_WEBHOOK:
+    value:
+      env: SECRET_VALUE
     domain: "..."
 ```
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
-| `domain` | string |  |  |  |
+| `value` | sealed |  |  | write-only: name an environment variable, not the value; it is encrypted and sent when the item is created, and afterwards only with `--rewrite` |
+| `domain` | string |  |  | in doubt: Whether Roblox accepts an update that carries the domain alone, without the value and its key ID, has not been tried. |
 
 ## `notifications`
 

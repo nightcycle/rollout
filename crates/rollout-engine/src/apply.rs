@@ -16,8 +16,9 @@ use rollout_resources::{
     Definition, Difference, FreshValue, Observed, ParamContext, PropertyKind, ReadRef, RemoveDef,
     Sources, WaitCall, WriteBody, WriteCall, compare, create_carries_nothing, finish_then,
     fresh_reads, listing_uses_context, missing_required, observe_property, plan_create, plan_order,
-    plan_remove, plan_update_target, reading_uses_context, reads_item, reported_failure, sent_with,
-    sources_needed, then_reads, update_targets, writing_uses_context,
+    plan_remove, plan_update_target, reading_uses_context, reads_item, reported_failure,
+    resolve_params, sealed_variable, sent_with, sources_needed, then_reads, update_targets,
+    writing_uses_context,
 };
 use rollout_state::{
     FileBinding, State, StateStore, StoreError, acquire_lock, release_lock, renew_lock,
@@ -27,12 +28,13 @@ use sha2::{Digest, Sha256};
 
 use crate::companions::{Known, together, unread_names};
 use crate::plan::{
-    Action, LiveFile, OrderPlan, Plan, PlanInput, PlannedUpload, ResourcePlan, Skipped, plan,
+    Action, LiveFile, OrderPlan, Plan, PlanInput, PlannedUpload, ResourcePlan, Skipped, plan_with,
 };
 use crate::reader::{
     ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items,
     read_fresh, read_sources, unread_reason,
 };
+use crate::seal::{Sealing, not_set_reason, seal};
 
 const PURCHASE_REASON: &str = "creating this can cost Robux; pass --allow-purchases";
 const PUBLISH_REASON: &str = "needs --publish";
@@ -90,6 +92,28 @@ pub struct ApplyInput<'a> {
     pub universe: &'a str,
     pub project_dir: &'a Path,
     pub options: ApplyOptions<'a>,
+}
+
+/// Why a call's sealed values could not be made.
+enum Unsealable {
+    /// The variable has nothing in it: the call is not made.
+    Skip { property: String, reason: String },
+    /// The value could not be sealed, or the key could not be read.
+    Fail(String),
+}
+
+/// What a failed call that carried a sealed value adds: Roblox may have refused the key, which
+/// changes now and then.
+fn rotated_key_hint(definition: &Definition, call: &WriteCall) -> &'static str {
+    if call.properties.iter().any(|name| {
+        definition
+            .property(name)
+            .is_some_and(|p| matches!(p.kind, PropertyKind::Sealed { .. }))
+    }) {
+        "; if Roblox refused the public key, run rollout plan again"
+    } else {
+        ""
+    }
 }
 
 /// What happened to one resource.
@@ -295,7 +319,19 @@ pub async fn apply<T: Transport, C: Clock, S: StateStore>(
     version: &mut Option<String>,
     store: &S,
 ) -> Result<ApplyReport, EngineError> {
-    let planned = plan(
+    apply_with(client, input, state, version, store, &Sealing::none()).await
+}
+
+/// As `apply`, with the environment sealed values are taken from and the `--rewrite` arguments.
+pub async fn apply_with<T: Transport, C: Clock, S: StateStore>(
+    client: &Client<T, C>,
+    input: &ApplyInput<'_>,
+    state: &mut State,
+    version: &mut Option<String>,
+    store: &S,
+    sealing: &Sealing<'_>,
+) -> Result<ApplyReport, EngineError> {
+    let planned = plan_with(
         client,
         &PlanInput {
             definitions: input.definitions,
@@ -304,9 +340,10 @@ pub async fn apply<T: Transport, C: Clock, S: StateStore>(
             universe: input.universe,
             project_dir: input.project_dir,
         },
+        sealing,
     )
     .await?;
-    apply_plan(client, input, &planned, state, version, store).await
+    apply_plan_with(client, input, &planned, state, version, store, sealing).await
 }
 
 /// Carries out a plan that was already made, so a caller can show it and ask before anything is
@@ -334,6 +371,29 @@ pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
     state: &mut State,
     version: &mut Option<String>,
     store: &S,
+) -> Result<ApplyReport, EngineError> {
+    apply_plan_with(
+        client,
+        input,
+        planned,
+        state,
+        version,
+        store,
+        &Sealing::none(),
+    )
+    .await
+}
+
+/// As `apply_plan`, with the environment sealed values are taken from. The value of a variable is
+/// read only when the call that sends it is built ("A sealed value" in `docs/13`).
+pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
+    client: &Client<T, C>,
+    input: &ApplyInput<'_>,
+    planned: &Plan,
+    state: &mut State,
+    version: &mut Option<String>,
+    store: &S,
+    sealing: &Sealing<'_>,
 ) -> Result<ApplyReport, EngineError> {
     if !planned.has_changes() {
         return Ok(ApplyReport {
@@ -382,6 +442,7 @@ pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
     let mut applier = Applier {
         client,
         input,
+        sealing,
         store,
         state,
         version,
@@ -574,6 +635,8 @@ impl Work {
 struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     client: &'a Client<T, C>,
     input: &'a ApplyInput<'i>,
+    /// Where a sealed value's variable is looked up, only when its call is built.
+    sealing: &'a Sealing<'a>,
     store: &'a S,
     state: &'a mut State,
     version: &'a mut Option<String>,
@@ -1170,6 +1233,49 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         Ok(result)
     }
 
+    /// The values a call is built from, with each sealed value's `{ env: NAME }` replaced by the
+    /// variable's value sealed to the public key and encoded in base64. The variable is read here,
+    /// now, and the plaintext lives only until it has been sealed: what comes back, and what the
+    /// plan and state hold, never has it.
+    fn seal_values(
+        &self,
+        definition: &Definition,
+        values: &[(String, Value)],
+        context: &ParamContext<'_>,
+    ) -> Result<Vec<(String, Value)>, Unsealable> {
+        let mut out = Vec::with_capacity(values.len());
+        for (name, value) in values {
+            let Some(PropertyKind::Sealed { seal: key }) =
+                definition.property(name).map(|p| &p.kind)
+            else {
+                out.push((name.clone(), value.clone()));
+                continue;
+            };
+            let Some(variable) = sealed_variable(value) else {
+                return Err(Unsealable::Fail(format!(
+                    "{name}: expected the environment variable that holds the value: value: {{ env: NAME }}"
+                )));
+            };
+            let Some(secret) = self.sealing.secret(variable) else {
+                return Err(Unsealable::Skip {
+                    property: name.clone(),
+                    reason: not_set_reason(variable),
+                });
+            };
+            let public_key = resolve_params(&[("seal".to_owned(), key.clone())], context)
+                .map_err(|message| Unsealable::Fail(format!("{name}: {message}")))?
+                .remove("seal")
+                .and_then(|key| key.as_str().map(str::to_owned))
+                .ok_or_else(|| {
+                    Unsealable::Fail(format!("{name}: the public key to seal to has no text"))
+                })?;
+            let sealed = seal(&public_key, &secret)
+                .map_err(|error| Unsealable::Fail(format!("{name}: {error}")))?;
+            out.push((name.clone(), Value::String(sealed)));
+        }
+        Ok(out)
+    }
+
     /// Create an item, and settle its pending create: when the item's ID was bound, the entry went
     /// with that save; when nothing was made, it goes at the next save; when the create may have
     /// been made (no answer, a 5xx), it stays, and a plan will not create the address again.
@@ -1290,13 +1396,25 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
             return Ok(());
         }
-        let (call, left) = match plan_create(definition, &desired, &context) {
+        let to_send = match self.seal_values(definition, &desired, &context) {
+            Ok(values) => values,
+            Err(Unsealable::Skip { reason, .. }) => {
+                skip(result, work, RESOURCE_CREATE, reason);
+                return Ok(());
+            }
+            Err(Unsealable::Fail(message)) => {
+                fail(result, work, message);
+                return Ok(());
+            }
+        };
+        let (call, left) = match plan_create(definition, &to_send, &context) {
             Ok(found) => found,
             Err(message) => {
                 fail(result, work, message);
                 return Ok(());
             }
         };
+        drop(to_send);
         let (outcome, files, identity) = match self.send(&call).await {
             Sent::Made(outcome, files, identity) => (outcome, files, identity),
             Sent::NotMade(reason) => {
@@ -1308,7 +1426,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 if fate == Fate::Unknown {
                     self.unknown_outcome.insert(rp.address.clone());
                 }
-                fail(result, work, message);
+                fail(
+                    result,
+                    work,
+                    format!("{message}{}", rotated_key_hint(definition, &call)),
+                );
                 return Ok(());
             }
         };
@@ -1576,13 +1698,26 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 context: &ctx.values,
                 fresh: &fresh,
             };
-            let call = match plan_update_target(definition, values, name, &context) {
+            let to_send = match self.seal_values(definition, values, &context) {
+                Ok(sealed) => sealed,
+                Err(Unsealable::Skip { property, reason }) => {
+                    skip(result, work, &property, reason);
+                    work.blocked = true;
+                    continue;
+                }
+                Err(Unsealable::Fail(message)) => {
+                    fail(result, work, message);
+                    return;
+                }
+            };
+            let call = match plan_update_target(definition, &to_send, name, &context) {
                 Ok(call) => call,
                 Err(message) => {
                     fail(result, work, message);
                     return;
                 }
             };
+            drop(to_send);
             match self.send(&call).await {
                 Sent::Made(outcome, files, identity) => {
                     if let Err(message) = self.follow_up(definition, id, ctx, &call, &outcome).await
@@ -1602,7 +1737,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     work.blocked = true;
                 }
                 Sent::Failed(message, _, _) => {
-                    fail(result, work, message);
+                    fail(
+                        result,
+                        work,
+                        format!("{message}{}", rotated_key_hint(definition, &call)),
+                    );
                     return;
                 }
             }
@@ -2298,11 +2437,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .property(name)
                 .is_some_and(|p| matches!(p.kind, PropertyKind::File { .. }))
         };
+        // A sealed value has no read: there is nothing to confirm it with.
+        let is_sealed = |name: &str| {
+            definition
+                .property(name)
+                .is_some_and(|p| matches!(p.kind, PropertyKind::Sealed { .. }))
+        };
         let mut names: Vec<&str> = result
             .written
             .iter()
             .map(String::as_str)
-            .filter(|n| !is_file(n))
+            .filter(|n| !is_file(n) && !is_sealed(n))
             .collect();
         names.extend(work.pending.iter().map(|f| f.property.as_str()));
         // An item named by the project that has a list is confirmed by the list, so a create
@@ -2372,7 +2517,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             let Some(property) = definition.property(name) else {
                 continue;
             };
-            if is_file(name) {
+            if is_file(name) || is_sealed(name) {
                 continue;
             }
             let Some((_, desired)) = work.values.iter().find(|(n, _)| n == name) else {

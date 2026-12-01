@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use serde_json::{Map, Value};
 
-use crate::definition::{Definition, ParamValue, PropertyDef, ReadRef, context_name};
+use crate::definition::{Definition, ParamValue, PropertyDef, PropertyKind, ReadRef, context_name};
 use crate::desired::value_eq;
 use crate::observe::Sources;
 
@@ -284,6 +284,22 @@ pub fn writing_uses_context(
     creating: bool,
     removing: bool,
 ) -> bool {
+    // A sealed value is encrypted to a key that a context value reads.
+    if definition
+        .properties
+        .iter()
+        .filter(|(name, _)| names.contains(&name.as_str()))
+        .any(|(_, p)| {
+            matches!(
+                p.kind,
+                PropertyKind::Sealed {
+                    seal: ParamValue::Context(_)
+                }
+            )
+        })
+    {
+        return true;
+    }
     if creating
         && definition
             .create

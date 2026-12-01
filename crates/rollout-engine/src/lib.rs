@@ -9,6 +9,7 @@ pub mod import;
 pub mod plan;
 pub mod project;
 pub mod reader;
+pub mod seal;
 
 #[cfg(test)]
 mod asset_tests;
@@ -37,6 +38,8 @@ mod required_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
+mod secret_tests;
+#[cfg(test)]
 mod shared_source_tests;
 #[cfg(test)]
 mod testing;
@@ -47,7 +50,7 @@ mod words_tests;
 
 pub use apply::{
     ApplyInput, ApplyOptions, ApplyReport, OrderOutcome, OrderResult, Outcome, ResourceResult,
-    STALE_PLAN_MESSAGE, apply, apply_plan, show_value,
+    STALE_PLAN_MESSAGE, apply, apply_plan, apply_plan_with, apply_with, show_value,
 };
 pub use companions::sent_along;
 pub use doctor::{
@@ -61,7 +64,7 @@ pub use import::{
 };
 pub use plan::{
     Action, LiveFile, OrderPlan, Plan, PlanInput, PlannedUpload, PropertyChange, ResourcePlan,
-    Skipped, file_sha256, plan,
+    Skipped, file_sha256, plan, plan_with,
 };
 pub use project::{
     AuthMode, Environment, Head, Project, ProjectError, current_branch, get_path, git_head,
@@ -72,3 +75,4 @@ pub use reader::{
     ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, SharedSources,
     list_items, read_context, read_context_full, read_fresh, read_sources, read_sources_status,
 };
+pub use seal::{SealError, Sealing, Secret, seal};

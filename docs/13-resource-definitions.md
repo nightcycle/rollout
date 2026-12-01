@@ -140,6 +140,7 @@ Rules:
 - A context value that cannot be read (the source failed, the field is missing or null) takes everything that uses it with it, each with the reason: a source is failed, so its properties are unknown; a list cannot be listed; a write is not made, and its resource is reported as failed. Nothing is guessed.
 - A context value is read at most once for a kind in a run, before anything is written. The plan carries the values it read, and the apply uses those for every call it makes; any the plan did not need are read before the first write. Each value is kept or lost on its own: one that failed is read again before the first write, and the ones that were read stay as the plan had them. If an apply changes the very property a context value reads, as changing the source language would, the calls that follow in that run still use the value read at the start.
 - A context value cannot read from `item`: it would differ from one item to the next.
+- `rollout check` and `rollout import` read a kind's context only when a read, the list or a label rule uses it. A value only a write uses, such as the key a secret is sealed to, is read by `plan` and `apply`.
 
 ## Selecting from an array
 
@@ -219,6 +220,7 @@ A property name may contain dots. `socialLinks.discord.title` appears in `rollou
 | `file` | a path relative to the project | `extension`, and `import`: download sources tried in order. See "Files". |
 | `json` | any value: a list, a map, or the two nested | None. See "Whole values". |
 | `time` | an RFC 3339 date and time, such as `2026-12-20T18:00:00Z` | None. Written as the project wrote it, and compared with the live value as instants: Roblox returns `+00:00` where the project wrote `Z`, and the two are the same. Offsets and fractions of a second are taken into account. A project value that is not RFC 3339 is an error at its location before anything is read. A live value that is not one is unknown, with a warning. |
+| `sealed` | `{ env: NAME }`: the environment variable that holds the value | `seal`: a value expression giving the public key, base64, such as `$context.publicKey`. The value is encrypted to that key with LibSodium's sealed box and sent as base64. It has a `write` and no `read`, is never compared, never imported and never printed. It is sent on create, and afterwards only when named by `--rewrite`. See "Sealed values". |
 
 ### Whole values
 
@@ -247,6 +249,41 @@ events:
 - It is read whole from its pointer and written whole to its pointer. A change to one element sends the entire value. A `json` property can be written only into a `json` body.
 - A null, or a missing field on a property marked `omitted-when-unset`, is "not set", and reads as the `default` when there is one. An empty list or map is a value, not "not set".
 - Use it for a field Roblox treats as one value. Do not use it to avoid defining properties: a property with a type is checked, described and compared field by field, and this is not.
+
+### Sealed values
+
+Status: **Proposed**, written 2026-12-01 (decisions 18 to 22 in [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox yet.
+
+Roblox takes a secret's value only encrypted with the experience's public key, and never returns it. A `sealed` property carries such a value.
+
+```yaml
+# resources/secret.yml
+context:
+  publicKey: key:/secret
+  keyId: key:/key_id
+properties:
+  value:
+    type: sealed
+    seal: $context.publicKey
+    write: [create:/secret, value:/secret]
+```
+
+```yaml
+# rollout.yml
+secrets:
+  DISCORD_WEBHOOK:
+    value: { env: DISCORD_WEBHOOK_URL }
+    domain: discord.com
+```
+
+- **The value is never in `rollout.yml`.** The project names an environment variable, as `{ env: NAME }` (letters, digits and underscores, not starting with a digit). A literal is an error at its location, before anything is read: `a secret's value is not written in rollout.yml; name an environment variable: value: { env: NAME }`. The error does not repeat what was written. The binary loads `.env` from the project folder at startup, so a local `.env` works as it does for credentials.
+- **`seal` is a `$context.<name>` expression** for the public key, base64 of 32 bytes. The key and its ID are context values like any other ("Context values"): read once, by the plan or before the first write. A key that is not 32 bytes of base64 fails the call: `the public key Roblox returned is not a 32-byte key`.
+- **It is sent on create, and afterwards only when asked.** rollout cannot read a value back (read grade `none`, [05-resources.md](05-resources.md)), so it cannot tell whether the variable differs from what Roblox holds. A `sealed` property of an item that exists is never compared and never a change. `rollout plan` and `rollout apply` take `--rewrite <address>.<property>`, repeatable, such as `--rewrite secrets.DISCORD_WEBHOOK.value`: send that value again. Naming an address or property the project does not have, a property that is not `sealed`, or an item that does not exist on Roblox yet is a usage error (exit 64) that says which. No fingerprint of the value is kept anywhere, state included.
+- **The plan** shows `value: (sealed, from $NAME)` for a create, and `value: (sealed, from $NAME; sent again because of --rewrite)` for a rewrite. `plan --json` carries `{ "env": "NAME" }` as the value and never the value. When the variable is not set, or is empty, the create or the rewrite is a skip, `the environment variable NAME is not set`, and nothing is sent for it. A secret cannot be created without its value, so the whole create is skipped; and a `sealed` property that writes to `create` and that the project does not set also skips the create: `a secret cannot be created without it: set secrets.X.value`.
+- **Apply** reads the variable only when the call is built, seals it with the key and key ID the plan read, encodes it in base64 and puts it in the body. If the variable is no longer set by then, the call is skipped. If Roblox refuses the call, it fails with Roblox's message and `; if Roblox refused the public key, run rollout plan again`. After a create or a rewrite the value is reported under `wrote:` and is never `unconfirmed`: there is nothing to read.
+- **It travels alone.** A `sealed` property is not a companion of any other property and takes none from a `mask` or a `whole` target: it is in a call only when it is created or rewritten. Put it on its own update target, with the key ID in that target's `fixed`, so that a call that changes another property sends neither the value nor the key ID.
+- **The plaintext goes nowhere else.** It is held in a type whose `Debug` prints `<sealed>`, overwritten when it is dropped, and never in the plan, state, `--json` output, an error, a warning or a debug text.
+- **Import** never writes a `sealed` property. For a kind that has one, it adds one line to its notes: `secrets: values cannot be read; add value: { env: NAME } to create or rewrite one`. **`rollout check`** ignores the property.
 
 ### What a read produces
 
@@ -654,6 +691,7 @@ The rules behind all three:
 - a `remove` target's `op`, `params` and `fixed` pointers exist in the spec, as for any target;
 - a `fixed` value written with `type: integer` goes to a field the request schema types as an integer, and a plain ID goes to one it types as a string;
 - a definition with no `read` has a `list`, and every read in it names `item`;
+- a `sealed` property has a `write` and no `read` (`bad-read` at `properties.<p>.read`, `bad-write` at `properties.<p>.write`), is written only into fields of `json` bodies (`bad-write`), and names a context value of the kind in `seal` (`unknown-context` at `properties.<p>.seal`). It needs `seal` (at `properties.<p>.seal`), and cannot be `read-only`, have a `default`, be `recreate` or `omitted-when-unset`, or have `sent-with`: each is an error when the definition is loaded, at its own key;
 - every `context` entry reads from a source that exists and is not `item`, whose `params` use neither `$context` nor, in a kind with a `list`, `$id`; every `$context.<name>` names an entry;
 - a selection step applies to an array in the response schema whose elements have that member;
 - a `json` target that a property writes with the pointer `/` is written by that property alone, has no `fixed`, `mask` or `whole`, and its request schema is a single value of the property's type, not an object;

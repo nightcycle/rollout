@@ -490,6 +490,11 @@ pub fn written_together(definition: &Definition, name: &str) -> Vec<String> {
     let Some(property) = definition.property(name) else {
         return Vec::new();
     };
+    // A sealed value travels only when its item is created or rewritten: it takes no companions,
+    // and is nobody else's.
+    if matches!(property.kind, PropertyKind::Sealed { .. }) {
+        return Vec::new();
+    }
     let mut out: Vec<String> = Vec::new();
     for (target_name, target) in &definition.update {
         if target.whole {
@@ -499,6 +504,7 @@ pub fn written_together(definition: &Definition, name: &str) -> Vec<String> {
             for (other_name, other) in &definition.properties {
                 if other_name != name
                     && !out.contains(other_name)
+                    && !matches!(other.kind, PropertyKind::Sealed { .. })
                     && target_refs(other, target_name).next().is_some()
                 {
                     out.push(other_name.clone());
@@ -529,7 +535,10 @@ pub fn written_together(definition: &Definition, name: &str) -> Vec<String> {
             continue;
         }
         for (other_name, other) in &definition.properties {
-            if other_name == name || out.contains(other_name) {
+            if other_name == name
+                || out.contains(other_name)
+                || matches!(other.kind, PropertyKind::Sealed { .. })
+            {
                 continue;
             }
             if target_refs(other, target_name)

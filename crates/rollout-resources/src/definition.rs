@@ -183,6 +183,12 @@ pub enum PropertyKind {
     Time,
     /// A whole JSON value, with no schema for its contents.
     Json,
+    /// A value Roblox takes only encrypted, such as a secret's. The project names the environment
+    /// variable that holds it (`{ env: NAME }`); `seal` is the expression that gives the public
+    /// key it is encrypted to. It has a `write` and no `read`, and is never compared or imported.
+    Sealed {
+        seal: ParamValue,
+    },
     Enum {
         values: Vec<EnumValue>,
     },
@@ -1118,6 +1124,7 @@ fn parse_property(
     let type_name = o.required_string("type")?;
     let read_loc = o.at("read");
     let read_value = o.raw("read");
+    let default_key_loc = o.at("default");
     let default = o.raw("default").cloned();
     let read_only = o.boolean("read-only")?.unwrap_or(false);
     let undocumented = o.boolean("undocumented")?.unwrap_or(false);
@@ -1165,6 +1172,21 @@ fn parse_property(
         "boolean" => PropertyKind::Boolean,
         "time" => PropertyKind::Time,
         "json" => PropertyKind::Json,
+        "sealed" => {
+            let seal_loc = o.at("seal");
+            let Some(seal) = o.raw("seal") else {
+                return invalid(seal_loc, "required key is missing");
+            };
+            match parse_param_value_with(seal, &seal_loc, Expressions::default())? {
+                seal @ ParamValue::Context(_) => PropertyKind::Sealed { seal },
+                _ => {
+                    return invalid(
+                        seal_loc,
+                        "expected the public key as `$context.<name>`: a sealed value is encrypted to a key that a context value reads",
+                    );
+                }
+            }
+        }
         "enum" => {
             let values_loc = o.at("values");
             let Some(values) = o.raw("values") else {
@@ -1196,7 +1218,7 @@ fn parse_property(
             return invalid(
                 type_loc,
                 format!(
-                    "unknown type \"{other}\"; expected string, integer, number, boolean, time, enum, flags, file or json"
+                    "unknown type \"{other}\"; expected string, integer, number, boolean, time, enum, flags, file, json or sealed"
                 ),
             );
         }
@@ -1327,6 +1349,30 @@ fn parse_property(
             sent_with_loc,
             "`sent-with` is about a write, and this property has none",
         );
+    }
+    if matches!(kind, PropertyKind::Sealed { .. }) {
+        for (here, present, what) in [
+            (recreate_loc.clone(), recreate, "recreated"),
+            (
+                sent_with_loc.clone(),
+                !sent_with.is_empty(),
+                "sent with another property",
+            ),
+            (
+                default_key_loc.clone(),
+                default.is_some(),
+                "given a default",
+            ),
+        ] {
+            if present {
+                return invalid(
+                    here,
+                    format!(
+                        "a sealed property is sent only when its item is created or rewritten, so it cannot be {what}"
+                    ),
+                );
+            }
+        }
     }
     if let PropertyKind::Enum { values } = &kind
         && values.iter().all(|v| v.read_only)

@@ -60,7 +60,7 @@ As it turned out: no dashboard was created and the icon was not changed, both re
 
 - Nothing is written to any experience but the sandbox.
 - No price above 0 is ever sent, so nothing is bought.
-- A secret is not created: rollout cannot encrypt a secret's value yet.
+- A secret is not created: rollout cannot encrypt a secret's value yet. (It can since the afternoon of 2026-12-01; a secret's round trip is recorded in `docs/09-verification.md` when it is run.)
 - Nothing is pushed to GitHub. That is a separate question for the owner.
 
 ## Afterwards

@@ -22,7 +22,7 @@ pub use definition::{
     PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, SourceDef, Verified,
     list_filters_resolve, list_item_matches,
 };
-pub use desired::{Difference, compare, normalize_desired};
+pub use desired::{Difference, compare, is_variable_name, normalize_desired, sealed_variable};
 pub use helpers::{
     ContextValues, FreshValue, ParamContext, context_sources, importing_uses_context,
     labelling_uses_context, listing_uses_context, read_failure, reading_uses_context, reads_item,
@@ -65,6 +65,8 @@ mod list_body_tests;
 mod order_tests;
 #[cfg(test)]
 mod required_tests;
+#[cfg(test)]
+mod sealed_tests;
 #[cfg(test)]
 mod tests;
 

@@ -8,7 +8,7 @@ use clap::Args;
 use rollout_client::Credentials;
 use rollout_engine::{
     ApplyInput, ApplyOptions, ApplyReport, EngineError, OrderOutcome, Outcome, PlanInput,
-    STALE_PLAN_MESSAGE,
+    STALE_PLAN_MESSAGE, Sealing,
 };
 use rollout_http::{Clock, Transport};
 use serde_json::{Value, json};
@@ -17,7 +17,8 @@ use crate::api::print_warnings;
 use crate::context::{Loaded, load_context, no_environment_message};
 use crate::import::rfc3339_utc;
 use crate::plan::{
-    add_cautions, add_doubts, engine_message, plan_json, print_text, undocumented_properties,
+    add_cautions, add_doubts, engine_message, error_code, plan_json, print_text,
+    undocumented_properties,
 };
 
 #[derive(Debug, Args)]
@@ -43,6 +44,10 @@ pub struct ApplyArgs {
     /// Print one JSON object on stdout. Requires --yes.
     #[arg(long)]
     json: bool,
+    /// Send a sealed value again, as <section>.<label>.<property>, such as secrets.DISCORD.value.
+    /// May be repeated.
+    #[arg(long, value_name = "ADDRESS.PROPERTY")]
+    rewrite: Vec<String>,
 }
 
 pub(crate) fn now_unix_secs() -> u64 {
@@ -54,6 +59,7 @@ pub(crate) fn now_unix_secs() -> u64 {
 #[allow(clippy::too_many_arguments)]
 pub(crate) async fn run<T: Transport, C: Clock>(
     args: ApplyArgs,
+    env: &dyn Fn(&str) -> Option<String>,
     credentials: Credentials,
     transport: T,
     clock: C,
@@ -68,6 +74,9 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         return crate::EXIT_USAGE;
     }
     if crate::bad_universe(args.universe.as_deref(), err) {
+        return crate::EXIT_USAGE;
+    }
+    if crate::plan::bad_rewrite(&args.rewrite, err) {
         return crate::EXIT_USAGE;
     }
     let mut context = match load_context(
@@ -109,7 +118,11 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         return 1;
     }
 
-    let planned = match rollout_engine::plan(
+    let sealing = Sealing {
+        env,
+        rewrite: &args.rewrite,
+    };
+    let planned = match rollout_engine::plan_with(
         &context.client,
         &PlanInput {
             definitions: &context.definitions,
@@ -118,13 +131,14 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             universe: &context.environment.universe,
             project_dir: &context.dir,
         },
+        &sealing,
     )
     .await
     {
         Ok(planned) => planned,
         Err(error) => {
             let _ = writeln!(err, "error: {}", engine_message(&error));
-            return 1;
+            return error_code(&error);
         }
     };
     let environment = &context.environment.name;
@@ -199,13 +213,14 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             wall_clock: Some(wall_clock),
         },
     };
-    let result = rollout_engine::apply_plan(
+    let result = rollout_engine::apply_plan_with(
         &context.client,
         &input,
         &planned,
         &mut context.state,
         &mut context.state_version,
         &context.store,
+        &sealing,
     )
     .await;
     match result {

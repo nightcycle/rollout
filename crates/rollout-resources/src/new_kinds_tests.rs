@@ -69,12 +69,15 @@ fn secret_shape() {
     assert_eq!(d.section.as_deref(), Some("secrets"));
     assert_eq!(d.parent.as_deref(), Some("experience"));
     assert!(!d.singleton);
-    assert!(d.read.is_empty());
-    assert!(source_names(&d).is_empty());
+    // A secret is named by the project: its label is its ID, as written.
+    assert!(d.id_is_label());
+    assert!(d.label.is_none());
+    // The public key is read once, for the context; no property reads from it.
+    assert_eq!(source_names(&d), ["key"]);
     assert!(sources_needed(&d, None).is_empty());
     assert!(reads_item(&d, None));
-    assert_eq!(update_names(&d), ["main"]);
-    assert!(d.create.is_none());
+    assert_eq!(update_names(&d), ["main", "value"]);
+    assert!(d.create.is_some());
     let RemoveDef::Call(remove) = &d.remove else {
         panic!("a secret is removed by a call, found {:?}", d.remove);
     };
@@ -116,11 +119,11 @@ fn every_writable_property_has_a_write() {
             );
         }
     }
-    // The secret's value, `secret` and `key_id` in the spec, is not a property: it is never
-    // returned and rollout cannot encrypt it yet.
+    // The secret's value, `secret` in the spec, is a sealed property: written, never returned.
+    // `key_id` is not a property: it is the key's ID, sent with the value.
     let d = secret();
     let names: Vec<&str> = d.properties.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, ["domain"]);
+    assert_eq!(names, ["value", "domain"]);
 }
 
 #[test]
@@ -134,8 +137,8 @@ fn secret_label_and_observe() {
         "update_time": "2026-01-02T00:00:00Z"
     });
     let s = sources("item", item);
-    assert_eq!(suggest_label(&d, &s, &BTreeSet::new()), "stripeKey");
     let out = observed(&d, &s);
+    // The value is not observed at all: Roblox does not return it.
     assert_eq!(
         out,
         [(
@@ -170,9 +173,35 @@ fn secret_update_sends_the_domain_without_a_mask() {
 }
 
 #[test]
-fn secret_has_no_create() {
-    let err = plan_create(&secret(), &[], &context()).unwrap_err();
-    assert!(err.contains("no `create`"), "{err}");
+fn secret_create_sends_the_name_the_key_id_and_the_sealed_value() {
+    let d = secret();
+    let keys = [
+        ("publicKey".to_owned(), Ok("KEY".to_owned())),
+        ("keyId".to_owned(), Ok("k1".to_owned())),
+    ];
+    let context = ParamContext {
+        id: Some("DISCORD_WEBHOOK"),
+        context: &keys,
+        ..context()
+    };
+    let (call, left) = plan_create(
+        &d,
+        &desired(&[("value", json!("SEALED")), ("domain", json!("*"))]),
+        &context,
+    )
+    .unwrap();
+    assert!(left.is_empty());
+    assert_eq!(call.op, "POST apis/cloud/v2/universes/{universeId}/secrets");
+    assert_eq!(
+        call.body,
+        WriteBody::Json(json!({
+            "id": "DISCORD_WEBHOOK",
+            "key_id": "k1",
+            "secret": "SEALED",
+            "domain": "*"
+        }))
+    );
+    assert_eq!(call.properties, ["value", "domain"]);
 }
 
 #[test]

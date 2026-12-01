@@ -955,7 +955,8 @@ fn a_body_none_target_without_value_is_still_written_only_by_write_when() {
 }
 
 #[test]
-fn only_the_experience_thumbnails_and_languages_use_context_among_the_builtin_definitions() {
+fn only_the_experience_thumbnails_languages_and_secrets_use_context_among_the_builtin_definitions()
+{
     // `builtin_tests` validates each of them against the spec with its overlay.
     for definition in builtin().unwrap() {
         let names: Vec<&str> = definition
@@ -971,6 +972,10 @@ fn only_the_experience_thumbnails_and_languages_use_context_among_the_builtin_de
             // the source language out of their lists.
             assert_eq!(names, ["language"], "{}", definition.kind);
             assert_eq!(context_sources(&definition), ["language"]);
+        } else if definition.kind == "secret" {
+            // A secret is sealed to the experience's public key, and sent with the ID of that key.
+            assert_eq!(names, ["publicKey", "keyId"]);
+            assert_eq!(context_sources(&definition), ["key"]);
         } else {
             assert!(names.is_empty(), "{}", definition.kind);
         }

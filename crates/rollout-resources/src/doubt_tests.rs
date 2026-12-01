@@ -153,13 +153,13 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
         }
         assert_eq!(updates, count);
     }
-    // Four unresolved original doubts, fifteen untried attribute updates, and the scoring
-    // configuration's custom weights, seen only empty.
+    // Four unresolved original doubts, fifteen untried attribute updates, the scoring
+    // configuration's custom weights, seen only empty, and the update of a secret's domain alone.
     let count: usize = builtin()
         .unwrap()
         .iter()
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    assert_eq!(count, 20);
+    assert_eq!(count, 21);
 }

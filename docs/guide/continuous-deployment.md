@@ -36,6 +36,8 @@ rollout doctor --env staging --offline
 
 **A cookie, only where needed.** Doctor's `Needs a cookie` and `Needs a cookie to write` sections name the properties your project sets that need one. If required, pass a separate secret through `ROBLOSECURITY`. Prefer the key, use `auth: key-only` when the project needs no cookie, and keep this full account login out of shared CI settings unless you must; see [Authentication](authentication.md#the-cookie-is-a-full-login).
 
+**The values of secrets.** A secret's value is not in `rollout.yml`: the file names an environment variable (`value: { env: DISCORD_WEBHOOK_URL }`), and the job supplies it. Store the value as a CI secret and pass it to the step that runs `rollout plan` or `rollout apply`, for example `env: DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}` in GitHub Actions, as the API key is passed. A variable that is not set skips the create with `the environment variable DISCORD_WEBHOOK_URL is not set`. rollout sends a value when it creates a secret, and afterwards only when the job says so with `--rewrite secrets.DISCORD_WEBHOOK.value`; a job that should rotate a value does so on purpose, with that flag.
+
 **Persistent state and the project files.** Check out `rollout.yml`, its `patches/`, and every file it references, or build those files before planning. Paths are relative to the project folder. State needs one of the two arrangements below.
 
 ## State in CI

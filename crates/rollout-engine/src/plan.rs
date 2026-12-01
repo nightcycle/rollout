@@ -11,7 +11,7 @@ use rollout_lenient::{Presence, Reader, Warnings};
 use rollout_resources::{
     ContextValues, Definition, Difference, Observed, ParamContext, PropertyDef, PropertyKind,
     Sources, compare, listing_uses_context, missing_required, normalize_desired, observe_property,
-    reading_uses_context, reads_item, sources_needed,
+    reading_uses_context, reads_item, sealed_variable, sources_needed,
 };
 use rollout_state::{ResourceState, State};
 use serde_json::{Map, Value, json};
@@ -22,6 +22,7 @@ use crate::reader::{
     ContextCache, EngineError, ItemRead, LiveItem, ReadContext, list_items, read_sources_status,
     unread_reason,
 };
+use crate::seal::{Sealing, not_set_reason};
 
 /// What `plan` needs.
 pub struct PlanInput<'a> {
@@ -333,6 +334,45 @@ fn is_file(property: &PropertyDef) -> bool {
     matches!(property.kind, PropertyKind::File { .. })
 }
 
+fn is_sealed(property: &PropertyDef) -> bool {
+    matches!(property.kind, PropertyKind::Sealed { .. })
+}
+
+/// What the plan needs of the environment and of `--rewrite`, with the rewrites already matched to
+/// the items and properties the project names.
+struct Seals<'a> {
+    sealing: &'a Sealing<'a>,
+    /// `(address, property)` for each `--rewrite`.
+    rewrites: Vec<(String, String)>,
+}
+
+impl Seals<'_> {
+    fn rewrites(&self, address: &str, property: &str) -> bool {
+        self.rewrites
+            .iter()
+            .any(|(a, p)| a == address && p == property)
+    }
+
+    /// A `--rewrite` of an item that Roblox does not have yet is a usage error: the create sends
+    /// the value anyway.
+    fn refuse_new_item(&self, address: &str) -> Result<(), EngineError> {
+        match self.rewrites.iter().find(|(a, _)| a == address) {
+            Some((_, property)) => Err(EngineError::Usage {
+                message: format!(
+                    "--rewrite {address}.{property}: {address} does not exist on Roblox yet; it is created with its value, so there is nothing to send again"
+                ),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// The reason a sealed value cannot be sent: the variable it names has nothing in it.
+    fn missing(&self, value: &Value) -> Option<String> {
+        let variable = sealed_variable(value)?;
+        (!self.sealing.is_set(variable)).then(|| not_set_reason(variable))
+    }
+}
+
 /// What a file property's local hash says, before any live read.
 enum FileCheck {
     /// Needs the live identity to decide.
@@ -439,6 +479,7 @@ async fn plan_existing<T: Transport, C: Clock>(
     input: &PlanInput<'_>,
     warnings: &mut Warnings,
     identify: Option<&str>,
+    seals: &Seals<'_>,
 ) -> Result<Existing, EngineError> {
     // Hash files first, so a missing file stops the plan before any call.
     let mut files: BTreeMap<&str, FileCheck> = BTreeMap::new();
@@ -476,6 +517,8 @@ async fn plan_existing<T: Transport, C: Clock>(
                     .property(n)
                     .is_some_and(|p| identity_in_response(definition, p))
         })
+        // A sealed value is never read: nothing is compared, so nothing is asked for.
+        .filter(|n| !definition.property(n).is_some_and(is_sealed))
         .collect();
     // A property that another lists under `sent-with` is read when the project does not set it:
     // it travels with a change, with its live value. What it lists in turn is read too. A file is
@@ -573,6 +616,25 @@ async fn plan_existing<T: Transport, C: Clock>(
         };
         if let Some(FileCheck::Settled(change, _)) = files.get(name.as_str()) {
             changes.push(change.clone());
+            continue;
+        }
+        // A sealed value cannot be read back, so it is never compared. It is sent again only when
+        // the person asked for it.
+        if is_sealed(property) {
+            if seals.rewrites(address, name) {
+                match seals.missing(value) {
+                    Some(reason) => skipped.push(Skipped {
+                        name: name.clone(),
+                        reason,
+                    }),
+                    None => changes.push(PropertyChange {
+                        name: name.clone(),
+                        from: None,
+                        to: value.clone(),
+                        note: Some("sent again because of --rewrite".to_owned()),
+                    }),
+                }
+            }
             continue;
         }
         let observed = observe_property(name, property, &sources, address, warnings);
@@ -979,7 +1041,9 @@ fn plan_create<T: Transport, C: Clock>(
     desired: &Desired,
     input: &PlanInput<'_>,
     id: Option<&str>,
+    seals: &Seals<'_>,
 ) -> Result<ResourcePlan, EngineError> {
+    seals.refuse_new_item(address)?;
     if definition.create.is_none() {
         return Ok(skipped_resource(
             definition,
@@ -990,6 +1054,39 @@ fn plan_create<T: Transport, C: Clock>(
                 name: "(create)".to_owned(),
                 reason: cannot_create(definition, address),
             }],
+        ));
+    }
+    // A sealed value is what the create carries that cannot be left out: a secret cannot be made
+    // without it, and with no value to seal nothing is sent for the item at all.
+    let mut unsendable: Vec<Skipped> = Vec::new();
+    for (name, property) in &definition.properties {
+        if !is_sealed(property) {
+            continue;
+        }
+        match desired.iter().find(|(n, _)| n == name) {
+            None if property.write.iter().any(|r| r.target == "create") => {
+                unsendable.push(Skipped {
+                    name: name.clone(),
+                    reason: format!(
+                        "a {} cannot be created without it: set {address}.{name}",
+                        definition.kind
+                    ),
+                });
+            }
+            None => {}
+            Some((_, value)) => {
+                if let Some(reason) = seals.missing(value) {
+                    unsendable.push(Skipped {
+                        name: name.clone(),
+                        reason,
+                    });
+                }
+            }
+        }
+    }
+    if !unsendable.is_empty() {
+        return Ok(skipped_resource(
+            definition, address, id, desired, unsendable,
         ));
     }
     // A create with nothing to carry is not made. With nothing for an update target to write
@@ -1122,10 +1219,21 @@ fn hold_for_pending(state: &State, mut plan: ResourcePlan) -> ResourcePlan {
     plan
 }
 
-/// Work out what would change. Reads from Roblox through `client`; writes nothing anywhere.
+/// Work out what would change. Reads from Roblox through `client`; writes nothing anywhere. A
+/// sealed value has no environment here, so a secret to be created is skipped: see `plan_with`.
 pub async fn plan<T: Transport, C: Clock>(
     client: &Client<T, C>,
     input: &PlanInput<'_>,
+) -> Result<Plan, EngineError> {
+    plan_with(client, input, &Sealing::none()).await
+}
+
+/// As `plan`, with the environment sealed values are taken from and the `--rewrite` arguments
+/// ("A sealed value" in `docs/13`). The plan holds the name of each variable and never its value.
+pub async fn plan_with<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    input: &PlanInput<'_>,
+    sealing: &Sealing<'_>,
 ) -> Result<Plan, EngineError> {
     let known: Vec<&str> = input
         .definitions
@@ -1194,6 +1302,12 @@ pub async fn plan<T: Transport, C: Clock>(
         checked.push((definition, section_key, parsed));
     }
 
+    // `--rewrite` is checked against the project before anything is read.
+    let seals = Seals {
+        sealing,
+        rewrites: resolve_rewrites(&checked, sealing.rewrite)?,
+    };
+
     // Second pass: read live values and compare.
     let mut warnings = Warnings::new();
     let mut resources = Vec::new();
@@ -1218,6 +1332,7 @@ pub async fn plan<T: Transport, C: Clock>(
                         input,
                         &mut warnings,
                         None,
+                        &seals,
                     )
                     .await?
                     .plan,
@@ -1245,13 +1360,14 @@ pub async fn plan<T: Transport, C: Clock>(
                             &mut cache,
                             &mut warnings,
                             &mut listed,
+                            &seals,
                         )
                         .await?,
                     );
                 }
                 None => resources.push(hold_for_pending(
                     input.state,
-                    plan_create(client, definition, address, desired, input, None)?,
+                    plan_create(client, definition, address, desired, input, None, &seals)?,
                 )),
                 Some(bound) => {
                     let names: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
@@ -1281,6 +1397,7 @@ pub async fn plan<T: Transport, C: Clock>(
                         input,
                         &mut warnings,
                         None,
+                        &seals,
                     )
                     .await?
                     .plan;
@@ -1352,6 +1469,7 @@ pub async fn plan<T: Transport, C: Clock>(
 /// it is not. A source under `read` then only feeds a context value or a property, and is not the
 /// read that identifies the item. Without a `list`, the first source under `read` that is not
 /// `optional` decides.
+#[allow(clippy::too_many_arguments)]
 async fn plan_named<T: Transport, C: Clock>(
     client: &Client<T, C>,
     definition: &Definition,
@@ -1360,6 +1478,7 @@ async fn plan_named<T: Transport, C: Clock>(
     cache: &mut ContextCache,
     warnings: &mut Warnings,
     listed: &mut Option<Result<Vec<LiveItem>, String>>,
+    seals: &Seals<'_>,
 ) -> Result<ResourcePlan, EngineError> {
     let id = label.as_str();
     // The kind's list says whether the label is there. Only a kind that cannot be listed is told
@@ -1399,6 +1518,7 @@ async fn plan_named<T: Transport, C: Clock>(
         input,
         &mut read_warnings,
         identify,
+        seals,
     )
     .await;
     let existing = match existing {
@@ -1435,8 +1555,9 @@ async fn plan_named<T: Transport, C: Clock>(
         }
         return Ok(plan);
     }
+    seals.refuse_new_item(address)?;
     if definition.create.is_some() {
-        return plan_create(client, definition, address, desired, input, Some(id));
+        return plan_create(client, definition, address, desired, input, Some(id), seals);
     }
     Ok(ResourcePlan {
         address: address.clone(),
@@ -1455,6 +1576,73 @@ async fn plan_named<T: Transport, C: Clock>(
         live: Vec::new(),
         uploads: Vec::new(),
     })
+}
+
+/// A kind with its section key and each item the project names: label, address and properties.
+type Checked<'a> = (&'a Definition, &'a str, Vec<(String, String, Desired)>);
+
+/// What each `--rewrite <address>.<property>` names, checked against the project: the item is one
+/// the project has, the property is a sealed property of its kind, and the project sets it. The
+/// item must also exist on Roblox, which the plan finds out as it reads.
+fn resolve_rewrites(
+    checked: &[Checked<'_>],
+    rewrite: &[String],
+) -> Result<Vec<(String, String)>, EngineError> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for argument in rewrite {
+        let usage = |why: String| EngineError::Usage {
+            message: format!("--rewrite {argument}: {why}"),
+        };
+        // The longest address the argument starts with, since a label may itself hold a dot.
+        let mut found: Option<(&Definition, &String, &Desired, &str)> = None;
+        let mut section_named = false;
+        for (definition, section_key, parsed) in checked {
+            if definition.singleton || !argument.starts_with(&format!("{section_key}.")) {
+                continue;
+            }
+            section_named = true;
+            for (_, address, desired) in parsed {
+                let Some(property) = argument
+                    .strip_prefix(address.as_str())
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .filter(|rest| !rest.is_empty())
+                else {
+                    continue;
+                };
+                if found.is_none_or(|(_, longest, _, _)| address.len() > longest.len()) {
+                    found = Some((definition, address, desired, property));
+                }
+            }
+        }
+        let Some((definition, address, desired, property)) = found else {
+            return Err(usage(if section_named {
+                "no item of that name is in rollout.yml; write <section>.<label>.<property>, such as secrets.DISCORD.value".to_owned()
+            } else {
+                "write <section>.<label>.<property>, such as secrets.DISCORD.value".to_owned()
+            }));
+        };
+        let Some(definition_property) = definition.property(property) else {
+            return Err(usage(format!(
+                "a {} has no property `{property}`",
+                definition.kind
+            )));
+        };
+        if !is_sealed(definition_property) {
+            return Err(usage(format!(
+                "`{property}` is not a sealed property; --rewrite sends a sealed value again, and nothing else"
+            )));
+        }
+        if !desired.iter().any(|(name, _)| name == property) {
+            return Err(usage(format!(
+                "rollout.yml does not set {address}.{property}; add {property}: {{ env: NAME }}"
+            )));
+        }
+        let entry = (address.clone(), property.to_owned());
+        if !out.contains(&entry) {
+            out.push(entry);
+        }
+    }
+    Ok(out)
 }
 
 /// The kind's live items, listed the first time and then kept in `listed`.

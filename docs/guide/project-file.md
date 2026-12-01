@@ -214,6 +214,26 @@ A config change overwrites a draft and then publishes it immediately. For an upd
 
 The order of labels under `thumbnails` is the wanted order, for the experience's source language. **Roblox refused its per-language upload, alt text, order and delete calls live on 2026-12-01.** The documented upload with no language was accepted, but returned an ID the thumbnail list does not use. rollout reads and imports these thumbnails but cannot write them; the plan still carries the warning under those changes. Roblox also refused the source-language upload for `experience.icon`, and no other documented call sets it. Icons under `icons` and thumbnails for other languages were not tried. Whether Roblox's list order is the display order remains untested.
 
+## Secrets
+
+A secret's value is never written in `rollout.yml`. Name an environment variable instead, and rollout reads it when it makes the call:
+
+```yaml
+secrets:
+  DISCORD_WEBHOOK:
+    value: { env: DISCORD_WEBHOOK_URL }
+    domain: discord.com
+```
+
+The label is the secret's ID on Roblox, as written: letters, digits and underscores, 1 to 64 characters, not starting with a digit. A local `.env` file in the project folder fills the variable, as it does for credentials.
+
+- **Creating.** When the secret does not exist, rollout encrypts the value with the experience's public key (LibSodium's sealed box), and sends it with the key's ID. The plan shows `value: (sealed, from $DISCORD_WEBHOOK_URL)`, never the value. If the variable is not set, the create is skipped: `the environment variable DISCORD_WEBHOOK_URL is not set`.
+- **After that.** Roblox never returns a secret's value, so rollout cannot tell whether the variable has changed, and it does not guess: an existing secret's value is not sent, and is never a change. To send it again, name it: `rollout apply --rewrite secrets.DISCORD_WEBHOOK.value` (the same flag works on `rollout plan`, and may be repeated). Naming something that does not exist, a property that is not a secret's value, or a secret not created yet is a usage error that says which.
+- **Nothing derived from the value is kept.** State holds no hash of it. If Roblox rotates the experience's public key between the plan and the apply, the call fails with Roblox's message; run the plan again.
+- **A literal value is refused** with its location, before anything is read: `a secret's value is not written in rollout.yml; name an environment variable: value: { env: NAME }`.
+- **Import** brings each secret's `domain` and no value, and says so: `secrets: values cannot be read; add value: { env: NAME } to create or rewrite one`.
+- The update of a secret's `domain` alone, without the value, has not been tried against Roblox; the plan marks it `in doubt`.
+
 ## Removing a resource
 
 When a label is in state but not in your file, plan shows `- address (remove)` and apply removes it. Deleting a whole section from the file removes every label in it. Leaving out the `experience` section removes nothing. It only means nothing is managed there.
@@ -247,7 +267,7 @@ Once an item is dropped from state, a label with the same name in your file woul
 
 ## Which sections can create
 
-rollout cannot create an experience, place, secret or log attribute rule. Create them on Roblox, then run `rollout import`. The experience is always selected by the environment's universe ID. An unbound label under `places`, `secrets` or `logAttributeRules` is shown in the plan as a skip, not a create, with `rollout cannot create a <kind>: create it on Roblox, then run rollout import`. A kind that cannot be listed, such as `plugins`, says `rollout cannot create a plugin: adopt an existing one with rollout state bind plugins.editor <id>` instead. A skip is not a change: `rollout plan --detailed-exitcode` does not count it.
+rollout cannot create an experience, place or log attribute rule. Create them on Roblox, then run `rollout import`. A secret can be created, with its value from an environment variable (see "Secrets"). The experience is always selected by the environment's universe ID. An unbound label under `places` or `logAttributeRules` is shown in the plan as a skip, not a create, with `rollout cannot create a <kind>: create it on Roblox, then run rollout import`. A kind that cannot be listed, such as `plugins`, says `rollout cannot create a plugin: adopt an existing one with rollout state bind plugins.editor <id>` instead. A skip is not a change: `rollout plan --detailed-exitcode` does not count it.
 
 For a kind rollout can create, the plan checks the proposed body against the required fields in the patched spec. If one is missing, it skips the create with a reason such as `Roblox requires name: set passes.vip.name`. Apply checks every built body again, including required fields inside `json` values, and fails a call without sending it if one is missing: `not sent: Roblox requires ...`.
 

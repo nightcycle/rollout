@@ -273,6 +273,7 @@ async fn run_command<T: Transport, C: Clock>(
         Some(Command::Apply(args)) if !version => {
             return apply::run(
                 args,
+                env,
                 Credentials::from_lookup(env),
                 transport,
                 clock,
@@ -312,6 +313,7 @@ async fn run_command<T: Transport, C: Clock>(
         Some(Command::Plan(args)) if !version => {
             return plan::run(
                 args,
+                env,
                 Credentials::from_lookup(env),
                 transport,
                 clock,
@@ -396,6 +398,8 @@ mod state_tests;
 
 #[cfg(test)]
 mod apply_tests;
+#[cfg(test)]
+mod secret_tests;
 
 #[cfg(test)]
 mod outputs_tests;

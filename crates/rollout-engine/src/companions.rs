@@ -43,6 +43,11 @@ pub(crate) fn whole_companions(definition: &Definition, name: &str) -> Vec<Strin
     let Some(property) = definition.property(name) else {
         return Vec::new();
     };
+    // A sealed value is sent only when its item is created or rewritten: it takes no companions
+    // from a `whole` target, and is nobody else's.
+    if matches!(property.kind, PropertyKind::Sealed { .. }) {
+        return Vec::new();
+    }
     let mine = property.write_targets();
     let whole: Vec<&str> = definition
         .update
@@ -55,6 +60,7 @@ pub(crate) fn whole_companions(definition: &Definition, name: &str) -> Vec<Strin
         .iter()
         .filter(|(other, property)| {
             other != name
+                && !matches!(property.kind, PropertyKind::Sealed { .. })
                 && property
                     .write_targets()
                     .iter()

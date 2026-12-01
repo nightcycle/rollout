@@ -132,6 +132,7 @@ fn sample(kind: &PropertyKind) -> Value {
         PropertyKind::File { .. } => json!("4242"),
         PropertyKind::Json => json!([{"name": "sample", "rank": 1}, 2]),
         PropertyKind::Flags { .. } => panic!("seed flags through their members"),
+        PropertyKind::Sealed { .. } => panic!("a sealed value is never read"),
     }
 }
 
@@ -421,6 +422,7 @@ fn replacements(kind: &PropertyKind, original: &Value) -> Vec<(&'static str, Val
         ]),
         PropertyKind::Json => {}
         PropertyKind::Flags { .. } => unreachable!("member targets are booleans"),
+        PropertyKind::Sealed { .. } => unreachable!("a sealed value is never read"),
     }
     table
 }
@@ -674,6 +676,7 @@ fn coerce(kind: &PropertyKind, value: &Value) -> Option<Value> {
             by_text.or(by_number).map(|v| json!(v.name))
         }
         PropertyKind::Flags { .. } => unreachable!("coerce members independently"),
+        PropertyKind::Sealed { .. } => unreachable!("a sealed value is never read"),
     }
 }
 
@@ -960,7 +963,7 @@ fn implied_cases(kind: &PropertyKind, path: &[Step]) -> usize {
         PropertyKind::Integer | PropertyKind::Number => 7,
         PropertyKind::File { .. } | PropertyKind::Boolean => 4,
         PropertyKind::Json => 0,
-        PropertyKind::Flags { .. } => unreachable!(),
+        PropertyKind::Flags { .. } | PropertyKind::Sealed { .. } => unreachable!(),
     };
     13 + typed
         + path

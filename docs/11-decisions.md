@@ -28,6 +28,16 @@ Stated by the project owner on 2026-11-30.
 
 Choices made while writing this plan. None has been confirmed. Each is small enough to change before its milestone.
 
+These five were made by the director on 2026-12-01 for a secret's value, after the project owner approved a cryptography dependency.
+
+| # | Decision |
+|---|---|
+| 18 | A secret's value never appears in `rollout.yml`. The project names an environment variable (`value: { env: DISCORD_WEBHOOK }`); a literal there is an error at its location, before anything is read. |
+| 19 | A secret's value is sent when the secret is created, and afterwards only when asked: `rollout plan` and `rollout apply` take `--rewrite <address>.<property>` (repeatable), such as `--rewrite secrets.DISCORD.value`. rollout cannot read a secret back, so without the flag an existing secret's value is never sent and never shown as a change. |
+| 20 | No fingerprint of a secret's value is kept. State may live in a data store the experience's own scripts can read, and a hash of a short secret can be guessed offline, so state holds nothing derived from the value, and rollout does not try to detect a changed value. |
+| 21 | A secret is named by the project: its ID is the label in `rollout.yml`, verbatim (`id: label`). |
+| 22 | The cryptography dependency is `crypto_box` 0.9 with its `seal` feature (LibSodium's sealed box), and `base64` 0.22 made direct. Nothing else was added: not `zeroize`, not `rand`. |
+
 | Choice | Where | Why |
 |---|---|---|
 | One Cargo workspace of several crates | [02](02-architecture.md) | The repository holds a single Rust package today. Splitting it keeps the client free of any knowledge of resources. |

@@ -131,6 +131,7 @@ pub(super) fn type_name(kind: &PropertyKind) -> &'static str {
         PropertyKind::Enum { .. } => "enum",
         PropertyKind::Flags { .. } => "flags",
         PropertyKind::File { .. } => "file",
+        PropertyKind::Sealed { .. } => "sealed",
     }
 }
 
@@ -297,6 +298,26 @@ fn render(definitions: &[Definition], spec: &Spec) -> String {
                 checked_with_doubt(property),
             ));
         }
+    }
+    let sealed: Vec<String> = definitions
+        .iter()
+        .flat_map(|definition| {
+            definition
+                .properties
+                .iter()
+                .filter(|(_, property)| matches!(property.kind, PropertyKind::Sealed { .. }))
+                .map(|(name, _)| format!("`{}.{name}`", section(definition)))
+        })
+        .collect();
+    if !sealed.is_empty() {
+        lines.extend([
+            String::new(),
+            format!(
+                "**Write-only.** {} {} sealed: Roblox never returns the value, so it is never read, compared or imported. It is encrypted with the experience's public key and sent when the item is created, and afterwards only when `--rewrite` names it.",
+                join_words(&sealed.iter().map(String::as_str).collect::<Vec<_>>()),
+                if sealed.len() == 1 { "is" } else { "are" }
+            ),
+        ]);
     }
     if in_doubt > 0 {
         lines.extend([String::new(), "**In doubt.**".to_owned(), String::new()]);

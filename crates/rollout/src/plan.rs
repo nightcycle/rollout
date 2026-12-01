@@ -7,9 +7,11 @@ use std::path::PathBuf;
 
 use clap::Args;
 use rollout_client::Credentials;
-use rollout_engine::{Action, EngineError, OrderPlan, Plan, PlanInput, ResourcePlan, sent_along};
+use rollout_engine::{
+    Action, EngineError, OrderPlan, Plan, PlanInput, ResourcePlan, Sealing, sent_along,
+};
 use rollout_http::{Clock, Transport};
-use rollout_resources::{Definition, PropertyKind, RemoveDef};
+use rollout_resources::{Definition, PropertyKind, RemoveDef, sealed_variable};
 use rollout_spec::Spec;
 use serde_json::{Value, json};
 
@@ -30,16 +32,44 @@ pub struct PlanArgs {
     /// Exit 2 when the plan has changes.
     #[arg(long)]
     detailed_exitcode: bool,
+    /// Send a sealed value again, as <section>.<label>.<property>, such as secrets.DISCORD.value.
+    /// May be repeated.
+    #[arg(long, value_name = "ADDRESS.PROPERTY")]
+    pub(crate) rewrite: Vec<String>,
+}
+
+/// Checks what `--rewrite` can be checked for without reading anything: each argument names a
+/// property of an item, as `<section>.<label>.<property>`. Says so on `err` and returns true when
+/// one does not.
+pub(crate) fn bad_rewrite(rewrite: &[String], err: &mut dyn Write) -> bool {
+    let mut bad = false;
+    for argument in rewrite {
+        if argument.split('.').filter(|part| !part.is_empty()).count() < 3
+            || argument.starts_with('.')
+            || argument.ends_with('.')
+        {
+            let _ = writeln!(
+                err,
+                "error: --rewrite {argument}: write <section>.<label>.<property>, such as secrets.DISCORD.value"
+            );
+            bad = true;
+        }
+    }
+    bad
 }
 
 pub(crate) async fn run<T: Transport, C: Clock>(
     args: PlanArgs,
+    env: &dyn Fn(&str) -> Option<String>,
     credentials: Credentials,
     transport: T,
     clock: C,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
+    if bad_rewrite(&args.rewrite, err) {
+        return crate::EXIT_USAGE;
+    }
     let context = match load_context(
         &args.project,
         args.env.as_deref(),
@@ -71,11 +101,15 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         universe: &context.environment.universe,
         project_dir: &context.dir,
     };
-    let plan = match rollout_engine::plan(&context.client, &input).await {
+    let sealing = Sealing {
+        env,
+        rewrite: &args.rewrite,
+    };
+    let plan = match rollout_engine::plan_with(&context.client, &input, &sealing).await {
         Ok(plan) => plan,
         Err(error) => {
             let _ = writeln!(err, "error: {}", engine_message(&error));
-            return 1;
+            return error_code(&error);
         }
     };
 
@@ -106,6 +140,14 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         2
     } else {
         0
+    }
+}
+
+/// The exit code for an engine error: a usage error is 64, anything else 1.
+pub(crate) fn error_code(error: &EngineError) -> i32 {
+    match error {
+        EngineError::Usage { .. } => crate::EXIT_USAGE,
+        _ => 1,
     }
 }
 
@@ -441,7 +483,12 @@ fn print_resource(
         let kind = definition
             .and_then(|d| d.property(&change.name))
             .map(|p| &p.kind);
-        let to = show_property_value(&change.to, kind);
+        let sealed = matches!(kind, Some(PropertyKind::Sealed { .. }));
+        let to = if sealed {
+            show_sealed(&change.to, change.note.as_deref())
+        } else {
+            show_property_value(&change.to, kind)
+        };
         let label = if undocumented.contains(&(resource.kind.clone(), change.name.clone())) {
             format!("{} (undocumented)", change.name)
         } else {
@@ -454,7 +501,10 @@ fn print_resource(
             ),
             None => format!("    {label}: {to}"),
         };
-        if let Some(note) = &change.note {
+        // A sealed value carries its note inside its own parentheses.
+        if let Some(note) = &change.note
+            && !sealed
+        {
             line.push_str(&format!("  ({note})"));
         }
         let _ = writeln!(out, "{line}");
@@ -495,6 +545,18 @@ fn print_order(order: &OrderPlan, out: &mut dyn Write) {
         line.push_str(&format!("  ({note})"));
     }
     let _ = writeln!(out, "{line}");
+}
+
+/// A sealed value as the plan shows it: the variable it comes from, never the value.
+fn show_sealed(value: &Value, note: Option<&str>) -> String {
+    let from = match sealed_variable(value) {
+        Some(name) => format!("sealed, from ${name}"),
+        None => "sealed".to_owned(),
+    };
+    match note {
+        Some(note) => format!("({from}; {note})"),
+        None => format!("({from})"),
+    }
 }
 
 /// Whole JSON values retain JSON spelling and fit within 80 characters, including the ellipsis.

@@ -469,7 +469,7 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 #[test]
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
-    assert!(block.contains("106 documented, 24 probed, 49 verified, 20 in doubt."));
+    assert!(block.contains("107 documented, 24 probed, 49 verified, 21 in doubt."));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
         .lines()
@@ -480,6 +480,7 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
         names,
         [
             "experience.icon",
+            "secrets.domain",
             "playerAttributes.defaultValue.boolValue",
             "playerAttributes.defaultValue.numericValue",
             "playerAttributes.defaultValue.stringValue",
@@ -501,5 +502,5 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
             "assets.file"
         ]
     );
-    assert_eq!(block.matches(", in doubt |").count(), 20);
+    assert_eq!(block.matches(", in doubt |").count(), 21);
 }

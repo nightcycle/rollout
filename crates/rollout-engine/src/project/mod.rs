@@ -377,12 +377,13 @@ pub fn leaves(value: &Value) -> Vec<(String, Value)> {
 /// As [`leaves`], for a resource of this definition: a property of type `json` is one leaf with
 /// its whole value, even when that value is a map, because the project reader must not split a
 /// whole value into dotted names. The dotted path reached so far decides, so a `json` property
-/// may itself be written with a dot in its name.
+/// may itself be written with a dot in its name. A `sealed` property is one leaf too: its value is
+/// the map `{ env: NAME }`.
 pub fn leaves_for(definition: &Definition, value: &Value) -> Vec<(String, Value)> {
     leaves_where(value, &|path| {
         definition
             .property(path)
-            .is_some_and(|p| matches!(p.kind, PropertyKind::Json))
+            .is_some_and(|p| matches!(p.kind, PropertyKind::Json | PropertyKind::Sealed { .. }))
     })
 }
 

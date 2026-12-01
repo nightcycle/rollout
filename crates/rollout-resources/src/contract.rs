@@ -19,7 +19,7 @@ pub struct ContractProblem {
     /// `unknown-operation`, `unknown-parameter`, `unknown-pointer`, `unknown-source`,
     /// `bad-expression`, `duplicate-enum-value`, `flag-not-boolean`, `unknown-target`,
     /// `unknown-write-pointer`, `bad-raw-target`, `bad-write`, `bad-context`,
-    /// `unknown-context`, `bad-label`, `bad-order`, `bad-wait`, `bad-id`, `bad-then` or
+    /// `unknown-context`, `bad-label`, `bad-order`, `bad-wait`, `bad-id`, `bad-then`, `bad-read` or
     /// `missing-required`.
     pub kind: String,
     /// Where in the definition, such as `properties.icon.import[1].op`.
@@ -254,6 +254,7 @@ impl Checker<'_> {
             let loc = format!("properties.{name}");
             self.check_property_writes(name, property);
             self.check_recreate(name, property);
+            self.check_sealed(name, property);
             let many = property.read.len() > 1;
             for (i, reference) in property.read.iter().enumerate() {
                 let here = if many {
@@ -414,6 +415,57 @@ impl Checker<'_> {
     }
 
     /// A property marked `recreate` is written to `create`, and its kind has one.
+    /// A sealed property is written and never read: it has a `write`, no `read`, its writes go into
+    /// json bodies, and the key it is sealed to is a context value of the kind.
+    fn check_sealed(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        let PropertyKind::Sealed { seal } = &property.kind else {
+            return;
+        };
+        let loc = format!("properties.{name}");
+        if !property.read.is_empty() {
+            self.problem(
+                "bad-read",
+                &format!("{loc}.read"),
+                "a sealed property is never read: Roblox does not return its value".to_owned(),
+            );
+        }
+        if property.write.is_empty() {
+            self.problem(
+                "bad-write",
+                &format!("{loc}.write"),
+                "a sealed property is written: it needs a `write`".to_owned(),
+            );
+        }
+        if !property.write_when.is_empty() {
+            self.problem(
+                "bad-write",
+                &loc,
+                "a sealed property cannot select a target with `write-when`".to_owned(),
+            );
+        }
+        let many = property.write.len() > 1;
+        for (i, reference) in property.write.iter().enumerate() {
+            let here = if many {
+                format!("{loc}.write[{i}]")
+            } else {
+                format!("{loc}.write")
+            };
+            let in_json = self
+                .target_def(&reference.target)
+                .is_none_or(|target| target.body == BodyKind::Json);
+            if !in_json || reference.pointer == WHOLE_BODY {
+                self.problem(
+                    "bad-write",
+                    &here,
+                    "a sealed property can only be written into a field of a json body".to_owned(),
+                );
+            }
+        }
+        if let ParamValue::Context(context) = seal {
+            self.check_context_name(context, &format!("{loc}.seal"));
+        }
+    }
+
     fn check_recreate(&mut self, name: &str, property: &crate::definition::PropertyDef) {
         if !property.recreate {
             return;

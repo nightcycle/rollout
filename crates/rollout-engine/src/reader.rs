@@ -36,6 +36,10 @@ pub enum EngineError {
     /// Someone else holds the state lock.
     #[error("state is locked by {holder} (until {expires_at})")]
     Locked { holder: String, expires_at: u64 },
+    /// The command line asked for something that cannot be done, such as `--rewrite` naming an item
+    /// that does not exist. A usage error, not a failure of the run.
+    #[error("{message}")]
+    Usage { message: String },
 }
 
 /// Values the `$experience.id` and `$parent.id` expressions stand for.

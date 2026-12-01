@@ -74,7 +74,7 @@ Requirement 6 is **Decided**. The reading of it below is **Proposed**.
 
 - A **full** property is seamless. `plan` and `apply` manage it on every run.
 - An **identity** property is seamless only while state holds a binding for it. Whether it should count as seamless at all is **Open**; see [11-decisions.md](11-decisions.md).
-- A **none** property is never seamless. It is written on create, and after that only by an explicit command such as `rollout apply --force secrets.discord.value`.
+- A **none** property is never seamless. It is written on create, and after that only when asked, as `rollout apply --rewrite secrets.DISCORD.value` asks for a secret's value to be sent again. A `sealed` property is the one that is written this way (see [13-resource-definitions.md](13-resource-definitions.md)).
 - A resource with no read operation cannot be a declarative resource. Its writes are actions, reached through `rollout api` or a dedicated command.
 - A property whose live value came back unknown is skipped for that run and reported.
 

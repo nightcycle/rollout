@@ -351,6 +351,11 @@ fn notes(
         notes
             .push("a whole value: lists and maps are compared and written as one piece".to_owned());
     }
+    if matches!(property.kind, PropertyKind::Sealed { .. }) {
+        notes.push(
+            "write-only: name an environment variable, not the value; it is encrypted and sent when the item is created, and afterwards only with `--rewrite`".to_owned(),
+        );
+    }
     notes.join("; ")
 }
 
@@ -449,6 +454,7 @@ fn sample(property: &PropertyDef) -> Result<Value, String> {
         )),
         PropertyKind::Json if property.default.as_ref().is_some_and(Value::is_array) => json!([]),
         PropertyKind::Json => json!({}),
+        PropertyKind::Sealed { .. } => json!({ "env": "SECRET_VALUE" }),
     })
 }
 

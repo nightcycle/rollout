@@ -357,6 +357,8 @@ fn read_typed(kind: &PropertyKind, reader: &mut Reader<'_, '_>, pointer: &str) -
         }
         // Flags are read member by member, never through this function.
         PropertyKind::Flags { .. } => Lookup::Unknown,
+        // A sealed value has no read: Roblox never returns it.
+        PropertyKind::Sealed { .. } => Lookup::Unknown,
     }
 }
 

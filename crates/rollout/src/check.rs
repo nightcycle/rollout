@@ -8,8 +8,8 @@ use clap::Args;
 use rollout_client::{Client, CookiePolicy, Credentials};
 use rollout_engine::project::StateBackend;
 use rollout_engine::{
-    AuthMode, EngineError, Environment, Head, Project, ReadContext, git_head, list_items,
-    read_context_full, read_sources, read_sources_status, select_environment,
+    AuthMode, ContextRead, EngineError, Environment, Head, Project, ReadContext, git_head,
+    list_items, read_context_full, read_sources, read_sources_status, select_environment,
     select_environment_for_head,
 };
 use rollout_http::{
@@ -18,7 +18,8 @@ use rollout_http::{
 use rollout_lenient::{Presence, Reader, Warnings};
 use rollout_resources::{
     ContextValues, Definition, Observed, PropertyDef, PropertyKind, ReadRef, Sources,
-    observe_property,
+    context_sources, labelling_uses_context, listing_uses_context, observe_property,
+    reading_uses_context, sources_needed,
 };
 use rollout_state::{State, StateError, StateStore, StoreError};
 use serde_json::{Map, Value, json};
@@ -119,6 +120,8 @@ fn classify(
     definition
         .properties
         .iter()
+        // A sealed value is never read, so there is nothing to check.
+        .filter(|(_, property)| !matches!(property.kind, PropertyKind::Sealed { .. }))
         .map(|(name, property)| {
             let flags = matches!(property.kind, PropertyKind::Flags { .. });
             let reads: Vec<_> = property
@@ -644,18 +647,33 @@ async fn check_kind<T: Transport, C: Clock>(
         parent_id: (definition.parent.as_deref() == Some("experience")).then_some(universe),
     };
     let mut warnings = Warnings::new();
-    let ctx = read_context_full(
-        client,
-        definition,
-        definition.singleton.then_some(universe),
-        &context,
-        &mut warnings,
-    )
-    .await;
+    // Check only reads: a context value that only a write uses (the key a secret is sealed to) is
+    // not asked for.
+    let reads_context = reading_uses_context(definition, None)
+        || listing_uses_context(definition)
+        || labelling_uses_context(definition);
+    let ctx = if reads_context {
+        read_context_full(
+            client,
+            definition,
+            definition.singleton.then_some(universe),
+            &context,
+            &mut warnings,
+        )
+        .await
+    } else {
+        ContextRead::default()
+    };
+    // Nor is a source that no property reads and only that context value comes from.
+    let read_by_properties = sources_needed(definition, None);
+    let for_context = context_sources(definition);
     let names: Vec<_> = definition
         .read
         .iter()
         .map(|(name, _)| name.clone())
+        .filter(|name| {
+            reads_context || read_by_properties.contains(name) || !for_context.contains(name)
+        })
         .collect();
     if definition.singleton {
         report.listed = 1;

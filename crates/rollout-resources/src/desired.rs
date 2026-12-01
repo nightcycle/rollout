@@ -73,6 +73,9 @@ pub fn normalize_desired(
     value: &Value,
 ) -> Result<Value, String> {
     let _ = name;
+    if let PropertyKind::Sealed { .. } = &property.kind {
+        return normalize_sealed(value);
+    }
     if value.is_null() {
         if matches!(property.kind, PropertyKind::Json) {
             return Err("expected a non-null JSON value; found null".to_owned());
@@ -110,6 +113,7 @@ pub fn normalize_desired(
             )),
         },
         PropertyKind::Json => Ok(canonical_json(value)),
+        PropertyKind::Sealed { .. } => normalize_sealed(value),
         PropertyKind::Enum { values } => {
             let names: Vec<&str> = values.iter().map(|v| v.name.as_str()).collect();
             let Value::String(text) = value else {
@@ -172,6 +176,49 @@ pub fn normalize_desired(
     }
 }
 
+/// What the project says for a sealed value: `{ env: NAME }`. A literal is refused, and what it
+/// was is not repeated: it may be the secret.
+fn normalize_sealed(value: &Value) -> Result<Value, String> {
+    match value {
+        Value::Object(members) => match (members.len(), members.get("env")) {
+            (1, Some(Value::String(name))) if is_variable_name(name) => Ok(value.clone()),
+            (1, Some(Value::String(_))) => Err(
+                "the environment variable's name is letters, digits and underscores, and does not start with a digit"
+                    .to_owned(),
+            ),
+            _ => Err(
+                "expected the environment variable that holds the value: value: { env: NAME }"
+                    .to_owned(),
+            ),
+        },
+        Value::Null => Err(
+            "expected the environment variable that holds the value: value: { env: NAME }"
+                .to_owned(),
+        ),
+        _ => Err(
+            "a secret's value is not written in rollout.yml; name an environment variable: value: { env: NAME }"
+                .to_owned(),
+        ),
+    }
+}
+
+/// Whether text can name an environment variable in `rollout.yml`.
+pub fn is_variable_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The environment variable a sealed value names, when `value` is one the project may hold.
+pub fn sealed_variable(value: &Value) -> Option<&str> {
+    value
+        .get("env")
+        .and_then(Value::as_str)
+        .filter(|name| is_variable_name(name))
+}
+
 /// The result of comparing a desired value with a live one.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Difference {
@@ -211,7 +258,10 @@ pub(crate) fn value_eq(a: &Value, b: &Value) -> bool {
 /// A desired `null`, or a value equal to the property's default, means "not set on Roblox" and
 /// equals an absent live value. Files are never comparable this way.
 pub fn compare(property: &PropertyDef, desired: &Value, observed: &Observed) -> Difference {
-    if matches!(property.kind, PropertyKind::File { .. }) {
+    if matches!(
+        property.kind,
+        PropertyKind::File { .. } | PropertyKind::Sealed { .. }
+    ) {
         return Difference::Unknown;
     }
     let live = match observed {

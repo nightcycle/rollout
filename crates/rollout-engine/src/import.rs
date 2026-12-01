@@ -13,9 +13,9 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::{Reader, Warning, Warnings};
 use rollout_resources::{
     Definition, Difference, ImportSource, Observed, ParamContext, PropertyKind, Sources, compare,
-    importing_uses_context, labelling_uses_context, listing_uses_context, normalize_desired,
-    observe, reading_uses_context, resolve_params, resolve_pointer, resolve_pointer_for,
-    suggest_label,
+    context_sources, importing_uses_context, labelling_uses_context, listing_uses_context,
+    normalize_desired, observe, reading_uses_context, resolve_params, resolve_pointer,
+    resolve_pointer_for, sources_needed, suggest_label,
 };
 use rollout_state::{FileBinding, State};
 use serde_json::{Map, Value};
@@ -34,6 +34,10 @@ const CANNOT_LIST_REASON: &str = "Roblox cannot list these; rollout knows only t
 /// The same, for a kind whose items the project names: naming one is enough.
 const CANNOT_LIST_NAMED_REASON: &str =
     "Roblox cannot list these. Name one in rollout.yml, and rollout import reads it.";
+
+/// What import says of a kind whose values Roblox never returns.
+const SEALED_NOTE: &str =
+    "values cannot be read; add value: { env: NAME } to create or rewrite one";
 
 /// What to do with file properties.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -193,7 +197,17 @@ async fn import_with<T: Transport, C: Clock>(
         warnings: Warnings::new(),
     };
     for definition in input.definitions {
-        let names: Vec<String> = definition.read.iter().map(|(n, _)| n.clone()).collect();
+        // A source that only a context value comes from, and that import has no use for, is not
+        // called for the items (the key a secret is sealed to).
+        let read_by_properties = sources_needed(definition, None);
+        let for_context = context_sources(definition);
+        let uses_context = needs_context(definition);
+        let names: Vec<String> = definition
+            .read
+            .iter()
+            .map(|(n, _)| n.clone())
+            .filter(|n| uses_context || read_by_properties.contains(n) || !for_context.contains(n))
+            .collect();
         if definition.singleton {
             let section = definition.kind.as_str();
             let context = ReadContext {
@@ -322,6 +336,18 @@ async fn import_with<T: Transport, C: Clock>(
         }
         if found.is_empty() {
             continue;
+        }
+        // A sealed value is never returned, so the project gets none: say so once for the kind.
+        if definition
+            .properties
+            .iter()
+            .any(|(_, p)| matches!(p.kind, PropertyKind::Sealed { .. }))
+        {
+            result.skipped.push(SkippedImport {
+                address: section.to_owned(),
+                property: None,
+                reason: SEALED_NOTE.to_owned(),
+            });
         }
         let prefix = format!("{section}.");
         let mut taken: BTreeSet<String> = input
@@ -455,7 +481,7 @@ async fn import_resource<T: Transport, C: Clock>(
         let Some(property) = resource.definition.property(&name) else {
             continue;
         };
-        if property.read_only {
+        if property.read_only || matches!(property.kind, PropertyKind::Sealed { .. }) {
             continue;
         }
         let known = match observed {
@@ -772,7 +798,7 @@ fn is_whole_value(definitions: &[Definition], path: &str) -> bool {
         };
         definition
             .property(property)
-            .is_some_and(|p| matches!(p.kind, PropertyKind::Json))
+            .is_some_and(|p| matches!(p.kind, PropertyKind::Json | PropertyKind::Sealed { .. }))
     })
 }
 
