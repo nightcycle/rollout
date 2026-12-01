@@ -416,6 +416,31 @@ What the live API contradicted or added:
 | A plan that removes the last thumbnail prints an order change of `(none) → (none)`. | Noise. To fix: no order entry when both sequences are empty. |
 | Roblox's catalog of the scopes a key can be given (a public read) has 99 entries and none named `universe.localization`, the scope the document asks for on twelve localization reads and six writes. | No key can make those calls. They need the cookie; see "Prefer the API key" in `docs/11-decisions.md`. |
 
+### The fixed steps run again on 2026-12-01
+
+Between 15:25 and 15:29, with a binary built from `8fd548f`, which has the fixes the first run led to. Same sandbox, same procedure.
+
+| Step | What was run | Result |
+|---|---|---|
+| 3 | The Twitch link unset, by giving its title and address as null | **Passed.** The link is sent as one null field and Roblox removes it. The sandbox no longer has the link. |
+| 3 | The link written again as `https://www.twitch.tv/roblox`, then unset | **Passed.** The report now reads `Roblox stored "https://twitch.tv/roblox", not what was written; put that in rollout.yml to settle it`. |
+| 11 | An event with its times written as `...Z`; its end moved by half an hour, written as `14:30:00-05:00`; then removed | **Passed.** The plan after the create has no changes: Roblox's `+00:00` is the same instant. A time written with another offset is written and confirmed. |
+| 12 | A matchmaking attribute and a scoring configuration created, one value changed in each | **Creates passed. The updates were skipped by the plan**, which asked the project to set properties the items do not have. See below. Both items were then removed. |
+| | `rollout patch check` with the two patch files made during the first run still in the test project | Each is reported `stale - changes no definition; it can be deleted`, now that the built-in files carry the same fix. The life of a project patch, start to finish. |
+| | `rollout state history` | Three revisions, one for each hour in which state was saved, each with `serial ?` and the note that Roblox keeps fewer revisions than there are saves. |
+| | A plan, with the patch file that takes the API key out of the localization operations | No warning about a refused key: those reads go to the cookie directly. |
+
+What the matchmaking updates need, found by making the calls by hand with `rollout api call` on the two test items:
+
+| Call | Answer |
+|---|---|
+| Player attribute, with its ID and the whole default value | 500 |
+| The same, with the whole value location added | 200, and the value changed |
+| Scoring configuration, with its ID, name and weights | `400: CustomSignalWeights cannot be null. (Parameter 'CustomSignalWeights')` |
+| The same, with `"customSignalWeights": {}` and only one of its two weights | 200. Read back, **the weight left out was gone**, and the field comes back as `customSignals: {}` |
+
+So both updates replace the whole item, and the scoring configuration's needs a field the definition did not have. Marking the targets `whole` was right, but the rule that went with it was not: it demanded that the project set every property the target writes, including ones the item does not have and alternatives that cannot all be set. The rule is being changed so that a property the project does not set is sent with its live value, or left out when the item does not have it.
+
 ## Tests
 
 ### Unit tests
