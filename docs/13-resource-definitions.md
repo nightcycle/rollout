@@ -74,6 +74,7 @@ properties:
 | `properties` | yes | The properties, in the order they are written to `rollout.yml`. |
 | `create`, `update`, `remove` | no | How the resource is written. See "Writes". |
 | `order` | no | How the order of the kind's items is written. See "Order". |
+| `id` | no | `label` when an item's Roblox ID is the name it has in the project. See "Items named by the project". |
 
 Unknown keys anywhere in a definition are an error, so a typo is caught. So are a `default` that does not fit its property's type, a `default` on a `file` property, and an empty list where one or more entries are needed.
 
@@ -174,6 +175,8 @@ properties:
 | `$parent.id` | The parent resource's Roblox ID. |
 | `$value` | In a file property's `import` entry: the identity value the property read. In an update target with `body: none`: the value of the one property written to it. See "A value in a parameter". |
 | `$context.<name>` | A context value. See "Context values". |
+| `$read.<source>:/pointer` | In a write target: a value read from one of the item's own sources just before the write. See "A fresh value in a write". |
+| `$response:/pointer` | In a `then` call: a value from the response of the call it follows. See "A follow-up call". |
 
 ## Properties
 
@@ -489,6 +492,67 @@ Some resources cannot be enumerated for an experience: an asset belongs to its c
 - `label` is not needed, since nothing is found that needs a name. `rollout state unbind <address>` forgets an item without touching Roblox.
 - No property of such a kind may read from `item`.
 
+### Items named by the project
+
+*Specified, not built yet.*
+
+Some items have no ID that Roblox hands out. A config repository is known by its name, a supported language by its code: the developer, or Roblox's own fixed list, names them. Such a kind says so:
+
+```yaml
+kind: config
+section: configs
+parent: experience
+id: label
+```
+
+- An item's Roblox ID is its label, exactly as written under the section in `rollout.yml`. `$id` is that text.
+- Nothing has to be recorded for rollout to find the item: the plan reads every item the project names, by its label. Whether it exists is what the read says. A read that answers 404 means it does not exist: with a `create` the plan creates it; without one the item is skipped, with the reason that it does not exist on Roblox and rollout cannot create it.
+- State still records the item once rollout has read or written it, so that removing it from the project is noticed, and so its file bindings have somewhere to live.
+- With a `list`, import names each item by its ID, as it is, and needs no `label` rule. Without a `list`, import finds only what the project or state already names.
+- `create` needs no `id` pointer: the new item's ID is its label.
+
+### A follow-up call
+
+*Specified, not built yet.*
+
+Some writes take two calls: a config change is written to a draft, and the draft is then published, quoting the hash the first call returned. A target may name one call to make straight after it:
+
+```yaml
+update:
+  main:
+    op: PUT apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft:overwrite
+    params: { universeId: $experience.id, repository: $id }
+    body: json
+    then:
+      op: POST apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/publish
+      params: { universeId: $experience.id, repository: $id }
+      body: json
+      fixed:
+        /draftHash: $response:/draftHash
+        /deploymentStrategy: Immediate
+```
+
+| Key | Meaning |
+|---|---|
+| `op`, `params` | As for any target. |
+| `body` | `json` or `none`. No property writes into it. |
+| `fixed` | Its body, as for any target. |
+
+- `$response:/pointer`, in the follow-up's `params` or `fixed`, is the value at that pointer in the response of the call it follows (after its `wait`, if it has one). `type: integer` applies as elsewhere.
+- The follow-up is made only when the first call succeeds. If the follow-up fails, or a `$response` value is not there, the resource is reported as failed, and the message says that the first call was made and the follow-up was not completed: the change may be half done.
+- The target's `id` and `identity` are still read from the first call's response.
+- `then` is allowed on `create` and on update targets, one level deep.
+
+### A fresh value in a write
+
+*Specified, not built yet.*
+
+Some writes must quote something the item says about itself at that moment, so that two writers cannot overwrite each other: an entity tag, a draft hash. `$read.<source>:/pointer`, in a target's `params` or `fixed`, is the value at that pointer in the named source of the item, read just before the call is made, not the copy the plan read earlier.
+
+- The source is one of the kind's own, and is called once more for the write.
+- If it cannot be read, or the field is not there, the call is not made and the resource is reported as failed, with the reason.
+- It is allowed on update targets, on `remove` and in a `then` call; not on `create`, where there is no item yet.
+
 ### More contract rules
 
 - every write target's `op` and `params` exist in the spec;
@@ -505,6 +569,9 @@ Some resources cannot be enumerated for an experience: an asset belongs to its c
 - a `wait`'s `op` is a GET that exists, its `param` is one of its parameters, and its `done` and `failed` pointers are in its response schema; with `wait`, the target's `id` and `identity` are checked against that response;
 - in a `multipart` target no form field is written both as a plain field and as a document;
 - a kind with a `section` and no `list` is valid; it has no read from `item` and no `order`;
+- `id` is `label` or absent; a kind with `id: label` is not a singleton, and its `create`, if it has one, has no `id` pointer;
+- a `then` call's `op`, `params` and `fixed` exist in the spec as for any target; its `body` is `json` or `none`; every `$response` pointer is in the response schema of the call it follows; `$response` appears nowhere else;
+- every `$read` names a source of the kind and a pointer in its response schema, and appears only where it is allowed;
 - nothing but `write-when` writes to a `body: none` target, apart from the one property of a target that takes `$value`;
 - a `remove` target's `op`, `params` and `fixed` pointers exist in the spec, as for any target;
 - a `fixed` value written with `type: integer` goes to a field the request schema types as an integer, and a plain ID goes to one it types as a string;
