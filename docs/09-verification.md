@@ -298,6 +298,27 @@ Offline, by Codex, changing nothing: for the 106 operations the 24 definitions u
 | Limits a plan could check: a description of 1000 characters, an icon of 5 MB, names that must be unique, counts of at least 1. | Not built. The document states them in words, not in its schemas; recorded here as candidates. |
 | Rules inside the documents rollout carries whole (a dashboard's charts, a config's rules, an alert's webhooks). | Left to Roblox. rollout does not look inside a whole value. |
 
+### Review of the write engine on 2026-12-01
+
+Offline, by Codex, changing nothing: a reading of the whole write engine (how a call is built, the reader, the plan, the apply) for bugs where its rules meet. Each rule had been built and tested alone, by a different agent. It found twelve, each reproduced by a test over a simulated Roblox. Its advice, which the director follows: no live write until they are fixed.
+
+| # | Finding | With a built-in definition? |
+|---|---|---|
+| 1 | Two applies planned from the same state: the second takes the lock after the first has finished, and creates the item again. Its error does not name the item it made. | Yes |
+| 2 | Properties that must be written together are not all added to every call: an overwrite that follows a create carries only what the create could not, clearing the rest; a property added by `sent-with` does not bring its own companions. | Only with a definition that combines the rules |
+| 3 | A file listed by `sent-with` and not set in the project: its identity on Roblox is taken for a local path, and a local file of that name would be uploaded. | Only with such a definition |
+| 4 | A replacement removes the old item although a call that completes the new one was skipped. | Only with such a definition |
+| 5 | An apply that changes the source language addresses the thumbnails after it by the new language, not the one the plan read. | Yes |
+| 6 | The plan says the price could not be read and is skipped; apply sends it with paid access all the same. | Yes |
+| 7 | An existing language whose first update fails is recorded in state as rollout's, so removing it from the project would delete it. A create with nothing to carry is reported as created when its one call was skipped. | Yes |
+| 8 | After a change to an asset's name, its file's stored identity follows the new revision even when the plan could not read the old one, hiding a file changed on Roblox. | Yes |
+| 9 | After an upload that returns no identity, a read that still shows the old icon is taken as confirmation of the new one. | Yes |
+| 10 | A pass taken off sale whose read-back still says it is on sale is dropped from state, so no later run finishes the removal. | Yes |
+| 11 | An ordered kind named by the project is never ordered without state. | No built-in kind is both |
+| 12 | A property that can only be set at creation, changed on an existing item, is shown as an update on every plan and never applied. | Yes |
+
+Being fixed in two rounds, each finding first brought into the repository as a failing test.
+
 ## Tests
 
 ### Unit tests

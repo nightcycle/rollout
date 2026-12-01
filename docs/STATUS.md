@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 10:58
+Last updated: 2026-12-01 11:11
 
 ## Progress
 
@@ -47,9 +47,13 @@ The live results are in `docs/09-verification.md`.
 
 ## In progress
 
+**No live write until both rounds below are committed.** A review of the write engine found twelve bugs where its rules meet, eight of them with the built-in definitions; `docs/09-verification.md` lists them.
+
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| A review of the write engine for bugs where its rules meet (companions, `whole`, `sent-with`, follow-ups, fresh reads, waits, replacements, order, state at each partial failure). Read-only: findings come back as a report. | Codex | M5 | 10:58 |
+| Six of the review's twelve findings: a stale plan that creates an item twice; a replacement that removes the old item though the new one is incomplete; state claiming an item before a write succeeds; an unconfirmed removal forgotten; order for kinds named by the project; a create-only property shown as an update | Claude Sonnet | M5 | 11:12 |
+
+Queued behind it, briefed: the other six (companions added to every call; a file's identity never used as a path; context values kept for the whole apply; the plan and the apply agreeing about `sent-with`; a file's identity brought up to date only on evidence; an unchanged identity not taken as confirmation of an upload).
 
 ## Next
 
@@ -82,6 +86,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01,
 
 ## Known problems
 
+- **The write engine has twelve known bugs, found by review and being fixed.** See "In progress". Until both rounds are committed, do not apply to a real experience.
 - **Roblox's document says the writes of the source language's icon and thumbnails will be refused.** rollout sends them through the per-language calls, each of which lists the error "You can't update translations for source language". The reads are sound, and were seen live. The document has one other thumbnail upload, with no language and a cookie only, and nothing else for ordering, deleting or the icon; Mantle used calls that are not in the document. Nothing has been changed on that evidence alone: the writes are marked as in doubt, and one live upload settles it. `docs/09-verification.md` has the record, and `docs/15-first-live-writes.md` the steps.
 - **Antigravity cannot run commands in one-shot mode.** `agy -p` denies every shell command, and a `command(cargo)` allow rule passed with `--settings` did not change that. It still writes code and tests, so the director runs them and feeds back failures. Its last three pieces compiled first time; two had one wrong test each, which the director fixed. `--dangerously-skip-permissions` would lift the limit; it has not been used, and needs the project owner's say-so.
 - **Responses with no schema in the spec.** Asset delivery and the three thumbnail endpoints have no response schema, so the contract test cannot check the pointers the definitions use on them. Only a live call can.
