@@ -62,12 +62,13 @@ fn both_match_the_pinned_spec() {
 }
 
 #[test]
-fn they_are_built_in_after_the_kinds_that_were_there_language_first() {
+fn they_are_built_in_language_first() {
+    // The order matters: one apply adds a language before it writes a translation into it.
     let all = builtin().unwrap();
-    let kinds: Vec<&str> = all.iter().map(|d| d.kind.as_str()).collect();
-    assert_eq!(&kinds[kinds.len() - 2..], ["language", "translation"]);
-    assert_eq!(all[all.len() - 2], language());
-    assert_eq!(all[all.len() - 1], translation());
+    let at = |kind: &str| all.iter().position(|d| d.kind == kind).unwrap();
+    assert_eq!(at("translation"), at("language") + 1);
+    assert_eq!(all[at("language")], language());
+    assert_eq!(all[at("translation")], translation());
 }
 
 #[test]

@@ -734,12 +734,29 @@ fn yaml_mapping_to_json_map(
 ) -> Result<Map<String, Value>, ProjectError> {
     let mut map = Map::new();
     for (key_val, val) in mapping {
-        let YamlValue::String(key) = key_val else {
-            return Err(invalid(
-                location,
-                format!("map keys must be strings, found {}", yaml_kind(&key_val)),
-            ));
+        let key = match key_val {
+            YamlValue::String(key) => key,
+            // A label may be a numeric ID, such as a translator's user ID, which YAML reads as a
+            // number unless it is quoted. A key that is a whole number is read as its digits.
+            other => match other.as_u64() {
+                Some(number) => number.to_string(),
+                None => {
+                    return Err(invalid(
+                        location,
+                        format!(
+                            "map keys must be text or whole numbers, found {}",
+                            yaml_kind(&other)
+                        ),
+                    ));
+                }
+            },
         };
+        if map.contains_key(&key) {
+            return Err(invalid(
+                &join_location(location, &key),
+                "this key is written twice, once as a number and once as text",
+            ));
+        }
         let child_loc = join_location(location, &key);
         let json_val = yaml_to_json(val, &child_loc)?;
         map.insert(key, json_val);

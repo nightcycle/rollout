@@ -674,6 +674,94 @@ translations:
 | `name` | string |  | `""` |  |
 | `description` | string |  | `""` |  |
 
+## `translators`
+
+A user who may translate the experience.
+
+The label **is** the item's name on Roblox, exactly as written in the project.
+
+`rollout import` can discover items of this kind.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`PATCH translationroles/v1/game-localization-roles/games/{gameId}`), then drops it from state.
+rollout does not manage the order of items.
+
+```yaml
+translators:
+  example: {}
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `name` | string |  |  | read-only |
+
+## `translatorGroups`
+
+A group whose members may translate the experience.
+
+The label **is** the item's name on Roblox, exactly as written in the project.
+
+`rollout import` can discover items of this kind.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`PATCH translationroles/v1/game-localization-roles/games/{gameId}`), then drops it from state.
+rollout does not manage the order of items.
+
+```yaml
+translatorGroups:
+  example: {}
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `name` | string |  |  | read-only |
+
+## `translatorGroupRoles`
+
+A role within a group whose holders may translate the experience.
+
+The label **is** the item's name on Roblox, exactly as written in the project.
+
+`rollout import` can discover items of this kind.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`PATCH translationroles/v1/game-localization-roles/games/{gameId}`), then drops it from state.
+rollout does not manage the order of items.
+
+```yaml
+translatorGroupRoles:
+  example: {}
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `name` | string |  |  | read-only |
+
+## `plugins`
+
+The details of an existing Studio plugin, adopted by its asset ID.
+
+The label is your choice.
+
+`rollout import` cannot discover items of this kind.
+rollout cannot create one.
+Removing one from the project only drops it from state.
+rollout does not manage the order of items.
+
+```yaml
+plugins:
+  example:
+    name: "..."
+    description: "..."
+    commentsEnabled: true
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `name` | string |  |  | needs a cookie to write |
+| `description` | string |  |  | needs a cookie to write |
+| `commentsEnabled` | boolean |  |  | needs a cookie to write |
+| `versionId` | integer |  |  | read-only |
+| `created` | string |  |  | read-only |
+| `updated` | string |  |  | read-only |
+
 ## Not in this page
 
 What has been proven live is in the [README coverage table](../../README.md#what-rollout-implements-today).

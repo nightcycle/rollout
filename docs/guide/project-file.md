@@ -123,7 +123,7 @@ Changing the setting does not move existing state. Run `rollout state push --env
 
 ## Sections and properties
 
-Each section holds one kind of resource. There are eighteen built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) shows what has been proven live; no write has been checked against Roblox.
+Each section holds one kind of resource. There are twenty-two built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) shows what has been proven live; no write has been checked against Roblox.
 
 There are two shapes of section.
 
@@ -195,7 +195,7 @@ For most kinds, rollout finds a resource by state, which records the ID each lab
 - **Renaming a label is a remove plus a create.** If you change `vip` to `vipPass`, plan shows `- passes.vip (remove)` and `+ passes.vipPass (create)`. Apply would take the old pass off sale and make a second one. To rename a label without that, run `rollout state mv passes.vip passes.vipPass --env <name>` and rename it in the file too; see [State](state.md).
 - **Choose labels that are valid names in Luau**, such as `vip` or `fiftyCoins`. Import makes labels in lower camel case from the Roblox name. A label with other characters works, but is awkward in the module that `rollout outputs --format luau` writes.
 
-Three kinds use the label itself as the Roblox ID (`id: label` in their definitions): a config repository under `configs`, a language under `languages`, and a translation under `translations`. Use the repository's exact name, such as `InExperienceConfig`, or the language code, such as `es`. These are Roblox names, not labels you can freely rename. rollout finds them by that name, whatever state holds: a language or translation is looked up in its filtered list, and a config is read by its repository name, with a 404 planning its first publish. `rollout import` reads a config repository you have named in the file. `rollout state bind` accepts only the label itself as the ID for these kinds, and `rollout state mv` refuses them.
+Some kinds use the label itself as the Roblox ID (`id: label` in their definitions): a config repository under `configs`, a language under `languages`, a translation under `translations`, and the users, groups and group roles who may translate, under `translators`, `translatorGroups` and `translatorGroupRoles`. Use the repository's exact name, such as `InExperienceConfig`, the language code, such as `es`, or the numeric ID of the user, group or role, such as `156`. These are Roblox names, not labels you can freely rename. rollout finds them by that name, whatever state holds: a language, a translation or a translator is looked up in its filtered list, and a config is read by its repository name, with a 404 planning its first publish. `rollout import` reads a config repository you have named in the file. `rollout state bind` accepts only the label itself as the ID for these kinds, and `rollout state mv` refuses them.
 
 ```yaml
 languages:
@@ -243,7 +243,7 @@ What removal does depends on the kind. This is taken from the `remove` key of ea
 
 Where it says delete, the item is gone from Roblox. Read the plan's `-` lines before you answer `yes`.
 
-Once an item is dropped from state, a label with the same name in your file would be a create again for a kind whose ID comes from state. Configs, languages and translations are looked up by their Roblox names instead.
+Once an item is dropped from state, a label with the same name in your file would be a create again for a kind whose ID comes from state. Configs, languages, translations and translators are looked up by their Roblox names or IDs instead.
 
 ## Which sections can create
 

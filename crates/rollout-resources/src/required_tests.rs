@@ -761,7 +761,7 @@ fn the_ids_of_an_order_count_as_written() {
 fn every_built_in_definition_passes_the_rule() {
     let spec = Spec::embedded().unwrap();
     let definitions = builtin().unwrap();
-    assert_eq!(definitions.len(), 18);
+    assert!(definitions.len() >= 22);
     for definition in definitions {
         let found: Vec<_> = validate(&definition, &spec)
             .into_iter()

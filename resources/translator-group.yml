@@ -1,0 +1,45 @@
+# A group whose members may translate the experience.
+# The format is documented in docs/13-resource-definitions.md.
+kind: translatorGroup
+section: translatorGroups
+parent: experience
+id: label
+
+# The label is the group's ID, such as 156.
+# Assignee IDs can collide across types; see translators and translatorGroupRoles.
+# With an API key the list needs the universe.localization:read scope.
+list:
+  op: GET translationroles/v1/game-localization-roles/games/{gameId}/roles/{role}/assignees
+  params: { gameId: $experience.id, role: translator }
+  items: /data
+  id: /id
+  # The spec's prose says User/Group/GroupRole, but its string enum uses user/group/groupRole.
+  where: { /type: group }
+
+# The call answers with an empty object, so only the next list says whether it worked.
+create:
+  op: PATCH translationroles/v1/game-localization-roles/games/{gameId}
+  params: { gameId: $experience.id }
+  body: json
+  fixed:
+    /assigneeId: { value: $id, type: integer }
+    /assigneeType: group
+    /role: translator
+    /revoke: false
+
+# The spec does not say whether revoking the role changes translations already made.
+remove:
+  op: PATCH translationroles/v1/game-localization-roles/games/{gameId}
+  params: { gameId: $experience.id }
+  body: json
+  fixed:
+    /assigneeId: { value: $id, type: integer }
+    /assigneeType: group
+    /role: translator
+    /revoke: true
+
+properties:
+  name:
+    type: string
+    read: item:/name
+    read-only: true

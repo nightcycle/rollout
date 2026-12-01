@@ -839,6 +839,19 @@ fn datastore_import_writes_only_remote_state_and_preserves_the_setting() {
             "https://gameinternationalization.roblox.com/v1/name-description/games/100",
             json!({"data": []}),
         ),
+        // The list of translators, once for each of its three kinds.
+        (
+            "https://translationroles.roblox.com/v1/game-localization-roles/games/100/roles/translator/assignees",
+            json!({"data": []}),
+        ),
+        (
+            "https://translationroles.roblox.com/v1/game-localization-roles/games/100/roles/translator/assignees",
+            json!({"data": []}),
+        ),
+        (
+            "https://translationroles.roblox.com/v1/game-localization-roles/games/100/roles/translator/assignees",
+            json!({"data": []}),
+        ),
     ] {
         t.json(Method::Get, url, 200, body);
     }

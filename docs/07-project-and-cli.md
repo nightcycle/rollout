@@ -14,7 +14,7 @@ my-game/
 
 ## `rollout.yml`
 
-This example is illustrative. The [resource reference](guide/reference.md) gives the properties and accepted values for all eighteen built-in kinds; the root README tracks coverage.
+This example is illustrative. The [resource reference](guide/reference.md) gives the properties and accepted values for all twenty-two built-in kinds; the root README tracks coverage.
 
 ```yaml
 environments:
@@ -83,7 +83,7 @@ Points to note:
 - **The branch picks the environment for `plan` and `apply`** when `--env` is not given, as in Mantle. If a known branch matches no environment, rollout exits successfully without doing anything. Outside a git repository or on a detached HEAD, it exits 1 and asks for `--env`.
 - **`overrides` is a deep merge** onto the base project for that environment.
 - **Labels such as `start` and `shipOfTheLine` are the project's names.** State maps each one to a Roblox ID per environment.
-- **Config repositories, languages and translations use their Roblox names as labels.** `configs.InExperienceConfig` names that repository; `languages.es` and `translations.es` name the language code. The source language is `experience.sourceLanguage`, not an item under `languages` or `translations`.
+- **Config repositories, languages and translations use their Roblox names as labels.** `configs.InExperienceConfig` names that repository; `languages.es` and `translations.es` name the language code; `translators.156` names a user by ID. The source language is `experience.sourceLanguage`, not an item under `languages` or `translations`.
 - **Unknown keys are an error**, to catch typos. An unknown top-level key is taken for a section and rejected when the project is planned. Inside a resource, a property rollout does not know is rejected too; a field Roblox added yesterday is added as a property in a project patch, see [05-resources.md](05-resources.md).
 - **`auth: key-only`** disables cookie requests. A cookie-only read is skipped with a reason; a change needing a cookie only to write stays in the plan with an `apply will skip this` note. Doctor exits 1 when the project needs a disabled cookie.
 - **`state` selects the backend for every environment.** Local is the default; `datastore` keeps state in the environment's experience and needs the API key. The data store backend is untested against Roblox. `state push` and `pull` move an existing snapshot; changing the setting does not.

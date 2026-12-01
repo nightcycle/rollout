@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-fn kinds() -> [&'static str; 18] {
+fn kinds() -> [&'static str; 22] {
     [
         "experience",
         "place",
@@ -25,6 +25,10 @@ fn kinds() -> [&'static str; 18] {
         "config",
         "language",
         "translation",
+        "translator",
+        "translatorGroup",
+        "translatorGroupRole",
+        "plugin",
     ]
 }
 

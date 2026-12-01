@@ -277,11 +277,19 @@ fn error_invalid_yaml_text() {
 
 #[test]
 fn error_non_json_yaml_and_invalid_env_fields() {
-    // Non-string map key inside a resource section.
-    assert_invalid_at(
-        "environments:\n  staging:\n    universe: 123\npasses:\n  123:\n    name: Bad\n",
-        "passes",
-    );
+    // A map key that is neither text nor a whole number, inside a resource section.
+    for key in ["1.5", "-3", "true", "[a]"] {
+        let message = assert_invalid_at(
+            &format!(
+                "environments:\n  staging:\n    universe: 123\npasses:\n  {key}:\n    name: Bad\n"
+            ),
+            "passes",
+        );
+        assert!(
+            message.contains("text or whole numbers"),
+            "{key}: {message}"
+        );
+    }
 
     // Tagged YAML value.
     assert_invalid_at(
@@ -312,6 +320,29 @@ fn error_non_json_yaml_and_invalid_env_fields() {
         "environments:\n  production:\n    universe: 123\n    overrides: [not, a, map]\n",
         "environments.production.overrides",
     );
+}
+
+#[test]
+fn a_key_that_is_a_whole_number_is_read_as_its_digits() {
+    // The label of a translator is a user ID. Unquoted, YAML reads it as a number.
+    let project = Project::from_yaml_str(
+        "environments:\n  staging:\n    universe: 123\ntranslators:\n  156: {}\n  \"789\": {}\n",
+    )
+    .unwrap();
+    let translators = project.sections["translators"].as_object().unwrap();
+    let labels: Vec<&str> = translators.keys().map(String::as_str).collect();
+    assert_eq!(labels, ["156", "789"]);
+
+    // Written back, the label is text that reads as the same label again.
+    let again = Project::from_yaml_str(&project.to_yaml_string().unwrap()).unwrap();
+    assert_eq!(again.sections, project.sections);
+
+    // The same label as a number and as text is refused, not merged.
+    let message = assert_invalid_at(
+        "environments:\n  staging:\n    universe: 123\ntranslators:\n  156: {}\n  \"156\": {}\n",
+        "translators.156",
+    );
+    assert!(message.contains("written twice"), "{message}");
 }
 
 #[test]
