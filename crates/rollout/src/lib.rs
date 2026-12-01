@@ -7,6 +7,7 @@
 
 mod api;
 mod context;
+mod import;
 mod patch;
 mod plan;
 
@@ -40,6 +41,8 @@ enum Command {
     Api(Box<api::ApiArgs>),
     /// Check the built-in and project overlays.
     Patch(patch::PatchArgs),
+    /// Build or extend rollout.yml from a live experience and record its state. Only reads from Roblox.
+    Import(import::ImportArgs),
     /// Compare the project with the live experience and print the changes. Writes nothing.
     Plan(plan::PlanArgs),
 }
@@ -124,6 +127,17 @@ async fn run_with_patches<T: Transport, C: Clock>(
             )
             .await;
         }
+        Some(Command::Import(args)) if !version => {
+            return import::run(
+                args,
+                Credentials::from_lookup(env),
+                transport,
+                clock,
+                out,
+                err,
+            )
+            .await;
+        }
         other => other,
     };
     let loaded = match rollout_overlay::load_spec(patches) {
@@ -151,7 +165,7 @@ async fn run_with_patches<T: Transport, C: Clock>(
             .await
         }
         Some(Command::Patch(args)) => patch::run(args, &loaded, out),
-        Some(Command::Plan(_)) => 2,
+        Some(Command::Plan(_) | Command::Import(_)) => 2,
         None => {
             let _ = write!(err, "{}", Cli::command().render_help());
             2

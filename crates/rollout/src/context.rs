@@ -1,7 +1,7 @@
 //! What every command that works on a project needs: the project, the chosen
 //! environment, the spec and resource definitions with overlays applied, a
-//! client, and the environment's state. Shared by `plan` and, later, `import`
-//! and `apply`.
+//! client, and the environment's state. Shared by `plan`, `import` and, later,
+//! `apply`.
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,10 @@ pub(crate) struct Context<T: Transport, C: Clock> {
     pub(crate) definitions: Vec<Definition>,
     pub(crate) client: Client<T, C>,
     pub(crate) state: State,
+    /// The store the state was read from, for commands that write it back.
+    pub(crate) store: FileStore,
+    /// The version the state was read at; `None` when there was no state yet.
+    pub(crate) state_version: Option<String>,
 }
 
 /// The outcome of loading a context.
@@ -57,6 +61,31 @@ pub(crate) async fn load_context<T: Transport, C: Clock>(
         Ok(None) => return Ok(Loaded::NoEnvironment { branch }),
         Err(error) => return Err(error.to_string()),
     };
+    let context = build_context(
+        dir,
+        &project,
+        environment,
+        credentials,
+        transport,
+        clock,
+        err,
+    )
+    .await?;
+    Ok(Loaded::Ready(Box::new(context)))
+}
+
+/// Builds the context for a project and environment already in hand: loads the
+/// spec and definitions with the project's overlays, builds the client and
+/// reads the environment's state. Reads only; writes nothing.
+pub(crate) async fn build_context<T: Transport, C: Clock>(
+    dir: &Path,
+    project: &Project,
+    environment: Environment,
+    credentials: Credentials,
+    transport: T,
+    clock: C,
+    err: &mut dyn Write,
+) -> Result<Context<T, C>, String> {
     let sections = project.resolved_sections(&environment);
 
     let patches = dir.join("patches");
@@ -72,35 +101,47 @@ pub(crate) async fn load_context<T: Transport, C: Clock>(
     }
 
     let store = open_state(dir, &environment.name, err);
-    let state = store
+    let (state, state_version) = match store
         .read()
         .await
         .map_err(|error| format!("cannot read state: {error}"))?
-        .map_or_else(State::new, |versioned| versioned.value);
+    {
+        Some(versioned) => (versioned.value, Some(versioned.version)),
+        None => (State::new(), None),
+    };
 
-    Ok(Loaded::Ready(Box::new(Context {
+    Ok(Context {
         dir: dir.to_path_buf(),
         environment,
         sections,
         definitions,
         client,
         state,
-    })))
+        store,
+        state_version,
+    })
 }
 
-fn load_project(dir: &Path) -> Result<Project, String> {
+/// Reads `rollout.yml` in `dir`. `None` when there is no such file.
+pub(crate) fn read_project(dir: &Path) -> Result<Option<Project>, String> {
     let path = dir.join("rollout.yml");
     let text = match std::fs::read_to_string(&path) {
         Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-            return Err(format!(
-                "no rollout.yml in {}; run `rollout import` to make one from an existing experience, or create the file",
-                dir.display()
-            ));
-        }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
     };
-    Project::from_yaml_str(&text).map_err(|error| format!("{}: {error}", path.display()))
+    Project::from_yaml_str(&text)
+        .map(Some)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+fn load_project(dir: &Path) -> Result<Project, String> {
+    read_project(dir)?.ok_or_else(|| {
+        format!(
+            "no rollout.yml in {}; run `rollout import` to make one from an existing experience, or create the file",
+            dir.display()
+        )
+    })
 }
 
 /// The built-in definitions with every overlay's resource patches applied.
