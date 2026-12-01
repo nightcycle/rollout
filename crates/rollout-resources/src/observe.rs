@@ -1,0 +1,226 @@
+//! Reading properties out of what the sources returned.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rollout_lenient::{Lookup, Reader, Variant, Warning, Warnings};
+use serde_json::Value;
+
+use crate::definition::{Definition, PropertyDef, PropertyKind, ReadRef};
+use crate::desired::canonical_number;
+
+/// What each source returned. A source that failed is recorded as failed, with a reason.
+#[derive(Debug, Clone, Default)]
+pub struct Sources {
+    entries: BTreeMap<String, Result<Value, String>>,
+}
+
+impl Sources {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert(&mut self, name: &str, value: Value) {
+        self.entries.insert(name.to_owned(), Ok(value));
+    }
+
+    pub fn insert_failure(&mut self, name: &str, reason: &str) {
+        self.entries.insert(name.to_owned(), Err(reason.to_owned()));
+    }
+
+    /// The value of a source that succeeded.
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.entries.get(name).and_then(|e| e.as_ref().ok())
+    }
+
+    /// Why a source failed, if it did.
+    pub fn failure(&self, name: &str) -> Option<&str> {
+        self.entries
+            .get(name)
+            .and_then(|e| e.as_ref().err())
+            .map(String::as_str)
+    }
+}
+
+/// The result of reading one property, in the form `rollout.yml` uses.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Observed {
+    Known(Value),
+    Absent,
+    Unknown,
+}
+
+/// Read every property that can be read, in definition order.
+///
+/// `context` goes into warnings, for example `badges.firstCapture`. A failed source produces
+/// one warning however many properties use it.
+pub fn observe(
+    definition: &Definition,
+    sources: &Sources,
+    context: &str,
+    warnings: &mut Warnings,
+) -> Vec<(String, Observed)> {
+    let mut warned = BTreeSet::new();
+    definition
+        .properties
+        .iter()
+        .filter(|(_, p)| readable(p))
+        .map(|(name, p)| {
+            (
+                name.clone(),
+                observe_with(p, sources, context, warnings, &mut warned),
+            )
+        })
+        .collect()
+}
+
+/// Read one property.
+pub fn observe_property(
+    name: &str,
+    property: &PropertyDef,
+    sources: &Sources,
+    context: &str,
+    warnings: &mut Warnings,
+) -> Observed {
+    let _ = name;
+    observe_with(property, sources, context, warnings, &mut BTreeSet::new())
+}
+
+fn readable(property: &PropertyDef) -> bool {
+    !property.read.is_empty() || matches!(property.kind, PropertyKind::Flags { .. })
+}
+
+struct Ctx<'a> {
+    sources: &'a Sources,
+    context: &'a str,
+    warnings: &'a mut Warnings,
+    warned: &'a mut BTreeSet<String>,
+}
+
+fn observe_with(
+    property: &PropertyDef,
+    sources: &Sources,
+    context: &str,
+    warnings: &mut Warnings,
+    warned: &mut BTreeSet<String>,
+) -> Observed {
+    if !readable(property) {
+        return Observed::Unknown;
+    }
+    let mut ctx = Ctx {
+        sources,
+        context,
+        warnings,
+        warned,
+    };
+    let lookup = match &property.kind {
+        PropertyKind::Flags { members } => read_flags(members, &mut ctx),
+        kind => {
+            let mut any_unknown = false;
+            let mut found = None;
+            for reference in &property.read {
+                match read_ref(kind, reference, &mut ctx) {
+                    Lookup::Known(v) => {
+                        found = Some(v);
+                        break;
+                    }
+                    Lookup::Unknown => any_unknown = true,
+                    Lookup::Absent => {}
+                }
+            }
+            match found {
+                Some(v) => Lookup::Known(v),
+                None if any_unknown => Lookup::Unknown,
+                None => Lookup::Absent,
+            }
+        }
+    };
+    match lookup {
+        Lookup::Known(v) => Observed::Known(v),
+        Lookup::Unknown => Observed::Unknown,
+        Lookup::Absent => match &property.default {
+            Some(default) => Observed::Known(default.clone()),
+            None => Observed::Absent,
+        },
+    }
+}
+
+fn read_flags(members: &[(String, ReadRef)], ctx: &mut Ctx<'_>) -> Lookup<Value> {
+    let mut on = Vec::new();
+    let mut unknown = false;
+    for (name, reference) in members {
+        match read_ref(&PropertyKind::Boolean, reference, ctx) {
+            Lookup::Known(Value::Bool(true)) => on.push(name.clone()),
+            Lookup::Unknown => unknown = true,
+            _ => {}
+        }
+    }
+    if unknown {
+        return Lookup::Unknown;
+    }
+    on.sort();
+    Lookup::Known(Value::Array(on.into_iter().map(Value::String).collect()))
+}
+
+fn read_ref(kind: &PropertyKind, reference: &ReadRef, ctx: &mut Ctx<'_>) -> Lookup<Value> {
+    match ctx.sources.get(&reference.source) {
+        Some(root) => {
+            let mut reader = Reader::new(root, ctx.context, ctx.warnings);
+            read_typed(kind, &mut reader, &reference.pointer)
+        }
+        None => {
+            if let Some(reason) = ctx.sources.failure(&reference.source) {
+                if ctx.warned.insert(reference.source.clone()) {
+                    ctx.warnings.push(Warning {
+                        context: ctx.context.to_owned(),
+                        pointer: format!("{}:", reference.source),
+                        expected: "a successful read".to_owned(),
+                        found: reason.to_owned(),
+                    });
+                }
+                Lookup::Unknown
+            } else {
+                Lookup::Absent
+            }
+        }
+    }
+}
+
+fn read_typed(kind: &PropertyKind, reader: &mut Reader<'_, '_>, pointer: &str) -> Lookup<Value> {
+    match kind {
+        PropertyKind::String => reader.string(pointer).map(Value::String),
+        PropertyKind::File { .. } => reader.id(pointer).map(Value::String),
+        PropertyKind::Integer => reader.integer(pointer).map(Value::from),
+        PropertyKind::Number => match reader.number(pointer) {
+            Lookup::Known(f) => match canonical_number(f) {
+                Some(v) => Lookup::Known(v),
+                None => Lookup::Unknown,
+            },
+            Lookup::Absent => Lookup::Absent,
+            Lookup::Unknown => Lookup::Unknown,
+        },
+        PropertyKind::Boolean => reader.boolean(pointer).map(Value::Bool),
+        PropertyKind::Enum { values } => {
+            match reader.value(pointer) {
+                Lookup::Known(Value::String(text)) => {
+                    let text = text.trim();
+                    if let Some(v) = values.iter().find(|v| v.wire.eq_ignore_ascii_case(text)) {
+                        return Lookup::Known(Value::String(v.name.clone()));
+                    }
+                }
+                Lookup::Known(_) => {}
+                Lookup::Absent => return Lookup::Absent,
+                Lookup::Unknown => return Lookup::Unknown,
+            }
+            let variants: Vec<Variant<'_>> = values
+                .iter()
+                .map(|v| Variant {
+                    name: &v.name,
+                    number: v.number,
+                })
+                .collect();
+            reader.enumeration(pointer, &variants).map(Value::String)
+        }
+        // Flags are read member by member, never through this function.
+        PropertyKind::Flags { .. } => Lookup::Unknown,
+    }
+}

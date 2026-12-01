@@ -1,3 +1,23 @@
 //! Resource definitions: which operations read and write each property.
 //!
-//! See `docs/13-resource-definitions.md`.
+//! See `docs/13-resource-definitions.md`. This crate parses definitions, checks them against
+//! the spec, reads properties out of JSON that someone else fetched, and compares desired
+//! values with what was read. It makes no network calls.
+
+mod contract;
+mod definition;
+mod desired;
+mod helpers;
+mod observe;
+
+pub use contract::{ContractProblem, validate};
+pub use definition::{
+    Definition, DefinitionError, EnumValue, FixedLabel, Grade, ImportSource, LabelRule, ListDef,
+    PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, SourceDef, Verified,
+};
+pub use desired::{Difference, compare, normalize_desired};
+pub use helpers::{ParamContext, resolve_params, sources_needed, suggest_label, to_label};
+pub use observe::{Observed, Sources, observe, observe_property};
+
+#[cfg(test)]
+mod tests;

@@ -1055,3 +1055,38 @@ fn markdown_keeps_untrusted_text_on_one_line_and_preserves_code_spans() {
         2
     );
 }
+
+#[test]
+fn response_and_request_fields_flatten_one_transport() {
+    let spec = single(json!({
+        "requestBody": body(json!({"name": {"type": "string"}})),
+        "responses": {
+            "200": body(json!({
+                "data": {"type": "array", "items": {"type": "object", "properties": {"id": {"type": "integer"}}}},
+                "enabled": {"type": "boolean"}
+            })),
+            "404": body(json!({"error": {"type": "string"}}))
+        }
+    }));
+    let Some(operation) = spec.operations().next() else {
+        panic!("no operation");
+    };
+    let response = response_fields(&spec, &operation.transports[0]);
+    assert_eq!(
+        response.get("/enabled").map(String::as_str),
+        Some("boolean")
+    );
+    assert_eq!(
+        response.get("/data/[]/id").map(String::as_str),
+        Some("integer")
+    );
+    assert!(!response.contains_key("/error"));
+    let request = request_fields(&spec, &operation.transports[0]);
+    assert_eq!(request.get("/name").map(String::as_str), Some("string"));
+    assert_eq!(request.len(), 1);
+    let none = single(json!({}));
+    let Some(operation) = none.operations().next() else {
+        panic!("no operation");
+    };
+    assert!(response_fields(&none, &operation.transports[0]).is_empty());
+}

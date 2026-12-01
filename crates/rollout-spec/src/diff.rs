@@ -420,25 +420,53 @@ fn fields(spec: &Spec, op: &Operation, response: bool) -> Fields {
         .iter()
         .filter_map(|t| spec.pointer(&t.pointer))
     {
-        if response {
-            if let Some(responses) = raw.get("responses").and_then(Value::as_object) {
-                for (status, value) in responses {
-                    // OpenAPI permits both explicit status codes and 2XX ranges.
-                    if status == "2XX"
-                        || matches!(status.as_bytes(), [b'2', b'0'..=b'9', b'0'..=b'9'])
-                    {
-                        flatten_content(spec, value, &mut result);
-                    }
-                }
-            }
-        } else if let Some(body) = raw.get("requestBody") {
-            flatten_content(spec, body, &mut result);
-        }
+        add_fields(spec, raw, response, &mut result);
     }
+    join_kinds(result)
+}
+
+fn join_kinds(result: FieldKinds) -> Fields {
     result
         .into_iter()
         .map(|(field, kinds)| (field, kinds.into_iter().collect::<Vec<_>>().join(" | ")))
         .collect()
+}
+
+fn add_fields(spec: &Spec, raw: &Value, response: bool, result: &mut FieldKinds) {
+    if response {
+        if let Some(responses) = raw.get("responses").and_then(Value::as_object) {
+            for (status, value) in responses {
+                // OpenAPI permits both explicit status codes and 2XX ranges.
+                if status == "2XX" || matches!(status.as_bytes(), [b'2', b'0'..=b'9', b'0'..=b'9'])
+                {
+                    flatten_content(spec, value, result);
+                }
+            }
+        }
+    } else if let Some(body) = raw.get("requestBody") {
+        flatten_content(spec, body, result);
+    }
+}
+
+/// The flattened fields of one transport's 2xx responses, as field path to kind.
+///
+/// Paths use JSON Pointer escaping and `[]` for array items, exactly as [`diff`]
+/// reports them. Empty when the transport is unknown or has no response schema.
+pub fn response_fields(spec: &Spec, transport: &Transport) -> BTreeMap<String, String> {
+    transport_fields(spec, transport, true)
+}
+
+/// The flattened fields of one transport's request body, in the form of [`response_fields`].
+pub fn request_fields(spec: &Spec, transport: &Transport) -> BTreeMap<String, String> {
+    transport_fields(spec, transport, false)
+}
+
+fn transport_fields(spec: &Spec, transport: &Transport, response: bool) -> Fields {
+    let mut result = FieldKinds::new();
+    if let Some(raw) = spec.pointer(&transport.pointer) {
+        add_fields(spec, raw, response, &mut result);
+    }
+    join_kinds(result)
 }
 
 fn flatten_content(spec: &Spec, value: &Value, result: &mut FieldKinds) {

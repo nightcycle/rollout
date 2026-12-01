@@ -7,7 +7,9 @@
 mod diff;
 mod index;
 
-pub use diff::{Change, OperationChange, OperationSummary, SpecDiff, diff};
+pub use diff::{
+    Change, OperationChange, OperationSummary, SpecDiff, diff, request_fields, response_fields,
+};
 
 use std::{collections::HashSet, fmt, str::FromStr};
 

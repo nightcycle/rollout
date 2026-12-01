@@ -1,0 +1,193 @@
+//! Values written in `rollout.yml`: checking, canonical form and comparison.
+
+use serde_json::{Number, Value};
+
+use crate::definition::{PropertyDef, PropertyKind};
+use crate::observe::Observed;
+
+/// A number in canonical form: whole values become integers.
+pub(crate) fn canonical_number(f: f64) -> Option<Value> {
+    if !f.is_finite() {
+        return None;
+    }
+    if f.fract() == 0.0 && f.abs() < 9.0e15 {
+        return Some(Value::from(f as i64));
+    }
+    Number::from_f64(f).map(Value::Number)
+}
+
+fn found(value: &Value) -> String {
+    let text = value.to_string();
+    if text.chars().count() > 60 {
+        let short: String = text.chars().take(60).collect();
+        format!("{short}...")
+    } else {
+        text
+    }
+}
+
+fn whole(value: &Value) -> Option<i64> {
+    let Value::Number(n) = value else {
+        return None;
+    };
+    if let Some(i) = n.as_i64() {
+        return Some(i);
+    }
+    if n.is_u64() {
+        return None;
+    }
+    let f = n.as_f64()?;
+    if f.fract() == 0.0 && f.abs() < 9.0e15 {
+        Some(f as i64)
+    } else {
+        None
+    }
+}
+
+/// Check a value from `rollout.yml` against the property's type and put it in canonical form.
+///
+/// `null` is accepted for any type and means "unset". `Err` is a message for the user.
+pub fn normalize_desired(
+    name: &str,
+    property: &PropertyDef,
+    value: &Value,
+) -> Result<Value, String> {
+    let _ = name;
+    if value.is_null() {
+        return Ok(Value::Null);
+    }
+    match &property.kind {
+        PropertyKind::String => match value {
+            Value::String(_) => Ok(value.clone()),
+            other => Err(format!("expected text; found {}", found(other))),
+        },
+        PropertyKind::Integer => whole(value)
+            .map(Value::from)
+            .ok_or_else(|| format!("expected a whole number; found {}", found(value))),
+        PropertyKind::Number => match value {
+            Value::Number(n) => n
+                .as_f64()
+                .and_then(canonical_number)
+                .ok_or_else(|| format!("expected a number; found {}", found(value))),
+            other => Err(format!("expected a number; found {}", found(other))),
+        },
+        PropertyKind::Boolean => match value {
+            Value::Bool(_) => Ok(value.clone()),
+            other => Err(format!("expected true or false; found {}", found(other))),
+        },
+        PropertyKind::Enum { values } => {
+            let names: Vec<&str> = values.iter().map(|v| v.name.as_str()).collect();
+            let Value::String(text) = value else {
+                return Err(format!(
+                    "expected one of {}; found {}",
+                    names.join(", "),
+                    found(value)
+                ));
+            };
+            values
+                .iter()
+                .find(|v| v.name == *text)
+                .or_else(|| values.iter().find(|v| v.name.eq_ignore_ascii_case(text)))
+                .map(|v| Value::String(v.name.clone()))
+                .ok_or_else(|| {
+                    format!(
+                        "expected one of {}; found {}",
+                        names.join(", "),
+                        found(value)
+                    )
+                })
+        }
+        PropertyKind::Flags { members } => {
+            let Value::Array(items) = value else {
+                return Err(format!("expected a list of names; found {}", found(value)));
+            };
+            let names: Vec<&str> = members.iter().map(|(n, _)| n.as_str()).collect();
+            let mut chosen: Vec<String> = Vec::new();
+            for item in items {
+                let Value::String(text) = item else {
+                    return Err(format!("expected a name; found {}", found(item)));
+                };
+                if !names.contains(&text.as_str()) {
+                    return Err(format!(
+                        "unknown name \"{text}\"; expected any of {}",
+                        names.join(", ")
+                    ));
+                }
+                if chosen.contains(text) {
+                    return Err(format!("\"{text}\" is listed more than once"));
+                }
+                chosen.push(text.clone());
+            }
+            chosen.sort();
+            Ok(Value::Array(
+                chosen.into_iter().map(Value::String).collect(),
+            ))
+        }
+        PropertyKind::File { .. } => match value {
+            Value::String(path) if !path.trim().is_empty() => Ok(value.clone()),
+            Value::String(_) => Err("expected a path; found an empty string".to_owned()),
+            other => Err(format!("expected a path; found {}", found(other))),
+        },
+    }
+}
+
+/// The result of comparing a desired value with a live one.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Difference {
+    Same,
+    /// `from` is `None` when the live value is absent. `to` is `null` for "unset".
+    Changed {
+        from: Option<Value>,
+        to: Value,
+    },
+    Unknown,
+}
+
+/// Equality by value: `5` and `5.0` are the same.
+pub(crate) fn value_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => match (x.as_i64(), y.as_i64()) {
+            (Some(i), Some(j)) => i == j,
+            _ => match (x.as_f64(), y.as_f64()) {
+                (Some(p), Some(q)) => p == q,
+                _ => x == y,
+            },
+        },
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| value_eq(p, q))
+        }
+        _ => a == b,
+    }
+}
+
+/// Compare a canonical desired value with what was read.
+///
+/// A desired `null`, or a value equal to the property's default, means "not set on Roblox" and
+/// equals an absent live value. Files are never comparable this way.
+pub fn compare(property: &PropertyDef, desired: &Value, observed: &Observed) -> Difference {
+    if matches!(property.kind, PropertyKind::File { .. }) {
+        return Difference::Unknown;
+    }
+    let live = match observed {
+        Observed::Unknown => return Difference::Unknown,
+        Observed::Absent => None,
+        Observed::Known(v) if v.is_null() => None,
+        Observed::Known(v) => Some(v),
+    };
+    let is_default = |v: &Value| property.default.as_ref().is_some_and(|d| value_eq(d, v));
+    let desired_unset = desired.is_null() || is_default(desired);
+    let live_unset = live.is_none_or(is_default);
+    let same = if desired_unset || live_unset {
+        desired_unset && live_unset
+    } else {
+        live.is_some_and(|l| value_eq(l, desired))
+    };
+    if same {
+        Difference::Same
+    } else {
+        Difference::Changed {
+            from: live.cloned(),
+            to: desired.clone(),
+        }
+    }
+}

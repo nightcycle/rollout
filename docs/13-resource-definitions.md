@@ -73,7 +73,7 @@ properties:
 | `properties` | yes | The properties, in the order they are written to `rollout.yml`. |
 | `create`, `update`, `remove` | no | Reserved for M5. A loader must accept them and keep them, and must not act on them. |
 
-Unknown top-level keys are an error, so a typo is caught.
+Unknown keys anywhere in a definition are an error, so a typo is caught. So are a `default` that does not fit its property's type, a `default` on a `file` property, and an empty list where one or more entries are needed.
 
 ## Sources
 
@@ -102,6 +102,8 @@ Two source names are built in:
 - Every name under `read`.
 
 A source is only called when a property that will be read is bound to it.
+
+`item` is reserved: a source under `read` cannot use that name, and `item` cannot be used in a definition with no `list`. A `read` with an empty pointer, such as `main:`, means the whole source.
 
 ## `list`
 
@@ -167,6 +169,7 @@ The grade is derived, not declared:
 | Property | Grade |
 |---|---|
 | type `file` | identity |
+| type `flags` | full. A flags property has `members` and no `read` of its own. |
 | no `read` | none |
 | anything else | full |
 
@@ -197,7 +200,7 @@ label:
 ```
 
 - `fixed` rules are tried first. The first whose pointer reads as `equals` gives the label.
-- Otherwise the value at `from` is turned into a label: lower camel case, letters and digits only, starting with a letter. An empty result becomes the kind's name.
+- Otherwise the text at `from` is turned into a label: lower camel case, letters and digits only, starting with a letter. A value that is not text, or an empty result, becomes the kind's name.
 - If a label is already taken, a number is appended: `vip`, `vip2`.
 
 ## Contract rules
@@ -209,7 +212,8 @@ A test checks every definition against the pinned spec. These are errors:
 - a `read`, `items`, `id`, `page.next` or `location` pointer that is not in the operation's 2xx response schema, unless the property is `undocumented`;
 - a `read` that names a source the definition does not have;
 - `$value` outside a file `import`, or `$parent.id` with no `parent`;
-- an enum with duplicate names, wire values or numbers;
+- an enum with duplicate names or wire values, compared ignoring case, or duplicate numbers;
+- a `page.param` the list operation does not accept;
 - a `flags` member whose pointer is not a boolean in the schema.
 
 Array indices in a pointer match any element of the array in the schema.
