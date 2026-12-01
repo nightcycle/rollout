@@ -210,6 +210,26 @@ What this settled:
 |---|---|
 | A repository with nothing published does not read as empty: it is not there at all. | The definition has a `create`: the same overwrite and publish as an update. Whether Roblox accepts that for a repository that has never had a draft is untested, as is whether the sandbox needs some enrolment for configs. |
 
+### Live read of the localization lists on 2026-12-01
+
+Read-only, with the cookie, because the API key lacks the `universe.localization:read` scope. Three GET requests; only field names, value kinds and language codes were printed.
+
+| Check | Result |
+|---|---|
+| The sandbox's supported languages | 200. One entry: the source language, of type `Language` |
+| The sandbox's translated names and descriptions | 200. One row, for the source language, with the experience's own name, an empty description, and `updateType` null |
+| The sandbox's source language | 200 |
+
+What this settled:
+
+| Finding | Consequence |
+|---|---|
+| Roblox lists the source language among the supported languages, and gives it a row of "translations" that is the experience's own name and description. | Left as it is, two properties would own the same value, and a renamed experience would be renamed back. The two definitions leave the source language out of their lists (`list.except`). |
+| The list of translated names accepts a cookie. The spec lists only an API key and OAuth for it. | To be recorded as a patch file once the definitions crate is free. |
+| `updateType` reads as null, though the spec types it as text. | rollout does not read it; it is only sent. |
+
+Not settled: whether a supported language with nothing translated has a row. The sandbox has one language. The `translation` definition has a `create` in case it has none.
+
 ## Tests
 
 ### Unit tests

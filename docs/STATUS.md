@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 07:09
+Last updated: 2026-12-01 07:32
 
 ## Progress
 
@@ -49,17 +49,14 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Lists in a request body, and a failure reported inside a 200: what supported languages and translated names need. Specified in `docs/13`, marked as not built. | Claude Sonnet | M8 | 07:10 |
-| `rollout check --project` reads the kinds it used to skip: those known only from state, and those named by the project | Codex | M9 | 07:10 |
+| Supported languages and translated names as the seventeenth and eighteenth kinds, with the two format additions they need: a list filter that leaves items out, and list elements sent only when something is written into them. Specified in `docs/13`, marked as not built. | Claude Sonnet | M8 | 07:32 |
+| A read-only audit of every write in the sixteen definitions against the pinned spec: required fields, types, encodings, masks, response pointers. It changes nothing. | Codex | M5 | 07:32 |
 
 ## Next
 
 1. With the owner's go-ahead, the sandbox round trips, in this order: conditional writes to the state data store; one experience setting through the key and one through the cookie; a place setting; then a pass, a product, a badge and a notification string, each created, updated and removed. Record each in `docs/09-verification.md`, and fix what the live API contradicts. Then probe which fields the pass, product and badge reads leave out when unset.
-2. `rollout doctor` should build its transport with `Redirects::None`, now that the HTTP crate has it.
-3. Plugins as a kind (known IDs, no list), and the Creator Store listing of an asset.
-4. `rollout import` for a project with several environments: today it merges into the shared sections and its download paths leave out the environment, so each import has to be tidied by hand.
-5. A guide page on continuous deployment, now that a project can keep its state in a data store; it must say that the data store has not been checked against Roblox.
-6. Make the data store the default for state, once step 1 has checked it.
+2. Plugins as a kind (known IDs, no list), and the Creator Store listing of an asset.
+3. Make the data store the default for state, once step 1 has checked it.
 
 ## Waiting on the project owner
 
@@ -90,12 +87,12 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01,
 - **Responses with no schema in the spec.** Asset delivery and the three thumbnail endpoints have no response schema, so the contract test cannot check the pointers the definitions use on them. Only a live call can.
 - **How a field mask treats nested fields is untested.** The spec says only that `updateMask` lists the fields to update. Apply therefore sends a social link's title and address together whenever either changes, and skips the change when the project sets only one. The first live write should settle whether Roblox would have cleared the other.
 - **Confirming a write reads straight after it.** If Roblox serves a stale value for a moment, a good write is reported as unconfirmed. Not yet seen; the live checks will show whether a short wait is needed.
-- **`doctor`'s request bound counts calls, not hops.** The real transport follows same-host redirects, so "at most two requests" is not enforced on the wire. It needs a no-redirect option in `rollout-http`. That crate now has a no-redirect policy; `doctor` does not use it yet.
 - **State is a local folder for now.** `.rollout/state/<env>/` holds which Roblox ID each label stands for. It is not shared between machines or CI runs until state moves to the data store, and deleting it loses the bindings (import again to rebuild them).
 - **Renaming a label in the project file alone is a remove and a create.** For a pass that takes the old one off sale and makes a second. Run `rollout state mv` first.
 - **Thumbnails, the icon and the source language need a scope the test key lacks.** With an API key they go through the localization operations, which need `universe.localization:read`. Without it they are skipped with that reason. None of them has been read live.
 - **Three things about thumbnails the spec does not say.** Whether a thumbnail's ID is an asset ID (the import download assumes it is), whether the order call must list every image (rollout sends them all), and whether the list's order is the display order.
 - **The spec does not say which asset types an upload accepts.** The definition lists all ninety, and Roblox will refuse some.
+- **Roblox lists the source language as a supported language, with the experience's own name as its translation.** Seen live. The two localization kinds leave it out of their lists. A project that names the source language under `languages` or `translations` anyway will be planned as a create on every run.
 - **A config repository with nothing published answers 404.** Seen live. Its first publish is planned as a create, with the same two calls as an update; whether Roblox accepts that, and whether the sandbox needs some enrolment for configs, is untested.
 - **A secret's value cannot be written.** Roblox wants it encrypted with the experience's public key, and rollout has no encryption yet. The definition leaves the value out, so rollout cannot create a secret, only change the domain of one that exists and delete one. Adding the encryption means a new dependency, which is the owner's call.
 - **A failed write may be sent up to four times.** The client treats PATCH, PUT and DELETE as safe to repeat and retries them on a 5xx. That is right for the writes defined so far, which set values rather than add to them. A POST is never retried.
