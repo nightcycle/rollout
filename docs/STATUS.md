@@ -4,7 +4,7 @@ Last updated: 2026-12-01
 
 ## Progress
 
-**Overall: about 54%.**
+**Overall: about 56%.**
 
 Each milestone's weight is its share of the estimated work, taken from the token estimate in `docs/12-build-agents.md`. That estimate has not been tested against a finished milestone, so treat the overall figure as rough. Overall is the sum of weight × done.
 
@@ -13,12 +13,12 @@ Each milestone's weight is its share of the estimated work, taken from the token
 | M0 Scaffold | 1% | 100% | Workspace, lints, pinned spec, CI file, `.env.example`. |
 | M1 Spec and generic client | 9% | 100% | Five crates built and reviewed. The live check passed through the real binary. The forgiveness suite covers three response shapes. |
 | M2 Spec watcher | 5% | 85% | The diff, the report and pin commands, the hourly workflow, and classification by what rollout uses are committed. The workflow has never run: it needs the repository pushed, with the workflow on the default branch. |
-| M3 State | 5% | 75% | The format, storage trait, lock logic, two local backends, the data store backend, and `rollout state show`, `history` and `unlock` are committed. The data store backend is written from the documentation and is not used yet. Left: the live check of conditional writes, switching the binary to it, and `state rollback`. |
+| M3 State | 5% | 80% | The format, storage trait, lock logic, two local backends, the data store backend, rollback, and `rollout state show`, `history` and `unlock` are committed. The data store backend is written from the documentation and is not used yet. Left: the live check of conditional writes, switching the binary to it, and the `state rollback` command. |
 | M4 Read-only resources | 15% | 100% | Definitions, reader, `plan` and `import`, in the engine and the binary. Live on the sandbox: import, then a plan with no changes. |
 | M5 Writes for the core resources | 15% | 65% | Everything is built and passes offline: the write model, multipart bodies, write keys for the five core definitions, `apply` in the engine, and `rollout apply` and `rollout outputs`. Every write test runs over a fake transport, and the contract check finds every written field in the pinned spec. **No write has been made against Roblox.** Left: the sandbox round trips this milestone's definition of done rests on, and whatever they contradict. |
-| M6 Cookie auth and legacy settings | 8% | 75% | Cookie auth, the cookie-only settings as reads, `auth: key-only`, skipping with a reason, and `rollout doctor` are done and checked live. The cookie-only settings have write keys, checked against the spec only, and the engine can say which writes need a cookie and which key scopes. Left: `rollout doctor` printing that, and the live check of those writes. |
-| M7 Patching in projects | 5% | 70% | Overlays for the spec and for definitions, two built-in ones, and `rollout patch check` are done. Left: `rollout patch new`, and pass-through fields. |
-| M8 The rest of the coverage table | 28% | 8% | Secrets and notification strings are built-in kinds, with three format extensions they needed: body fields filled from an ID, removal by calling an operation, and kinds Roblox can only list. Their lists ran live; nothing else of theirs has. A survey of every other resource is in progress. |
+| M6 Cookie auth and legacy settings | 8% | 80% | Cookie auth, the cookie-only settings as reads, `auth: key-only`, skipping with a reason, and `rollout doctor` are done and checked live. `doctor` also lists the key scopes and the cookie-only properties of writes. The cookie-only settings have write keys, checked against the spec only. Left: the live check of those writes. |
+| M7 Patching in projects | 5% | 85% | Overlays for the spec and for definitions, two built-in ones, `rollout patch check`, and `rollout patch new`, which a test takes through a renamed field: plan, patch, plan clean, with no rebuild. Left: pass-through fields, and the worked example in the user docs. |
+| M8 The rest of the coverage table | 28% | 10% | Secrets and notification strings are built-in kinds, with three format extensions they needed. Their lists ran live; nothing else of theirs has. `docs/14-remaining-resources.md` surveys the other 32 resources from the pinned spec: 2 fit the format today, 10 fit in part, 20 need extensions, and it ranks the extensions by how many resources each unlocks. |
 | M9 Hardening and release | 9% | 0% | |
 
 Work in progress counts as zero until the director has reviewed and committed it.
@@ -38,21 +38,22 @@ Work in progress counts as zero until the director has reviewed and committed it
 - **M5 commands.** `rollout apply` (shows the plan, asks, applies exactly that plan; `--yes`, `--publish`, `--allow-purchases`, `--json`) and `rollout outputs` (IDs per label as JSON, YAML or a Luau module).
 - **M8, so far.** `resources/secret.yml` and `resources/notification.yml`, registered. `fixed` values from context, `remove` as a call, definitions with no `read`. In the engine: reads from the list item in `plan` and after a write, removal by a call, and uploads on a singleton recorded in state. Import skips a kind it cannot list. The pager ends a list whose cursor never ends.
 
+- **Reading, hardened.** A field missing from a response is unknown, not unset, unless its definition says `omitted-when-unset`; a null is still unset. 17 experience properties are marked, from a read-only probe of the sandbox.
+- **M7 and M3 additions.** `rollout patch new` (with `--read`, `--write`, `--omitted-when-unset`). `rollout_state::rollback`.
+
 The live results are in `docs/09-verification.md`.
 
 ## In progress
 
-| Work | Implementer | Milestone |
-|---|---|---|
-| A survey of every resource not yet covered, from the pinned spec, into `docs/14-remaining-resources.md` | Codex | M8 |
+Nothing is running. The next briefs are listed below.
 
 ## Next
 
-1. With the owner's go-ahead, the sandbox round trips, in this order: conditional writes to the state data store; one experience setting through the key and one through the cookie; a place setting; then a pass, a product, a badge and a notification string, each created, updated and removed. Record each in `docs/09-verification.md`, and fix what the live API contradicts.
-2. From the survey: design the format extensions that unlock the most resources, then one brief per resource, reads first.
-3. `rollout doctor` prints the scopes and cookie needs of writes.
-4. Switch the binary's state to the data store, and add `state rollback`.
-5. `rollout patch new`, and pass-through fields (M7).
+1. With the owner's go-ahead, the sandbox round trips, in this order: conditional writes to the state data store; one experience setting through the key and one through the cookie; a place setting; then a pass, a product, a badge and a notification string, each created, updated and removed. Record each in `docs/09-verification.md`, and fix what the live API contradicts. Then probe which fields the pass, product and badge reads leave out when unset.
+2. Definitions for the resources the survey says fit today: game events, matchmaking attributes and scoring weights, analytics alerts, log attribute rules. Reads first, each checked live by listing.
+3. Design, in `docs/13`, the extensions the survey ranks highest, one at a time: choosing an array element by a field's value (icon, thumbnails), a property bound to a request parameter (source language), lists and maps as property values, and polling an operation until it is done (assets). Then one brief each.
+4. The `rollout state rollback` command; switch the binary's state to the data store.
+5. Pass-through fields (M7).
 
 ## Waiting on the project owner
 
@@ -65,6 +66,8 @@ The live results are in `docs/09-verification.md`.
 | Does an identity-only read count as seamless? | M5. Built to the recommendation meanwhile: icons upload in `apply`; a place file is published only with `--publish`. | `docs/11-decisions.md`, open question 1 |
 | What happens to a removed pass, product or badge? | M5. Built to the recommendation meanwhile: a pass or product is taken off sale, a badge is disabled, and each is dropped from state. One line per definition changes it. | open question 5 |
 | Where does the cookie come from? | M6 | open question 4 |
+| May rollout add a cryptography dependency, to encrypt a secret's value? | Writing a secret's value, and so creating a secret at all. The spec says the value is sealed with LibSodium's sealed box under the experience's public key. | `docs/14-remaining-resources.md`, section 20 |
+| How far should rollout manage data that changes while a game runs: data store entries, memory stores, bans, ad campaigns? | Those rows of M8. The survey's advice: explicit commands for seeding and one-off actions, not reconciliation on every apply. | open question 6, and the survey's "Suggested order" |
 
 The project file is YAML, as recommended, unless the owner says otherwise.
 
@@ -92,6 +95,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-01 | Claude (director) | `patch new`, `doctor` for writes, state rollback, and the missing-field rule committed. The survey of the remaining resources is `docs/14`. | A fake response body in a test must now contain every field the test reads, as a value or as null; a field left out reads as unknown. Routes in `RoutedTransport` match by substring, so a short URL can answer a longer one: put the longer route first. Workers found the last two real design holes (import stopping at one failed list; a renamed field reading as unset), so read their "deviations" closely. |
 | 2026-12-01 | Claude (director) | `rollout apply` and `outputs` committed. Seven built-in kinds. Three format extensions. Import and the pager fixed after a read-only live run. | Registering a kind changes what `import` lists, so run the whole workspace afterwards; tests now take the kind count from `builtin()`. The binary reads `.env` at startup, so a worker must not run it from the repository root. The secrets list returns the cursor `"n"` forever when empty. |
 | 2026-12-01 | Claude (director) | M5 built offline: write model, multipart, write keys for five definitions, `apply`. `doctor` and the `state` commands committed. Import tests no longer depend on call order. | Run the whole workspace before every commit: a definition change broke engine tests that only a workspace run showed. Write tests should use `RoutedTransport`, which answers by URL. The spec's operation IDs for `apis.roblox.com` services start with `apis/`. Codex marked four key-capable targets as cookie-only in comments; check `rollout api describe` before trusting a comment about credentials. |
 | 2026-12-01 | Claude (director) | M1 closed. Watcher, overlays, definitions crate, five definitions and the project-file module reviewed and committed. Third wave issued. | The format reference `docs/13` is the specification for anything touching `resources/`. Keep it true when the parser changes. |
