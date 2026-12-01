@@ -3,7 +3,7 @@
 use crate::definition::{Definition, DefinitionError};
 
 /// Each built-in file as `(kind, text)`, in the order `builtin` returns them.
-const FILES: [(&str, &str); 23] = [
+const FILES: [(&str, &str); 24] = [
     (
         "experience",
         include_str!(concat!(
@@ -163,6 +163,13 @@ const FILES: [(&str, &str); 23] = [
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../resources/dashboard.yml"
+        )),
+    ),
+    (
+        "icon",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/icon.yml"
         )),
     ),
 ];

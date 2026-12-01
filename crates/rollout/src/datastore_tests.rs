@@ -856,6 +856,14 @@ fn datastore_import_writes_only_remote_state_and_preserves_the_setting() {
             "https://apis.roblox.com/analytics-custom-dashboards/v1/universes/100/custom-dashboards",
             json!({"dashboards": []}),
         ),
+        (
+            "https://gameinternationalization.roblox.com/v1/source-language/games/100",
+            json!({"languageCode": "en"}),
+        ),
+        (
+            "https://apis.roblox.com/legacy-game-internationalization/v1/game-icon/games/100",
+            json!({"data": []}),
+        ),
     ] {
         t.json(Method::Get, url, 200, body);
     }

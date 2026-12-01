@@ -790,6 +790,28 @@ dashboards:
 | `document` | json |  |  | a whole value: lists and maps are compared and written as one piece |
 | `latestPublishedVersion` | string |  |  | read-only |
 
+## `icons`
+
+The experience's icon in one of its other supported languages.
+
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `es`.
+
+`rollout import` can discover items of this kind.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`DELETE gameinternationalization/v1/game-icon/games/{gameId}/language-codes/{languageCode}`), then drops it from state.
+rollout does not manage the order of items.
+It needs the experience's source language.
+
+```yaml
+icons:
+  es:
+    image: "assets/example.png"
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `image` | file | `png` |  |  |
+
 ## Not in this page
 
 What has been proven live is in the [README coverage table](../../README.md#what-rollout-implements-today).

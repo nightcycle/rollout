@@ -963,12 +963,12 @@ fn only_the_experience_thumbnails_and_languages_use_context_among_the_builtin_de
             .iter()
             .map(|(name, _)| name.as_str())
             .collect();
-        if ["experience", "thumbnail", "language", "translation"]
+        if ["experience", "thumbnail", "language", "translation", "icon"]
             .contains(&definition.kind.as_str())
         {
             // Icons and thumbnails are stored per language, so the source language is read first;
-            // the supported languages and the translations leave the source language out of
-            // their lists.
+            // the supported languages, the translations and the icons of other languages leave
+            // the source language out of their lists.
             assert_eq!(names, ["language"], "{}", definition.kind);
             assert_eq!(context_sources(&definition), ["language"]);
         } else {
