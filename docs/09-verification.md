@@ -368,7 +368,9 @@ Being fixed in a fifth round; the reviewer reads again after it, for unattended 
 
 ### First live writes on 2026-12-01
 
-With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`.
+With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 and 20 (localization) and 21 (a plugin) had not been run when this was written.
+
+Two fixes were made in the middle of the run as patch files inside the test project, with `rollout patch check` showing each as active: the project's own patching, used for what it is for.
 
 | Step | What was run | Result |
 |---|---|---|
@@ -379,6 +381,15 @@ With the owner's go-ahead, given the same day. Run by the director through the r
 | 5 | A place's maximum players (API key) and whether it may be copied (cookie) | **Passed for both routes.** The maximum went through the Cloud v2 place update; the reserved slots went through the legacy place update when it was put back. Allowing copies was refused by Roblox for the test account: `You are ineligible to unlock this place for copying`, which is a rule about the account. |
 | 6 | The place file published unchanged, with `--publish` | **Passed.** Without the flag the file was skipped with `needs --publish`. With it, the place went from version 4 to 5, the version returned was the one read back, and it was recorded as the file's identity. |
 | 7 | A game pass created with a name, a description, a price and an icon; its price and icon changed; then removed from the project | **Passed.** The create with its form and file, the update, and the removal, which took it off sale and dropped it from state. The pass is left on the sandbox, off sale. |
+| 8 | A developer product, the same | **Passed.** Created, repriced, taken off sale on removal. A later `rollout import` found the pass and the product again and its plan was clean. |
+| 9 | A badge, with `--allow-purchases` and an expected cost of 0 | **Passed.** Without the flag the create was skipped with `creating this can cost Robux; pass --allow-purchases`. With it the badge was created at no cost, its description and icon were changed (the second icon goes through its own call), and removal disabled it. A disabled badge is not in Roblox's list, so import does not find it again. |
+| 10 | A notification string: created, changed, removed | **Passed.** Removal archives it, and the list no longer has it. |
+| 11 | An event: created, changed, removed | **Passed**, with the finding about times below. |
+| 12 | A matchmaking player attribute and a scoring configuration: created, changed, removed | **Partly.** Both creates and both removals work. Both updates were refused: see below. |
+| 13 | An image uploaded as an asset with an expected price of 0, renamed, archived, restored, archived | **Passed, after a fix.** The upload and the wait for Roblox's operation worked, and the asset exists. Reading it back did not: see below. With that put right, the rename, the archive and the restore each worked. The asset is left archived. |
+| 14 | A config: one entry published to the in-experience repository, changed, removed | **Passed, after a fix.** The first publish to a repository that had never had one works, as the same two calls as any other. The draft is overwritten and then published with the hash the overwrite returned. |
+| 15 | `rollout check --project`, with one of each kind now present | **Passed.** Places, passes, products, assets and configs each read with no field missing. |
+| 19 | A custom dashboard with a minimal document | **Not verified.** Roblox refused the director's hand-written document: `Dashboard validation failed`. The call, its refusal and the clearing of the pending create all behaved. A real document, made in Creator Hub and imported, is needed to go further. |
 
 What the live API contradicted or added:
 
@@ -389,6 +400,12 @@ What the live API contradicted or added:
 | Changing a place's maximum players changed its reserved slots on Roblox. | The next plan saw it and put it back. Worth a `caution`. |
 | The genre and the avatar settings are written as names. | Five of the nine doubts are settled, in rollout's favour. |
 | `rollout state history`, against the data store, lists one revision and shows its serial as 0, after several saves. | The history of state kept in Roblox is not read correctly yet. To investigate with read-only calls. |
+| Roblox returns an event's times as `2026-12-20T18:00:00+00:00` where the project wrote `...Z`. | The same instant, compared as text: reported as unconfirmed and offered again on every plan, until the project uses Roblox's form. To fix: compare times as times. |
+| A matchmaking update that names only what changed is refused: the scoring configuration's with `Name cannot be null or whitespace`, the player attribute's with a 500. | These updates are not partial. To fix: mark their targets as replacing everything they write, so every property is sent each time. |
+| With `readMask` on the read of an asset, Roblox returns only the fields the mask names; without it, every field. The document's summary reads the other way, and the director had added the mask from that summary the same morning. | Fixed live with a patch file inside the test project, then in the built-in definition. A change taken from the document's words alone was wrong, and only a live call showed it. |
+| A published config with no conditional rules returns `conditionalRules` as null. | An empty set of rules and an empty order must mean the same as none. Fixed live with a patch file in the test project; to be made the built-in behaviour. |
+| The first publish to a config repository that answers 404 is accepted. | Settles the doubt recorded on 2026-12-01. |
+| A badge can be created free while the daily quota lasts, with an expected cost of 0. | The purchase guard and the fixed cost behave as intended. |
 | Roblox's catalog of the scopes a key can be given (a public read) has 99 entries and none named `universe.localization`, the scope the document asks for on twelve localization reads and six writes. | No key can make those calls. They need the cookie; see "Prefer the API key" in `docs/11-decisions.md`. |
 
 ## Tests
