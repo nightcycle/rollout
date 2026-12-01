@@ -1,0 +1,130 @@
+//! What every command that works on a project needs: the project, the chosen
+//! environment, the spec and resource definitions with overlays applied, a
+//! client, and the environment's state. Shared by `plan` and, later, `import`
+//! and `apply`.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use rollout_client::{Client, CookiePolicy, Credentials};
+use rollout_engine::{AuthMode, Environment, Project, current_branch, select_environment};
+use rollout_http::{Clock, RetryPolicy, Sender, Transport};
+use rollout_resources::Definition;
+use rollout_state::{FileStore, State, StateStore};
+use serde_json::{Map, Value};
+
+/// Everything steps 1 to 5 produce.
+pub(crate) struct Context<T: Transport, C: Clock> {
+    pub(crate) dir: PathBuf,
+    pub(crate) environment: Environment,
+    /// The project's sections with the environment's overrides applied.
+    pub(crate) sections: Map<String, Value>,
+    pub(crate) definitions: Vec<Definition>,
+    pub(crate) client: Client<T, C>,
+    pub(crate) state: State,
+}
+
+/// The outcome of loading a context.
+pub(crate) enum Loaded<T: Transport, C: Clock> {
+    Ready(Box<Context<T, C>>),
+    /// No environment was named and none matches the branch: nothing to do.
+    NoEnvironment {
+        branch: Option<String>,
+    },
+}
+
+/// Loads the project in `dir`, chooses the environment (`env`, or else by git
+/// branch), loads the spec and definitions with the project's overlays, builds
+/// the client and reads the environment's state. Reads only; writes nothing.
+/// Errors are the text to print after `error: `.
+pub(crate) async fn load_context<T: Transport, C: Clock>(
+    dir: &Path,
+    env: Option<&str>,
+    credentials: Credentials,
+    transport: T,
+    clock: C,
+    err: &mut dyn Write,
+) -> Result<Loaded<T, C>, String> {
+    let project = load_project(dir)?;
+    let branch = if env.is_none() {
+        current_branch(dir)
+    } else {
+        None
+    };
+    let environment = match select_environment(&project, env, branch.as_deref()) {
+        Ok(Some(environment)) => environment.clone(),
+        Ok(None) => return Ok(Loaded::NoEnvironment { branch }),
+        Err(error) => return Err(error.to_string()),
+    };
+    let sections = project.resolved_sections(&environment);
+
+    let patches = dir.join("patches");
+    let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
+        .map_err(|error| error.to_string())?;
+    let definitions = definitions(&loaded.overlays)?;
+
+    let spec = Arc::new(loaded.spec);
+    let sender = Sender::new(transport, clock, RetryPolicy::default());
+    let mut client = Client::new(spec, sender, credentials);
+    if project.auth == AuthMode::KeyOnly {
+        client = client.with_cookie_policy(CookiePolicy::KeyOnly);
+    }
+
+    let store = open_state(dir, &environment.name, err);
+    let state = store
+        .read()
+        .await
+        .map_err(|error| format!("cannot read state: {error}"))?
+        .map_or_else(State::new, |versioned| versioned.value);
+
+    Ok(Loaded::Ready(Box::new(Context {
+        dir: dir.to_path_buf(),
+        environment,
+        sections,
+        definitions,
+        client,
+        state,
+    })))
+}
+
+fn load_project(dir: &Path) -> Result<Project, String> {
+    let path = dir.join("rollout.yml");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return Err(format!(
+                "no rollout.yml in {}; run `rollout import` to make one from an existing experience, or create the file",
+                dir.display()
+            ));
+        }
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    Project::from_yaml_str(&text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
+/// The built-in definitions with every overlay's resource patches applied.
+fn definitions(overlays: &[rollout_overlay::Overlay]) -> Result<Vec<Definition>, String> {
+    let kinds: Vec<String> = rollout_resources::builtin()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|definition| definition.kind)
+        .collect();
+    let mut patches: Vec<(&str, &Value)> = Vec::new();
+    for kind in &kinds {
+        for overlay in overlays {
+            if let Some(patch) = overlay.resource_patch(kind) {
+                patches.push((kind.as_str(), patch));
+            }
+        }
+    }
+    rollout_resources::builtin_with_patches(&patches).map_err(|error| error.to_string())
+}
+
+/// Where an environment's state lives. The one place to change when the data
+/// store backend arrives: for now it is a local file store.
+fn open_state(dir: &Path, environment: &str, err: &mut dyn Write) -> FileStore {
+    let path = dir.join(".rollout").join("state").join(environment);
+    let _ = writeln!(err, "state: local ({})", path.display());
+    FileStore::new(path)
+}

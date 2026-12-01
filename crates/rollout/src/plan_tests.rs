@@ -1,0 +1,608 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+
+use rollout_http::HttpRequest;
+use rollout_http::testing::{FakeClock, FakeTransport};
+use rollout_state::{FileStore, State, StateStore};
+use serde_json::{Value, json};
+
+use super::run_with_patches;
+
+const KEY: &str = "sk-test-key-123456";
+const COOKIE: &str = "_|WARNING:-DO-NOT-SHARE|_cookievalue987";
+
+const BASE: &str = "\
+environments:
+  production:
+    universe: 100
+    branches: [no-such-branch-xyz]
+  staging:
+    universe: 200
+    branches: [no-such-branch-abc]
+";
+
+struct Outcome {
+    code: i32,
+    out: String,
+    err: String,
+    transport: FakeTransport,
+}
+
+impl Outcome {
+    fn requests(&self) -> Vec<HttpRequest> {
+        self.transport.requests()
+    }
+}
+
+/// A fresh project directory under the target directory, removed on drop.
+struct Project(PathBuf);
+
+impl Project {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/w-cli/test-scratch")
+            .join(format!(
+                "plan-{}-{stamp}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn with_yml(text: &str) -> Self {
+        let project = Self::new();
+        project.write("rollout.yml", text);
+        project
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.0.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn state_dir(&self, environment: &str) -> PathBuf {
+        self.0.join(".rollout").join("state").join(environment)
+    }
+
+    fn write_state(&self, environment: &str, bindings: &[(&str, &str)]) {
+        let mut state = State::new();
+        for (label, id) in bindings {
+            state.bind(label, id);
+        }
+        let store = FileStore::new(self.state_dir(environment));
+        runtime().block_on(store.write(&state, None)).unwrap();
+    }
+
+    fn plan(&self, args: &[&str], transport: FakeTransport) -> Outcome {
+        self.plan_with(args, transport, &lookup)
+    }
+
+    fn plan_with(
+        &self,
+        args: &[&str],
+        transport: FakeTransport,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Outcome {
+        let dir = self.0.to_str().unwrap();
+        let mut argv = vec!["rollout", "plan", "--project", dir];
+        argv.extend_from_slice(args);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = runtime().block_on(run_with_patches(
+            argv.into_iter().map(str::to_owned),
+            env,
+            transport.clone(),
+            FakeClock::new(),
+            &mut out,
+            &mut err,
+            None,
+        ));
+        let outcome = Outcome {
+            code,
+            out: String::from_utf8_lossy(&out).into_owned(),
+            err: String::from_utf8_lossy(&err).into_owned(),
+            transport,
+        };
+        for secret in [KEY, COOKIE] {
+            assert!(!outcome.out.contains(secret), "credential on stdout");
+            assert!(!outcome.err.contains(secret), "credential on stderr");
+        }
+        outcome
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/w-cli/test-scratch");
+        if self.0.starts_with(base) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn lookup(name: &str) -> Option<String> {
+    match name {
+        "ROLLOUT_API_KEY" => Some(KEY.to_owned()),
+        "ROBLOSECURITY" => Some(COOKIE.to_owned()),
+        _ => None,
+    }
+}
+
+fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {
+    request
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+fn cloud_body() -> Value {
+    json!({
+        "path": "universes/100",
+        "displayName": "My Game",
+        "visibility": "PRIVATE",
+        "desktopEnabled": true,
+        "mobileEnabled": true,
+        "tabletEnabled": false,
+        "consoleEnabled": false,
+        "vrEnabled": false,
+        "voiceChatEnabled": false
+    })
+}
+
+fn pass_body(price: i64) -> Value {
+    json!({
+        "gamePassId": 555,
+        "name": "VIP",
+        "isForSale": true,
+        "priceInformation": {"defaultPriceInRobux": price},
+        "iconAssetId": 123
+    })
+}
+
+fn project_text(extra: &str) -> String {
+    format!("{BASE}{extra}")
+}
+
+const FULL: &str = "\
+experience:
+  visibility: public
+  devices: [desktop, mobile, tablet]
+  active: true
+passes:
+  shipOfTheLine:
+    name: Ship of the Line
+    price: 499
+    icon: passes/ship.png
+  vip:
+    price: 599
+";
+
+/// Experience update with a skipped property, a create, a pass update and a remove.
+fn full_project() -> Project {
+    let project = Project::with_yml(&project_text(FULL));
+    project.write("passes/ship.png", "not really a png");
+    project.write_state(
+        "production",
+        &[("passes.vip", "555"), ("badges.oldBadge", "777")],
+    );
+    project
+}
+
+fn full_transport() -> FakeTransport {
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    transport.push_json(
+        403,
+        json!({"code": "PERMISSION_DENIED", "message": "Scope not authorized."}),
+    );
+    transport.push_json(200, pass_body(499));
+    transport
+}
+
+const FULL_TEXT: &str = "\
+rollout plan: production (universe 100)
+
+~ experience
+    visibility: private \u{2192} public
+    devices: [desktop, mobile] \u{2192} [desktop, mobile, tablet]
+    ? active: skipped (HTTP 403: Scope not authorized.)
+
++ passes.shipOfTheLine (create)
+    name: \"Ship of the Line\"
+    price: 499
+    icon: passes/ship.png  (not uploaded by rollout yet)
+
+~ passes.vip
+    price: 499 \u{2192} 599
+
+- badges.oldBadge (remove)
+
+Plan: 1 to create, 2 to update, 1 to remove. 1 property skipped.
+";
+
+// ---------------------------------------------------------- errors
+
+#[test]
+fn missing_project_file_says_what_to_do() {
+    let project = Project::new();
+    let result = project.plan(&[], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains("error: no rollout.yml in"),
+        "{}",
+        result.err
+    );
+    assert!(result.err.contains("rollout import"), "{}", result.err);
+    assert!(result.out.is_empty());
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn unknown_environment_lists_the_known_ones() {
+    let project = Project::with_yml(&project_text(""));
+    let result = project.plan(&["--env", "nope"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .err
+            .contains("error: unknown environment `nope` (known: production, staging)"),
+        "{}",
+        result.err
+    );
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn no_environment_and_no_matching_branch_is_a_success_that_does_nothing() {
+    let project = Project::with_yml(&project_text("experience:\n  visibility: public\n"));
+    let result = project.plan(&["--detailed-exitcode"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains("no environment matches"),
+        "{}",
+        result.out
+    );
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn invalid_value_prints_its_location_before_any_request() {
+    let project = Project::with_yml(&project_text("passes:\n  vip:\n    price: abc\n"));
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains("error: passes.vip.price: "),
+        "{}",
+        result.err
+    );
+    assert!(result.out.is_empty());
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn invalid_project_file_names_the_file() {
+    let project = Project::with_yml("environments: [1]\n");
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(result.err.contains("rollout.yml"), "{}", result.err);
+}
+
+// ----------------------------------------------------------- output
+
+#[test]
+fn no_changes_prints_the_header_and_exits_zero() {
+    let project = Project::with_yml(&project_text("experience:\n  visibility: private\n"));
+    for flags in [
+        &["--env", "production"][..],
+        &["--env", "production", "--detailed-exitcode"],
+    ] {
+        let transport = FakeTransport::new();
+        transport.push_json(200, cloud_body());
+        let result = project.plan(flags, transport);
+        assert_eq!(result.code, 0, "{}", result.err);
+        assert_eq!(
+            result.out,
+            "rollout plan: production (universe 100)\n\nPlan: no changes.\n"
+        );
+        assert_eq!(result.requests().len(), 1);
+    }
+}
+
+#[test]
+fn full_plan_text_and_exit_codes() {
+    let project = full_project();
+    let result = project.plan(&["--env", "production"], full_transport());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, FULL_TEXT);
+    assert!(result.err.contains("state: local"), "{}", result.err);
+
+    let detailed = project.plan(
+        &["--env", "production", "--detailed-exitcode"],
+        full_transport(),
+    );
+    assert_eq!(detailed.code, 2, "{}", detailed.err);
+    assert_eq!(detailed.out, FULL_TEXT);
+}
+
+#[test]
+fn skipped_only_resource_is_listed_with_no_changes_and_exits_zero() {
+    let project = Project::with_yml(&project_text("experience:\n  active: true\n"));
+    let transport = FakeTransport::new();
+    transport.push_json(
+        403,
+        json!({"code": "PERMISSION_DENIED", "message": "Scope not authorized."}),
+    );
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\n~ experience\n    ? active: skipped (HTTP 403: Scope not authorized.)\n\nPlan: no changes. 1 property skipped.\n"
+    );
+}
+
+#[test]
+fn json_output_holds_only_the_plan_with_environment_and_summary() {
+    let project = full_project();
+    let result = project.plan(&["--env", "production", "--json"], full_transport());
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(value["environment"], "production");
+    assert_eq!(value["universe"], "100");
+    assert_eq!(
+        value["summary"],
+        json!({"create": 1, "update": 2, "remove": 1, "skipped": 1})
+    );
+    let addresses: Vec<&str> = value["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["address"].as_str().unwrap())
+        .collect();
+    assert!(addresses.contains(&"passes.vip"));
+    assert!(addresses.contains(&"badges.oldBadge"));
+    assert!(value["warnings"].is_array());
+    assert!(!result.out.contains("rollout plan:"));
+
+    let detailed = project.plan(
+        &["--env", "production", "--json", "--detailed-exitcode"],
+        full_transport(),
+    );
+    assert_eq!(detailed.code, 2);
+}
+
+#[test]
+fn values_are_shown_bare_or_as_json() {
+    use super::plan::show_value;
+    assert_eq!(show_value(&json!("public"), false), "public");
+    assert_eq!(show_value(&json!("Two words"), false), "\"Two words\"");
+    assert_eq!(show_value(&json!("499"), false), "\"499\"");
+    assert_eq!(show_value(&json!("true"), false), "\"true\"");
+    assert_eq!(show_value(&json!(499), false), "499");
+    assert_eq!(show_value(&json!(false), false), "false");
+    assert_eq!(show_value(&json!(null), false), "null");
+    assert_eq!(show_value(&json!(["a", "b"]), false), "[a, b]");
+    assert_eq!(show_value(&json!({"a": 1}), false), "{\"a\":1}");
+    assert_eq!(show_value(&json!("a/b.png"), true), "a/b.png");
+    assert_eq!(show_value(&json!("123"), true), "123");
+    assert_eq!(show_value(&json!("a b.png"), true), "\"a b.png\"");
+}
+
+// ------------------------------------------------- what is planned
+
+#[test]
+fn environment_overrides_change_what_is_planned() {
+    let text = "\
+environments:
+  production:
+    universe: 100
+    overrides:
+      experience:
+        visibility: private
+experience:
+  visibility: public
+";
+    let project = Project::with_yml(text);
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.ends_with("Plan: no changes.\n"),
+        "{}",
+        result.out
+    );
+
+    // Without the override the same live values differ.
+    let plain = Project::with_yml(
+        "environments:\n  production:\n    universe: 100\nexperience:\n  visibility: public\n",
+    );
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = plain.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 2, "{}", result.err);
+    assert!(result.out.contains("visibility: private \u{2192} public"));
+}
+
+const COOKIE_ONLY_PATCH: &str = "rollout-patch: {reason: Needs a cookie}
+operations:
+  'GET develop/v1/universes/{universeId}': {security: [{roblox-legacy-cookie: []}]}
+";
+const KEY_PATCH: &str = "rollout-patch: {reason: Takes an API key}
+operations:
+  'GET develop/v1/universes/{universeId}': {security: [{roblox-api-key: []}]}
+";
+
+#[test]
+fn key_only_skips_a_cookie_only_read_with_the_reason() {
+    let text = project_text(
+        "auth: key-only
+experience:
+  active: true
+",
+    );
+    let project = Project::with_yml(&text);
+    project.write("patches/cookie-only.yml", COOKIE_ONLY_PATCH);
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.requests().is_empty());
+    assert!(result.out.contains("? active: skipped ("), "{}", result.out);
+    assert!(result.out.contains("key-only"), "{}", result.out);
+
+    // Without key-only the cookie is used.
+    let project = Project::with_yml(&project_text(
+        "experience:
+  active: true
+",
+    ));
+    project.write("patches/cookie-only.yml", COOKIE_ONLY_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, json!({"isActive": true}));
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let requests = result.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        header(&requests[0], "cookie"),
+        Some(format!(".ROBLOSECURITY={COOKIE}").as_str())
+    );
+}
+
+#[test]
+fn project_overlay_changes_the_credential_of_a_request() {
+    let project = Project::with_yml(&project_text(
+        "experience:
+  active: true
+",
+    ));
+    let transport = FakeTransport::new();
+    transport.push_json(200, json!({"isActive": true}));
+    let before = project.plan(&["--env", "production"], transport);
+    assert_eq!(before.requests().len(), 1);
+    assert_eq!(header(&before.requests()[0], "x-api-key"), None);
+    assert_eq!(header(&before.requests()[0], "cookie"), None);
+
+    project.write("patches/key.yml", KEY_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, json!({"isActive": true}));
+    let after = project.plan(&["--env", "production"], transport);
+    assert_eq!(after.code, 0, "{}", after.err);
+    let requests = after.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(header(&requests[0], "x-api-key"), Some(KEY));
+    assert_eq!(header(&requests[0], "cookie"), None);
+}
+
+#[test]
+fn broken_project_overlay_is_an_error_before_any_request() {
+    let project = Project::with_yml(&project_text("experience:\n  active: true\n"));
+    project.write("patches/broken.yml", "[");
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(result.err.contains("broken.yml"), "{}", result.err);
+    assert!(result.requests().is_empty());
+}
+
+// ------------------------------------------------------------ state
+
+fn directory_listing(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let name = path.strip_prefix(dir).unwrap().display().to_string();
+                found.push((name, std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn state_is_read_from_the_environment_path_and_never_written() {
+    let project = Project::with_yml(&project_text("passes:\n  vip:\n    price: 599\n"));
+    project.write_state("production", &[("passes.vip", "555")]);
+    // Another environment's state must not be used.
+    project.write_state("staging", &[("passes.vip", "999")]);
+    let before = directory_listing(&project.0);
+    assert!(before.iter().any(|(name, _)| name.contains("production")));
+
+    let transport = FakeTransport::new();
+    transport.push_json(200, pass_body(499));
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.out.contains("~ passes.vip"), "{}", result.out);
+    let requests = result.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].url.contains("/555/"), "{}", requests[0].url);
+    assert!(result.err.contains("state: local"));
+    assert!(result.err.contains("production"));
+
+    assert_eq!(directory_listing(&project.0), before);
+}
+
+#[test]
+fn no_state_means_everything_is_created_and_nothing_is_written() {
+    let project = Project::with_yml(&project_text("passes:\n  vip:\n    price: 599\n"));
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains("+ passes.vip (create)"),
+        "{}",
+        result.out
+    );
+    assert!(result.requests().is_empty());
+    assert!(!project.0.join(".rollout").exists());
+}
+
+// --------------------------------------------------------- warnings
+
+#[test]
+fn warnings_go_to_stderr_after_the_plan_and_are_grouped() {
+    let project = Project::with_yml(&project_text(
+        "passes:\n  a:\n    price: 1\n  b:\n    price: 1\n",
+    ));
+    project.write_state("production", &[("passes.a", "1"), ("passes.b", "2")]);
+    let transport = FakeTransport::new();
+    let bad =
+        json!({"gamePassId": 1, "name": "X", "priceInformation": {"defaultPriceInRobux": "free"}});
+    transport.push_json(200, bad.clone());
+    transport.push_json(200, bad);
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let warnings: Vec<&str> = result
+        .err
+        .lines()
+        .filter(|line| line.starts_with("warning: "))
+        .collect();
+    assert!(!warnings.is_empty(), "{}", result.err);
+    assert!(result.out.lines().all(|line| !line.starts_with("warning:")));
+    assert!(
+        result.err.lines().any(|line| line.contains("(x2)")) || warnings.len() == 2,
+        "{}",
+        result.err
+    );
+}

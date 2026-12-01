@@ -708,11 +708,16 @@ fn describe_names_builtin_overlay_for_ids_and_alias_style_lookup() {
 fn patch_check_lists_builtin_origin_reason_and_active_status() {
     let result = run_plain(&["patch", "check"]);
     assert_eq!(result.code, 0, "{}", result.err);
+    // Built-in overlays are listed in file-name order.
     assert!(
         result
             .out()
-            .starts_with("public-reads (built-in): active - ")
+            .starts_with("place-list-items (built-in): active - ")
     );
+    assert!(result.out().contains(
+        "
+public-reads (built-in): active - "
+    ));
     assert!(
         result
             .out()

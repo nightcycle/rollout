@@ -533,7 +533,7 @@ fn report_error(spec: &Spec, error: &ClientError, err: &mut dyn Write) -> i32 {
     1
 }
 
-fn print_warnings(warnings: &Warnings, err: &mut dyn Write) {
+pub(crate) fn print_warnings(warnings: &Warnings, err: &mut dyn Write) {
     for (warning, count) in warnings.grouped() {
         if count > 1 {
             let _ = writeln!(err, "warning: {warning} (x{count})");

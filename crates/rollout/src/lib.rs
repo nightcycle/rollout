@@ -6,7 +6,9 @@
 //! generic.
 
 mod api;
+mod context;
 mod patch;
+mod plan;
 
 use std::io::Write;
 
@@ -38,6 +40,8 @@ enum Command {
     Api(Box<api::ApiArgs>),
     /// Check the built-in and project overlays.
     Patch(patch::PatchArgs),
+    /// Compare the project with the live experience and print the changes. Writes nothing.
+    Plan(plan::PlanArgs),
 }
 
 /// The text printed by `--version`.
@@ -106,6 +110,22 @@ async fn run_with_patches<T: Transport, C: Clock>(
             return error.exit_code();
         }
     };
+    let (version, command) = (cli.version, cli.command);
+    // `plan` loads overlays from its own project directory, not from the working directory.
+    let command = match command {
+        Some(Command::Plan(args)) if !version => {
+            return plan::run(
+                args,
+                Credentials::from_lookup(env),
+                transport,
+                clock,
+                out,
+                err,
+            )
+            .await;
+        }
+        other => other,
+    };
     let loaded = match rollout_overlay::load_spec(patches) {
         Ok(loaded) => loaded,
         Err(error) => {
@@ -113,11 +133,11 @@ async fn run_with_patches<T: Transport, C: Clock>(
             return 1;
         }
     };
-    if cli.version {
+    if version {
         let _ = write!(out, "{}", version_text());
         return 0;
     }
-    match cli.command {
+    match command {
         Some(Command::Api(args)) => {
             api::run(
                 *args,
@@ -131,6 +151,7 @@ async fn run_with_patches<T: Transport, C: Clock>(
             .await
         }
         Some(Command::Patch(args)) => patch::run(args, &loaded, out),
+        Some(Command::Plan(_)) => 2,
         None => {
             let _ = write!(err, "{}", Cli::command().render_help());
             2
@@ -140,3 +161,6 @@ async fn run_with_patches<T: Transport, C: Clock>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod plan_tests;
