@@ -5,7 +5,9 @@ use serde_json::{Map, Value};
 
 use crate::definition::{Definition, ParamValue, PropertyDef, PropertyKind, ReadRef};
 use crate::helpers::{FreshValue, ParamContext, fresh_value, resolve_params};
-use crate::writes::{BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef};
+use crate::writes::{
+    BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef, is_position, segments,
+};
 
 /// One call an apply would make.
 #[derive(Debug, Clone, PartialEq)]
@@ -26,6 +28,9 @@ pub struct WriteCall {
     /// The call to make straight after this one, with everything resolved that can be before this
     /// call has been made. See `finish_then`.
     pub then: Option<ThenCall>,
+    /// Pointer, in the response, to a failure the call reports inside a success (see
+    /// `reported_failure`).
+    pub failed: Option<String>,
 }
 
 /// A follow-up call, as far as it can be resolved before the call it follows has been made
@@ -47,6 +52,8 @@ pub struct ThenCall {
     pub body: BodyKind,
     /// The body fields, in file order.
     pub fixed: Vec<(String, ThenField)>,
+    /// As `WriteCall::failed`, for the follow-up call.
+    pub failed: Option<String>,
 }
 
 /// One body field of a follow-up call.
@@ -117,31 +124,137 @@ struct Entry<'a> {
     value: Value,
 }
 
-fn unescape(segment: &str) -> String {
-    segment.replace("~1", "/").replace("~0", "~")
+/// The most positions a list in a body may have.
+const LIST_LIMIT: usize = 10_000;
+
+/// A JSON body, or a JSON document in a form field, built from pointers. A segment that is a
+/// position makes a list ("Lists in a body" in `docs/13`).
+struct Doc {
+    root: Value,
+    /// Positions of a list that were skipped over and not written (yet): a hole if still here at
+    /// the end.
+    holes: Vec<Vec<String>>,
+    /// Every pointer written, with its segments, to name the other side of a clash.
+    written: Vec<(String, Vec<String>)>,
 }
 
-fn segments(pointer: &str) -> Vec<String> {
-    pointer.split('/').skip(1).map(unescape).collect::<Vec<_>>()
+fn pointer_of(path: &[String]) -> String {
+    path.iter()
+        .map(|s| format!("/{}", s.replace('~', "~0").replace('/', "~1")))
+        .collect()
 }
 
-fn set_at(root: &mut Value, pointer: &str, value: Value) {
-    set_in(root, &segments(pointer), value);
-}
-
-/// Set a value at a path of already unescaped segments, creating parents as needed.
-fn set_in(root: &mut Value, path: &[String], value: Value) {
-    let mut current = root;
-    for segment in path {
-        if !current.is_object() {
-            *current = Value::Object(Map::new());
+impl Doc {
+    fn new() -> Self {
+        Self {
+            root: Value::Object(Map::new()),
+            holes: Vec::new(),
+            written: Vec::new(),
         }
-        let Value::Object(map) = current else {
-            return;
-        };
-        current = map.entry(segment.clone()).or_insert(Value::Null);
     }
-    *current = value;
+
+    /// Put a value at a pointer, creating parents as needed.
+    fn set(&mut self, pointer: &str, value: Value) -> Result<(), String> {
+        self.set_path(pointer, &segments(pointer), value, true)
+    }
+
+    /// As `set`, with no segment taken for a position.
+    fn set_named(&mut self, pointer: &str, value: Value) -> Result<(), String> {
+        self.set_path(pointer, &segments(pointer), value, false)
+    }
+
+    /// Put a value at a path of already unescaped segments. `label` is the pointer it came from,
+    /// for messages.
+    fn set_path(
+        &mut self,
+        label: &str,
+        path: &[String],
+        value: Value,
+        positions: bool,
+    ) -> Result<(), String> {
+        let clash = |written: &[(String, Vec<String>)], at: usize| -> String {
+            let other = written.iter().find(|(_, earlier)| {
+                earlier.len() > at
+                    && earlier[..at] == path[..at]
+                    && is_position(&earlier[at]) != (positions && is_position(&path[at]))
+            });
+            match other {
+                Some((pointer, _)) => format!(
+                    "`{label}` and `{pointer}` cannot both be written: at the same place in the body one names a field and the other a position in a list"
+                ),
+                None => format!(
+                    "`{label}` cannot be written: `{}` already holds a value of another kind",
+                    pointer_of(&path[..at])
+                ),
+            }
+        };
+        let mut current = &mut self.root;
+        for (at, segment) in path.iter().enumerate() {
+            if positions && is_position(segment) {
+                let index = segment
+                    .parse::<usize>()
+                    .ok()
+                    .filter(|i| *i < LIST_LIMIT)
+                    .ok_or_else(|| {
+                        format!(
+                            "`{label}`: position {segment} is beyond the {LIST_LIMIT} a list may hold"
+                        )
+                    })?;
+                match &mut *current {
+                    Value::Array(_) => {}
+                    Value::Object(map) if !map.is_empty() => {
+                        return Err(clash(&self.written, at));
+                    }
+                    _ => *current = Value::Array(Vec::new()),
+                }
+                let Value::Array(items) = current else {
+                    return Err(clash(&self.written, at));
+                };
+                while items.len() < index {
+                    let mut hole = path[..at].to_vec();
+                    hole.push(items.len().to_string());
+                    self.holes.push(hole);
+                    items.push(Value::Null);
+                }
+                if items.len() == index {
+                    items.push(Value::Null);
+                }
+                self.holes.retain(|hole| hole[..] != path[..=at]);
+                current = &mut items[index];
+            } else {
+                match &mut *current {
+                    Value::Object(_) => {}
+                    Value::Array(_) => return Err(clash(&self.written, at)),
+                    _ => *current = Value::Object(Map::new()),
+                }
+                let Value::Object(map) = current else {
+                    return Err(clash(&self.written, at));
+                };
+                current = map.entry(segment.clone()).or_insert(Value::Null);
+            }
+        }
+        *current = value;
+        self.holes.retain(|hole| !hole.starts_with(path));
+        self.written.push((label.to_owned(), path.to_vec()));
+        Ok(())
+    }
+
+    /// The finished value, unless a list has a hole.
+    fn finish(self) -> Result<Value, String> {
+        if let Some(hole) = self.holes.first() {
+            let position = hole.last().cloned().unwrap_or_default();
+            let list = pointer_of(&hole[..hole.len().saturating_sub(1)]);
+            let list = if list.is_empty() {
+                "the body".to_owned()
+            } else {
+                format!("the list `{list}`")
+            };
+            return Err(format!(
+                "{list} has a hole: position {position} is not written, but a later position is"
+            ));
+        }
+        Ok(self.root)
+    }
 }
 
 fn scalar_text(value: &Value) -> String {
@@ -297,16 +410,19 @@ fn build_call(
     let body = match target.body {
         BodyKind::None => WriteBody::None,
         BodyKind::Json => {
-            let mut root = Value::Object(Map::new());
+            let mut root = Doc::new();
             for (pointer, fixed) in &target.fixed {
                 let value = resolve_fixed(pointer, fixed, context, false)
                     .map_err(|e| format!("target `{name}`: {e}"))?;
-                set_at(&mut root, pointer, value);
+                root.set(pointer, value)
+                    .map_err(|e| format!("target `{name}`: {e}"))?;
             }
             let mut mask: Vec<String> = Vec::new();
             for entry in entries {
-                set_at(&mut root, entry.pointer, entry.value.clone());
+                root.set(entry.pointer, entry.value.clone())
+                    .map_err(|e| format!("target `{name}`: {e}"))?;
                 if let Some(first) = segments(entry.pointer).into_iter().next()
+                    && !is_position(&first)
                     && !mask.contains(&first)
                 {
                     mask.push(first);
@@ -315,7 +431,7 @@ fn build_call(
             if let Some(param) = &target.mask {
                 params.insert(param.clone(), Value::String(mask.join(",")));
             }
-            WriteBody::Json(root)
+            WriteBody::Json(root.finish().map_err(|e| format!("target `{name}`: {e}"))?)
         }
         BodyKind::Multipart => {
             let mut form = Form::default();
@@ -325,7 +441,7 @@ fn build_call(
                 let value = resolve_fixed(pointer, fixed, context, path.len() < 2)
                     .map_err(|e| format!("target `{name}`: {e}"))?;
                 if !value.is_null() {
-                    form.put(&path, value, name)?;
+                    form.put(pointer, &path, value, name)?;
                 }
             }
             let mut files = Vec::new();
@@ -346,7 +462,7 @@ fn build_call(
                     }
                     continue;
                 }
-                form.put(&path, entry.value.clone(), name)?;
+                form.put(entry.pointer, &path, entry.value.clone(), name)?;
                 if path.len() > 1 {
                     let inner = path[1..].join(".");
                     if !mask.contains(&inner) {
@@ -358,7 +474,7 @@ fn build_call(
                 params.insert(param.clone(), Value::String(mask.join(",")));
             }
             WriteBody::Multipart {
-                fields: form.finish(),
+                fields: form.finish(name)?,
                 files,
             }
         }
@@ -395,6 +511,7 @@ fn build_call(
             Some(then) => Some(resolve_then(name, &target.op, then, context)?),
             None => None,
         },
+        failed: target.failed.clone(),
     })
 }
 
@@ -445,6 +562,7 @@ fn resolve_then(
         late_params,
         body: then.body,
         fixed,
+        failed: then.failed.clone(),
     })
 }
 
@@ -551,7 +669,7 @@ pub fn finish_then(
     }
     let body = match then.body {
         BodyKind::Json => {
-            let mut root = Value::Object(Map::new());
+            let mut root = Doc::new();
             for (pointer, field) in &then.fixed {
                 let value = match field {
                     ThenField::Ready(value) => value.clone(),
@@ -565,9 +683,10 @@ pub fn finish_then(
                         }
                     }
                 };
-                set_at(&mut root, pointer, value);
+                root.set(pointer, value)
+                    .map_err(|e| format!("{here}: {e}"))?;
             }
-            WriteBody::Json(root)
+            WriteBody::Json(root.finish().map_err(|e| format!("{here}: {e}"))?)
         }
         _ => WriteBody::None,
     };
@@ -582,6 +701,7 @@ pub fn finish_then(
         identity_pointer: None,
         wait: None,
         then: None,
+        failed: then.failed.clone(),
     })
 }
 
@@ -632,11 +752,17 @@ struct Form {
 
 enum Slot {
     Text(String),
-    Document(Value),
+    Document(Doc),
 }
 
 impl Form {
-    fn put(&mut self, path: &[String], value: Value, target: &str) -> Result<(), String> {
+    fn put(
+        &mut self,
+        pointer: &str,
+        path: &[String],
+        value: Value,
+        target: &str,
+    ) -> Result<(), String> {
         let field = path.first().cloned().unwrap_or_default();
         let found = self.slots.iter().position(|(name, _)| *name == field);
         if path.len() < 2 {
@@ -653,28 +779,32 @@ impl Form {
         let index = match found {
             Some(i) => i,
             None => {
-                self.slots
-                    .push((field.clone(), Slot::Document(Value::Object(Map::new()))));
+                self.slots.push((field.clone(), Slot::Document(Doc::new())));
                 self.slots.len() - 1
             }
         };
         match &mut self.slots[index].1 {
-            Slot::Document(root) => {
-                set_in(root, &path[1..], value);
-                Ok(())
-            }
+            Slot::Document(root) => root
+                .set_path(pointer, &path[1..], value, true)
+                .map_err(|e| format!("target `{target}`: {e}")),
             Slot::Text(_) => Err(clash(target, &field)),
         }
     }
 
-    fn finish(self) -> Vec<(String, String)> {
-        self.slots
-            .into_iter()
-            .map(|(name, slot)| match slot {
+    fn finish(self, target: &str) -> Result<Vec<(String, String)>, String> {
+        let mut out = Vec::with_capacity(self.slots.len());
+        for (name, slot) in self.slots {
+            out.push(match slot {
                 Slot::Text(text) => (name, text),
-                Slot::Document(value) => (name, value.to_string()),
-            })
-            .collect()
+                Slot::Document(doc) => {
+                    let value = doc
+                        .finish()
+                        .map_err(|e| format!("target `{target}`, form field `{name}`: {e}"))?;
+                    (name, value.to_string())
+                }
+            });
+        }
+        Ok(out)
     }
 }
 
@@ -752,11 +882,12 @@ pub fn plan_order(
     };
     let params =
         resolve_params(&order.params, context).map_err(|e| format!("target `order`: {e}"))?;
-    let mut root = Value::Object(Map::new());
+    let mut root = Doc::new();
     for (pointer, fixed) in &order.fixed {
         let value = resolve_fixed(pointer, fixed, context, false)
             .map_err(|e| format!("target `order`: {e}"))?;
-        set_at(&mut root, pointer, value);
+        root.set(pointer, value)
+            .map_err(|e| format!("target `order`: {e}"))?;
     }
     let mut sent = Vec::with_capacity(ids.len());
     for id in ids {
@@ -774,7 +905,9 @@ pub fn plan_order(
         })?;
         sent.push(Value::from(number));
     }
-    set_at(&mut root, &order.ids, Value::Array(sent));
+    root.set_named(&order.ids, Value::Array(sent))
+        .map_err(|e| format!("target `order`: {e}"))?;
+    let root = root.finish().map_err(|e| format!("target `order`: {e}"))?;
     Ok(Some(WriteCall {
         target: "order".to_owned(),
         op: order.op.clone(),
@@ -786,6 +919,7 @@ pub fn plan_order(
         identity_pointer: None,
         wait: None,
         then: None,
+        failed: order.failed.clone(),
     }))
 }
 
@@ -921,4 +1055,37 @@ pub fn plan_update_target(
         }
     }
     Ok(call)
+}
+
+/// How many characters of a reported failure are kept for its reason.
+const FAILURE_REASON_LIMIT: usize = 200;
+
+/// A failure a call reported inside a successful response ("A failure inside a success" in
+/// `docs/13`). `None` when the value at `pointer` is missing, null, `false`, an empty string, an
+/// empty list or an empty map. Anything else is a failure, and the reason is the value as compact
+/// JSON, cut to 200 characters (with `…` after them when it was longer).
+pub fn reported_failure(response: &Value, pointer: &str) -> Option<String> {
+    let mut scratch = Warnings::new();
+    let found = match Reader::new(response, "failed", &mut scratch).value(pointer) {
+        Lookup::Known(value) => value.clone(),
+        _ => return None,
+    };
+    let none = match &found {
+        Value::Null | Value::Bool(false) => true,
+        Value::String(text) => text.is_empty(),
+        Value::Array(items) => items.is_empty(),
+        Value::Object(map) => map.is_empty(),
+        Value::Bool(true) | Value::Number(_) => false,
+    };
+    if none {
+        return None;
+    }
+    let text = found.to_string();
+    let mut chars = text.chars();
+    let kept: String = chars.by_ref().take(FAILURE_REASON_LIMIT).collect();
+    Some(if chars.next().is_some() {
+        format!("{kept}…")
+    } else {
+        kept
+    })
 }

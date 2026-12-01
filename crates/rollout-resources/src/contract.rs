@@ -5,7 +5,9 @@ use std::collections::{BTreeMap, BTreeSet};
 use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{Definition, ParamValue, PropertyKind, ReadRef};
-use crate::writes::{BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef};
+use crate::writes::{
+    BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef, is_position, segments,
+};
 
 /// One thing wrong between a definition and the spec.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -55,6 +57,22 @@ fn normalize_pointer(pointer: &str) -> String {
             if selection(segment).is_some()
                 || (!segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit()))
             {
+                "[]".to_owned()
+            } else {
+                segment.to_lowercase()
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// A pointer into a request body in the form field paths use: a position in a list becomes `[]`,
+/// case is ignored. A segment of digits with a leading zero, or a sign, is a name.
+fn normalize_write_pointer(pointer: &str) -> String {
+    pointer
+        .split('/')
+        .map(|segment| {
+            if is_position(segment) {
                 "[]".to_owned()
             } else {
                 segment.to_lowercase()
@@ -332,6 +350,9 @@ impl Checker<'_> {
         }
         self.check_op(&order.op, "order");
         self.check_params(&order.op, &order.params, "order", false);
+        if let Some(failed) = &order.failed {
+            self.check_pointer(&order.op, "", failed, "order.failed", false);
+        }
         for (pointer, fixed) in &order.fixed {
             let here = format!("order.fixed.{pointer}");
             if let ParamValue::Context(name) = &fixed.value {
@@ -479,6 +500,10 @@ impl Checker<'_> {
                     self.check_pointer(response_op, "", pointer, &format!("{loc}.{key}"), false);
                 }
             }
+            if let Some(failed) = &target.failed {
+                self.check_pointer(response_op, "", failed, &format!("{loc}.failed"), false);
+            }
+            self.check_list_mask(&loc, target);
             if let Some(wait) = &target.wait {
                 self.check_wait(&loc, &target.op, wait);
             }
@@ -531,6 +556,38 @@ impl Checker<'_> {
         }
     }
 
+    /// A `mask` names the first segments of a body that is an object. A body whose pointers all
+    /// begin with a position is a list, which has none.
+    fn check_list_mask(&mut self, loc: &str, target: &TargetDef) {
+        if target.mask.is_none() || target.body != BodyKind::Json {
+            return;
+        }
+        let name = loc.strip_prefix("update.").unwrap_or(loc);
+        let mut pointers: Vec<&str> = target.fixed.iter().map(|(p, _)| p.as_str()).collect();
+        for (_, property) in &self.definition.properties {
+            pointers.extend(
+                property
+                    .write
+                    .iter()
+                    .chain(property.flag_writes.iter().map(|(_, r)| r))
+                    .filter(|r| r.target == name)
+                    .map(|r| r.pointer.as_str()),
+            );
+        }
+        let is_list = !pointers.is_empty()
+            && pointers
+                .iter()
+                .all(|p| segments(p).first().is_some_and(|s| is_position(s)));
+        if is_list {
+            self.problem(
+                "bad-write",
+                &format!("{loc}.mask"),
+                "the body of this target is a list, which has no fields for a `mask` to name"
+                    .to_owned(),
+            );
+        }
+    }
+
     /// A follow-up call: an operation that exists, a body of `json` or `none`, parameters and
     /// fixed fields as for any target, and every `$response` pointer in the response of the call
     /// it follows (after its `wait`, if it has one).
@@ -550,6 +607,9 @@ impl Checker<'_> {
             .map_or(target.op.as_str(), |w| w.op.as_str())
             .to_owned();
         self.check_params_for(&then.op, &then.params, &here, false, Some(&response_op));
+        if let Some(failed) = &then.failed {
+            self.check_pointer(&then.op, "", failed, &format!("{here}.failed"), false);
+        }
         if then.body == BodyKind::None && !then.fixed.is_empty() {
             self.problem(
                 "bad-then",
@@ -777,7 +837,7 @@ impl Checker<'_> {
     fn check_fixed_type(&mut self, op: &str, pointer: &str, fixed: &FixedValue, location: &str) {
         let Some(kind) = self
             .info(op)
-            .and_then(|info| info.request.get(&normalize_pointer(pointer)))
+            .and_then(|info| info.request.get(&normalize_write_pointer(pointer)))
         else {
             return;
         };
@@ -918,7 +978,7 @@ impl Checker<'_> {
                 if body == BodyKind::Multipart && !is_file {
                     let binary = self.info(&op).is_some_and(|info| {
                         info.request
-                            .get(&normalize_pointer(&reference.pointer))
+                            .get(&normalize_write_pointer(&reference.pointer))
                             .is_some_and(|kind| kind.contains("(binary)"))
                     });
                     if binary {
@@ -953,9 +1013,37 @@ impl Checker<'_> {
         if info.request.is_empty() {
             return;
         }
-        let key = normalize_pointer(pointer);
+        let key = normalize_write_pointer(pointer);
         if info.request.contains_key(&key) {
             return;
+        }
+        // A position needs a list. Say so when the field is there and is not one.
+        let path = segments(pointer);
+        let normal: Vec<&str> = key.split('/').collect();
+        for (i, segment) in path.iter().enumerate() {
+            if !is_position(segment) {
+                continue;
+            }
+            let parent = normal[..=i].join("/");
+            if parent.is_empty() {
+                // The body itself has no entry of its own.
+                continue;
+            }
+            let Some(kind) = info.request.get(&parent) else {
+                break;
+            };
+            if !kind.split(" | ").any(|k| k == "array" || k == "unknown") {
+                let kind = kind.clone();
+                let at: String = path[..i].iter().map(|s| format!("/{s}")).collect();
+                self.problem(
+                    "unknown-write-pointer",
+                    location,
+                    format!(
+                        "`{pointer}` puts a position in `{at}`, which the request of `{op}` types {kind}, not a list"
+                    ),
+                );
+                return;
+            }
         }
         // A document in a form field is checked inside only when the spec describes the field's
         // contents; a field with no described contents is left alone.

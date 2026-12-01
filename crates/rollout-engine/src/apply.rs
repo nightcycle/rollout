@@ -16,8 +16,8 @@ use rollout_resources::{
     Definition, Difference, FreshValue, Observed, ParamContext, PropertyKind, ReadRef, RemoveDef,
     Sources, WaitCall, WriteBody, WriteCall, compare, finish_then, fresh_reads,
     listing_uses_context, observe_property, plan_create, plan_order, plan_remove,
-    plan_update_target, read_failure, reading_uses_context, reads_item, sources_needed, then_reads,
-    update_targets, writing_uses_context, written_together,
+    plan_update_target, read_failure, reading_uses_context, reads_item, reported_failure,
+    sources_needed, then_reads, update_targets, writing_uses_context, written_together,
 };
 use rollout_state::{
     FileBinding, State, StateStore, StoreError, acquire_lock, release_lock, renew_lock,
@@ -1271,6 +1271,19 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     },
                     None => outcome,
                 };
+                // A call can answer 200 and say in its body that it failed.
+                if let Some(pointer) = &call.failed
+                    && let Some(json) = &outcome.json
+                    && let Some(reason) = reported_failure(json, pointer)
+                {
+                    return Sent::Failed(
+                        format!(
+                            "{} answered successfully but reported a failure: {reason}",
+                            call.op
+                        ),
+                        None,
+                    );
+                }
                 let identity = match (&call.identity_pointer, &outcome.json) {
                     (Some(pointer), Some(json)) => {
                         Reader::new(json, call.op.clone(), &mut self.warnings)

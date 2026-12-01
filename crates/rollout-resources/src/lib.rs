@@ -30,8 +30,8 @@ pub use helpers::{
 pub use observe::{Observed, Sources, observe, observe_property};
 pub use plan::{
     FilePart, ThenCall, ThenField, WaitCall, WriteBody, WriteCall, finish_then, fresh_reads,
-    plan_create, plan_order, plan_remove, plan_update, plan_update_target, then_reads,
-    update_targets, wire_value, written_together,
+    plan_create, plan_order, plan_remove, plan_update, plan_update_target, reported_failure,
+    then_reads, update_targets, wire_value, written_together,
 };
 pub use writes::{
     BodyKind, FixedValue, OrderDef, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef,
@@ -47,6 +47,8 @@ mod context_tests;
 mod forgiveness_sweep_tests;
 #[cfg(test)]
 mod json_tests;
+#[cfg(test)]
+mod list_body_tests;
 #[cfg(test)]
 mod order_tests;
 #[cfg(test)]

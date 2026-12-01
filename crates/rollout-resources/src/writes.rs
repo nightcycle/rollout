@@ -41,6 +41,9 @@ pub struct TargetDef {
     /// The call replaces everything this target can write, so every property written to it is
     /// sent each time. Only update targets have it.
     pub whole: bool,
+    /// Pointer, in the response (after `wait`, if there is one), to a failure the call reports
+    /// inside a success ("A failure inside a success" in `docs/13`).
+    pub failed: Option<String>,
 }
 
 /// The call made straight after a write. No property writes into it.
@@ -52,6 +55,8 @@ pub struct ThenDef {
     pub body: BodyKind,
     /// Body fields: pointer to value, in file order.
     pub fixed: Vec<(String, FixedValue)>,
+    /// As `TargetDef::failed`, read from this call's own response.
+    pub failed: Option<String>,
 }
 
 /// How to wait for an operation that a write call started.
@@ -96,6 +101,8 @@ pub struct OrderDef {
     pub ids: String,
     /// Send each ID as a JSON number instead of text.
     pub integer: bool,
+    /// As `TargetDef::failed`.
+    pub failed: Option<String>,
 }
 
 /// What removing a resource does.
@@ -287,6 +294,7 @@ pub(crate) fn parse_order(value: &Value) -> Parsed<OrderDef> {
             );
         }
     };
+    let failed = parse_failed(&mut o)?;
     let fixed_loc = o.at("fixed");
     let fixed_value = o.raw("fixed");
     o.finish()?;
@@ -297,6 +305,7 @@ pub(crate) fn parse_order(value: &Value) -> Parsed<OrderDef> {
         fixed,
         ids,
         integer,
+        failed,
     })
 }
 
@@ -351,6 +360,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     }
     let fixed_loc = o.at("fixed");
     let fixed_value = o.raw("fixed");
+    let failed = parse_failed(&mut o)?;
     let wait_loc = o.at("wait");
     let wait_value = o.raw("wait");
     let then_loc = o.at("then");
@@ -375,6 +385,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         wait,
         then,
         whole,
+        failed,
     })
 }
 
@@ -384,6 +395,7 @@ fn parse_then(value: &Value, loc: &str) -> Parsed<ThenDef> {
     let op = o.required_string("op")?;
     let params = parse_params_with(o.raw("params"), &o.at("params"), THEN)?;
     let body_loc = o.at("body");
+    let failed = parse_failed(&mut o)?;
     let body = body_kind(o.raw("body"), &body_loc)?;
     let fixed_loc = o.at("fixed");
     let fixed_value = o.raw("fixed");
@@ -394,6 +406,7 @@ fn parse_then(value: &Value, loc: &str) -> Parsed<ThenDef> {
         params,
         body,
         fixed,
+        failed,
     })
 }
 
@@ -614,4 +627,154 @@ pub(crate) fn parse_write_when(value: &Value, loc: &str) -> Parsed<Vec<(Value, S
         }
     }
     Ok(out)
+}
+
+/// The `failed` key of a write call: a pointer, in its response, to a failure reported inside a
+/// success.
+fn parse_failed(o: &mut Obj<'_>) -> Parsed<Option<String>> {
+    let loc = o.at("failed");
+    match o.pointer("failed")? {
+        Some(pointer) if pointer.is_empty() => invalid(loc, "a pointer here must name a field"),
+        other => Ok(other),
+    }
+}
+
+/// Whether a pointer segment is a position in a list: only ASCII digits, and no leading zero
+/// unless it is `0` itself ("Lists in a body" in `docs/13`).
+pub(crate) fn is_position(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.bytes().all(|b| b.is_ascii_digit())
+        && (segment == "0" || !segment.starts_with('0'))
+}
+
+fn unescape(segment: &str) -> String {
+    segment.replace("~1", "/").replace("~0", "~")
+}
+
+/// The unescaped segments of a pointer.
+pub(crate) fn segments(pointer: &str) -> Vec<String> {
+    pointer.split('/').skip(1).map(unescape).collect::<Vec<_>>()
+}
+
+/// Two pointers of one body that disagree about what stands at the same place: one names a field
+/// there and the other a position in a list.
+fn body_conflict(pointers: &[&str]) -> Option<(String, String)> {
+    let paths: Vec<Vec<String>> = pointers.iter().map(|p| segments(p)).collect();
+    for (i, a) in paths.iter().enumerate() {
+        for (j, b) in paths.iter().enumerate().skip(i + 1) {
+            let same = a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count();
+            if let (Some(x), Some(y)) = (a.get(same), b.get(same))
+                && is_position(x) != is_position(y)
+            {
+                return Some((pointers[i].to_owned(), pointers[j].to_owned()));
+            }
+        }
+    }
+    None
+}
+
+/// The pointers one target puts in its body, checked for a field and a position at the same place.
+fn check_one_body(loc: &str, body: BodyKind, pointers: &[&str]) -> Parsed<()> {
+    let groups: Vec<Vec<&str>> = match body {
+        BodyKind::Json => vec![pointers.to_vec()],
+        BodyKind::Multipart => {
+            // Each form field holds its own document, and the field's name is not part of it.
+            let mut fields: Vec<(String, Vec<&str>)> = Vec::new();
+            for pointer in pointers {
+                let path = segments(pointer);
+                if path.len() < 2 {
+                    continue;
+                }
+                match fields.iter_mut().find(|(name, _)| *name == path[0]) {
+                    Some((_, list)) => list.push(pointer),
+                    None => fields.push((path[0].clone(), vec![pointer])),
+                }
+            }
+            fields.into_iter().map(|(_, list)| list).collect()
+        }
+        BodyKind::Raw | BodyKind::None => return Ok(()),
+    };
+    for group in groups {
+        let inner: Vec<String> = if body == BodyKind::Multipart {
+            group
+                .iter()
+                .map(|p| {
+                    let path = segments(p);
+                    path[1..]
+                        .iter()
+                        .map(|s| format!("/{}", s.replace('~', "~0").replace('/', "~1")))
+                        .collect::<String>()
+                })
+                .collect()
+        } else {
+            group.iter().map(|p| (*p).to_owned()).collect()
+        };
+        let refs: Vec<&str> = inner.iter().map(String::as_str).collect();
+        if let Some((a, b)) = body_conflict(&refs) {
+            let index = |wanted: &str| inner.iter().position(|p| p == wanted);
+            let name = |wanted: &str| {
+                index(wanted)
+                    .and_then(|i| group.get(i))
+                    .map_or_else(|| wanted.to_owned(), |p| (*p).to_owned())
+            };
+            return invalid(
+                loc,
+                format!(
+                    "`{}` and `{}` cannot both be written: at the same place in the body one names a field and the other a position in a list",
+                    name(&a),
+                    name(&b)
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// Every body of the definition, checked for a field and a position at the same place, as far as
+/// the pointers can be seen when the definition is parsed. The rest is found when a call is built.
+pub(crate) fn check_bodies(
+    create: Option<&TargetDef>,
+    update: &[(String, TargetDef)],
+    remove: &RemoveDef,
+    order: Option<&OrderDef>,
+    properties: &[(String, PropertyDef)],
+) -> Parsed<()> {
+    let written = |target: &str| -> Vec<&str> {
+        let mut out = Vec::new();
+        for (_, property) in properties {
+            out.extend(
+                property
+                    .write
+                    .iter()
+                    .chain(property.flag_writes.iter().map(|(_, r)| r))
+                    .filter(|r| r.target == target)
+                    .map(|r| r.pointer.as_str()),
+            );
+        }
+        out
+    };
+    let mut all: Vec<(String, &TargetDef, Vec<&str>)> = Vec::new();
+    if let Some(create) = create {
+        all.push(("create".to_owned(), create, written("create")));
+    }
+    for (name, target) in update {
+        all.push((format!("update.{name}"), target, written(name)));
+    }
+    if let RemoveDef::Call(target) = remove {
+        all.push(("remove".to_owned(), target, Vec::new()));
+    }
+    for (loc, target, writes) in &all {
+        let mut pointers: Vec<&str> = target.fixed.iter().map(|(p, _)| p.as_str()).collect();
+        pointers.extend(writes.iter().copied());
+        check_one_body(loc, target.body, &pointers)?;
+        if let Some(then) = &target.then {
+            let fixed: Vec<&str> = then.fixed.iter().map(|(p, _)| p.as_str()).collect();
+            check_one_body(&format!("{loc}.then"), then.body, &fixed)?;
+        }
+    }
+    if let Some(order) = order {
+        let fixed: Vec<&str> = order.fixed.iter().map(|(p, _)| p.as_str()).collect();
+        check_one_body("order", BodyKind::Json, &fixed)?;
+    }
+    Ok(())
 }

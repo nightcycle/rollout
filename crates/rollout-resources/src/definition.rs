@@ -5,8 +5,8 @@ use thiserror::Error;
 
 use crate::desired::{canonical_json, normalize_desired};
 use crate::writes::{
-    BodyKind, OrderDef, RemoveDef, TargetDef, Targets, WriteRef, parse_create, parse_order,
-    parse_remove, parse_update, parse_write, parse_write_ref, parse_write_when,
+    BodyKind, OrderDef, RemoveDef, TargetDef, Targets, WriteRef, check_bodies, parse_create,
+    parse_order, parse_remove, parse_update, parse_write, parse_write_ref, parse_write_when,
 };
 
 /// One resource kind, as written in a file under `resources/`.
@@ -658,6 +658,13 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         Some(v) => parse_remove(v, &properties)?,
     };
     let order = order_value.map(parse_order).transpose()?;
+    check_bodies(
+        create.as_ref(),
+        &update,
+        &remove,
+        order.as_ref(),
+        &properties,
+    )?;
     // Any value is kept, so the contract check can say what is wrong with it.
     let id = id_value.map(|v| match v {
         Value::String(s) => s.clone(),

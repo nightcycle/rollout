@@ -550,8 +550,6 @@ Some writes must quote something the item says about itself at that moment, so t
 
 ### Lists in a body
 
-*Specified, not built yet.*
-
 Some bodies are lists, or hold one: adding a supported language sends a list of changes, and a translated name is one element of a `data` list. In a `write` or `fixed` pointer on a `json` body, or inside a JSON document in a form, a segment that is a whole number is a position in a list, counted from 0.
 
 ```yaml
@@ -571,13 +569,12 @@ properties:
 ```
 
 - `/data/0/name` puts `name` in the first element of the list `data`, creating the list and the element as needed. Positions below the highest one written, and not written themselves, are an error when the call is built: a body never has a hole in a list.
-- When every pointer of a body begins with a number, the body itself is a list.
+- When every pointer of a body begins with a number, the body itself is a list. A body that has a position and a name at the same place is an error, reported when the definition is loaded where it can be seen there.
+- A position is a segment of digits with no sign and no leading zero. At most 10,000 positions are allowed in one list.
 - A mask is unaffected: it still names the first segment, and a body that is a list has none.
 - Read pointers already accept a position; this is the same meaning on the write side.
 
 ### A failure inside a success
-
-*Specified, not built yet.*
 
 Some calls answer 200 and report what went wrong in the body: a batch of translations returns the ones that failed. A target may say where to look:
 
