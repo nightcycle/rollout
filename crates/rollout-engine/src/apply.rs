@@ -155,11 +155,10 @@ fn unchanged(rp: &ResourcePlan) -> ResourceResult {
     }
 }
 
-/// Makes Roblox match the project.
+/// Makes Roblox match the project: plans, then carries the plan out with `apply_plan`.
 ///
 /// `state` is the state as read; `version` is the store's version for it, or `None` if there was
-/// none. Both are updated in place as apply saves. Apply never retries a write itself, and it
-/// sends nothing the plan did not call for.
+/// none. Both are updated in place as apply saves.
 pub async fn apply<T: Transport, C: Clock, S: StateStore>(
     client: &Client<T, C>,
     input: &ApplyInput<'_>,
@@ -178,11 +177,26 @@ pub async fn apply<T: Transport, C: Clock, S: StateStore>(
         },
     )
     .await?;
+    apply_plan(client, input, &planned, state, version, store).await
+}
 
+/// Carries out a plan that was already made, so a caller can show it and ask before anything is
+/// written. `planned` must come from `plan` over the same definitions, sections, universe and
+/// state as `input` and `state` here.
+///
+/// Apply never retries a write itself, and it sends nothing the plan did not call for.
+pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
+    client: &Client<T, C>,
+    input: &ApplyInput<'_>,
+    planned: &Plan,
+    state: &mut State,
+    version: &mut Option<String>,
+    store: &S,
+) -> Result<ApplyReport, EngineError> {
     if !planned.has_changes() {
         return Ok(ApplyReport {
             resources: planned.resources.iter().map(unchanged).collect(),
-            warnings: planned.warnings,
+            warnings: planned.warnings.clone(),
             state_saves: 0,
         });
     }
@@ -220,7 +234,7 @@ pub async fn apply<T: Transport, C: Clock, S: StateStore>(
         saves: 0,
         warnings: planned.warnings.clone(),
     };
-    let result = applier.run(&planned).await;
+    let result = applier.run(planned).await;
     let Applier {
         mut warnings,
         saves,

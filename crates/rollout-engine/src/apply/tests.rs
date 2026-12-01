@@ -1441,3 +1441,67 @@ async fn a_change_is_skipped_when_its_companion_could_not_be_read() {
     h.assert_writes(&[]);
     assert_clean(&report);
 }
+
+// ------------------------------------------------------------ apply_plan
+
+#[tokio::test]
+async fn apply_plan_carries_out_the_plan_it_is_given_without_reading_again() {
+    let mut h = Harness::new("apply_plan");
+    h.transport
+        .route_json_times(Method::Get, EXP, 200, json!({"visibility": "PRIVATE"}), 1);
+    h.transport
+        .route_json(Method::Get, EXP, 200, json!({"visibility": "PUBLIC"}));
+    h.transport.route_json(Method::Patch, EXP, 200, json!({}));
+    let definitions = [experience()];
+    let sections = json!({"experience": {"visibility": "PUBLIC"}})
+        .as_object()
+        .cloned()
+        .unwrap();
+    let planned = crate::plan(
+        &h.client,
+        &crate::PlanInput {
+            definitions: &definitions,
+            sections: &sections,
+            state: &h.state,
+            universe: "100",
+            project_dir: &h.dir,
+        },
+    )
+    .await
+    .unwrap();
+    assert!(planned.has_changes());
+    assert_eq!(h.transport.requests().len(), 1);
+    h.assert_writes(&[]);
+
+    let input = ApplyInput {
+        definitions: &definitions,
+        sections: &sections,
+        universe: "100",
+        project_dir: &h.dir,
+        options: ApplyOptions {
+            allow_purchases: false,
+            publish: false,
+            written_by: "test",
+            written_at: "2026-12-01T00:00:00Z",
+            lock_owner: "me",
+            now: NOW,
+            lock_seconds: 600,
+        },
+    };
+    let report = apply_plan(
+        &h.client,
+        &input,
+        &planned,
+        &mut h.state,
+        &mut h.version,
+        &h.store,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.resources[0].outcome, Outcome::Updated);
+    // One read for the plan, the write, and one read to confirm: the plan was not made twice.
+    let methods: Vec<Method> = h.transport.requests().iter().map(|r| r.method).collect();
+    assert_eq!(methods, [Method::Get, Method::Patch, Method::Get]);
+    h.assert_unlocked().await;
+    assert_clean(&report);
+}
