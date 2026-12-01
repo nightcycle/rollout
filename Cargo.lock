@@ -893,6 +893,7 @@ dependencies = [
  "rollout-client",
  "rollout-http",
  "rollout-lenient",
+ "rollout-overlay",
  "rollout-spec",
  "serde_json",
  "thiserror",
@@ -938,6 +939,16 @@ name = "rollout-lenient"
 version = "0.1.0"
 dependencies = [
  "serde_json",
+]
+
+[[package]]
+name = "rollout-overlay"
+version = "0.1.0"
+dependencies = [
+ "rollout-spec",
+ "serde_json",
+ "serde_yaml_ng",
+ "thiserror",
 ]
 
 [[package]]

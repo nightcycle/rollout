@@ -18,6 +18,7 @@ rollout-client = { path = "crates/rollout-client" }
 rollout-state = { path = "crates/rollout-state" }
 rollout-resources = { path = "crates/rollout-resources" }
 rollout-engine = { path = "crates/rollout-engine" }
+rollout-overlay = { path = "crates/rollout-overlay" }
 
 # External crates. Add new ones here, then reference them with `workspace = true`.
 serde = { version = "1", features = ["derive"] }
