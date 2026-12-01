@@ -59,32 +59,36 @@ Later layers win.
 
 ### Format
 
-**Proposed:** JSON Merge Patch (RFC 7386) written as YAML. The file is deep-merged onto its target. A `null` removes a key. An array replaces the array it lands on.
-
-This was chosen over the OpenAPI Overlay Specification because it needs no JSONPath engine and reads like the thing it patches. Its one limit is that it cannot edit a single array element.
-
-Every overlay starts with a header:
+An overlay is a YAML file with a header and up to three sections. The full reference is `crates/rollout-overlay/FORMAT.md`.
 
 ```yaml
-# patches/badge-enabled-rename.yml
 rollout-patch:
   reason: Roblox renamed `enabled` to `isEnabled` in the badge read response.
-  issue: https://github.com/<owner>/rollout/issues/123
-  target: spec            # or: resources
-spec:
-  paths:
-    /v1/badges/{badgeId}:
-      get:
-        responses:
-          "200":
-            content:
-              application/json:
-                schema:
-                  properties:
-                    isEnabled: { type: boolean }
+  verified: 2026-12-01
+  issue: https://github.com/nightcycle/rollout/issues/123
+
+operations:                 # patch an operation by ID
+  "GET badges/v1/badges/{badgeId}":
+    security: []
+
+spec:                       # a raw merge patch for the whole document
+  components:
+    schemas:
+      Example: { type: object }
+
+resources:                  # merge patches for resource definitions, by kind
+  badge:
+    properties:
+      enabled:
+        read: main:/isEnabled
 ```
 
-An overlay with `target: resources` patches a resource definition instead, for example to point a property at a different field. That is usually the smaller fix.
+- Every section is a JSON Merge Patch (RFC 7386) written as YAML. A `null` removes a key. A list replaces the list it lands on.
+- `operations` finds the operation by ID, so the author does not need to know where it sits in the document. Adding ` @ host` after the ID patches only the transport on that host.
+- An operation that exists only because of an overlay must carry `x-rollout-source: undocumented`, or the overlay is rejected.
+- A `resources` patch is usually the smaller fix: it points a property at a different field without touching the spec.
+
+Merge Patch was chosen over the OpenAPI Overlay Specification because it needs no JSONPath engine and reads like the thing it patches. Its one limit is that it cannot edit a single array element.
 
 ### Things an overlay can do
 
@@ -95,7 +99,7 @@ An overlay with `target: resources` patches a resource definition instead, for e
 
 ### Stale patches
 
-A patch that no longer changes anything means upstream has caught up. `rollout doctor` lists those patches so they can be deleted. The spec watcher does the same for the overlays that ship with rollout.
+A patch that no longer changes anything means upstream has caught up. `rollout patch check` lists every overlay as active or stale and exits 1 if any is stale, so the stale ones can be deleted. The spec watcher will do the same for the overlays that ship with rollout.
 
 ### Source ranking
 

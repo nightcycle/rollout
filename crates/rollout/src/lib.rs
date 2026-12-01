@@ -6,6 +6,7 @@
 //! generic.
 
 mod api;
+mod patch;
 
 use std::io::Write;
 
@@ -34,7 +35,9 @@ pub struct Cli {
 #[derive(Debug, Subcommand)]
 enum Command {
     /// Browse and call any operation in the spec.
-    Api(api::ApiArgs),
+    Api(Box<api::ApiArgs>),
+    /// Check the built-in and project overlays.
+    Patch(patch::PatchArgs),
 }
 
 /// The text printed by `--version`.
@@ -69,6 +72,28 @@ pub async fn run<T: Transport, C: Clock>(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
+    run_with_patches(
+        args,
+        env,
+        transport,
+        clock,
+        out,
+        err,
+        Some(std::path::Path::new("patches")),
+    )
+    .await
+}
+
+// Inject the patches directory for tests, without changing the process-wide cwd.
+async fn run_with_patches<T: Transport, C: Clock>(
+    args: impl IntoIterator<Item = String>,
+    env: &dyn Fn(&str) -> Option<String>,
+    transport: T,
+    clock: C,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    patches: Option<&std::path::Path>,
+) -> i32 {
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(error) => {
@@ -81,6 +106,13 @@ pub async fn run<T: Transport, C: Clock>(
             return error.exit_code();
         }
     };
+    let loaded = match rollout_overlay::load_spec(patches) {
+        Ok(loaded) => loaded,
+        Err(error) => {
+            let _ = writeln!(err, "error: {error}");
+            return 1;
+        }
+    };
     if cli.version {
         let _ = write!(out, "{}", version_text());
         return 0;
@@ -88,7 +120,8 @@ pub async fn run<T: Transport, C: Clock>(
     match cli.command {
         Some(Command::Api(args)) => {
             api::run(
-                args,
+                *args,
+                loaded,
                 Credentials::from_lookup(env),
                 transport,
                 clock,
@@ -97,6 +130,7 @@ pub async fn run<T: Transport, C: Clock>(
             )
             .await
         }
+        Some(Command::Patch(args)) => patch::run(args, &loaded, out),
         None => {
             let _ = write!(err, "{}", Cli::command().render_help());
             2

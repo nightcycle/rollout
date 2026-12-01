@@ -14,7 +14,7 @@ const COOKIE: &str = "_|WARNING:-DO-NOT-SHARE|_cookievalue987";
 
 const UNIVERSE: &str = "GET apis/cloud/v2/universes/{universeId}";
 const KEY_PATCH: &str = "PATCH apis/ads-management/v1/campaigns/{id}";
-const COOKIE_ONLY: &str = "GET badges/v1/badges/{badgeId}";
+const COOKIE_ONLY: &str = "GET badges/v1/users/{userId}/badges";
 const PUBLIC: &str = "GET badges/v1/badges/metadata";
 
 struct Outcome {
@@ -54,6 +54,15 @@ fn exec_with(
     transport: FakeTransport,
     env: &dyn Fn(&str) -> Option<String>,
 ) -> Outcome {
+    exec_with_patches(args, transport, env, None)
+}
+
+fn exec_with_patches(
+    args: &[&str],
+    transport: FakeTransport,
+    env: &dyn Fn(&str) -> Option<String>,
+    patches: Option<&std::path::Path>,
+) -> Outcome {
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
@@ -63,13 +72,14 @@ fn exec_with(
     let argv = std::iter::once("rollout")
         .chain(args.iter().copied())
         .map(str::to_owned);
-    let code = runtime.block_on(run(
+    let code = runtime.block_on(run_with_patches(
         argv,
         env,
         transport.clone(),
         FakeClock::new(),
         &mut out,
         &mut err,
+        patches,
     ));
     Outcome {
         code,
@@ -93,7 +103,7 @@ fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {
 
 fn scratch(name: &str) -> std::path::PathBuf {
     let dir =
-        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/w-cli/test-scratch");
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/w-spec/test-scratch");
     std::fs::create_dir_all(&dir).unwrap();
     dir.join(name)
 }
@@ -153,6 +163,7 @@ fn list_auth_filters_add_up() {
         n
     };
     let (key, cookie, public) = (count("key"), count("cookie"), count("public"));
+    assert_eq!((key, cookie, public), (467, 412, 79));
     assert!(key > 0 && cookie > 0 && public > 0);
     assert_eq!(key + cookie + public, 958);
 }
@@ -327,7 +338,7 @@ fn call_anonymous_sends_no_credential() {
 #[test]
 fn call_key_only_refuses_cookie_operation() {
     let result = exec_with(
-        &["api", "call", COOKIE_ONLY, "-p", "badgeId=1", "--key-only"],
+        &["api", "call", COOKIE_ONLY, "-p", "userId=1", "--key-only"],
         FakeTransport::new(),
         &|name| (name == "ROBLOSECURITY").then(|| COOKIE.to_owned()),
     );
@@ -515,7 +526,7 @@ fn dry_run_redacts_and_sends_nothing() {
 #[test]
 fn dry_run_redacts_the_cookie() {
     let result = exec(
-        &["api", "call", COOKIE_ONLY, "-p", "badgeId=1", "--dry-run"],
+        &["api", "call", COOKIE_ONLY, "-p", "userId=1", "--dry-run"],
         FakeTransport::new(),
     );
     assert_eq!(result.code, 0, "{}", result.err);
@@ -592,4 +603,215 @@ fn cli_definition_is_valid() {
     use clap::CommandFactory;
     Cli::command().debug_assert();
     assert!(Cli::try_parse_from(["rollout", "api", "list"]).is_ok());
+    assert!(Cli::try_parse_from(["rollout", "patch", "check"]).is_ok());
+    assert!(Cli::try_parse_from(["rollout", "patch", "new"]).is_err());
+}
+
+// --------------------------------------------------------- overlays
+
+const PATCHED_READS: &[&str] = &[
+    "GET badges/v1/badges/{badgeId}",
+    "GET badges/v1/universes/{universeId}/badges",
+    "GET games/v2/games/{universeId}/media",
+    "GET thumbnails/v1/games/icons",
+    "GET thumbnails/v1/games/multiget/thumbnails",
+    "GET thumbnails/v1/developer-products/icons",
+];
+
+struct PatchDirectory(std::path::PathBuf);
+
+impl PatchDirectory {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = scratch(&format!(
+            "patches-{}-{stamp}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        std::fs::write(self.0.join(name), text).unwrap();
+    }
+
+    fn run(&self, args: &[&str]) -> Outcome {
+        exec_with_patches(args, FakeTransport::new(), &no_credentials, Some(&self.0))
+    }
+}
+
+impl Drop for PatchDirectory {
+    fn drop(&mut self) {
+        let base = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/w-spec/test-scratch");
+        if self.0.starts_with(base) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+#[test]
+fn list_public_contains_all_six_builtin_corrections() {
+    let result = run_plain(&["api", "list", "--auth", "public", "--json"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let operations: Vec<Value> = serde_json::from_str(&result.out()).unwrap();
+    for id in PATCHED_READS {
+        assert!(
+            operations.iter().any(|operation| operation["id"] == *id),
+            "{id}"
+        );
+    }
+    let before = Spec::embedded().unwrap();
+    let previous_count = before
+        .operations()
+        .filter(|operation| {
+            !operation
+                .transports
+                .iter()
+                .any(|transport| transport.auth.api_key)
+                && operation
+                    .transports
+                    .iter()
+                    .any(|transport| transport.auth.is_public())
+        })
+        .count();
+    assert_eq!(previous_count, 73);
+    assert_eq!(operations.len(), previous_count + 6);
+}
+
+#[test]
+fn describe_names_builtin_overlay_for_ids_and_alias_style_lookup() {
+    for id in [PATCHED_READS[0].to_owned(), PATCHED_READS[0].to_lowercase()] {
+        let result = run_plain(&["api", "describe", &id]);
+        assert_eq!(result.code, 0, "{}", result.err);
+        assert!(result.out().contains("patched by: public-reads (built-in)"));
+        assert!(result.out().contains("auth:         public"));
+        assert!(!result.out().contains("undocumented: yes"));
+    }
+    let result = run_plain(&["api", "describe", PATCHED_READS[0], "--json"]);
+    let value: Value = serde_json::from_str(&result.out()).unwrap();
+    assert_eq!(
+        value["patched_by"],
+        json!([{"name": "public-reads", "origin": "built-in"}])
+    );
+    assert_eq!(value["undocumented"], false);
+    let unchanged = run_plain(&["api", "describe", UNIVERSE]);
+    assert!(!unchanged.out().contains("patched by:"));
+}
+
+#[test]
+fn patch_check_lists_builtin_origin_reason_and_active_status() {
+    let result = run_plain(&["patch", "check"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .out()
+            .starts_with("public-reads (built-in): active - ")
+    );
+    assert!(
+        result
+            .out()
+            .contains("answered 200 to requests with no credentials")
+    );
+    assert!(!result.out().contains("stale"));
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn patch_check_returns_one_for_stale_project_patch_and_zero_for_resources_only() {
+    let directory = PatchDirectory::new();
+    directory.write("resources.yaml", "rollout-patch: {reason: Correct the read binding}\nresources:\n  badge: {properties: {enabled: {read: 'main:/isEnabled'}}}");
+    let active = directory.run(&["patch", "check"]);
+    assert_eq!(active.code, 0, "{}", active.err);
+    assert!(
+        active
+            .out()
+            .contains("resources (project): active - Correct the read binding")
+    );
+    directory.write("stale.yml", "rollout-patch: {reason: Already public}\noperations:\n  'GET badges/v1/badges/{badgeId}': {security: []}");
+    let stale = directory.run(&["patch", "check"]);
+    assert_eq!(stale.code, 1, "{}", stale.err);
+    assert!(
+        stale
+            .out()
+            .contains("stale (project): stale - Already public")
+    );
+    assert!(stale.out().contains("public-reads (built-in): active"));
+    assert!(stale.out().contains("resources (project): active"));
+}
+
+#[test]
+fn describe_shows_project_provenance_and_undocumented_marker() {
+    let directory = PatchDirectory::new();
+    directory.write("custom.yml", "rollout-patch: {reason: Local correction}\noperations:\n  'GET badges/v1/badges/{badgeId}': {summary: Local summary}\nspec:\n  paths:\n    /v1/rollout-example:\n      get:\n        operationId: RolloutExample\n        servers: [{url: https://badges.roblox.com}]\n        security: []\n        x-rollout-source: undocumented");
+    let result = directory.run(&["api", "describe", "RolloutExample"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.out().contains("patched by: custom (project)"));
+    assert!(result.out().contains("undocumented: yes"));
+    let result = directory.run(&["api", "describe", PATCHED_READS[0]]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .out()
+            .contains("patched by: public-reads (built-in), custom (project)")
+    );
+    assert!(result.out().contains("Local summary"));
+    let result = directory.run(&["api", "describe", "RolloutExample", "--json"]);
+    let value: Value = serde_json::from_str(&result.out()).unwrap();
+    assert_eq!(value["undocumented"], true);
+    assert_eq!(
+        value["patched_by"],
+        json!([{"name": "custom", "origin": "project"}])
+    );
+    let result = directory.run(&["api", "list", "--auth", "public"]);
+    assert!(result.out().contains("GET badges/v1/rollout-example"));
+}
+
+#[test]
+fn patched_public_call_dry_run_needs_no_credentials() {
+    let result = exec_with(
+        &[
+            "api",
+            "call",
+            PATCHED_READS[0],
+            "-p",
+            "badgeId=1",
+            "--dry-run",
+        ],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.out().contains("credential: none"));
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn broken_project_overlay_fails_commands_before_output_or_requests_and_names_file() {
+    let directory = PatchDirectory::new();
+    for text in [
+        "[",
+        "rollout-patch: {reason: broken, unknown: true}\nspec: {}",
+        "rollout-patch: {reason: broken}\noperations:\n  'GET badges/v1/missing-operation': {}",
+    ] {
+        directory.write("broken-overlay.yaml", text);
+        for args in [
+            vec!["api", "list"],
+            vec!["api", "describe", PATCHED_READS[0]],
+            vec!["api", "call", UNIVERSE, "--dry-run"],
+            vec!["patch", "check"],
+            vec!["--version"],
+        ] {
+            let result = directory.run(&args);
+            assert_eq!(result.code, 1, "{args:?}: {}", result.err);
+            assert!(result.err.contains("broken-overlay.yaml"), "{}", result.err);
+            assert!(result.out.is_empty());
+            assert!(result.requests().is_empty());
+        }
+    }
 }

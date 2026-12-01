@@ -11,6 +11,7 @@ use rollout_client::{
 };
 use rollout_http::{Body, Clock, RetryPolicy, Sender, Transport};
 use rollout_lenient::Warnings;
+use rollout_overlay::LoadedSpec;
 use rollout_spec::{Operation, ParamLocation, Period, Spec};
 use serde_json::{Map, Value, json};
 
@@ -22,7 +23,7 @@ pub struct ApiArgs {
 
 #[derive(Debug, Subcommand)]
 enum ApiCommand {
-    /// List every operation in the embedded spec.
+    /// List every operation in the spec after built-in and project overlays.
     List(ListArgs),
     /// Show one operation in detail.
     Describe(DescribeArgs),
@@ -118,23 +119,19 @@ fn parse_json_arg(text: &str) -> Result<Value, String> {
 
 pub(crate) async fn run<T: Transport, C: Clock>(
     args: ApiArgs,
+    loaded: LoadedSpec,
     credentials: Credentials,
     transport: T,
     clock: C,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
-    let spec = match Spec::embedded() {
-        Ok(spec) => spec,
-        Err(error) => {
-            let _ = writeln!(err, "error: cannot load the embedded spec: {error}");
-            return 1;
-        }
-    };
     match args.command {
-        ApiCommand::List(args) => list(&spec, &args, out, err),
-        ApiCommand::Describe(args) => describe(&spec, &args, out, err),
-        ApiCommand::Call(args) => call(spec, args, credentials, transport, clock, out, err).await,
+        ApiCommand::List(args) => list(&loaded.spec, &args, out, err),
+        ApiCommand::Describe(args) => describe(&loaded, &args, out, err),
+        ApiCommand::Call(args) => {
+            call(loaded.spec, args, credentials, transport, clock, out, err).await
+        }
     }
 }
 
@@ -330,12 +327,39 @@ fn unknown_operation(spec: &Spec, text: &str, err: &mut dyn Write) -> i32 {
     1
 }
 
-fn describe(spec: &Spec, args: &DescribeArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+fn describe(
+    loaded: &LoadedSpec,
+    args: &DescribeArgs,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let spec = &loaded.spec;
     let Some(op) = spec.operation(&args.operation) else {
         return unknown_operation(spec, &args.operation, err);
     };
+    let patches: Vec<_> = loaded
+        .applied
+        .iter()
+        .filter(|applied| {
+            applied.added_operations.contains(&op.id) || applied.changed_operations.contains(&op.id)
+        })
+        .collect();
+    let undocumented = op.transports.iter().any(|transport| {
+        spec.pointer(&transport.pointer)
+            .and_then(|value| value.get("x-rollout-source"))
+            .and_then(Value::as_str)
+            == Some("undocumented")
+    });
     if args.json {
-        let text = serde_json::to_string_pretty(&describe_json(op)).unwrap_or_default();
+        let mut value = describe_json(op);
+        value["patched_by"] = json!(
+            patches
+                .iter()
+                .map(|patch| json!({ "name": patch.name, "origin": patch.origin.to_string() }))
+                .collect::<Vec<_>>()
+        );
+        value["undocumented"] = json!(undocumented);
+        let text = serde_json::to_string_pretty(&value).unwrap_or_default();
         let _ = writeln!(out, "{text}");
         return 0;
     }
@@ -356,6 +380,17 @@ fn describe(spec: &Spec, args: &DescribeArgs, out: &mut dyn Write, err: &mut dyn
         if op.deprecated { "yes" } else { "no" }
     );
     let _ = writeln!(out, "tags:       {}", none(&op.tags));
+    if !patches.is_empty() {
+        let names = patches
+            .iter()
+            .map(|patch| format!("{} ({})", patch.name, patch.origin))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let _ = writeln!(out, "patched by: {names}");
+    }
+    if undocumented {
+        let _ = writeln!(out, "undocumented: yes");
+    }
     for (index, t) in op.transports.iter().enumerate() {
         let _ = writeln!(out);
         let _ = writeln!(out, "transport {}:", index + 1);

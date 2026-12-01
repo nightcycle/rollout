@@ -1,0 +1,17 @@
+rollout-patch:
+  reason: On 2026-12-01 these six operations, which the document labels cookie-only, answered 200 to requests with no credentials.
+  verified: 2026-12-01
+
+operations:
+  "GET badges/v1/badges/{badgeId}":
+    security: []
+  "GET badges/v1/universes/{universeId}/badges":
+    security: []
+  "GET games/v2/games/{universeId}/media":
+    security: []
+  "GET thumbnails/v1/games/icons":
+    security: []
+  "GET thumbnails/v1/games/multiget/thumbnails":
+    security: []
+  "GET thumbnails/v1/developer-products/icons":
+    security: []
