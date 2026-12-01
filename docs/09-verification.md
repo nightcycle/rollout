@@ -393,7 +393,7 @@ Its judgement, in short: **not yet fit for general unattended use**, even one jo
 
 ### First live writes on 2026-12-01
 
-With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Steps 20 (a translator) and 21 (a plugin) have not been run: each needs something from the owner first, a second account's user ID and a plugin's ID.
+With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
 
 Two fixes were made in the middle of the run as patch files inside the test project, with `rollout patch check` showing each as active: the project's own patching, used for what it is for.
 
@@ -495,6 +495,18 @@ Between 15:51 and 15:53, with a binary built from `fa1163b`.
 | The domain changed, alone | **Refused: `HTTP 400: Secret content required.`** The doubt recorded on it was right. A change of domain must carry the value again. Being fixed: the value is sealed from its variable and sent with it, and the plan says so. |
 | The value sent again with `--rewrite` | **Passed.** Sent with its key ID alone; the domain was kept, and the secret's update time moved. |
 | The secret removed from the project | **Passed.** Deleted, and gone from the list. An empty list still carries a cursor. |
+
+### Step 20, a translator, on 2026-12-01
+
+At 17:08, with a binary built from `005058a`, for a second account the owner named.
+
+| What was run | Result |
+|---|---|
+| The account added under `translators`, by its user ID | **Passed.** The role was granted through the cookie, with the ID sent as a number. The call answers with an empty object; the list, read again, had the account as a row of type `user`, and the next plan had no changes. |
+| An import into a throwaway project | Found the translator and wrote it under its user ID. |
+| The account taken out of the project | **Passed.** The role was revoked, the list was empty, and the plan had no changes. |
+
+Step 21, a plugin, has not been run: it needs the ID of a plugin the test account owns.
 
 ## Tests
 
