@@ -20,7 +20,7 @@ use rollout_state::{FileBinding, State};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
-use crate::project::{leaves, set_path};
+use crate::project::set_path;
 use crate::reader::{
     ContextRead, EngineError, LiveItem, ReadContext, list_items, read_context_full, read_sources,
 };
@@ -503,19 +503,77 @@ pub fn apply_to_state(state: &mut State, result: &ImportResult) {
 
 /// Put imported sections into a project's sections. Values already in the project win: import only fills in what is missing.
 /// Returns the dotted paths it added, e.g. "passes.vip.price".
+///
+/// This knows no definitions, so it treats every map as a map of properties. Use
+/// [`merge_into_sections_for`] when a property may hold a whole map.
 pub fn merge_into_sections(
     sections: &mut Map<String, Value>,
     imported: &Map<String, Value>,
 ) -> Vec<String> {
+    merge_into_sections_for(&[], sections, imported)
+}
+
+/// As [`merge_into_sections`], knowing the definitions: a property of type `json` is one value,
+/// even when it is a map. A project that already sets it keeps its own value whole, and import
+/// never adds keys inside it; one it does not set is added whole, and counted as one path.
+pub fn merge_into_sections_for(
+    definitions: &[Definition],
+    sections: &mut Map<String, Value>,
+    imported: &Map<String, Value>,
+) -> Vec<String> {
+    let whole = |path: &str| is_whole_value(definitions, path);
     let mut added = Vec::new();
-    merge_map(sections, imported, "", &mut added);
+    merge_map(sections, imported, "", &whole, &mut added);
     added
+}
+
+/// Whether a dotted path from the project's root, such as `thumbnails.hero.filters`, names a
+/// property of type `json`.
+fn is_whole_value(definitions: &[Definition], path: &str) -> bool {
+    definitions.iter().any(|definition| {
+        let key = if definition.singleton {
+            definition.kind.as_str()
+        } else {
+            definition.section.as_deref().unwrap_or(&definition.kind)
+        };
+        let Some(rest) = path
+            .strip_prefix(key)
+            .and_then(|rest| rest.strip_prefix('.'))
+        else {
+            return false;
+        };
+        let property = if definition.singleton {
+            rest
+        } else {
+            match rest.split_once('.') {
+                Some((_, property)) => property,
+                None => return false,
+            }
+        };
+        definition
+            .property(property)
+            .is_some_and(|p| matches!(p.kind, PropertyKind::Json))
+    })
+}
+
+/// The dotted paths of the leaves of a value that was added whole. A `json` property and an
+/// empty map are one leaf each.
+fn added_paths(value: &Value, path: &str, whole: &dyn Fn(&str) -> bool, out: &mut Vec<String>) {
+    match value {
+        Value::Object(map) if !map.is_empty() && !whole(path) => {
+            for (key, child) in map {
+                added_paths(child, &format!("{path}.{key}"), whole, out);
+            }
+        }
+        _ => out.push(path.to_owned()),
+    }
 }
 
 fn merge_map(
     target: &mut Map<String, Value>,
     imported: &Map<String, Value>,
     prefix: &str,
+    whole: &dyn Fn(&str) -> bool,
     added: &mut Vec<String>,
 ) {
     for (key, value) in imported {
@@ -527,16 +585,13 @@ fn merge_map(
         match target.get_mut(key) {
             None => {
                 target.insert(key.clone(), value.clone());
-                let inner = leaves(value);
-                if inner.is_empty() {
-                    added.push(path);
-                } else {
-                    added.extend(inner.into_iter().map(|(p, _)| format!("{path}.{p}")));
-                }
+                added_paths(value, &path, whole, added);
             }
             Some(Value::Object(existing)) => {
-                if let Value::Object(more) = value {
-                    merge_map(existing, more, &path, added);
+                if let Value::Object(more) = value
+                    && !whole(&path)
+                {
+                    merge_map(existing, more, &path, whole, added);
                 }
             }
             Some(_) => {}

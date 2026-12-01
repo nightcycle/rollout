@@ -8,7 +8,7 @@ use clap::Args;
 use rollout_client::Credentials;
 use rollout_engine::{
     AuthMode, Environment, ImportInput, ImportOptions, ImportResult, Project, apply_to_state,
-    leaves, merge_into_sections,
+    leaves_for, merge_into_sections_for,
 };
 use rollout_http::{Clock, Transport};
 use rollout_resources::Definition;
@@ -96,7 +96,11 @@ async fn run_inner<T: Transport, C: Clock>(
         .await
         .map_err(|error| error.to_string())?;
 
-    let added = merge_into_sections(&mut project.sections, &result.sections);
+    let added = merge_into_sections_for(
+        &context.definitions,
+        &mut project.sections,
+        &result.sections,
+    );
     let write_yml = project_is_new || environment_is_new || !added.is_empty();
     if write_yml {
         let text = project.to_yaml_string().map_err(|e| e.to_string())?;
@@ -235,7 +239,7 @@ fn print_report(report: &Report<'_>, out: &mut dyn Write) {
             let count = result
                 .sections
                 .get(section)
-                .map_or(0, |value| leaves(value).len());
+                .map_or(0, |value| leaves_for(definition, value).len());
             let _ = writeln!(
                 out,
                 "{section}: {}",

@@ -3,7 +3,7 @@
 //!
 //! See `docs/02-architecture.md` and the "Writes" section of `docs/13-resource-definitions.md`.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use rollout_client::{
@@ -13,15 +13,15 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::{Reader, Warning, Warnings};
 use rollout_resources::{
     Definition, Difference, Observed, ParamContext, PropertyKind, RemoveDef, Sources, WriteBody,
-    WriteCall, compare, listing_uses_context, observe_property, plan_create, plan_remove,
-    plan_update, read_failure, reading_uses_context, reads_item, sources_needed,
+    WriteCall, compare, listing_uses_context, observe_property, plan_create, plan_order,
+    plan_remove, plan_update, read_failure, reading_uses_context, reads_item, sources_needed,
     writing_uses_context, written_together,
 };
 use rollout_state::{FileBinding, State, StateStore, StoreError, acquire_lock, release_lock};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::plan::{Action, Plan, PlanInput, ResourcePlan, Skipped, plan};
+use crate::plan::{Action, OrderPlan, Plan, PlanInput, ResourcePlan, Skipped, plan};
 use crate::reader::{
     ContextCache, ContextRead, EngineError, ItemRead, ReadContext, list_items, read_sources,
 };
@@ -65,6 +65,8 @@ pub struct ApplyInput<'a> {
 pub enum Outcome {
     Unchanged,
     Created,
+    /// The item was created anew and the old one removed.
+    Replaced,
     Updated,
     Removed,
     Skipped,
@@ -76,6 +78,7 @@ impl Outcome {
         match self {
             Outcome::Unchanged => "unchanged",
             Outcome::Created => "created",
+            Outcome::Replaced => "replaced",
             Outcome::Updated => "updated",
             Outcome::Removed => "removed",
             Outcome::Skipped => "skipped",
@@ -101,18 +104,68 @@ pub struct ResourceResult {
     pub error: Option<String>,
 }
 
+/// What happened when the order of a section's items was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OrderOutcome {
+    /// The call was made, and Roblox's list shows the items in that order.
+    Written,
+    /// The call was made, but the list read afterwards could not confirm it. The text says why.
+    Unconfirmed(String),
+    /// The call was made and failed, or could not be built. The text says why.
+    Failed(String),
+    /// The call was not made. The text says why.
+    Skipped(String),
+}
+
+impl OrderOutcome {
+    fn name(&self) -> &'static str {
+        match self {
+            OrderOutcome::Written => "written",
+            OrderOutcome::Unconfirmed(_) => "unconfirmed",
+            OrderOutcome::Failed(_) => "failed",
+            OrderOutcome::Skipped(_) => "skipped",
+        }
+    }
+
+    /// The reason, for every outcome but `Written`.
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            OrderOutcome::Written => None,
+            OrderOutcome::Unconfirmed(reason)
+            | OrderOutcome::Failed(reason)
+            | OrderOutcome::Skipped(reason) => Some(reason),
+        }
+    }
+}
+
+/// The result of writing the order of one section's items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderResult {
+    /// The section key, such as `thumbnails`.
+    pub section: String,
+    pub kind: String,
+    pub outcome: OrderOutcome,
+}
+
 /// The result of an apply.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ApplyReport {
     pub resources: Vec<ResourceResult>,
+    /// One for each order the plan called for, in plan order.
+    pub orders: Vec<OrderResult>,
     pub warnings: Warnings,
     pub state_saves: u32,
 }
 
 impl ApplyReport {
-    /// True when no resource failed. Skips and unconfirmed values do not make it false.
+    /// True when no resource failed and no order write failed. Skips and unconfirmed values do
+    /// not make it false.
     pub fn succeeded(&self) -> bool {
         self.resources.iter().all(|r| r.outcome != Outcome::Failed)
+            && self
+                .orders
+                .iter()
+                .all(|o| !matches!(o.outcome, OrderOutcome::Failed(_)))
     }
 
     /// A stable shape another program can read.
@@ -139,10 +192,23 @@ impl ApplyReport {
                 })
             })
             .collect();
+        let orders: Vec<Value> = self
+            .orders
+            .iter()
+            .map(|o| {
+                json!({
+                    "section": o.section,
+                    "kind": o.kind,
+                    "outcome": o.outcome.name(),
+                    "reason": o.outcome.reason(),
+                })
+            })
+            .collect();
         let warnings: Vec<String> = self.warnings.iter().map(|w| w.to_string()).collect();
         json!({
             "succeeded": self.succeeded(),
             "resources": resources,
+            "orders": orders,
             "warnings": warnings,
             "stateSaves": self.state_saves,
         })
@@ -203,6 +269,7 @@ pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
     if !planned.has_changes() {
         return Ok(ApplyReport {
             resources: planned.resources.iter().map(unchanged).collect(),
+            orders: Vec::new(),
             warnings: planned.warnings.clone(),
             state_saves: 0,
         });
@@ -241,6 +308,8 @@ pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
         saves: 0,
         warnings: planned.warnings.clone(),
         caches: BTreeMap::new(),
+        deleted: BTreeSet::new(),
+        changed: BTreeSet::new(),
     };
     let result = applier.run(planned).await;
     let Applier {
@@ -257,8 +326,10 @@ pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
         ))),
     }
 
+    let (resources, orders) = result?;
     Ok(ApplyReport {
-        resources: result?,
+        resources,
+        orders,
         warnings,
         state_saves: saves,
     })
@@ -316,11 +387,27 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     warnings: Warnings,
     /// Each kind's context values, read the first time one of its resources needs them.
     caches: BTreeMap<String, ContextCache>,
+    /// The kind and ID of every item a `remove` call took off Roblox, so a later order write
+    /// does not send it.
+    deleted: BTreeSet<(String, String)>,
+    /// The kinds that had an item created or taken off Roblox in this run.
+    changed: BTreeSet<String>,
 }
 
 impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// The context values of this resource's kind, read once for the kind.
     async fn context_for(&mut self, definition: &Definition, rp: &ResourcePlan) -> ContextRead {
+        let id = if definition.singleton {
+            rp.id.as_deref()
+        } else {
+            None
+        };
+        self.context_for_kind(definition, id).await
+    }
+
+    /// As `context_for`, for a call that belongs to the kind and not to one resource. `id` is the
+    /// resource's ID for a singleton and `None` for a kind with a list.
+    async fn context_for_kind(&mut self, definition: &Definition, id: Option<&str>) -> ContextRead {
         if definition.context.is_empty() {
             return ContextRead::default();
         }
@@ -328,11 +415,6 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let read_context = ReadContext {
             experience_id: universe,
             parent_id: parent_id(definition, universe),
-        };
-        let id = if definition.singleton {
-            rp.id.as_deref()
-        } else {
-            None
         };
         let cache = self.caches.entry(definition.kind.clone()).or_default();
         cache
@@ -347,16 +429,52 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             .clone()
     }
 
-    async fn run(&mut self, planned: &Plan) -> Result<Vec<ResourceResult>, EngineError> {
-        let mut out = Vec::with_capacity(planned.resources.len());
-        for rp in &planned.resources {
+    async fn run(
+        &mut self,
+        planned: &Plan,
+    ) -> Result<(Vec<ResourceResult>, Vec<OrderResult>), EngineError> {
+        let mut out: Vec<ResourceResult> = Vec::with_capacity(planned.resources.len());
+        let mut orders: Vec<OrderResult> = Vec::new();
+        let mut written = vec![false; planned.orders.len()];
+        for (index, rp) in planned.resources.iter().enumerate() {
             if rp.action == Action::None {
                 out.push(unchanged(rp));
             } else {
                 out.push(self.resource(rp).await?);
             }
+            // A kind's order is written once everything else of the kind is done.
+            let last = planned
+                .resources
+                .get(index + 1)
+                .is_none_or(|next| next.kind != rp.kind);
+            if last {
+                self.write_orders(planned, Some(&rp.kind), &mut written, &mut orders)
+                    .await;
+            }
         }
-        Ok(out)
+        // An order whose kind has no resource in the plan.
+        self.write_orders(planned, None, &mut written, &mut orders)
+            .await;
+        Ok((out, orders))
+    }
+
+    /// Write the orders of `kind` (every order not yet written, when `None`).
+    async fn write_orders(
+        &mut self,
+        planned: &Plan,
+        kind: Option<&str>,
+        written: &mut [bool],
+        orders: &mut Vec<OrderResult>,
+    ) {
+        for (index, order) in planned.orders.iter().enumerate() {
+            if written[index] || !order.is_change() || kind.is_some_and(|k| k != order.kind) {
+                continue;
+            }
+            written[index] = true;
+            if let Some(result) = self.write_order(order).await {
+                orders.push(result);
+            }
+        }
     }
 
     async fn save(&mut self) -> Result<(), EngineError> {
@@ -397,14 +515,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         };
 
         let mut names: Vec<&str> = rp.changes.iter().map(|c| c.name.as_str()).collect();
-        if let (Action::Remove, RemoveDef::Set(values)) = (rp.action, &definition.remove) {
+        if let (Action::Remove | Action::Replace, RemoveDef::Set(values)) =
+            (rp.action, &definition.remove)
+        {
             names.extend(values.iter().map(|(n, _)| n.as_str()));
         }
         let needs_context = writing_uses_context(
             definition,
             &names,
-            rp.action == Action::Create,
-            rp.action == Action::Remove,
+            matches!(rp.action, Action::Create | Action::Replace),
+            matches!(rp.action, Action::Remove | Action::Replace),
         ) || reading_uses_context(definition, Some(&names))
             || (reads_item(definition, Some(&names)) && listing_uses_context(definition));
         let ctx = if needs_context {
@@ -418,6 +538,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             Action::None => {}
             Action::Create => {
                 self.create(definition, rp, ctx, &mut result, &mut work)
+                    .await?;
+            }
+            Action::Replace => {
+                self.replace(definition, rp, ctx, &mut result, &mut work)
                     .await?;
             }
             Action::Update => {
@@ -465,6 +589,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             Outcome::Failed
         } else if work.unbound {
             Outcome::Removed
+        } else if work.created && rp.action == Action::Replace {
+            Outcome::Replaced
         } else if work.created {
             Outcome::Created
         } else if work.made > 0 {
@@ -495,11 +621,15 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             );
             return Ok(());
         }
-        let desired: Vec<(String, Value)> = rp
-            .changes
-            .iter()
-            .map(|c| (c.name.clone(), c.to.clone()))
-            .collect();
+        // A replacement is made from every value the project sets, not only the ones that changed.
+        let desired: Vec<(String, Value)> = if rp.action == Action::Replace {
+            rp.desired.clone()
+        } else {
+            rp.changes
+                .iter()
+                .map(|c| (c.name.clone(), c.to.clone()))
+                .collect()
+        };
         work.values = desired.clone();
         let context = ParamContext {
             id: None,
@@ -547,6 +677,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
         // Bind and save before anything else can fail, so the new resource is never orphaned.
         self.state.bind(&rp.address, &new_id);
+        self.changed.insert(definition.kind.clone());
         result.id = Some(new_id.clone());
         work.created = true;
         work.made += 1;
@@ -561,6 +692,66 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         if !left_values.is_empty() {
             self.update_calls(definition, &new_id, ctx, &left_values, result, work)
                 .await;
+        }
+        Ok(())
+    }
+
+    /// Replace an item: create the new one, which binds its ID in state at once, and only then
+    /// remove the old one, by whatever the definition's `remove` says.
+    async fn replace(
+        &mut self,
+        definition: &Definition,
+        rp: &ResourcePlan,
+        ctx: &ContextRead,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) -> Result<(), EngineError> {
+        let Some(old_id) = rp.id.clone() else {
+            fail(result, work, "the plan has no ID".to_owned());
+            return Ok(());
+        };
+        self.create(definition, rp, ctx, result, work).await?;
+        if !work.created {
+            // Nothing was made, so the old binding and the old item stand.
+            return Ok(());
+        }
+        let new_id = result.id.clone().unwrap_or_default();
+        if work.failed {
+            let reason = result.error.take().unwrap_or_default();
+            result.error = Some(format!(
+                "the new item (ID {new_id}) is recorded, but writing it failed, so the old item {old_id} was not removed: {reason}"
+            ));
+            return Ok(());
+        }
+        // The removal reports into its own record, so its failure can say which item it was.
+        let mut gone = unchanged(rp);
+        gone.id = Some(old_id.clone());
+        let mut gone_work = Work::default();
+        match &definition.remove {
+            RemoveDef::None => {}
+            RemoveDef::Call(_) => {
+                self.remove_call(definition, &old_id, ctx, &mut gone, &mut gone_work)
+                    .await;
+            }
+            RemoveDef::Set(values) => {
+                gone_work.values = values.clone();
+                self.update_calls(definition, &old_id, ctx, values, &mut gone, &mut gone_work)
+                    .await;
+            }
+        }
+        if gone_work.failed || gone_work.blocked {
+            let why = match (&gone.error, gone.skipped.first()) {
+                (Some(error), _) => error.clone(),
+                (None, Some(skipped)) => skipped.reason.clone(),
+                (None, None) => "it was not attempted".to_owned(),
+            };
+            fail(
+                result,
+                work,
+                format!(
+                    "the new item (ID {new_id}) is recorded, but the old item {old_id} could not be removed: {why}"
+                ),
+            );
         }
         Ok(())
     }
@@ -638,18 +829,142 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
         };
         match self.send(&call).await {
-            Sent::Made(..) => work.made += 1,
+            Sent::Made(..) => {
+                work.made += 1;
+                self.deleted
+                    .insert((definition.kind.clone(), id.to_owned()));
+                self.changed.insert(definition.kind.clone());
+            }
             Sent::NotMade(reason) => skip(result, work, RESOURCE_REMOVE, reason),
             // Nothing is left to remove, so state may forget it. Said aloud, in case the
             // operation's address is what was wrong.
-            Sent::Failed(message, Some(404)) => self.warnings.push(Warning {
-                context: result.address.clone(),
-                pointer: String::new(),
-                expected: "the resource to be there to remove".to_owned(),
-                found: format!("it was already gone ({message})"),
-            }),
+            Sent::Failed(message, Some(404)) => {
+                self.deleted
+                    .insert((definition.kind.clone(), id.to_owned()));
+                self.changed.insert(definition.kind.clone());
+                self.warnings.push(Warning {
+                    context: result.address.clone(),
+                    pointer: String::new(),
+                    expected: "the resource to be there to remove".to_owned(),
+                    found: format!("it was already gone ({message})"),
+                });
+            }
             Sent::Failed(message, _) => fail(result, work, message),
         }
+    }
+
+    /// Write the order of one section's items, then list them again to confirm it.
+    ///
+    /// The list sent holds every managed item's current ID in project order, then the IDs of the
+    /// live items the project does not manage, in their live order, so Roblox is given all of
+    /// them. An item a `remove` call took off Roblox is left out. An order call changes nothing
+    /// in state.
+    ///
+    /// `None` when nothing needed writing after all: the items already stood in the project's
+    /// order, and no item of the kind was created, replaced or removed.
+    async fn write_order(&mut self, order: &OrderPlan) -> Option<OrderResult> {
+        if order.from == order.to && !self.changed.contains(&order.kind) {
+            return None;
+        }
+        let outcome = self.write_order_outcome(order).await;
+        Some(OrderResult {
+            section: order.section.clone(),
+            kind: order.kind.clone(),
+            outcome,
+        })
+    }
+
+    async fn write_order_outcome(&mut self, order: &OrderPlan) -> OrderOutcome {
+        let input = self.input;
+        let Some(definition) = input.definitions.iter().find(|d| d.kind == order.kind) else {
+            return OrderOutcome::Failed(format!("no definition for the kind `{}`", order.kind));
+        };
+        let mut managed: Vec<String> = Vec::with_capacity(order.to.len());
+        for label in &order.to {
+            let address = format!("{}.{label}", order.section);
+            match self.state.resource(&address) {
+                Some(bound) => managed.push(bound.id.clone()),
+                None => {
+                    return OrderOutcome::Skipped(format!(
+                        "`{address}` has no ID, so the order cannot be written"
+                    ));
+                }
+            }
+        }
+        let mut ids = managed.clone();
+        ids.extend(
+            order
+                .live
+                .iter()
+                .filter(|id| {
+                    !managed.contains(id)
+                        && !self.deleted.contains(&(order.kind.clone(), (*id).clone()))
+                })
+                .cloned(),
+        );
+        let ctx = self.context_for_kind(definition, None).await;
+        let context = ParamContext {
+            id: None,
+            experience_id: Some(input.universe),
+            parent_id: parent_id(definition, input.universe),
+            value: None,
+            context: &ctx.values,
+        };
+        let call = match plan_order(definition, &ids, &context) {
+            Ok(Some(call)) => call,
+            Ok(None) => {
+                return OrderOutcome::Failed(format!(
+                    "the kind `{}` has no `order`",
+                    definition.kind
+                ));
+            }
+            Err(message) => return OrderOutcome::Failed(message),
+        };
+        match self.send(&call).await {
+            Sent::Made(..) => {}
+            Sent::NotMade(reason) => return OrderOutcome::Skipped(reason),
+            Sent::Failed(message, _) => return OrderOutcome::Failed(message),
+        }
+
+        let read_context = ReadContext {
+            experience_id: input.universe,
+            parent_id: parent_id(definition, input.universe),
+        };
+        let listed = match list_items(
+            self.client,
+            definition,
+            &read_context,
+            &ctx,
+            &mut self.warnings,
+        )
+        .await
+        {
+            Ok(items) => items,
+            Err(error) => {
+                return OrderOutcome::Unconfirmed(format!(
+                    "the order was sent, but listing the items to confirm it failed: {error}"
+                ));
+            }
+        };
+        let seen: Vec<&str> = listed
+            .iter()
+            .map(|item| item.id.as_str())
+            .filter(|id| managed.iter().any(|m| m == id))
+            .collect();
+        if seen.len() == managed.len() && seen.iter().zip(&managed).all(|(a, b)| *a == b) {
+            return OrderOutcome::Written;
+        }
+        let labels: Vec<&str> = seen
+            .iter()
+            .filter_map(|id| {
+                let index = managed.iter().position(|m| m == id)?;
+                order.to.get(index).map(String::as_str)
+            })
+            .collect();
+        OrderOutcome::Unconfirmed(format!(
+            "written, but Roblox lists the items as: {}",
+            labels.join(", ")
+        ))
     }
 
     /// Make one write call, unless a rule says it must not be made.

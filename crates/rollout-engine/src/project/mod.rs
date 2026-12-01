@@ -4,6 +4,7 @@
 use std::path::Path;
 use std::process::Command;
 
+use rollout_resources::{Definition, PropertyKind};
 use serde_json::{Map, Number as JsonNumber, Value};
 use serde_yaml_ng::{Mapping as YamlMapping, Number as YamlNumber, Value as YamlValue};
 
@@ -343,11 +344,27 @@ pub fn remove_path(value: &mut Value, path: &str) -> Option<Value> {
 /// Every leaf under a map as `(dotted path, value)`, in order. A leaf is anything that is not a
 /// map; an empty map is also a leaf.
 pub fn leaves(value: &Value) -> Vec<(String, Value)> {
+    leaves_where(value, &|_| false)
+}
+
+/// As [`leaves`], for a resource of this definition: a property of type `json` is one leaf with
+/// its whole value, even when that value is a map, because the project reader must not split a
+/// whole value into dotted names. The dotted path reached so far decides, so a `json` property
+/// may itself be written with a dot in its name.
+pub fn leaves_for(definition: &Definition, value: &Value) -> Vec<(String, Value)> {
+    leaves_where(value, &|path| {
+        definition
+            .property(path)
+            .is_some_and(|p| matches!(p.kind, PropertyKind::Json))
+    })
+}
+
+fn leaves_where(value: &Value, whole: &dyn Fn(&str) -> bool) -> Vec<(String, Value)> {
     let mut out = Vec::new();
     let Some(map) = value.as_object() else {
         return out;
     };
-    collect_leaves(map, "", &mut out);
+    collect_leaves(map, "", whole, &mut out);
     out
 }
 
@@ -471,7 +488,12 @@ fn remove_path_segments(value: &mut Value, segments: &[&str]) -> Option<Value> {
     Some(removed)
 }
 
-fn collect_leaves(map: &Map<String, Value>, prefix: &str, out: &mut Vec<(String, Value)>) {
+fn collect_leaves(
+    map: &Map<String, Value>,
+    prefix: &str,
+    whole: &dyn Fn(&str) -> bool,
+    out: &mut Vec<(String, Value)>,
+) {
     for (key, val) in map {
         let path = if prefix.is_empty() {
             key.clone()
@@ -479,8 +501,8 @@ fn collect_leaves(map: &Map<String, Value>, prefix: &str, out: &mut Vec<(String,
             format!("{prefix}.{key}")
         };
         match val {
-            Value::Object(nested) if !nested.is_empty() => {
-                collect_leaves(nested, &path, out);
+            Value::Object(nested) if !nested.is_empty() && !whole(&path) => {
+                collect_leaves(nested, &path, whole, out);
             }
             _ => {
                 out.push((path, val.clone()));

@@ -49,6 +49,19 @@ pub struct WriteRef {
     pub pointer: String,
 }
 
+/// How the order of a kind's items is written ("Order" in `docs/13`). The body is always JSON.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderDef {
+    pub op: String,
+    pub params: Vec<(String, ParamValue)>,
+    /// Body fields sent on every call: pointer to value, in file order.
+    pub fixed: Vec<(String, FixedValue)>,
+    /// Pointer in the body to the array of item IDs, in order.
+    pub ids: String,
+    /// Send each ID as a JSON number instead of text.
+    pub integer: bool,
+}
+
 /// What removing a resource does.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub enum RemoveDef {
@@ -162,6 +175,82 @@ fn parse_fixed_value(value: &Value, loc: &str) -> Parsed<FixedValue> {
     })
 }
 
+/// A target's `fixed` mapping, when it has one.
+fn parse_fixed(
+    value: Option<&Value>,
+    loc: &str,
+    body: BodyKind,
+) -> Parsed<Vec<(String, FixedValue)>> {
+    let mut fixed = Vec::new();
+    let Some(value) = value else {
+        return Ok(fixed);
+    };
+    let Value::Object(map) = value else {
+        return invalid(
+            loc,
+            format!("expected a mapping, found {}", describe(value)),
+        );
+    };
+    for (pointer, value) in map {
+        let here = join(loc, pointer);
+        if let Some(message) = pointer_problem(pointer, false) {
+            return invalid(here, message);
+        }
+        check_write_pointer(pointer, body, &here)?;
+        fixed.push((pointer.clone(), parse_fixed_value(value, &here)?));
+    }
+    Ok(fixed)
+}
+
+/// The top-level `order` key.
+pub(crate) fn parse_order(value: &Value) -> Parsed<OrderDef> {
+    let mut o = Obj::new(value, "order")?;
+    let op = o.required_string("op")?;
+    let params = parse_params(o.raw("params"), &o.at("params"))?;
+    let body_loc = o.at("body");
+    if let Some(body) = o.raw("body")
+        && body.as_str() != Some("json")
+    {
+        return invalid(
+            body_loc,
+            format!(
+                "the body of an `order` call is always json, found {}",
+                describe(body)
+            ),
+        );
+    }
+    let ids_loc = o.at("ids");
+    let ids = match o.pointer("ids")? {
+        Some(pointer) if pointer.is_empty() => {
+            return invalid(ids_loc, "a pointer into a json body must name a field");
+        }
+        Some(pointer) => pointer,
+        None => return invalid(ids_loc, "required key is missing"),
+    };
+    let type_loc = o.at("type");
+    let integer = match o.raw("type") {
+        None => false,
+        Some(Value::String(s)) if s == "integer" => true,
+        Some(other) => {
+            return invalid(
+                type_loc,
+                format!("expected `integer`, found {}", describe(other)),
+            );
+        }
+    };
+    let fixed_loc = o.at("fixed");
+    let fixed_value = o.raw("fixed");
+    o.finish()?;
+    let fixed = parse_fixed(fixed_value, &fixed_loc, BodyKind::Json)?;
+    Ok(OrderDef {
+        op,
+        params,
+        fixed,
+        ids,
+        integer,
+    })
+}
+
 fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef> {
     let is_create = role == TargetRole::Create;
     let mut o = Obj::new(value, loc)?;
@@ -198,23 +287,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     let fixed_loc = o.at("fixed");
     let fixed_value = o.raw("fixed");
     o.finish()?;
-    let mut fixed = Vec::new();
-    if let Some(fixed_value) = fixed_value {
-        let Value::Object(map) = fixed_value else {
-            return invalid(
-                fixed_loc,
-                format!("expected a mapping, found {}", describe(fixed_value)),
-            );
-        };
-        for (pointer, value) in map {
-            let here = join(&fixed_loc, pointer);
-            if let Some(message) = pointer_problem(pointer, false) {
-                return invalid(here, message);
-            }
-            check_write_pointer(pointer, body, &here)?;
-            fixed.push((pointer.clone(), parse_fixed_value(value, &here)?));
-        }
-    }
+    let fixed = parse_fixed(fixed_value, &fixed_loc, body)?;
     Ok(TargetDef {
         op,
         params,

@@ -12,10 +12,15 @@ pub mod reader;
 #[cfg(test)]
 mod context_tests;
 #[cfg(test)]
+mod json_map_tests;
+#[cfg(test)]
+mod order_tests;
+#[cfg(test)]
 mod testing;
 
 pub use apply::{
-    ApplyInput, ApplyOptions, ApplyReport, Outcome, ResourceResult, apply, apply_plan,
+    ApplyInput, ApplyOptions, ApplyReport, OrderOutcome, OrderResult, Outcome, ResourceResult,
+    apply, apply_plan,
 };
 pub use doctor::{
     AuthNeed, Check, CookieProperty, CookieWrite, CredentialReport, DoctorReport, OperationUse,
@@ -24,13 +29,15 @@ pub use doctor::{
 };
 pub use import::{
     Binding, ImportInput, ImportOptions, ImportResult, ImportedFile, SkippedImport, apply_to_state,
-    import, merge_into_sections,
+    import, merge_into_sections, merge_into_sections_for,
 };
-pub use plan::{Action, Plan, PlanInput, PropertyChange, ResourcePlan, Skipped, file_sha256, plan};
+pub use plan::{
+    Action, OrderPlan, Plan, PlanInput, PropertyChange, ResourcePlan, Skipped, file_sha256, plan,
+};
 pub use project::{
     AuthMode, Environment, Head, Project, ProjectError, current_branch, get_path, git_head,
-    glob_match, leaves, merge, remove_path, select_environment, select_environment_for_head,
-    set_path,
+    glob_match, leaves, leaves_for, merge, remove_path, select_environment,
+    select_environment_for_head, set_path,
 };
 pub use reader::{
     ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items,

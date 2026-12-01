@@ -8,8 +8,8 @@ use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
 use rollout_lenient::{Lookup, Reader, Warning, Warnings};
 use rollout_resources::{
-    ContextValues, Definition, ParamContext, SourceDef, Sources, context_sources, resolve_context,
-    resolve_params, resolve_pointer,
+    ContextValues, Definition, ParamContext, SourceDef, Sources, context_sources,
+    list_item_matches, resolve_context, resolve_params, resolve_pointer,
 };
 use serde_json::{Map, Value};
 
@@ -246,6 +246,9 @@ pub async fn list_items<T: Transport, C: Clock>(
             Lookup::Known(array) => {
                 page_was_empty = array.is_empty();
                 for item in array {
+                    if !list_item_matches(list, item) {
+                        continue;
+                    }
                     let id = Reader::new(item, read_context.clone(), warnings).id(&list.id);
                     match id {
                         Lookup::Known(id) => items.push(LiveItem {

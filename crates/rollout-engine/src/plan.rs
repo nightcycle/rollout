@@ -17,7 +17,7 @@ use rollout_state::{ResourceState, State};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
-use crate::project::leaves;
+use crate::project::leaves_for;
 use crate::reader::{
     ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items,
     read_sources,
@@ -39,7 +39,41 @@ pub struct PlanInput<'a> {
 pub struct Plan {
     pub universe: String,
     pub resources: Vec<ResourcePlan>,
+    /// One entry for each section of a kind with `order` whose items are to be put in order, or
+    /// whose order could not be compared. After `resources`, in definition order.
+    pub orders: Vec<OrderPlan>,
     pub warnings: Warnings,
+}
+
+/// What would happen to the order of one section's items ("Order" in `docs/13`).
+///
+/// The labels are the project's: `from` is the order Roblox lists the managed items in, `to` is
+/// the order the labels are written in `rollout.yml`. Items the project does not manage are left
+/// out of both.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderPlan {
+    /// The section key, such as `thumbnails`.
+    pub section: String,
+    pub kind: String,
+    /// The managed items in live order. Empty when `skipped` is set.
+    pub from: Vec<String>,
+    /// Every label of the section, in project order.
+    pub to: Vec<String>,
+    /// Why the live order is not known, so no order change was planned. Set only when the list
+    /// failed.
+    pub skipped: Option<String>,
+    /// Apply will skip this, and why, when no credential at hand can make the order call.
+    pub note: Option<String>,
+    /// The ID of every live item, in the order Roblox listed them when the plan was made. Apply
+    /// uses it to place the items the project does not manage. Not part of the JSON output.
+    pub live: Vec<String>,
+}
+
+impl OrderPlan {
+    /// Whether apply has an order to write.
+    pub fn is_change(&self) -> bool {
+        self.skipped.is_none()
+    }
 }
 
 /// What would happen to one resource.
@@ -63,6 +97,8 @@ pub enum Action {
     None,
     Update,
     Create,
+    /// A property Roblox cannot change in place changes: create the new item, then remove the old.
+    Replace,
     Remove,
 }
 
@@ -72,6 +108,7 @@ impl Action {
             Action::None => "none",
             Action::Update => "update",
             Action::Create => "create",
+            Action::Replace => "replace",
             Action::Remove => "remove",
         }
     }
@@ -94,9 +131,11 @@ pub struct Skipped {
 }
 
 impl Plan {
-    /// Whether any resource would be created, updated or removed.
+    /// Whether any resource would be created, replaced, updated or removed, or any section's
+    /// order written.
     pub fn has_changes(&self) -> bool {
         self.resources.iter().any(|r| r.action != Action::None)
+            || self.orders.iter().any(OrderPlan::is_change)
     }
 
     /// A stable shape another program can read.
@@ -123,10 +162,25 @@ impl Plan {
                 })
             })
             .collect();
+        let orders: Vec<Value> = self
+            .orders
+            .iter()
+            .map(|o| {
+                json!({
+                    "section": o.section,
+                    "kind": o.kind,
+                    "from": o.from,
+                    "to": o.to,
+                    "skipped": o.skipped,
+                    "note": o.note,
+                })
+            })
+            .collect();
         let warnings: Vec<String> = self.warnings.iter().map(|w| w.to_string()).collect();
         json!({
             "universe": self.universe,
             "resources": resources,
+            "orders": orders,
             "warnings": warnings,
         })
     }
@@ -188,7 +242,7 @@ fn parse_desired(
         });
     }
     let mut out = Vec::new();
-    for (path, leaf) in leaves(value) {
+    for (path, leaf) in leaves_for(definition, value) {
         let here = format!("{location}.{path}");
         let Some(property) = definition.property(&path) else {
             if path == "extra" || path.starts_with("extra.") {
@@ -396,9 +450,14 @@ async fn plan_existing<T: Transport, C: Clock>(
             }),
         }
     }
-    note_missing_credentials(client, definition, &mut changes, false);
+    let replacing = changes
+        .iter()
+        .any(|c| definition.property(&c.name).is_some_and(|p| p.recreate));
+    note_missing_credentials(client, definition, &mut changes, replacing);
     let action = if changes.is_empty() {
         Action::None
+    } else if replacing {
+        Action::Replace
     } else {
         Action::Update
     };
@@ -612,6 +671,7 @@ pub async fn plan<T: Transport, C: Clock>(
     // Second pass: read live values and compare.
     let mut warnings = Warnings::new();
     let mut resources = Vec::new();
+    let mut orders = Vec::new();
     for (definition, section_key, parsed) in &checked {
         let definition = *definition;
         let section_key = *section_key;
@@ -639,6 +699,7 @@ pub async fn plan<T: Transport, C: Clock>(
 
         // A kind whose properties read from the list is listed once, the first time one of
         // its resources needs it.
+        let first = resources.len();
         let mut listed: Option<Result<Vec<LiveItem>, String>> = None;
         for (_, address, desired) in parsed {
             match input.state.resource(address) {
@@ -646,28 +707,16 @@ pub async fn plan<T: Transport, C: Clock>(
                 Some(bound) => {
                     let names: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
                     let item = if reads_item(definition, Some(&names)) {
-                        if listed.is_none() {
-                            let context = ReadContext {
-                                experience_id: input.universe,
-                                parent_id: parent_id(definition, input),
-                            };
-                            let ctx = if listing_uses_context(definition) {
-                                cache
-                                    .get(client, definition, None, &context, &mut warnings)
-                                    .await
-                                    .clone()
-                            } else {
-                                ContextRead::default()
-                            };
-                            listed = Some(
-                                list_items(client, definition, &context, &ctx, &mut warnings)
-                                    .await
-                                    .map_err(|e| e.to_string()),
-                            );
-                        }
-                        listed
-                            .as_ref()
-                            .map_or(ItemRead::NotNeeded, |l| ItemRead::from_list(l, &bound.id))
+                        let listing = list_once(
+                            client,
+                            definition,
+                            input,
+                            &mut cache,
+                            &mut warnings,
+                            &mut listed,
+                        )
+                        .await;
+                        ItemRead::from_list(listing, &bound.id)
                     } else {
                         ItemRead::NotNeeded
                     };
@@ -707,12 +756,130 @@ pub async fn plan<T: Transport, C: Clock>(
                 desired: Vec::new(),
             });
         }
+
+        if definition.order.is_some() && resources.len() > first {
+            let labels: Vec<&str> = parsed.iter().map(|(l, _, _)| l.as_str()).collect();
+            let listing = list_once(
+                client,
+                definition,
+                input,
+                &mut cache,
+                &mut warnings,
+                &mut listed,
+            )
+            .await;
+            orders.extend(plan_order_entry(
+                client,
+                definition,
+                section_key,
+                &labels,
+                listing,
+                &resources[first..],
+                input,
+            ));
+        }
     }
     Ok(Plan {
         universe: input.universe.to_owned(),
         resources,
+        orders,
         warnings,
     })
+}
+
+/// The kind's live items, listed the first time and then kept in `listed`.
+async fn list_once<'l, T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    input: &PlanInput<'_>,
+    cache: &mut ContextCache,
+    warnings: &mut Warnings,
+    listed: &'l mut Option<Result<Vec<LiveItem>, String>>,
+) -> &'l Result<Vec<LiveItem>, String> {
+    if listed.is_none() {
+        let context = ReadContext {
+            experience_id: input.universe,
+            parent_id: parent_id(definition, input),
+        };
+        let ctx = if listing_uses_context(definition) {
+            cache
+                .get(client, definition, None, &context, warnings)
+                .await
+                .clone()
+        } else {
+            ContextRead::default()
+        };
+        *listed = Some(
+            list_items(client, definition, &context, &ctx, warnings)
+                .await
+                .map_err(|e| e.to_string()),
+        );
+    }
+    listed.get_or_insert_with(|| Err("the list was not read".to_owned()))
+}
+
+/// The order entry of one section of a kind with `order`: what its items are now, and what the
+/// project says. `planned` are the resources planned for the section.
+fn plan_order_entry<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    section_key: &str,
+    labels: &[&str],
+    listing: &Result<Vec<LiveItem>, String>,
+    planned: &[ResourcePlan],
+    input: &PlanInput<'_>,
+) -> Option<OrderPlan> {
+    let mut entry = OrderPlan {
+        section: section_key.to_owned(),
+        kind: definition.kind.clone(),
+        from: Vec::new(),
+        to: labels.iter().map(|l| (*l).to_owned()).collect(),
+        skipped: None,
+        note: None,
+        live: Vec::new(),
+    };
+    let live = match listing {
+        Ok(items) => items,
+        Err(reason) => {
+            entry.skipped = Some(format!(
+                "the live order could not be read, so it was not compared: {reason}"
+            ));
+            return Some(entry);
+        }
+    };
+    entry.live = live.iter().map(|i| i.id.clone()).collect();
+    // The label of each managed item, by ID, then the live items in live order.
+    let bound: Vec<(&str, &str)> = labels
+        .iter()
+        .filter_map(|label| {
+            input
+                .state
+                .resource(&format!("{section_key}.{label}"))
+                .map(|b| (*label, b.id.as_str()))
+        })
+        .collect();
+    entry.from = live
+        .iter()
+        .filter_map(|item| {
+            bound
+                .iter()
+                .find(|(_, id)| *id == item.id)
+                .map(|(label, _)| (*label).to_owned())
+        })
+        .collect();
+    let touched = planned
+        .iter()
+        .any(|r| matches!(r.action, Action::Create | Action::Replace | Action::Remove));
+    if !touched && entry.from == entry.to {
+        return None;
+    }
+    if let Some(order) = &definition.order
+        && let Err(ClientError::NeedsCredential { reason, .. }) =
+            client.check_credential(&order.op, &CallOptions::default())
+    {
+        entry.note = Some(format!("apply will skip this: {reason}"));
+    }
+    Some(entry)
 }
 
 #[cfg(test)]

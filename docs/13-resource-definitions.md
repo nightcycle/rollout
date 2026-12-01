@@ -162,7 +162,7 @@ properties:
 | `items` | Pointer to the array of items in the response. A missing array means no items. |
 | `id` | Pointer, within one item, to its Roblox ID. |
 | `page` | Optional. `param` is the request parameter that carries the cursor; `next` is the pointer to the next cursor in the response. Listing stops when `next` is absent or empty. |
-| `where` | Optional. A map from pointer to value. Only items whose field at each pointer equals the value, compared as text, are items of this kind. Use it when one list mixes kinds, as the experience's media list mixes images and videos. Specified, not built yet. |
+| `where` | Optional. A map from pointer to value. Only items whose field at each pointer equals the value, compared as text, are items of this kind. Use it when one list mixes kinds, as the experience's media list mixes images and videos. A missing field does not match. |
 
 ## Parameter values
 
@@ -230,7 +230,6 @@ events:
       - { category: newFeature, rank: 2 }
 ```
 
-- A value that is a map does not yet work from `rollout.yml`: the project reader splits a map into dotted property names before it knows the property is a whole value. Lists work. This is being fixed in the engine.
 - The value in `rollout.yml` is whatever the field holds, written as YAML. rollout does not look inside it: it does not know the names or types of what is in there, and the spelling is the API's own.
 - Two values are equal when they hold the same thing: maps with the same keys and equal values whatever the order of the keys, lists with equal elements in the same order, numbers by value (`1` equals `1.0`), and text, booleans and null exactly.
 - It is read whole from its pointer and written whole to its pointer. A change to one element sends the entire value. A `json` property can be written only into a `json` body.
@@ -391,8 +390,6 @@ Body kinds:
 
 ### Order
 
-*Specified, not built yet.*
-
 In some kinds the order of the items is itself a setting: an experience's thumbnails are shown in order. Such a kind says how the order is written:
 
 ```yaml
@@ -412,16 +409,15 @@ order:
 
 - The order in the project is the order in which the labels are written under the kind's section in `rollout.yml`. The live order is the order in which `list` returns the items. Import writes the labels in live order.
 - The plan compares the two over the items the project manages. When they differ, or when an item of the kind is being created, replaced or removed, the plan has one more entry, for the section itself: `~ thumbnails (order)`, with the old and the new sequence of labels.
-- Apply writes the order once, after every create, update, replacement and removal of the kind: every managed item's ID in project order, then the IDs of any live items the project does not manage, in their live order, so the list sent is complete. It then lists the kind again to confirm.
+- Apply writes the order once, after every create, update, replacement and removal of the kind, and only when the plan recorded an order change: every managed item's ID in project order, then the IDs of any live items the project does not manage, in their live order, so the list sent is complete. An item is left out only when a removal call took it off Roblox; one that removal merely switched off is still there and is still listed. It then lists the kind again to confirm.
+- When the list cannot be read, the order is unknown: no change is planned, and the plan shows the order as skipped with the reason. An order that cannot be written, because an item has no ID yet, is skipped with the reason.
 - A kind with `order` must have a `list`.
 
 ### Replacing an item
 
-*Specified, not built yet.*
-
 Roblox has no call that changes a thumbnail's image: a new image is a new thumbnail with a new ID. A property marked `recreate: true` says so.
 
-- A change to such a property makes the plan's action for the resource **replace**, shown as `-/+ thumbnails.hero (replace)`, with the property's old and new value. Other changes to the same resource are folded into the new item.
+- A change to such a property makes the plan's action for the resource **replace**, shown as `-/+ thumbnails.hero (replace)`, with the property's old and new value. Other changes to the same resource are folded into the new item, and a property only an update target writes is written to the new item before the old one is removed.
 - Apply creates the new item from every value the project sets for it, records its ID under the label in state at once, and only then removes the old item, by whatever `remove` says. If the creation fails, the old item is untouched. If the removal fails, the resource is reported as failed, the label already stands for the new item, and the message gives the old item's ID so it can be removed by hand.
 - A purchase guard on `create` applies to a replacement as it does to a creation.
 - `recreate: true` needs a `create`, and the property must be written to it.

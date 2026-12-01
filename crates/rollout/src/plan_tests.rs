@@ -412,7 +412,7 @@ fn json_output_holds_only_the_plan_with_environment_and_summary() {
     assert_eq!(value["universe"], "100");
     assert_eq!(
         value["summary"],
-        json!({"create": 1, "update": 2, "remove": 1, "skipped": 1})
+        json!({"create": 1, "replace": 0, "update": 2, "remove": 1, "order": 0, "skipped": 1})
     );
     let addresses: Vec<&str> = value["resources"]
         .as_array()

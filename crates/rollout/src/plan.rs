@@ -6,7 +6,7 @@ use std::path::PathBuf;
 
 use clap::Args;
 use rollout_client::Credentials;
-use rollout_engine::{Action, EngineError, Plan, PlanInput, ResourcePlan};
+use rollout_engine::{Action, EngineError, OrderPlan, Plan, PlanInput, ResourcePlan};
 use rollout_http::{Clock, Transport};
 use rollout_resources::{Definition, PropertyKind};
 use serde_json::{Value, json};
@@ -106,8 +106,11 @@ pub(crate) fn engine_message(error: &EngineError) -> String {
 #[derive(Debug, Default, PartialEq, Eq)]
 struct Summary {
     create: usize,
+    replace: usize,
     update: usize,
     remove: usize,
+    /// Sections whose order would be written.
+    order: usize,
     skipped: usize,
 }
 
@@ -117,12 +120,14 @@ impl Summary {
         for resource in &plan.resources {
             match resource.action {
                 Action::Create => summary.create += 1,
+                Action::Replace => summary.replace += 1,
                 Action::Update => summary.update += 1,
                 Action::Remove => summary.remove += 1,
                 Action::None => {}
             }
             summary.skipped += resource.skipped.len();
         }
+        summary.order = plan.orders.iter().filter(|o| o.is_change()).count();
         summary
     }
 
@@ -131,11 +136,17 @@ impl Summary {
         if self.create > 0 {
             parts.push(format!("{} to create", self.create));
         }
+        if self.replace > 0 {
+            parts.push(format!("{} to replace", self.replace));
+        }
         if self.update > 0 {
             parts.push(format!("{} to update", self.update));
         }
         if self.remove > 0 {
             parts.push(format!("{} to remove", self.remove));
+        }
+        if self.order > 0 {
+            parts.push(format!("{} to reorder", self.order));
         }
         let mut line = if parts.is_empty() {
             "Plan: no changes.".to_owned()
@@ -154,8 +165,10 @@ impl Summary {
 fn summary_json(summary: &Summary) -> Value {
     json!({
         "create": summary.create,
+        "replace": summary.replace,
         "update": summary.update,
         "remove": summary.remove,
+        "order": summary.order,
         "skipped": summary.skipped,
     })
 }
@@ -186,6 +199,10 @@ pub(crate) fn print_text(
         print_resource(resource, definitions, out);
         let _ = writeln!(out);
     }
+    for order in &plan.orders {
+        print_order(order, out);
+        let _ = writeln!(out);
+    }
     let _ = writeln!(out, "{}", Summary::of(plan).line());
 }
 
@@ -194,6 +211,9 @@ fn print_resource(resource: &ResourcePlan, definitions: &[Definition], out: &mut
     match resource.action {
         Action::Create => {
             let _ = writeln!(out, "+ {address} (create)");
+        }
+        Action::Replace => {
+            let _ = writeln!(out, "-/+ {address} (replace)");
         }
         Action::Remove => {
             let _ = writeln!(out, "- {address} (remove)");
@@ -224,6 +244,30 @@ fn print_resource(resource: &ResourcePlan, definitions: &[Definition], out: &mut
     for skipped in &resource.skipped {
         let _ = writeln!(out, "    ? {}: skipped ({})", skipped.name, skipped.reason);
     }
+}
+
+fn print_order(order: &OrderPlan, out: &mut dyn Write) {
+    let _ = writeln!(out, "~ {} (order)", order.section);
+    if let Some(reason) = &order.skipped {
+        let _ = writeln!(out, "    ? order: skipped ({reason})");
+        return;
+    }
+    let labels = |labels: &[String]| {
+        if labels.is_empty() {
+            "(none)".to_owned()
+        } else {
+            labels.join(", ")
+        }
+    };
+    let mut line = format!(
+        "    order: {} \u{2192} {}",
+        labels(&order.from),
+        labels(&order.to)
+    );
+    if let Some(note) = &order.note {
+        line.push_str(&format!("  ({note})"));
+    }
+    let _ = writeln!(out, "{line}");
 }
 
 /// Whole JSON values retain JSON spelling and fit within 80 characters, including the ellipsis.
@@ -334,6 +378,7 @@ mod json_tests {
                 skipped: vec![],
                 desired: vec![],
             }],
+            orders: vec![],
             warnings: Default::default(),
         };
         let mut output = Vec::new();
@@ -346,6 +391,148 @@ mod json_tests {
                 "    categories: [{\"category\":\"a\",\"rank\":1}] \u{2192} [{\"category\":\"b\",\"rank\":1}]\n\n",
                 "Plan: 1 to update.\n"
             )
+        );
+    }
+}
+
+#[cfg(test)]
+mod order_text_tests {
+    use rollout_engine::{OrderPlan, PropertyChange};
+
+    use super::*;
+
+    const THUMBNAIL: &str = "kind: thumbnail\nsection: thumbnails\nlabel: { from: 'item:/altText' }\nlist: { op: GET x/ID, items: /data, id: /imageId }\nproperties:\n  image: { type: file, read: 'item:/imageId' }\n";
+
+    fn order(from: &[&str], to: &[&str]) -> OrderPlan {
+        OrderPlan {
+            section: "thumbnails".to_owned(),
+            kind: "thumbnail".to_owned(),
+            from: from.iter().map(|s| (*s).to_owned()).collect(),
+            to: to.iter().map(|s| (*s).to_owned()).collect(),
+            skipped: None,
+            note: None,
+            live: vec![],
+        }
+    }
+
+    fn replacement() -> ResourcePlan {
+        ResourcePlan {
+            address: "thumbnails.hero".to_owned(),
+            kind: "thumbnail".to_owned(),
+            id: Some("10".to_owned()),
+            action: Action::Replace,
+            changes: vec![PropertyChange {
+                name: "image".to_owned(),
+                from: Some(json!("10")),
+                to: json!("hero.png"),
+                note: Some("the local file changed".to_owned()),
+            }],
+            skipped: vec![],
+            desired: vec![],
+        }
+    }
+
+    fn text(plan: &Plan) -> String {
+        let definition = Definition::from_yaml_str(THUMBNAIL).unwrap();
+        let mut output = Vec::new();
+        print_text(plan, "production", &[definition], &mut output);
+        String::from_utf8(output).unwrap()
+    }
+
+    #[test]
+    fn a_replacement_and_an_order_change_print_in_the_style_of_the_other_actions() {
+        let plan = Plan {
+            universe: "100".to_owned(),
+            resources: vec![replacement()],
+            orders: vec![order(&["second", "hero"], &["hero", "second"])],
+            warnings: Default::default(),
+        };
+        assert_eq!(
+            text(&plan),
+            concat!(
+                "rollout plan: production (universe 100)\n\n",
+                "-/+ thumbnails.hero (replace)\n",
+                "    image: 10 \u{2192} hero.png  (the local file changed)\n\n",
+                "~ thumbnails (order)\n",
+                "    order: second, hero \u{2192} hero, second\n\n",
+                "Plan: 1 to replace, 1 to reorder.\n"
+            )
+        );
+    }
+
+    #[test]
+    fn an_order_change_alone_is_a_change() {
+        let plan = Plan {
+            universe: "100".to_owned(),
+            resources: vec![],
+            orders: vec![order(&["a", "b"], &["b", "a"])],
+            warnings: Default::default(),
+        };
+        assert!(plan.has_changes());
+        assert_eq!(
+            text(&plan),
+            "rollout plan: production (universe 100)\n\n~ thumbnails (order)\n    order: a, b \u{2192} b, a\n\nPlan: 1 to reorder.\n"
+        );
+    }
+
+    #[test]
+    fn an_order_that_could_not_be_compared_is_shown_as_skipped_and_is_no_change() {
+        let mut skipped = order(&[], &["a", "b"]);
+        skipped.skipped = Some("the live order could not be read".to_owned());
+        let plan = Plan {
+            universe: "100".to_owned(),
+            resources: vec![],
+            orders: vec![skipped],
+            warnings: Default::default(),
+        };
+        assert!(!plan.has_changes());
+        assert_eq!(
+            text(&plan),
+            "rollout plan: production (universe 100)\n\n~ thumbnails (order)\n    ? order: skipped (the live order could not be read)\n\nPlan: no changes.\n"
+        );
+    }
+
+    #[test]
+    fn a_new_section_prints_none_for_the_old_sequence_and_a_note_after_the_line() {
+        let mut first = order(&[], &["a"]);
+        first.note = Some("apply will skip this: no cookie".to_owned());
+        let plan = Plan {
+            universe: "100".to_owned(),
+            resources: vec![],
+            orders: vec![first],
+            warnings: Default::default(),
+        };
+        assert_eq!(
+            text(&plan),
+            "rollout plan: production (universe 100)\n\n~ thumbnails (order)\n    order: (none) \u{2192} a  (apply will skip this: no cookie)\n\nPlan: 1 to reorder.\n"
+        );
+    }
+
+    #[test]
+    fn the_json_has_the_replacement_the_order_entry_and_both_counts() {
+        let plan = Plan {
+            universe: "100".to_owned(),
+            resources: vec![replacement()],
+            orders: vec![order(&["second", "hero"], &["hero", "second"])],
+            warnings: Default::default(),
+        };
+        let value = plan_json(&plan, "production");
+        assert_eq!(value["resources"][0]["action"], "replace");
+        assert_eq!(value["resources"][0]["id"], "10");
+        assert_eq!(
+            value["orders"],
+            json!([{
+                "section": "thumbnails",
+                "kind": "thumbnail",
+                "from": ["second", "hero"],
+                "to": ["hero", "second"],
+                "skipped": null,
+                "note": null
+            }])
+        );
+        assert_eq!(
+            value["summary"],
+            json!({"create": 0, "replace": 1, "update": 0, "remove": 0, "order": 1, "skipped": 0})
         );
     }
 }

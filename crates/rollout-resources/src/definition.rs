@@ -5,8 +5,8 @@ use thiserror::Error;
 
 use crate::desired::{canonical_json, normalize_desired};
 use crate::writes::{
-    RemoveDef, TargetDef, Targets, WriteRef, parse_create, parse_remove, parse_update, parse_write,
-    parse_write_ref, parse_write_when,
+    OrderDef, RemoveDef, TargetDef, Targets, WriteRef, parse_create, parse_order, parse_remove,
+    parse_update, parse_write, parse_write_ref, parse_write_when,
 };
 
 /// One resource kind, as written in a file under `resources/`.
@@ -32,6 +32,8 @@ pub struct Definition {
     pub update: Vec<(String, TargetDef)>,
     /// What removing the resource does. `RemoveDef::None` when the key is absent or `none`.
     pub remove: RemoveDef,
+    /// How the order of the kind's items is written, when that order is a setting.
+    pub order: Option<OrderDef>,
 }
 
 impl Definition {
@@ -70,6 +72,9 @@ pub struct ListDef {
     pub items: String,
     pub id: String,
     pub page: Option<PageDef>,
+    /// Pointer within an item to the value it must have, in file order. Only items that match
+    /// every entry belong to the kind. See `list_item_matches`.
+    pub filters: Vec<(String, Value)>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -119,6 +124,8 @@ pub struct PropertyDef {
     pub write_when: Vec<(Value, String)>,
     /// For `flags`: member name to where its boolean is written.
     pub flag_writes: Vec<(String, WriteRef)>,
+    /// Roblox cannot change this property of an existing item, so a change replaces the item.
+    pub recreate: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -490,6 +497,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let create_value = o.raw("create");
     let update_value = o.raw("update");
     let remove_value = o.raw("remove");
+    let order_value = o.raw("order");
     o.finish()?;
 
     if singleton {
@@ -550,6 +558,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         None => RemoveDef::None,
         Some(v) => parse_remove(v, &properties)?,
     };
+    let order = order_value.map(parse_order).transpose()?;
 
     Ok(Definition {
         kind,
@@ -564,6 +573,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         create,
         update,
         remove,
+        order,
     })
 }
 
@@ -647,7 +657,13 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
     };
     let id = o.required_pointer("id")?;
     let page_value = o.raw("page");
+    let where_loc = o.at("where");
+    let where_value = o.raw("where");
     o.finish()?;
+    let filters = match where_value {
+        None => Vec::new(),
+        Some(v) => parse_where(v, &where_loc)?,
+    };
     let page = match page_value {
         None => None,
         Some(v) => {
@@ -665,6 +681,62 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
         items,
         id,
         page,
+        filters,
+    })
+}
+
+/// `list.where`: a mapping from a pointer to a scalar.
+fn parse_where(value: &Value, loc: &str) -> Parsed<Vec<(String, Value)>> {
+    let Value::Object(map) = value else {
+        return invalid(
+            loc,
+            format!("expected a mapping, found {}", describe(value)),
+        );
+    };
+    if map.is_empty() {
+        return invalid(loc, "needs at least one entry");
+    }
+    let mut out = Vec::new();
+    for (pointer, wanted) in map {
+        let here = join(loc, pointer);
+        if pointer.is_empty() {
+            return invalid(here, "a pointer here must name a field of the item");
+        }
+        if let Some(message) = pointer_problem(pointer, false) {
+            return invalid(here, message);
+        }
+        if !matches!(wanted, Value::String(_) | Value::Number(_) | Value::Bool(_)) {
+            return invalid(
+                here,
+                format!(
+                    "expected text, a number or a boolean, found {}",
+                    describe(wanted)
+                ),
+            );
+        }
+        out.push((pointer.clone(), wanted.clone()));
+    }
+    Ok(out)
+}
+
+/// The text a `list.where` comparison uses: a string by itself, a number by its plain decimal
+/// text, a boolean as `true` or `false`. Anything else never matches.
+fn filter_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(s) => Some(s.clone()),
+        Value::Number(n) => Some(n.to_string()),
+        Value::Bool(b) => Some(b.to_string()),
+        _ => None,
+    }
+}
+
+/// Whether a list item belongs to the kind: the field at every `where` pointer, read as text as a
+/// selection step compares (`5` equals `"5"`, case matters), equals its value. A missing or null
+/// field does not match. A list with no `where` admits every item.
+pub fn list_item_matches(list: &ListDef, item: &Value) -> bool {
+    list.filters.iter().all(|(pointer, wanted)| {
+        let found = item.pointer(pointer).and_then(filter_text);
+        found.is_some() && found == filter_text(wanted)
     })
 }
 
@@ -754,6 +826,8 @@ fn parse_property(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Pro
     let write_value = o.raw("write");
     let write_when_loc = o.at("write-when");
     let write_when_value = o.raw("write-when");
+    let recreate_loc = o.at("recreate");
+    let recreate = o.boolean("recreate")?.unwrap_or(false);
 
     let mut flag_writes = Vec::new();
     let kind = match type_name.as_str() {
@@ -854,6 +928,12 @@ fn parse_property(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Pro
         Some(v) => parse_write_when(v, &write_when_loc)?,
         None => Vec::new(),
     };
+    if read_only && recreate {
+        return invalid(
+            recreate_loc,
+            "a read-only property is never written, so it cannot be recreated",
+        );
+    }
     if read_only {
         for (here, present) in [
             (write_loc.clone(), !write.is_empty()),
@@ -882,6 +962,7 @@ fn parse_property(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Pro
         write,
         write_when,
         flag_writes,
+        recreate,
     };
     if let Some(default) = default {
         let default_loc = join(loc, "default");

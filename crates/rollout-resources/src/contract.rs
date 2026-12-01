@@ -12,8 +12,8 @@ use crate::writes::{BodyKind, FixedValue, RemoveDef, TargetDef, WriteRef};
 pub struct ContractProblem {
     /// `unknown-operation`, `unknown-parameter`, `unknown-pointer`, `unknown-source`,
     /// `bad-expression`, `duplicate-enum-value`, `flag-not-boolean`, `unknown-target`,
-    /// `unknown-write-pointer`, `bad-raw-target`, `bad-write`, `bad-context` or
-    /// `unknown-context` or `bad-label`.
+    /// `unknown-write-pointer`, `bad-raw-target`, `bad-write`, `bad-context`,
+    /// `unknown-context`, `bad-label` or `bad-order`.
     pub kind: String,
     /// Where in the definition, such as `properties.icon.import[1].op`.
     pub location: String,
@@ -114,6 +114,9 @@ pub fn validate(definition: &Definition, spec: &Spec) -> Vec<ContractProblem> {
     if let RemoveDef::Call(target) = &definition.remove {
         ops.push(&target.op);
     }
+    if let Some(order) = &definition.order {
+        ops.push(&order.op);
+    }
     for (_, property) in &definition.properties {
         if let PropertyKind::File { import, .. } = &property.kind {
             ops.extend(import.iter().map(|i| i.op.as_str()));
@@ -157,6 +160,10 @@ impl Checker<'_> {
                 self.check_param_name(&list.op, &page.param, "list.page.param");
                 self.check_pointer(&list.op, "", &page.next, "list.page.next", false);
             }
+            for (pointer, _) in &list.filters {
+                let here = format!("list.where.{pointer}");
+                self.check_pointer(&list.op, &prefix, pointer, &here, false);
+            }
         }
         for (name, source) in &definition.read {
             let loc = format!("read.{name}");
@@ -182,9 +189,11 @@ impl Checker<'_> {
             }
         }
         self.check_targets();
+        self.check_order();
         for (name, property) in &definition.properties {
             let loc = format!("properties.{name}");
             self.check_property_writes(name, property);
+            self.check_recreate(name, property);
             let many = property.read.len() > 1;
             for (i, reference) in property.read.iter().enumerate() {
                 let here = if many {
@@ -224,6 +233,97 @@ impl Checker<'_> {
                 _ => {}
             }
         }
+    }
+
+    /// A property marked `recreate` is written to `create`, and its kind has one.
+    fn check_recreate(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        if !property.recreate {
+            return;
+        }
+        let loc = format!("properties.{name}.recreate");
+        if self.definition.create.is_none() {
+            self.problem(
+                "bad-write",
+                &loc,
+                "`recreate` replaces the item by creating a new one, and the definition has no `create`"
+                    .to_owned(),
+            );
+        } else if !writes_to(property, "create") {
+            self.problem(
+                "bad-write",
+                &loc,
+                "`recreate` needs the property to be written to `create`".to_owned(),
+            );
+        }
+    }
+
+    /// The `order` target: its operation, parameters and fixed fields, its `ids` array and the
+    /// type of the IDs it holds, and a `list` to read the live order from.
+    fn check_order(&mut self) {
+        let definition = self.definition;
+        let Some(order) = &definition.order else {
+            return;
+        };
+        if definition.list.is_none() {
+            self.problem(
+                "bad-order",
+                "order",
+                "a kind with `order` needs a `list`, to read the live order from".to_owned(),
+            );
+        }
+        self.check_op(&order.op, "order");
+        self.check_params(&order.op, &order.params, "order", false);
+        for (pointer, fixed) in &order.fixed {
+            let here = format!("order.fixed.{pointer}");
+            if let ParamValue::Context(name) = &fixed.value {
+                self.check_context_name(name, &here);
+            }
+            self.check_request_pointer(&order.op, BodyKind::Json, pointer, &here, false);
+            self.check_fixed_type(&order.op, pointer, fixed, &here);
+        }
+        self.check_request_pointer(&order.op, BodyKind::Json, &order.ids, "order.ids", false);
+        let Some(info) = self.info(&order.op) else {
+            return;
+        };
+        let normalized = normalize_pointer(&order.ids);
+        let Some(kind) = info.request.get(&normalized) else {
+            return;
+        };
+        let element = info.request.get(&format!("{normalized}/[]")).cloned();
+        let is_array = kind.split(" | ").any(|k| k == "array");
+        let kind = kind.clone();
+        if !is_array {
+            self.problem(
+                "bad-order",
+                "order.ids",
+                format!(
+                    "`{}` must be an array of IDs, but the request of `{}` types it {kind}",
+                    order.ids, order.op
+                ),
+            );
+            return;
+        }
+        let Some(element) = element else {
+            return;
+        };
+        if element.is_empty() || element.split(" | ").any(|k| k == "unknown") {
+            return;
+        }
+        let integer = element.split(" | ").all(|k| k.starts_with("integer"));
+        let message = if order.integer && !integer {
+            format!(
+                "`type: integer` needs an array the spec types as integers, but `{}` holds {element}",
+                order.ids
+            )
+        } else if !order.integer && integer {
+            format!(
+                "`{}` holds {element} in the spec, so `type: integer` is needed to send the IDs as numbers",
+                order.ids
+            )
+        } else {
+            return;
+        };
+        self.problem("bad-order", "order.type", message);
     }
 
     /// Every context value reads from a source that does not itself depend on context or, in a

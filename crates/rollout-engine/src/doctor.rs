@@ -12,7 +12,7 @@ use rollout_resources::{Definition, PropertyDef, PropertyKind};
 use rollout_spec::{Operation, Spec};
 use serde_json::{Map, Value, json};
 
-use crate::project::leaves;
+use crate::project::leaves_for;
 
 const API_KEY_CHECK_OP: &str = "GET apis/cloud/v2/universes/{universeId}";
 const COOKIE_CHECK_OP: &str = "GET users/v1/users/authenticated";
@@ -555,7 +555,7 @@ fn collect_section_properties(
     seen: &mut HashSet<(String, String)>,
     out: &mut Vec<(String, String)>,
 ) {
-    for (path, _) in leaves(value) {
+    for (path, _) in leaves_for(definition, value) {
         if definition.property(&path).is_none() {
             continue;
         }

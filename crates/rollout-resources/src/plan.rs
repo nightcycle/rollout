@@ -361,6 +361,57 @@ pub fn plan_remove(
     }
 }
 
+/// The call that writes the order of a kind's items. `ids` are in the order to write.
+///
+/// `Ok(None)` when the kind has no `order`. The body is the `fixed` fields plus the array of IDs
+/// at `ids`: numbers when the definition says `type: integer`, text otherwise. The call's `target`
+/// is `"order"` and its `properties` are empty. `Err` when a parameter cannot be resolved, or an
+/// ID that must be a number is not all digits.
+pub fn plan_order(
+    definition: &Definition,
+    ids: &[String],
+    context: &ParamContext<'_>,
+) -> Result<Option<WriteCall>, String> {
+    let Some(order) = &definition.order else {
+        return Ok(None);
+    };
+    let params =
+        resolve_params(&order.params, context).map_err(|e| format!("target `order`: {e}"))?;
+    let mut root = Value::Object(Map::new());
+    for (pointer, fixed) in &order.fixed {
+        let value = resolve_fixed(pointer, fixed, context, false)
+            .map_err(|e| format!("target `order`: {e}"))?;
+        set_at(&mut root, pointer, value);
+    }
+    let mut sent = Vec::with_capacity(ids.len());
+    for id in ids {
+        if !order.integer {
+            sent.push(Value::String(id.clone()));
+            continue;
+        }
+        if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
+            return Err(format!(
+                "target `order`: the ID `{id}` is not all digits, so it cannot be sent as a number"
+            ));
+        }
+        let number = id.parse::<u64>().map_err(|_| {
+            format!("target `order`: the ID `{id}` is too large to send as a number")
+        })?;
+        sent.push(Value::from(number));
+    }
+    set_at(&mut root, &order.ids, Value::Array(sent));
+    Ok(Some(WriteCall {
+        target: "order".to_owned(),
+        op: order.op.clone(),
+        params,
+        body: WriteBody::Json(root),
+        properties: Vec::new(),
+        costs_robux: false,
+        id_pointer: None,
+        identity_pointer: None,
+    }))
+}
+
 fn matches_key(key: &Value, desired: &Value) -> bool {
     scalar_text(key) == scalar_text(desired)
 }

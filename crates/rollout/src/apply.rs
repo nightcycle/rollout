@@ -6,7 +6,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::Args;
 use rollout_client::Credentials;
-use rollout_engine::{ApplyInput, ApplyOptions, ApplyReport, EngineError, Outcome, PlanInput};
+use rollout_engine::{
+    ApplyInput, ApplyOptions, ApplyReport, EngineError, OrderOutcome, Outcome, PlanInput,
+};
 use rollout_http::{Clock, Transport};
 use serde_json::{Value, json};
 
@@ -247,13 +249,14 @@ pub(crate) fn print_report(report: &ApplyReport, out: &mut dyn Write) {
         let outcome = match resource.outcome {
             Outcome::Unchanged => continue,
             Outcome::Created => "created",
+            Outcome::Replaced => "replaced",
             Outcome::Updated => "updated",
             Outcome::Removed => "removed",
             Outcome::Skipped => "skipped",
             Outcome::Failed => "failed",
         };
         let id = match (resource.outcome, &resource.id) {
-            (Outcome::Created, Some(id)) => format!(" (id {id})"),
+            (Outcome::Created | Outcome::Replaced, Some(id)) => format!(" (id {id})"),
             _ => String::new(),
         };
         let _ = writeln!(out, "{}: {outcome}{id}", resource.address);
@@ -274,6 +277,24 @@ pub(crate) fn print_report(report: &ApplyReport, out: &mut dyn Write) {
             let _ = writeln!(out, "    error: {error}");
         }
     }
+    for order in &report.orders {
+        let section = &order.section;
+        match &order.outcome {
+            OrderOutcome::Written => {
+                let _ = writeln!(out, "{section}: order written");
+            }
+            OrderOutcome::Unconfirmed(reason) => {
+                let _ = writeln!(out, "{section}: order unconfirmed - {reason}");
+            }
+            OrderOutcome::Failed(reason) => {
+                let _ = writeln!(out, "{section}: order failed");
+                let _ = writeln!(out, "    error: {reason}");
+            }
+            OrderOutcome::Skipped(reason) => {
+                let _ = writeln!(out, "{section}: order skipped - {reason}");
+            }
+        }
+    }
 }
 
 pub(crate) fn print_summary(report: &ApplyReport, out: &mut dyn Write) {
@@ -286,14 +307,20 @@ pub(crate) fn print_summary(report: &ApplyReport, out: &mut dyn Write) {
     };
     let _ = writeln!(
         out,
-        "Apply complete: {} created, {} updated, {} removed, {} skipped, {} failed.",
+        "Apply complete: {} created, {} replaced, {} updated, {} removed, {} skipped, {} failed.",
         count(Outcome::Created),
+        count(Outcome::Replaced),
         count(Outcome::Updated),
         count(Outcome::Removed),
         count(Outcome::Skipped),
         count(Outcome::Failed)
     );
-    if report.resources.iter().any(|r| !r.unconfirmed.is_empty()) {
+    if report.resources.iter().any(|r| !r.unconfirmed.is_empty())
+        || report
+            .orders
+            .iter()
+            .any(|o| matches!(o.outcome, OrderOutcome::Unconfirmed(_)))
+    {
         let _ = writeln!(
             out,
             "Some values could not be confirmed. Run rollout plan to see what differs."

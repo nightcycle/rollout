@@ -18,6 +18,7 @@ pub use contract::{ContractProblem, validate};
 pub use definition::{
     Definition, DefinitionError, EnumValue, FixedLabel, Grade, ImportSource, LabelRule, ListDef,
     PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, SourceDef, Verified,
+    list_item_matches,
 };
 pub use desired::{Difference, compare, normalize_desired};
 pub use helpers::{
@@ -27,10 +28,10 @@ pub use helpers::{
 };
 pub use observe::{Observed, Sources, observe, observe_property};
 pub use plan::{
-    FilePart, WriteBody, WriteCall, plan_create, plan_remove, plan_update, wire_value,
+    FilePart, WriteBody, WriteCall, plan_create, plan_order, plan_remove, plan_update, wire_value,
     written_together,
 };
-pub use writes::{BodyKind, FixedValue, RemoveDef, TargetDef, WriteRef};
+pub use writes::{BodyKind, FixedValue, OrderDef, RemoveDef, TargetDef, WriteRef};
 
 #[cfg(test)]
 mod builtin_tests;
@@ -38,6 +39,8 @@ mod builtin_tests;
 mod context_tests;
 #[cfg(test)]
 mod json_tests;
+#[cfg(test)]
+mod order_tests;
 #[cfg(test)]
 mod tests;
 

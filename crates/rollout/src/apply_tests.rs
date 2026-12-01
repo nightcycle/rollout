@@ -23,7 +23,7 @@ const NOW: u64 = 1_800_000_000;
 const QUESTION: &str =
     "Apply these changes to production (universe 100)? Type \"yes\" to continue: ";
 const PLAN: &str = "rollout plan: production (universe 100)\n\n~ experience\n    visibility: private → public\n\nPlan: 1 to update.\n";
-const REPORT: &str = "experience: updated\n    wrote: visibility\nApply complete: 0 created, 1 updated, 0 removed, 0 skipped, 0 failed.\n";
+const REPORT: &str = "experience: updated\n    wrote: visibility\nApply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.\n";
 const CAUTION: &str = "Some changes may have been made before this error. Run rollout plan to see where things stand.\n";
 
 pub(crate) struct Project(pub(crate) PathBuf);
@@ -324,11 +324,9 @@ fn write_failure_reports_one_failure_without_leaking_credentials() {
         "{}",
         result.out
     );
-    assert!(
-        result
-            .out
-            .ends_with("Apply complete: 0 created, 0 updated, 0 removed, 0 skipped, 1 failed.\n")
-    );
+    assert!(result.out.ends_with(
+        "Apply complete: 0 created, 0 replaced, 0 updated, 0 removed, 0 skipped, 1 failed.\n"
+    ));
 }
 
 #[test]
@@ -346,7 +344,7 @@ fn json_is_one_object_and_reuses_the_plan_json_shape() {
     assert_eq!(value["plan"]["environment"], "production");
     assert_eq!(
         value["plan"]["summary"],
-        json!({"create":0,"update":1,"remove":0,"skipped":0})
+        json!({"create":0,"replace":0,"update":1,"remove":0,"order":0,"skipped":0})
     );
     assert_eq!(value["apply"]["succeeded"], true);
     assert_eq!(
@@ -452,7 +450,7 @@ fn publish_controls_the_builtin_place_upload_and_stamps_state() {
                     .contains("places.start: skipped\n    skipped: file - needs --publish\n")
             );
             assert!(result.out.ends_with(
-                "Apply complete: 0 created, 0 updated, 0 removed, 1 skipped, 0 failed.\n"
+                "Apply complete: 0 created, 0 replaced, 0 updated, 0 removed, 1 skipped, 0 failed.\n"
             ));
             assert!(state.resource("places.start").unwrap().files.is_empty());
         }
@@ -550,7 +548,7 @@ fn unconfirmed_values_are_reported_and_still_succeed() {
     assert_eq!(
         result.out,
         format!(
-            "{PLAN}experience: updated\n    wrote: visibility\n    unconfirmed: visibility - written, but the live value did not change\nApply complete: 0 created, 1 updated, 0 removed, 0 skipped, 0 failed.\nSome values could not be confirmed. Run rollout plan to see what differs.\n"
+            "{PLAN}experience: updated\n    wrote: visibility\n    unconfirmed: visibility - written, but the live value did not change\nApply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.\nSome values could not be confirmed. Run rollout plan to see what differs.\n"
         )
     );
 }
@@ -589,6 +587,7 @@ fn report_formats_every_outcome_and_partial_failure() {
             resource("passes.skipped", Outcome::Skipped),
             resource("passes.same", Outcome::Unchanged),
         ],
+        orders: vec![],
         warnings: rollout_lenient::Warnings::new(),
         state_saves: 0,
     };
@@ -597,7 +596,7 @@ fn report_formats_every_outcome_and_partial_failure() {
     crate::apply::print_summary(&report, &mut out);
     assert_eq!(
         String::from_utf8(out).unwrap(),
-        "passes.vip: created (id 123456)\n    wrote: name, price, icon\n    unconfirmed: icon - uploaded, but its new identity could not be read\n    skipped: trial - this property cannot be written\nplaces.start: failed\n    wrote: name\n    error: PATCH apis/cloud/v2/example: HTTP 500: failed\npasses.old: removed\npasses.skipped: skipped\nApply complete: 1 created, 0 updated, 1 removed, 1 skipped, 1 failed.\nSome values could not be confirmed. Run rollout plan to see what differs.\n"
+        "passes.vip: created (id 123456)\n    wrote: name, price, icon\n    unconfirmed: icon - uploaded, but its new identity could not be read\n    skipped: trial - this property cannot be written\nplaces.start: failed\n    wrote: name\n    error: PATCH apis/cloud/v2/example: HTTP 500: failed\npasses.old: removed\npasses.skipped: skipped\nApply complete: 1 created, 0 replaced, 0 updated, 1 removed, 1 skipped, 1 failed.\nSome values could not be confirmed. Run rollout plan to see what differs.\n"
     );
 }
 
@@ -790,4 +789,90 @@ fn on_a_detached_head_apply_without_env_is_an_error_that_asks_for_env() {
     );
     assert!(result.out.is_empty(), "{}", result.out);
     assert!(result.requests.is_empty());
+}
+
+#[test]
+fn replacements_and_order_writes_are_printed_and_counted() {
+    use rollout_engine::{ApplyReport, OrderOutcome, OrderResult, Outcome, ResourceResult};
+    let resource = |address: &str, outcome, id: &str| ResourceResult {
+        address: address.to_owned(),
+        kind: "thumbnail".to_owned(),
+        id: Some(id.to_owned()),
+        outcome,
+        written: vec![],
+        unconfirmed: vec![],
+        skipped: vec![],
+        error: None,
+    };
+    let mut replaced = resource("thumbnails.hero", Outcome::Replaced, "501");
+    replaced.written.push("image".to_owned());
+    let order = |outcome| OrderResult {
+        section: "thumbnails".to_owned(),
+        kind: "thumbnail".to_owned(),
+        outcome,
+    };
+    let report = |orders: Vec<OrderResult>| ApplyReport {
+        resources: vec![
+            resource("thumbnails.new", Outcome::Created, "502"),
+            replaced.clone(),
+            resource("thumbnails.a", Outcome::Updated, "1"),
+            resource("thumbnails.b", Outcome::Updated, "2"),
+        ],
+        orders,
+        warnings: rollout_lenient::Warnings::new(),
+        state_saves: 0,
+    };
+    let print = |report: &ApplyReport| {
+        let mut out = Vec::new();
+        crate::apply::print_report(report, &mut out);
+        crate::apply::print_summary(report, &mut out);
+        String::from_utf8(out).unwrap()
+    };
+    let resources = "thumbnails.new: created (id 502)\nthumbnails.hero: replaced (id 501)\n    wrote: image\nthumbnails.a: updated\nthumbnails.b: updated\n";
+    let summary =
+        "Apply complete: 1 created, 1 replaced, 2 updated, 0 removed, 0 skipped, 0 failed.\n";
+
+    let written = report(vec![order(OrderOutcome::Written)]);
+    assert_eq!(
+        print(&written),
+        format!("{resources}thumbnails: order written\n{summary}")
+    );
+    assert!(written.succeeded());
+
+    let unconfirmed = report(vec![order(OrderOutcome::Unconfirmed(
+        "written, but Roblox lists the items as: b, a".to_owned(),
+    ))]);
+    assert_eq!(
+        print(&unconfirmed),
+        format!(
+            "{resources}thumbnails: order unconfirmed - written, but Roblox lists the items as: b, a\n{summary}Some values could not be confirmed. Run rollout plan to see what differs.\n"
+        )
+    );
+    assert!(unconfirmed.succeeded());
+
+    let failed = report(vec![order(OrderOutcome::Failed(
+        "HTTP 500: boom".to_owned(),
+    ))]);
+    assert_eq!(
+        print(&failed),
+        format!("{resources}thumbnails: order failed\n    error: HTTP 500: boom\n{summary}")
+    );
+    assert!(!failed.succeeded());
+
+    let skipped = report(vec![order(OrderOutcome::Skipped("no cookie".to_owned()))]);
+    assert_eq!(
+        print(&skipped),
+        format!("{resources}thumbnails: order skipped - no cookie\n{summary}")
+    );
+    assert!(skipped.succeeded());
+
+    // The JSON gives the replacement and the order result under clear keys.
+    let value = written.to_json();
+    assert_eq!(value["resources"][1]["outcome"], "replaced");
+    assert_eq!(value["resources"][1]["id"], "501");
+    assert_eq!(
+        value["orders"],
+        json!([{"section": "thumbnails", "kind": "thumbnail", "outcome": "written", "reason": null}])
+    );
+    assert_eq!(failed.to_json()["orders"][0]["reason"], "HTTP 500: boom");
 }
