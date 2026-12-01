@@ -444,6 +444,17 @@ What the matchmaking updates need, found by making the calls by hand with `rollo
 
 So both updates replace the whole item, and the scoring configuration's needs a field the definition did not have. Marking the targets `whole` was right, but the rule that went with it was not: it demanded that the project set every property the target writes, including ones the item does not have and alternatives that cannot all be set. The rule is being changed so that a property the project does not set is sent with its live value, or left out when the item does not have it.
 
+### After round 6, on 2026-12-01
+
+Between 15:51 and 15:53, with a binary built from `fa1163b`.
+
+| What was run | Result |
+|---|---|
+| A matchmaking attribute and a scoring configuration created, then one value changed in each | **Passed.** The plan showed each change and what would be sent with it; both updates were accepted and the next plan had no changes. These are the first matchmaking updates rollout has made. |
+| The scoring configuration with only one of its two weights in the project, and that one changed | **Passed.** The weight the project does not set was sent with its live value and was still there afterwards, read back by an import into a throwaway project. Before the fix an update would have cleared it. |
+| Spanish added with a translated name and description in one apply; the translation taken out of the project; the language taken out | **Passed.** The translation is reported `removed`, state forgets it, and the next plan has no changes. No `state unbind` was needed. |
+| A second apply started 0.6, 1.0, 1.4 and 1.8 seconds behind a first | The first three were refused by the lock; the fourth planned after the first had finished and found nothing to do. The window in which an older plan meets a released lock was not hit. The serial of state rose by one with each apply, though each changed only a setting: the save before the first write is made. |
+
 ## Tests
 
 ### Unit tests
