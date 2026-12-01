@@ -222,6 +222,10 @@ fn section_map(
 // One file and one entry here is all a new built-in overlay needs.
 const BUILTIN: &[(&str, &str)] = &[
     (
+        "log-rule-list-status.yml",
+        include_str!("../../../overlays/log-rule-list-status.yml"),
+    ),
+    (
         "place-list-items.yml",
         include_str!("../../../overlays/place-list-items.yml"),
     ),

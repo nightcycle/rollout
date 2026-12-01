@@ -607,9 +607,11 @@ fn directory_loading_reports_a_file_in_place_of_a_directory() {
 #[test]
 fn builtins_load_and_every_one_changes_the_embedded_spec() {
     let overlays = builtin().unwrap();
-    assert_eq!(overlays.len(), 2);
-    assert_eq!(overlays[0].name, "place-list-items");
-    assert_eq!(overlays[1].name, "public-reads");
+    let names: Vec<&str> = overlays.iter().map(|o| o.name.as_str()).collect();
+    assert_eq!(
+        names,
+        ["log-rule-list-status", "place-list-items", "public-reads"]
+    );
     for overlay in &overlays {
         assert_eq!(overlay.origin, Origin::Builtin);
         assert_eq!(overlay.verified.as_deref(), Some("2026-12-01"));
@@ -620,8 +622,15 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
             .iter()
             .all(|report| report.changed && !report.is_stale())
     );
-    assert_eq!(reports[0].changed_operations.len(), 1);
-    assert_eq!(reports[1].changed_operations.len(), 6);
+    let changed = |name: &str| {
+        reports
+            .iter()
+            .find(|report| report.name == name)
+            .map(|report| report.changed_operations.len())
+    };
+    assert_eq!(changed("log-rule-list-status"), Some(1));
+    assert_eq!(changed("place-list-items"), Some(1));
+    assert_eq!(changed("public-reads"), Some(6));
 }
 
 #[test]
@@ -666,18 +675,22 @@ fn load_spec_applies_project_after_builtin_and_keeps_resource_patches() {
     );
     scratch.write("b-override.yaml", "operations:\n  'GET badges/v1/badges/{badgeId}': {security: [{roblox-legacy-cookie: []}]}\nresources:\n  badge: {properties: {enabled: {read: 'main:/isEnabled'}}}");
     let loaded = load_spec(Some(&scratch.0)).unwrap();
-    assert_eq!(loaded.overlays.len(), 4);
-    assert_eq!(loaded.applied[0].origin, Origin::Builtin);
-    assert_eq!(loaded.applied[1].origin, Origin::Builtin);
-    assert_eq!(loaded.applied[2].origin, Origin::Project);
-    assert!(loaded.applied[2].is_stale());
-    assert!(loaded.applied[3].changed);
-    assert!(loaded.overlays[3].resource_patch("badge").is_some());
+    let n = builtin().unwrap().len();
+    assert_eq!(loaded.overlays.len(), n + 2);
+    assert!(
+        loaded.applied[..n]
+            .iter()
+            .all(|applied| applied.origin == Origin::Builtin)
+    );
+    assert_eq!(loaded.applied[n].origin, Origin::Project);
+    assert!(loaded.applied[n].is_stale());
+    assert!(loaded.applied[n + 1].changed);
+    assert!(loaded.overlays[n + 1].resource_patch("badge").is_some());
     assert!(
         loaded.spec.operation(PUBLIC_READS[0].0).unwrap().transports[0]
             .auth
             .cookie
     );
     let missing = load_spec(Some(&scratch.0.join("missing"))).unwrap();
-    assert_eq!(missing.applied.len(), 2);
+    assert_eq!(missing.applied.len(), n);
 }

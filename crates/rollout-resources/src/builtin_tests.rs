@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-fn kinds() -> [&'static str; 7] {
+fn kinds() -> [&'static str; 13] {
     [
         "experience",
         "place",
@@ -14,6 +14,12 @@ fn kinds() -> [&'static str; 7] {
         "badge",
         "secret",
         "notification",
+        "event",
+        "playerAttribute",
+        "serverAttribute",
+        "scoringConfiguration",
+        "analyticsAlert",
+        "logAttributeRule",
     ]
 }
 
@@ -153,7 +159,7 @@ fn changed(
 }
 
 #[test]
-fn builtin_lists_seven_kinds_in_order() {
+fn builtin_lists_every_kind_in_order() {
     let all = builtin().unwrap();
     let found: Vec<&str> = all.iter().map(|d| d.kind.as_str()).collect();
     assert_eq!(found, kinds());

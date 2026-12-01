@@ -1,0 +1,100 @@
+# A scheduled event of an experience, shown to players. Categories and thumbnails are not defined: see the survey.
+# The format is documented in docs/13-resource-definitions.md.
+kind: event
+section: events
+parent: experience
+
+label:
+  from: main:/title
+
+list:
+  op: GET apis/virtual-events/v3/universes/{universeId}/game-events
+  # Without an end bound the list covers only events ending after now, so ask for all of them.
+  params: { universeId: $experience.id, pageSize: 100, endsAfter: "1970-01-01T00:00:00Z" }
+  items: /gameEvents
+  id: /id
+  page: { param: pageToken, next: /nextPageToken }
+
+read:
+  main:
+    op: GET apis/virtual-events/v3/game-events/{eventId}
+    params: { eventId: $id }
+
+create:
+  op: POST apis/virtual-events/v3/universes/{universeId}/game-events
+  params: { universeId: $experience.id }
+  body: json
+  id: /id
+
+update:
+  main:
+    op: PATCH apis/virtual-events/v3/game-events/{eventId}
+    params: { eventId: $id }
+    body: json
+
+# Roblox deletes an event for good; it cannot be undone.
+remove:
+  op: DELETE apis/virtual-events/v3/game-events/{eventId}
+  params: { eventId: $id }
+  body: none
+
+properties:
+  title:
+    type: string
+    read: main:/title
+    write: [create:/title, main:/title]
+  subtitle:
+    type: string
+    read: main:/subtitle
+    write: [create:/subtitle, main:/subtitle]
+  description:
+    type: string
+    read: main:/description
+    write: [create:/description, main:/description]
+  tagline:
+    type: string
+    read: main:/tagline
+    write: [create:/tagline, main:/tagline]
+  startTime:
+    type: string
+    read: main:/startTime
+    write: [create:/startTime, main:/startTime]
+  endTime:
+    type: string
+    read: main:/endTime
+    write: [create:/endTime, main:/endTime]
+  visibility:
+    type: enum
+    read: main:/visibility
+    write: [create:/visibility, main:/visibility]
+    values:
+      - { name: private }
+      - { name: public }
+      - { name: moderated }
+  featuringStatus:
+    type: enum
+    read: main:/featuringStatus
+    write: [create:/featuringStatus, main:/featuringStatus]
+    values:
+      - { name: enabled }
+      - { name: disabled }
+  placeId:
+    type: integer
+    read: main:/placeId
+    write: [create:/placeId, main:/placeId]
+  displayTitle:
+    type: string
+    read: main:/displayTitle
+    read-only: true
+  displaySubtitle:
+    type: string
+    read: main:/displaySubtitle
+    read-only: true
+  displayDescription:
+    type: string
+    read: main:/displayDescription
+    read-only: true
+  allThumbnailsCreated:
+    type: boolean
+    read: main:/allThumbnailsCreated
+    read-only: true

@@ -1,0 +1,87 @@
+# A matchmaking scoring configuration: how servers are scored for players. Custom signals and place links are not defined.
+# The format is documented in docs/13-resource-definitions.md.
+kind: scoringConfiguration
+section: scoringConfigurations
+parent: experience
+
+label:
+  from: scoring:/scoringConfiguration/name
+
+list:
+  op: GET apis/matchmaking-api/v1/matchmaking/scoring-configurations/{universeId}
+  params: { universeId: $experience.id }
+  items: /scoringConfigurations
+  id: /id
+
+read:
+  scoring:
+    op: GET apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}
+    params: { scoringConfigurationId: $id }
+
+create:
+  op: POST apis/matchmaking-api/v1/matchmaking/scoring-configuration
+  body: json
+  id: /scoringConfiguration/id
+  fixed: { /universeId: { value: $experience.id, type: integer } }  # an integer in the spec
+
+update:
+  main:
+    op: PATCH apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}
+    params: { scoringConfigurationId: $id }
+    body: json
+    fixed: { /scoringConfigurationId: $id }
+
+# The spec does not say a delete can be undone.
+remove:
+  op: DELETE apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}
+  params: { scoringConfigurationId: $id }
+  body: none
+
+properties:
+  name:
+    type: string
+    read: scoring:/scoringConfiguration/name
+    write: [create:/name, main:/name]
+  weights.occupancy:
+    type: number
+    read: scoring:/scoringConfiguration/signalWeights/Occupancy/weight
+    write: [create:/matchmakingSignalWeights/Occupancy, main:/matchmakingSignalWeights/Occupancy]
+  weights.age:
+    type: number
+    read: scoring:/scoringConfiguration/signalWeights/Age/weight
+    write: [create:/matchmakingSignalWeights/Age, main:/matchmakingSignalWeights/Age]
+  weights.language:
+    type: number
+    read: scoring:/scoringConfiguration/signalWeights/Language/weight
+    write: [create:/matchmakingSignalWeights/Language, main:/matchmakingSignalWeights/Language]
+  weights.latency:
+    type: number
+    read: scoring:/scoringConfiguration/signalWeights/Latency/weight
+    write: [create:/matchmakingSignalWeights/Latency, main:/matchmakingSignalWeights/Latency]
+  weights.preferredPlayers:
+    type: number
+    read: scoring:/scoringConfiguration/signalWeights/PreferredPlayers/weight
+    write: [create:/matchmakingSignalWeights/PreferredPlayers, main:/matchmakingSignalWeights/PreferredPlayers]
+  weights.voiceChat:
+    type: number
+    read: scoring:/scoringConfiguration/signalWeights/VoiceChat/weight
+    write: [create:/matchmakingSignalWeights/VoiceChat, main:/matchmakingSignalWeights/VoiceChat]
+  weights.deviceType:
+    type: number
+    read: scoring:/scoringConfiguration/signalWeights/DeviceType/weight
+    write: [create:/matchmakingSignalWeights/DeviceType, main:/matchmakingSignalWeights/DeviceType]
+  weights.playHistory:
+    type: number
+    read: scoring:/scoringConfiguration/signalWeights/PlayHistory/weight
+    write: [create:/matchmakingSignalWeights/PlayHistory, main:/matchmakingSignalWeights/PlayHistory]
+  weights.textChat:
+    type: number
+    read: scoring:/scoringConfiguration/signalWeights/TextChat/weight
+    write: [create:/matchmakingSignalWeights/TextChat, main:/matchmakingSignalWeights/TextChat]
+  # Only on create: it is never read back, so a later run cannot compare it.
+  template:
+    type: enum
+    write: create:/template
+    values:
+      - { name: NotApplicable }
+      - { name: UseDefault }

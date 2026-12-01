@@ -85,6 +85,65 @@ impl Transport for Router {
     }
 }
 
+/// For each built-in kind this file does not script itself: a piece of its list URL, and an
+/// empty list in the shape its definition reads.
+fn empty_lists() -> Vec<(String, Value)> {
+    let scripted = ["place", "pass", "product", "badge"];
+    let mut out = Vec::new();
+    for definition in rollout_resources::builtin().unwrap() {
+        let Some(list) = &definition.list else {
+            continue;
+        };
+        if scripted.contains(&definition.kind.as_str()) {
+            continue;
+        }
+        // `GET apis/cloud/v2/universes/{universeId}/secrets` is requested as
+        // `.../cloud/v2/universes/100/secrets`. Drop the method and the service, then take the
+        // fixed text after the last parameter, or the longest fixed piece when the path ends in
+        // a parameter.
+        let path = list.op.split_once(' ').map_or("", |(_, path)| path);
+        let path = path.split_once('/').map_or("", |(_, rest)| rest);
+        let mut pieces: Vec<String> = Vec::new();
+        let mut current = String::new();
+        let mut in_parameter = false;
+        for character in path.chars() {
+            match character {
+                '{' => {
+                    if current.len() > 1 {
+                        pieces.push(std::mem::take(&mut current));
+                    } else {
+                        current.clear();
+                    }
+                    in_parameter = true;
+                }
+                '}' => in_parameter = false,
+                other if !in_parameter => current.push(other),
+                _ => {}
+            }
+        }
+        let needle = if current.len() > 1 {
+            current
+        } else {
+            pieces
+                .into_iter()
+                .max_by_key(String::len)
+                .unwrap_or_default()
+        };
+        assert!(
+            !needle.is_empty(),
+            "no list URL piece for {}",
+            definition.kind
+        );
+        let mut body = json!([]);
+        let segments: Vec<&str> = list.items.split('/').skip(1).collect();
+        for segment in segments.into_iter().rev() {
+            body = json!({ segment: body });
+        }
+        out.push((needle, body));
+    }
+    out
+}
+
 /// An experience with one pass that has an icon, for `universe`. The places,
 /// products and badges lists are empty.
 fn scenario(universe: &str, pass_name: &str) -> Router {
@@ -114,15 +173,13 @@ fn scenario(universe: &str, pass_name: &str) -> Router {
         )
         .json(&format!("universes/{universe}/places"), json!({"data": []}))
         .json("developer-products/", json!({"developerProducts": []}))
-        .json(
-            &format!("cloud/v2/universes/{universe}/secrets"),
-            json!({"secrets": []}),
-        )
-        .json(
-            "notifications/v1/developer-configuration/experience-notifications-list",
-            json!({"notificationStringConfigs": []}),
-        )
-        .json(&format!("universes/{universe}/badges"), json!({"data": []}))
+        .json(&format!("universes/{universe}/badges"), json!({"data": []}));
+    // Every other built-in kind lists as empty, so a kind registered later needs no change here.
+    // These come before the experience's own routes, which are prefixes of some of them.
+    for (needle, body) in empty_lists() {
+        router.json(&needle, body);
+    }
+    router
         .json(
             &format!("cloud/v2/universes/{universe}"),
             json!({

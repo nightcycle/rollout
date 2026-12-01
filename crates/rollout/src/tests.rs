@@ -709,10 +709,16 @@ fn patch_check_lists_builtin_origin_reason_and_active_status() {
     let result = run_plain(&["patch", "check"]);
     assert_eq!(result.code, 0, "{}", result.err);
     // Built-in overlays are listed in file-name order.
+    let first = rollout_overlay::builtin().unwrap()[0].name.clone();
     assert!(
         result
             .out()
-            .starts_with("place-list-items (built-in): active - ")
+            .starts_with(&format!("{first} (built-in): active - "))
+    );
+    assert!(
+        result
+            .out()
+            .contains("place-list-items (built-in): active - ")
     );
     assert!(result.out().contains(
         "

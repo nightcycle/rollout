@@ -272,11 +272,10 @@ fn cloud_properties_do_not_require_a_cookie_but_all_scopes_are_reported() {
             .out
             .contains("nothing this project sets needs a cookie\n")
     );
-    assert!(
-        result
-            .out
-            .contains("Overlays (2 built-in, 0 project)\n  all active")
-    );
+    let builtin = rollout_overlay::builtin().unwrap().len();
+    assert!(result.out.contains(&format!(
+        "Overlays ({builtin} built-in, 0 project)\n  all active"
+    )));
     assert!(result.out.ends_with("Result: ok\n"));
     let value = project
         .doctor(
@@ -486,7 +485,12 @@ fn stale_overlays_are_listed_as_warnings_with_a_success_exit() {
         &no_credentials,
     );
     assert_eq!(result.code, 0, "{}", result.err);
-    assert!(result.out.contains("Overlays (2 built-in, 1 project)"));
+    let builtin = rollout_overlay::builtin().unwrap().len();
+    assert!(
+        result
+            .out
+            .contains(&format!("Overlays ({builtin} built-in, 1 project)"))
+    );
     assert!(
         result
             .out
@@ -517,6 +521,7 @@ fn json_is_only_the_engine_report_plus_environment_universe_overlays_and_health(
     assert_eq!(
         value["overlays"],
         json!([
+            {"name": "log-rule-list-status", "origin": "built-in", "active": true},
             {"name": "place-list-items", "origin": "built-in", "active": true},
             {"name": "public-reads", "origin": "built-in", "active": true},
             {"name": "stale", "origin": "project", "active": false},

@@ -3,7 +3,7 @@
 use crate::definition::{Definition, DefinitionError};
 
 /// Each built-in file as `(kind, text)`, in the order `builtin` returns them.
-const FILES: [(&str, &str); 7] = [
+const FILES: [(&str, &str); 13] = [
     (
         "experience",
         include_str!(concat!(
@@ -51,6 +51,48 @@ const FILES: [(&str, &str); 7] = [
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../resources/notification.yml"
+        )),
+    ),
+    (
+        "event",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/event.yml"
+        )),
+    ),
+    (
+        "playerAttribute",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/player-attribute.yml"
+        )),
+    ),
+    (
+        "serverAttribute",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/server-attribute.yml"
+        )),
+    ),
+    (
+        "scoringConfiguration",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/scoring-configuration.yml"
+        )),
+    ),
+    (
+        "analyticsAlert",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/analytics-alert.yml"
+        )),
+    ),
+    (
+        "logAttributeRule",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/log-attribute-rule.yml"
         )),
     ),
 ];

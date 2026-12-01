@@ -577,7 +577,7 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
     assert_eq!(report["contract"], json!([]));
     assert_eq!(
         report["stale_overlays"],
-        json!(["place-list-items", "public-reads"])
+        json!(["log-rule-list-status", "place-list-items", "public-reads"])
     );
     let body = report["body"].as_str().unwrap();
     assert!(body.contains("- place-list-items: can be deleted"));
