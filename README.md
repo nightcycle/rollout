@@ -11,7 +11,7 @@ rollout is inspired by [Mantle](https://github.com/blake-mealey/mantle), which i
 - **The API layer is data, not code.** rollout reads Roblox's published OpenAPI document at run time, so a new or changed endpoint does not need a new release.
 - **It is forgiving.** A renamed field or an unexpected value produces a warning, not a crash.
 - **Projects can patch it.** A project can ship its own fixes for an endpoint without waiting for an upstream release.
-- **State can live in Roblox.** `state: datastore` selects a data store inside each environment's experience, with no S3 bucket. It ran against Roblox on 2026-12-01: for one job at a time, and with two and three applies started at once, where its lock let exactly one through. A run that dies holding the lock has not been tried, and the backend still prints a warning. Local state in the project folder is the default; `rollout state push` and `pull` copy snapshots between the two.
+- **State can live in Roblox.** `state: datastore` selects a data store inside each environment's experience, with no S3 bucket. It ran against Roblox on 2026-12-01: for one job at a time, and with two and three applies started at once, where its lock let exactly one through. A lock left as a dead run would leave it was refused, cleared with `state unlock --force`, and taken over once expired. The backend still prints a warning. Local state in the project folder is the default; `rollout state push` and `pull` copy snapshots between the two.
 - **It reads before it writes.** rollout only manages a property automatically when it can read the live value back.
 - **It watches the docs.** A scheduled job compares Roblox's API document with the copy rollout was built against and opens an issue when they differ.
 
