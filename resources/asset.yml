@@ -39,6 +39,9 @@ update:
     params: { assetId: $id }
     body: multipart
     mask: updateMask
+    # The form requires `request`, and the spec says an update's request names the asset. Sent
+    # every time, so that a change to the file alone still carries it.
+    fixed: { /request/assetId: $id }
     wait:
       op: GET apis/assets/v1/operations/{operationId}
       operation: /operationId

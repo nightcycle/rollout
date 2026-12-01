@@ -241,10 +241,10 @@ fn the_mask_of_a_multipart_target_lists_document_paths_without_duplicates() {
 }
 
 #[test]
-fn a_mask_that_has_nothing_in_a_document_is_empty() {
+fn a_mask_that_has_nothing_in_a_document_is_left_out() {
     let values = desired(&[("tag", json!("plain"))]);
     let (calls, _) = plan_update(&asset(), &values, &context()).unwrap();
-    assert_eq!(calls[0].params.get("updateMask"), Some(&json!("")));
+    assert_eq!(calls[0].params.get("updateMask"), None);
 }
 
 #[test]

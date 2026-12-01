@@ -148,7 +148,7 @@ fn updating_the_name_sends_the_document_and_its_mask() {
     );
     assert_eq!(
         document(call),
-        json!({ "displayName": "New name", "description": "d" })
+        json!({ "assetId": "123", "displayName": "New name", "description": "d" })
     );
     assert!(call.wait.is_some());
     assert!(!call.costs_robux);
@@ -177,6 +177,10 @@ fn updating_the_file_uploads_a_new_version_and_reads_its_identity() {
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].field, "fileContent");
     assert_eq!(files[0].path, "art/logo.png");
+    // The form requires `request`, so a change to the file alone still names the asset, and
+    // sends no mask, since no field of the asset changes.
+    assert_eq!(document(call), json!({ "assetId": "123" }));
+    assert_eq!(call.params.get("updateMask"), None);
 }
 
 #[test]

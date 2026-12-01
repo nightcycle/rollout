@@ -482,7 +482,7 @@ properties:
 
 - Every property and `fixed` entry whose pointer begins with the same segment goes into the same document. The document is sent as one text field.
 - A pointer with one segment is a plain form field, as before. One form field cannot be both.
-- A multipart target may now have a `mask`. It lists what was written inside the documents, each as the path after the form field's name, with dots between segments: `/request/displayName` contributes `displayName`.
+- A multipart target may now have a `mask`. It lists what was written inside the documents, each as the path after the form field's name, with dots between segments: `/request/displayName` contributes `displayName`. `fixed` entries are not in it. When the mask names nothing, as when only a file changes, the parameter is left out.
 - A `json` property may be written into such a document.
 
 ### Kinds rollout cannot list

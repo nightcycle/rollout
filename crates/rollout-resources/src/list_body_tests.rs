@@ -304,7 +304,8 @@ fn a_body_that_is_a_list_contributes_nothing_to_a_mask() {
     };
     let (call, _) = plan_create(&definition, &[], &ctx).unwrap();
     assert!(json_body(&call).is_array());
-    assert_eq!(call.params.get("updateMask"), Some(&json!("")));
+    // A mask that names nothing is left out of the call.
+    assert_eq!(call.params.get("updateMask"), None);
 }
 
 #[test]

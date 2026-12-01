@@ -642,7 +642,11 @@ fn build_call(
                 root.ensure_list(&shape.remap(&list))
                     .map_err(|e| format!("target `{name}`: {e}"))?;
             }
-            if let Some(param) = &target.mask {
+            // A mask that names nothing is left out: the call then changes only what it carries
+            // outside the mask, such as a file.
+            if let Some(param) = &target.mask
+                && !mask.is_empty()
+            {
                 params.insert(param.clone(), Value::String(mask.join(",")));
             }
             WriteBody::Json(root.finish().map_err(|e| format!("target `{name}`: {e}"))?)
@@ -707,7 +711,11 @@ fn build_call(
             for list in shape.lists() {
                 form.ensure_list(&shape.remap(&list), name)?;
             }
-            if let Some(param) = &target.mask {
+            // A mask that names nothing is left out: the call then changes only what it carries
+            // outside the mask, such as a file.
+            if let Some(param) = &target.mask
+                && !mask.is_empty()
+            {
                 params.insert(param.clone(), Value::String(mask.join(",")));
             }
             WriteBody::Multipart {
