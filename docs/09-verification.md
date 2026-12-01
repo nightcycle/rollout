@@ -364,7 +364,32 @@ What stands between it and unattended use, each reproduced:
 | 4 | A run's lock owner is its process ID and the second it started, which two CI containers can share. |
 | 5 | A call that ran out of time is taken for a lost lock, so the record of a create known not to have been made is never cleared in the stored state. |
 
-Being fixed in a fifth round; the reviewer reads again after it, for unattended use.
+All five were fixed in a fifth round (`0896145`).
+
+**The fifth reading** (13:53). Findings 3, 4 and 5 it judged fixed; 1 and 2 partly. Its judgement: with state in a data store and the CI system running one whole plan-and-apply job at a time, no reproduced defect blocks unattended use beyond validating the data store live; for jobs that may overlap, four findings stand in the way:
+
+| # | Finding |
+|---|---|
+| 1 | A run suspended past its lease can still write: the lease was measured on a monotonic clock, which stops while a machine sleeps. |
+| 2 | The local store's recovery of an abandoned guard file can take a live holder's guard away, or let two processes through. |
+| 3 | A guard left by a killed process blocks every change, and `rollout state unlock` does not clear it. |
+| 4 | An apply that changes only settings saves no state, so another job's older plan stays valid and can be applied over it. |
+
+All four were addressed in round 6 (`fa1163b`). The live validation it asked for was done the same afternoon and is recorded below.
+
+**The sixth reading** (16:04), of `fa1163b`. Findings 2 and 3 it judged fixed; 1 and 4 partly. It found seven more, each reproduced, three of them in what round 6 itself added:
+
+| # | Finding |
+|---|---|
+| 1 | An update that replaces the whole item can erase a property whose read stopped working: round 6 took a field missing from the response to mean "not set", against the project's own rule, and such an update drops whatever it leaves out. |
+| 2 | A plan made while another apply is running, after that apply's first save and before its writes, is still accepted after it finishes. |
+| 3 | The lease is checked on two clocks by the engine and on one inside the HTTP sender, so a machine that sleeps during a retry wait can still send. |
+| 4 | A removal is confirmed by a list that has been filtered, has lost rows it could not read, or whose field was renamed. None of those proves the item is gone. |
+| 5 | A scoring configuration's custom signals are read as a map of objects and written as a map of numbers; the new definition copies one into the other. Harmless while the map is empty, which is all that was seen live. |
+| 6 | The plan names the properties sent along with a change, not their values, and `plan --json` leaves them out. |
+| 7 | A crash while the local store writes its lock record leaves an empty file that neither a new run nor `state unlock --force` gets past. |
+
+Its judgement, in short: **not yet fit for general unattended use**, even one job at a time, because findings 1 and 4 can affect a single job and 5 and 6 leave whole-item updates wrong or not reviewable; and that for the paths already run live, with the CI system serializing the whole plan-and-apply job, it has no further reproduced blocker, the earlier reservation about live validation being settled. Being fixed in round 7.
 
 ### First live writes on 2026-12-01
 
@@ -453,6 +478,7 @@ Between 15:51 and 15:53, with a binary built from `fa1163b`.
 | A matchmaking attribute and a scoring configuration created, then one value changed in each | **Passed.** The plan showed each change and what would be sent with it; both updates were accepted and the next plan had no changes. These are the first matchmaking updates rollout has made. |
 | The scoring configuration with only one of its two weights in the project, and that one changed | **Passed.** The weight the project does not set was sent with its live value and was still there afterwards, read back by an import into a throwaway project. Before the fix an update would have cleared it. |
 | Spanish added with a translated name and description in one apply; the translation taken out of the project; the language taken out | **Passed.** The translation is reported `removed`, state forgets it, and the next plan has no changes. No `state unbind` was needed. |
+| A server attribute created, its constant changed, removed (16:07). Not one of the listed steps: the same calls as a player attribute, in the sandbox, free and removable | **Passed.** The first server-attribute writes. Its unset alternatives, like a player attribute's, read back as explicit nulls. |
 | A second apply started 0.6, 1.0, 1.4 and 1.8 seconds behind a first | The first three were refused by the lock; the fourth planned after the first had finished and found nothing to do. The window in which an older plan meets a released lock was not hit. The serial of state rose by one with each apply, though each changed only a setting: the save before the first write is made. |
 
 ## Tests
