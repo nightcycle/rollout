@@ -4,7 +4,7 @@ Infrastructure-as-code for Roblox experiences. You describe an experience in a f
 
 rollout is inspired by [Mantle](https://github.com/blake-mealey/mantle), which is no longer maintained.
 
-> **Status: early. Its writes were first run against Roblox on 2026-12-01**, under supervision, in one sandbox experience: experience and place settings, a place published, and passes, products, badges, notification strings, events, assets, configs, languages and translations each created, changed and removed. The table under [What rollout implements today](#what-rollout-implements-today) says how far each property has been proven: `verified` means it was written to Roblox and read back as written. The rest remain `documented` or `probed`. **Three things do not work, because Roblox refuses them**: uploading the experience's icon, and ordering, describing or deleting its thumbnails, for the experience's own language. Its documented calls answer "You can't update translations for source language". A few other writes are **in doubt**; the table marks each one and says why, and `rollout plan` says so under any change that would make one. **Run it from one job at a time, and watch the first runs.** Five independent reviews of the write engine have left faults that need two runs at once; they are being closed. What happened in the live run, step by step, is in [verification](docs/09-verification.md). To use rollout, start with the [user guide](docs/guide/README.md).
+> **Status: early. Its writes were first run against Roblox on 2026-12-01**, under supervision, in one sandbox experience: experience and place settings, a place published, and passes, products, badges, notification strings, events, assets, configs, languages and translations each created, changed and removed. The table under [What rollout implements today](#what-rollout-implements-today) says how far each property has been proven: `verified` means it was written to Roblox and read back as written. The rest remain `documented` or `probed`. **Three things do not work, because Roblox refuses them**: uploading the experience's icon, and ordering, describing or deleting its thumbnails, for the experience's own language. Its documented calls answer "You can't update translations for source language". A few other writes are **in doubt**; the table marks each one and says why, and `rollout plan` says so under any change that would make one. **Run it from one job at a time, and read each plan before applying it.** Six independent reviews of the write engine have each found faults, and the sixth, on 2026-12-01, judged it not yet fit to run unattended: an update that replaces a whole item (matchmaking, configs) can drop a field whose read stops working, and some faults need two runs at once. They are being closed. What happened in the live run, step by step, is in [verification](docs/09-verification.md). To use rollout, start with the [user guide](docs/guide/README.md).
 
 ## How rollout differs from Mantle
 
@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-24 kinds, 179 properties: 106 documented, 24 probed, 49 verified, 20 in doubt.
+24 kinds, 180 properties: 107 documented, 24 probed, 49 verified, 21 in doubt.
 
 #### `experience`
 
@@ -148,11 +148,12 @@ Can be listed, created and updated. Removing one sets `enabled` to `false`.
 
 #### `secrets`
 
-Can be listed and updated. rollout cannot create one. Removing one calls Roblox, then drops it from state.
+Can be listed, created and updated. Removing one calls Roblox, then drops it from state.
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `domain` | string | ✅ | ✅ | ✅ | documented |
+| `value` | sealed | ❌ | ❌ | ✅ | documented |
+| `domain` | string | ✅ | ✅ | ✅ | documented, in doubt |
 
 #### `notifications`
 
@@ -392,9 +393,12 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 |---|---|---|---|---|---|
 | `image` | file | ✅ | ✅ | ✅ | documented |
 
+**Write-only.** `secrets.value` is sealed: Roblox never returns the value, so it is never read, compared or imported. It is encrypted with the experience's public key and sent when the item is created, and afterwards only when `--rewrite` names it.
+
 **In doubt.**
 
 - `experience.icon`: Roblox's document says this upload refuses the source language (error 26, You can't update translations for source language), and it has no other upload for the source language.
+- `secrets.domain`: Whether Roblox accepts an update that carries the domain alone, without the value and its key ID, has not been tried.
 - `playerAttributes.defaultValue.boolValue`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
 - `playerAttributes.defaultValue.numericValue`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
 - `playerAttributes.defaultValue.stringValue`: An update must carry the whole default value and the whole value location: a live call with both was accepted on 2026-12-01, made by hand. rollout's own update has not been run since it began sending both.
