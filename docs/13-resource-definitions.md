@@ -548,6 +548,51 @@ Some writes must quote something the item says about itself at that moment, so t
 - If it cannot be read, or the field is not there, the call is not made and the resource is reported as failed, with the reason.
 - It is allowed on update targets, on `remove` and in a `then` call; not on `create` or its follow-up, where there is no item yet. It cannot read from `item`: the list's copy cannot be read again.
 
+### Lists in a body
+
+*Specified, not built yet.*
+
+Some bodies are lists, or hold one: adding a supported language sends a list of changes, and a translated name is one element of a `data` list. In a `write` or `fixed` pointer on a `json` body, or inside a JSON document in a form, a segment that is a whole number is a position in a list, counted from 0.
+
+```yaml
+update:
+  name:
+    op: PATCH gameinternationalization/v1/name-description/games/{gameId}
+    params: { gameId: $experience.id }
+    body: json
+    fixed:
+      /data/0/languageCode: $id
+      /data/0/updateType: Name
+properties:
+  name:
+    type: string
+    read: item:/name
+    write: name:/data/0/name
+```
+
+- `/data/0/name` puts `name` in the first element of the list `data`, creating the list and the element as needed. Positions below the highest one written, and not written themselves, are an error when the call is built: a body never has a hole in a list.
+- When every pointer of a body begins with a number, the body itself is a list.
+- A mask is unaffected: it still names the first segment, and a body that is a list has none.
+- Read pointers already accept a position; this is the same meaning on the write side.
+
+### A failure inside a success
+
+*Specified, not built yet.*
+
+Some calls answer 200 and report what went wrong in the body: a batch of translations returns the ones that failed. A target may say where to look:
+
+```yaml
+update:
+  name:
+    op: PATCH gameinternationalization/v1/name-description/games/{gameId}
+    body: json
+    failed: /failedOperations
+```
+
+- After a successful response, if the value at `failed` is anything but missing, null, `false`, an empty string, an empty list or an empty map, the write failed. The value, as compact JSON cut to 200 characters, is the reason.
+- With `wait`, `failed` on the target is read from the final progress response, after `wait.failed`.
+- It is allowed on `create`, on update targets, on a `remove` call, on `order`, and on a `then` call.
+
 ### More contract rules
 
 - every write target's `op` and `params` exist in the spec;
@@ -567,6 +612,8 @@ Some writes must quote something the item says about itself at that moment, so t
 - `id` is `label` or absent; a kind with `id: label` is not a singleton, and its `create`, if it has one, has no `id` pointer;
 - a `then` call's `op`, `params` and `fixed` exist in the spec as for any target; its `body` is `json` or `none`; every `$response` pointer is in the response schema of the call it follows; `$response` appears nowhere else;
 - every `$read` names a source of the kind and a pointer in its response schema, and appears only where it is allowed;
+- a position in a write pointer applies to a field the request schema types as a list, and what follows it is checked against the list's elements;
+- a target's `failed` pointer is in its response schema;
 - nothing but `write-when` writes to a `body: none` target, apart from the one property of a target that takes `$value`;
 - a `remove` target's `op`, `params` and `fixed` pointers exist in the spec, as for any target;
 - a `fixed` value written with `type: integer` goes to a field the request schema types as an integer, and a plain ID goes to one it types as a string;
