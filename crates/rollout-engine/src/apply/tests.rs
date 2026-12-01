@@ -13,7 +13,7 @@ use serde_json::json;
 
 use super::*;
 use crate::file_sha256;
-use crate::testing::{COOKIE, KEY, RoutedClient, routed_client};
+use crate::testing::{COOKIE, KEY, RoutedClient, routed_client, routed_client_without_cookie};
 
 const NOW: u64 = 1_000;
 
@@ -262,6 +262,16 @@ impl Harness {
             state: State::new(),
             version: None,
         }
+    }
+
+    /// The same harness with a client that has no cookie it may use: none at all, or one the
+    /// project's `auth: key-only` forbids.
+    fn without_cookie(mut self, forbidden_by_project: bool) -> Self {
+        let (client, transport) = routed_client_without_cookie(forbidden_by_project);
+        self.store = SpyStore::new(&transport);
+        self.client = client;
+        self.transport = transport;
+        self
     }
 
     fn file(&self, name: &str, bytes: &[u8]) {
@@ -1795,5 +1805,113 @@ async fn removing_something_already_gone_unbinds_it_and_warns() {
         report.warnings
     );
     assert!(report.succeeded());
+    assert_clean(&report);
+}
+
+/// The experience of the credential tests: `visibility` goes through the key's operation and
+/// `chat` through the cookie-only one.
+async fn run_credential_case(mut h: Harness) -> (Harness, ApplyReport) {
+    h.transport.route_json_times(
+        Method::Get,
+        EXP,
+        200,
+        json!({"visibility": "PRIVATE", "voiceChatEnabled": false}),
+        1,
+    );
+    h.transport.route_json(
+        Method::Get,
+        EXP,
+        200,
+        json!({"visibility": "PUBLIC", "voiceChatEnabled": false}),
+    );
+    h.transport.route_json(Method::Patch, EXP, 200, json!({}));
+    let report = h
+        .run(
+            &[experience()],
+            json!({"experience": {"visibility": "PUBLIC", "chat": true}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    (h, report)
+}
+
+fn assert_cookie_write_skipped(h: &Harness, report: &ApplyReport) {
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert!(report.succeeded());
+    assert_eq!(r.error, None);
+    assert_eq!(r.written, ["visibility"]);
+    assert_eq!(r.skipped.len(), 1, "{r:?}");
+    assert_eq!(r.skipped[0].name, "chat");
+    assert!(r.skipped[0].reason.contains("cookie"), "{r:?}");
+    assert!(r.unconfirmed.is_empty(), "{r:?}");
+    // Exactly the key call was made; the cookie-only call was never attempted.
+    h.assert_writes(&[(Method::Patch, EXP)]);
+    assert_clean(report);
+}
+
+#[tokio::test]
+async fn a_write_that_needs_a_cookie_is_skipped_when_there_is_none() {
+    let (h, report) =
+        run_credential_case(Harness::new("cred_no_cookie").without_cookie(false)).await;
+    assert_cookie_write_skipped(&h, &report);
+    h.assert_unlocked().await;
+}
+
+#[tokio::test]
+async fn a_write_that_needs_a_cookie_is_skipped_when_the_project_is_key_only() {
+    let (h, report) = run_credential_case(Harness::new("cred_key_only").without_cookie(true)).await;
+    assert_cookie_write_skipped(&h, &report);
+    assert!(
+        report.resources[0].skipped[0].reason.contains("key-only"),
+        "{:?}",
+        report.resources[0]
+    );
+    h.assert_unlocked().await;
+}
+
+#[tokio::test]
+async fn with_a_cookie_both_the_key_call_and_the_cookie_call_are_made() {
+    let mut h = Harness::new("cred_with_cookie");
+    h.transport.route_json_times(
+        Method::Get,
+        EXP,
+        200,
+        json!({"visibility": "PRIVATE", "voiceChatEnabled": false}),
+        1,
+    );
+    h.transport.route_json(
+        Method::Get,
+        EXP,
+        200,
+        json!({"visibility": "PUBLIC", "voiceChatEnabled": true}),
+    );
+    h.transport.route_json(Method::Patch, EXP, 200, json!({}));
+    h.transport.route_json(
+        Method::Patch,
+        "v2/universes/100/configuration",
+        200,
+        json!({}),
+    );
+    let report = h
+        .run(
+            &[experience()],
+            json!({"experience": {"visibility": "PUBLIC", "chat": true}}),
+            false,
+            false,
+        )
+        .await
+        .unwrap();
+    let r = &report.resources[0];
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert!(report.succeeded());
+    assert!(r.skipped.is_empty(), "{r:?}");
+    assert_eq!(r.written, ["visibility", "chat"]);
+    h.assert_writes(&[
+        (Method::Patch, EXP),
+        (Method::Patch, "v2/universes/100/configuration"),
+    ]);
     assert_clean(&report);
 }

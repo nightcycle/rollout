@@ -269,15 +269,61 @@ fn unknown_environment_lists_the_known_ones() {
 }
 
 #[test]
-fn no_environment_and_no_matching_branch_is_a_success_that_does_nothing() {
+fn a_known_branch_that_matches_no_environment_is_a_success_that_says_so() {
     let project = Project::with_yml(&project_text("experience:\n  visibility: public\n"));
+    crate::apply_tests::git_on_branch(&project.0, "scratch-branch");
     let result = project.plan(&["--detailed-exitcode"], FakeTransport::new());
     assert_eq!(result.code, 0, "{}", result.err);
-    assert!(
-        result.out.contains("no environment matches"),
-        "{}",
-        result.out
+    assert_eq!(
+        result.out,
+        "No environment deploys from branch `scratch-branch` (environments: production, staging). Nothing to do. Pass --env to choose one.\n"
     );
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn outside_a_git_repository_plan_without_env_is_an_error_that_asks_for_env() {
+    let dir = crate::apply_tests::directory_outside_any_repository("plan-no-git");
+    let project = Project(dir.clone());
+    project.write(
+        "rollout.yml",
+        &project_text("experience:\n  visibility: public\n"),
+    );
+    let result = project.plan(&[], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains(
+            "error: cannot tell which environment to use: this directory is not in a git repository, or git could not be run. Pass --env to choose one"
+        ),
+        "{}",
+        result.err
+    );
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert!(result.requests().is_empty());
+    // Naming the environment is the way out.
+    let named = project.plan(&["--env", "production"], FakeTransport::new());
+    assert!(
+        !named.err.contains("cannot tell which environment"),
+        "{}",
+        named.err
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn on_a_detached_head_plan_without_env_is_an_error_that_asks_for_env() {
+    let project = Project::with_yml(&project_text("experience:\n  visibility: public\n"));
+    crate::apply_tests::git_detached(&project.0);
+    let result = project.plan(&[], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains(
+            "error: cannot tell which environment to use: git is on a detached HEAD, so there is no branch to look up. Pass --env to choose one"
+        ),
+        "{}",
+        result.err
+    );
+    assert!(result.out.is_empty(), "{}", result.out);
     assert!(result.requests().is_empty());
 }
 

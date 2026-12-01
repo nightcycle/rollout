@@ -1007,3 +1007,78 @@ fn a_cookie_only_write_without_a_cookie_is_reported_like_a_cookie_only_read() {
     assert_eq!(with_cookie.code, 0);
     assert_eq!(with_cookie.out.lines().last(), Some("Result: ok"));
 }
+
+const RESTATES_A_READ: &str = "rollout-patch: {reason: Already so}\nresources:\n  pass:\n    properties:\n      price:\n        read: 'main:/priceInformation/defaultPriceInRobux'\n";
+const MOVES_A_READ: &str = "rollout-patch: {reason: Moved}\nresources:\n  pass:\n    properties:\n      description:\n        read: 'main:/description2'\n";
+
+/// The names `rollout patch check` calls stale for this project.
+fn stale_by_patch_check(project: &Project) -> Vec<String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let argv = [
+        "rollout",
+        "patch",
+        "check",
+        "--project",
+        project.0.to_str().unwrap(),
+    ];
+    runtime.block_on(run_with_patches(
+        argv.into_iter().map(str::to_owned),
+        &no_credentials,
+        FakeTransport::new(),
+        FakeClock::new(),
+        &mut out,
+        &mut err,
+        None,
+    ));
+    String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains(": stale - "))
+        .map(|line| line.split(' ').next().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_definition_patch_that_changes_nothing_is_stale_in_doctor_as_in_patch_check() {
+    let project = Project::with_sections("experience:\n  visibility: public\n");
+    project.write("patches/restates.yml", RESTATES_A_READ);
+    project.write("patches/moves.yml", MOVES_A_READ);
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .out
+            .contains("restates (project): stale: can be deleted"),
+        "{}",
+        result.out
+    );
+    assert!(
+        !result.out.contains("moves (project): stale"),
+        "{}",
+        result.out
+    );
+    assert!(result.out.ends_with("Result: ok, with 1 stale overlay\n"));
+    let json = project.doctor(
+        &["--env", "production", "--offline", "--json"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    let inactive: Vec<String> = json.json()["overlays"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|overlay| overlay["active"] == false)
+        .map(|overlay| overlay["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(inactive, ["restates"]);
+    assert_eq!(stale_by_patch_check(&project), inactive);
+}

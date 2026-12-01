@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use rollout_client::{Client, CookiePolicy, Credentials};
-use rollout_engine::{AuthMode, Environment, Project, current_branch, select_environment};
+use rollout_engine::{AuthMode, Environment, Head, Project, git_head, select_environment_for_head};
 use rollout_http::{Clock, RetryPolicy, Sender, Transport};
 use rollout_resources::Definition;
 use rollout_state::{FileStore, State, StateStore};
@@ -32,9 +32,11 @@ pub(crate) struct Context<T: Transport, C: Clock> {
 /// The outcome of loading a context.
 pub(crate) enum Loaded<T: Transport, C: Clock> {
     Ready(Box<Context<T, C>>),
-    /// No environment was named and none matches the branch: nothing to do.
+    /// No environment was named and none deploys from the current branch: nothing to do.
     NoEnvironment {
-        branch: Option<String>,
+        branch: String,
+        /// The project's environments, in file order.
+        environments: Vec<String>,
     },
 }
 
@@ -51,14 +53,28 @@ pub(crate) async fn load_context<T: Transport, C: Clock>(
     err: &mut dyn Write,
 ) -> Result<Loaded<T, C>, String> {
     let project = load_project(dir)?;
-    let branch = if env.is_none() {
-        current_branch(dir)
+    let head = if env.is_none() {
+        git_head(dir)
     } else {
-        None
+        Head::Unavailable
     };
-    let environment = match select_environment(&project, env, branch.as_deref()) {
+    let environment = match select_environment_for_head(&project, env, &head) {
         Ok(Some(environment)) => environment.clone(),
-        Ok(None) => return Ok(Loaded::NoEnvironment { branch }),
+        Ok(None) => {
+            let branch = match head {
+                Head::Branch(branch) => branch,
+                Head::Detached | Head::Unavailable => String::new(),
+            };
+            let environments = project
+                .environments
+                .iter()
+                .map(|e| e.name.clone())
+                .collect();
+            return Ok(Loaded::NoEnvironment {
+                branch,
+                environments,
+            });
+        }
         Err(error) => return Err(error.to_string()),
     };
     let context = build_context(
@@ -170,4 +186,12 @@ pub(crate) fn open_state(dir: &Path, environment: &str, err: &mut dyn Write) -> 
     let path = dir.join(".rollout").join("state").join(environment);
     let _ = writeln!(err, "state: local ({})", path.display());
     FileStore::new(path)
+}
+
+/// What `plan` and `apply` say when no `--env` was given and the branch matches no environment.
+pub(crate) fn no_environment_message(branch: &str, environments: &[String]) -> String {
+    format!(
+        "No environment deploys from branch `{branch}` (environments: {}). Nothing to do. Pass --env to choose one.",
+        environments.join(", ")
+    )
 }

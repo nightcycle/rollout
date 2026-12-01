@@ -223,19 +223,187 @@ async fn unknown_property_suggests_the_nearest() {
     );
 }
 
+const EXTRA_MESSAGE: &str = "rollout has no pass-through fields. To use a field rollout does not know, add it as a property in a patch file under patches/ (see docs/guide/when-roblox-changes.md).";
+
 #[tokio::test]
-async fn extra_key_is_ignored() {
+async fn extra_key_under_a_resource_is_an_error_at_the_resource_and_no_request_is_made() {
     let (client, transport) = client();
-    let plan = run(
+    let err = run(
         &client,
         &["pass"],
         json!({"passes": {"vip": {"extra": {"anything": 1}}}}),
         &State::new(),
     )
     .await
-    .unwrap();
+    .unwrap_err();
+    assert!(
+        matches!(&err, EngineError::Invalid { location, message }
+        if location == "passes.vip.extra" && message == EXTRA_MESSAGE),
+        "{err}"
+    );
     assert!(transport.requests().is_empty());
-    assert!(plan.resources[0].changes.is_empty());
+}
+
+#[tokio::test]
+async fn extra_key_on_the_experience_is_an_error_too_and_a_scalar_one_as_well() {
+    let (client, transport) = client();
+    for project in [
+        json!({"experience": {"extra": {"a": {"b": 1}}}}),
+        json!({"experience": {"extra": true}}),
+    ] {
+        let err = run(&client, &["experience"], project, &State::new())
+            .await
+            .unwrap_err();
+        assert!(
+            matches!(&err, EngineError::Invalid { location, message }
+            if location == "experience.extra" && message == EXTRA_MESSAGE),
+            "{err}"
+        );
+    }
+    assert!(transport.requests().is_empty());
+}
+
+#[tokio::test]
+async fn extra_is_reported_with_the_other_project_errors_before_any_call() {
+    let (client, transport) = client();
+    // A valid, bound resource comes first: the whole project is checked before it is read.
+    let err = run(
+        &client,
+        &["experience", "pass"],
+        json!({"experience": {"visibility": "public"}, "passes": {"vip": {"extra": 1}}}),
+        &bound("passes.vip", "555"),
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&err, EngineError::Invalid { location, .. } if location == "passes.vip.extra"),
+        "{err}"
+    );
+    assert!(transport.requests().is_empty());
+}
+
+fn credential_definition() -> Definition {
+    Definition::from_yaml_str(
+        r#"
+kind: experience
+singleton: true
+read:
+  cloud:
+    op: GET apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+update:
+  cloud:
+    op: PATCH apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+    body: json
+    mask: updateMask
+  legacy:
+    op: PATCH develop/v2/universes/{universeId}/configuration
+    params: { universeId: $id }
+    body: json
+properties:
+  visibility:
+    type: string
+    read: cloud:/visibility
+    write: cloud:/visibility
+  chat:
+    type: boolean
+    read: cloud:/voiceChatEnabled
+    write: legacy:/voiceChatEnabled
+"#,
+    )
+    .unwrap()
+}
+
+async fn plan_with_missing_cookie(forbidden_by_project: bool) -> (Plan, usize) {
+    let (client, transport) = crate::testing::routed_client_without_cookie(forbidden_by_project);
+    transport.route_json(
+        rollout_http::Method::Get,
+        "cloud/v2/universes/100",
+        200,
+        json!({"visibility": "PRIVATE", "voiceChatEnabled": false}),
+    );
+    let definitions = [credential_definition()];
+    let project = sections(json!({"experience": {"visibility": "PUBLIC", "chat": true}}));
+    let planned = plan(
+        &client,
+        &PlanInput {
+            definitions: &definitions,
+            sections: &project,
+            state: &State::new(),
+            universe: "100",
+            project_dir: &dir(),
+        },
+    )
+    .await
+    .unwrap();
+    let writes = transport
+        .requests()
+        .iter()
+        .filter(|r| r.method != rollout_http::Method::Get)
+        .count();
+    (planned, writes)
+}
+
+fn assert_cookie_change_is_noted(planned: &Plan, writes: usize, expected_reason: &str) {
+    assert_eq!(writes, 0);
+    let r = &planned.resources[0];
+    // Both differences stay in the plan, and nothing moves to `skipped`.
+    assert_eq!(r.action, Action::Update);
+    assert!(r.skipped.is_empty(), "{r:?}");
+    let names: Vec<&str> = r.changes.iter().map(|c| c.name.as_str()).collect();
+    assert_eq!(names, ["visibility", "chat"]);
+    assert_eq!(r.changes[0].note, None);
+    let note = r.changes[1].note.as_deref().unwrap();
+    assert!(note.starts_with("apply will skip this: "), "{note}");
+    assert!(note.contains(expected_reason), "{note}");
+    let shown = planned.to_json().to_string();
+    assert!(!shown.contains(crate::testing::KEY), "{shown}");
+}
+
+#[tokio::test]
+async fn plan_notes_a_change_only_a_cookie_can_write_when_there_is_no_cookie() {
+    let (planned, writes) = plan_with_missing_cookie(false).await;
+    assert_cookie_change_is_noted(&planned, writes, "set ROBLOSECURITY");
+}
+
+#[tokio::test]
+async fn plan_notes_a_cookie_only_change_when_the_project_is_key_only() {
+    let (planned, writes) = plan_with_missing_cookie(true).await;
+    assert_cookie_change_is_noted(&planned, writes, "key-only");
+}
+
+#[tokio::test]
+async fn plan_adds_no_note_when_a_cookie_is_available() {
+    let (client, transport) = crate::testing::routed_client();
+    transport.route_json(
+        rollout_http::Method::Get,
+        "cloud/v2/universes/100",
+        200,
+        json!({"visibility": "PRIVATE", "voiceChatEnabled": false}),
+    );
+    let definitions = [credential_definition()];
+    let project = sections(json!({"experience": {"visibility": "PUBLIC", "chat": true}}));
+    let planned = plan(
+        &client,
+        &PlanInput {
+            definitions: &definitions,
+            sections: &project,
+            state: &State::new(),
+            universe: "100",
+            project_dir: &dir(),
+        },
+    )
+    .await
+    .unwrap();
+    assert!(
+        planned.resources[0]
+            .changes
+            .iter()
+            .all(|c| c.note.is_none()),
+        "{:?}",
+        planned.resources[0]
+    );
 }
 
 #[tokio::test]

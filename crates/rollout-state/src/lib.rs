@@ -7,11 +7,14 @@ mod file;
 mod format;
 mod lock;
 mod memory;
+mod mv;
 mod rollback;
 mod store;
 
 #[cfg(test)]
 mod datastore_tests;
+#[cfg(test)]
+mod mv_tests;
 #[cfg(test)]
 mod rollback_tests;
 #[cfg(test)]
@@ -22,5 +25,6 @@ pub use file::FileStore;
 pub use format::{FORMAT, FileBinding, LoadWarning, ResourceState, State, StateError};
 pub use lock::{acquire_lock, release_lock};
 pub use memory::MemoryStore;
+pub use mv::{MoveError, Moved, move_binding};
 pub use rollback::{RollbackError, RollbackOptions, RolledBack, rollback};
 pub use store::{LockRecord, Revision, StateStore, StoreError, Versioned};

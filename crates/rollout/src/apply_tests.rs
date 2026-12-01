@@ -602,23 +602,6 @@ fn report_formats_every_outcome_and_partial_failure() {
 }
 
 #[test]
-fn no_matching_environment_is_successful_without_requests_or_confirmation() {
-    let p = Project::with("experience:\n  visibility: public\n");
-    let result = p.apply(&[], "yes\n", &RoutedTransport::new(), &[]);
-    assert_eq!(result.code, 0);
-    assert!(result.out.contains("no environment matches"));
-    assert!(!result.out.contains(QUESTION));
-    assert!(result.requests.is_empty());
-    let result = p.apply(&["--json", "--yes"], "", &RoutedTransport::new(), &[]);
-    assert_eq!(result.code, 0);
-    assert_eq!(
-        serde_json::from_str::<Value>(&result.out).unwrap(),
-        json!({"plan":null,"apply":null})
-    );
-    assert!(result.err.contains("no environment matches"));
-}
-
-#[test]
 fn confirmation_read_errors_do_not_write() {
     struct BrokenReader;
     impl Read for BrokenReader {
@@ -702,4 +685,109 @@ fn post_confirmation_errors_keep_json_stdout_machine_readable() {
     assert!(value["plan"].is_object());
     assert!(value["apply"].is_null());
     assert!(result.err.ends_with(CAUTION));
+}
+
+// ------------------------------------------------ choosing the environment by git branch
+
+/// Runs git in `dir`, with an identity, so a test can make its own repository.
+pub(crate) fn git(dir: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=rollout-test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Makes `dir` a repository of its own on this branch.
+pub(crate) fn git_on_branch(dir: &Path, branch: &str) {
+    git(
+        dir,
+        &["init", "--quiet", &format!("--initial-branch={branch}")],
+    );
+}
+
+/// Makes `dir` a repository of its own whose `HEAD` is detached.
+pub(crate) fn git_detached(dir: &Path) {
+    git_on_branch(dir, "main");
+    git(dir, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    git(dir, &["checkout", "--quiet", "--detach"]);
+}
+
+/// A directory under the system temporary directory, which is in no repository.
+pub(crate) fn directory_outside_any_repository(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir()
+        .join("rollout-cli-no-git-tests")
+        .join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+const NO_MATCH: &str = "No environment deploys from branch `scratch-branch` (environments: production, staging). Nothing to do. Pass --env to choose one.\n";
+
+#[test]
+fn a_known_branch_that_matches_no_environment_says_which_branch_and_which_environments() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    git_on_branch(&p.0, "scratch-branch");
+    let result = p.apply(&[], "yes\n", &RoutedTransport::new(), &[]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, NO_MATCH);
+    assert!(result.requests.is_empty());
+    let result = p.apply(&["--json", "--yes"], "", &RoutedTransport::new(), &[]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.err, NO_MATCH);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.out).unwrap(),
+        json!({"plan":null,"apply":null})
+    );
+}
+
+#[test]
+fn outside_a_git_repository_apply_without_env_is_an_error_that_asks_for_env() {
+    let dir = directory_outside_any_repository("apply-no-git");
+    let p = Project(dir.clone());
+    p.write(
+        "rollout.yml",
+        &format!("{BASE}experience:\n  visibility: public\n"),
+    );
+    let result = p.apply(&[], "yes\n", &RoutedTransport::new(), &[]);
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains(
+            "error: cannot tell which environment to use: this directory is not in a git repository, or git could not be run. Pass --env to choose one"
+        ),
+        "{}",
+        result.err
+    );
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert!(result.requests.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn on_a_detached_head_apply_without_env_is_an_error_that_asks_for_env() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    git_detached(&p.0);
+    let result = p.apply(&[], "yes\n", &RoutedTransport::new(), &[]);
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains(
+            "error: cannot tell which environment to use: git is on a detached HEAD, so there is no branch to look up. Pass --env to choose one"
+        ),
+        "{}",
+        result.err
+    );
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert!(result.requests.is_empty());
 }

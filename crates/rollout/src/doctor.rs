@@ -15,11 +15,12 @@ use rollout_engine::{AuthMode, current_branch, select_environment};
 use rollout_http::{
     Clock, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
 };
-use rollout_overlay::{Applied, Origin};
+use rollout_overlay::Origin;
 use rollout_resources::Definition;
 use serde_json::{Value, json};
 
 use crate::context::{definitions, read_project};
+use crate::patch::{OverlayStatus, overlay_statuses};
 
 #[derive(Debug, Args)]
 pub struct DoctorArgs {
@@ -73,7 +74,7 @@ struct Report {
     environment: Option<String>,
     universe: Option<String>,
     definitions: Vec<Definition>,
-    overlays: Vec<Applied>,
+    overlays: Vec<OverlayStatus>,
     /// Every scope applying needs, not only those beyond what reading needs.
     write_scopes: Vec<String>,
     cookie_writes: Vec<CookieWrite>,
@@ -169,6 +170,7 @@ async fn diagnose<T: Transport, C: Clock>(
     let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
         .map_err(|error| error.to_string())?;
     let definitions = definitions(&loaded.overlays)?;
+    let overlays = overlay_statuses(&loaded)?;
     let operations = operations_used(&definitions, &loaded.spec);
     let scopes = scopes_needed(&operations);
     let only = sections
@@ -227,7 +229,7 @@ async fn diagnose<T: Transport, C: Clock>(
         environment: environment.map(|environment| environment.name.clone()),
         universe,
         definitions,
-        overlays: loaded.applied,
+        overlays,
         write_scopes,
         cookie_writes,
         has_project: project.is_some(),

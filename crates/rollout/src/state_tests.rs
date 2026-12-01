@@ -939,3 +939,166 @@ fn rollback_corrupt_state_prints_store_error() {
     );
     assert!(result.requests().is_empty());
 }
+
+// -------------------------------------------------------------- mv
+
+fn project_with_sample_state() -> Project {
+    let project = Project::with_yml(BASE);
+    runtime()
+        .block_on(project.store("production").write(&sample_state(), None))
+        .unwrap();
+    project
+}
+
+#[test]
+fn mv_moves_the_binding_with_its_id_and_files_and_says_to_rename_it_in_the_project_file() {
+    let project = project_with_sample_state();
+    let result = project.state_at(
+        "mv",
+        &["passes.vip", "passes.founder", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "Moved passes.vip to passes.founder in state for production. Rename it in rollout.yml too, or the next plan will offer to create passes.vip again.\n"
+    );
+    assert!(result.requests().is_empty());
+
+    let store = project.store("production");
+    let current = runtime().block_on(store.read()).unwrap().unwrap().value;
+    assert!(current.resource("passes.vip").is_none());
+    let founder = current.resource("passes.founder").unwrap();
+    assert_eq!(founder.id, "123456");
+    assert_eq!(
+        founder.files.get("icon"),
+        Some(&FileBinding::new(
+            "41ab8c00112233445566778899aabb",
+            "987654",
+            false
+        ))
+    );
+    assert_eq!(current.resource("experience").unwrap().id, "2345678901");
+    assert_eq!(current.resource("places.start").unwrap().id, "508693446");
+    assert_eq!(current.serial, 8);
+    assert_eq!(current.written_at, "2026-12-01T10:00:00Z");
+    assert_eq!(runtime().block_on(store.history()).unwrap().len(), 2);
+    assert_eq!(runtime().block_on(store.read_lock()).unwrap(), None);
+}
+
+fn assert_mv_refused(project: &Project, args: &[&str], expected_error: &str) {
+    let before = directory_listing(&project.state_dir("production"));
+    let result = project.state_at("mv", args, DEC_2026);
+    assert_eq!(result.code, 1, "{args:?}: {}", result.err);
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert_eq!(result.problems(), expected_error, "{args:?}");
+    assert!(result.requests().is_empty());
+    assert_eq!(
+        directory_listing(&project.state_dir("production")),
+        before,
+        "{args:?} changed the state"
+    );
+}
+
+#[test]
+fn mv_refuses_an_address_that_is_not_bound_or_that_is_already_bound() {
+    let project = project_with_sample_state();
+    assert_mv_refused(
+        &project,
+        &["passes.nope", "passes.founder", "--env", "production"],
+        "error: `passes.nope` is not bound in state, so there is nothing to move\n",
+    );
+    let mut state = sample_state();
+    state.bind("passes.founder", "999");
+    state.stamp("rollout 0.1.0", "2026-12-01T11:00:00Z");
+    let store = project.store("production");
+    let version = runtime().block_on(store.read()).unwrap().unwrap().version;
+    runtime()
+        .block_on(store.write(&state, Some(&version)))
+        .unwrap();
+    assert_mv_refused(
+        &project,
+        &["passes.vip", "passes.founder", "--env", "production"],
+        "error: `passes.founder` is already bound in state; it would be overwritten\n",
+    );
+}
+
+#[test]
+fn mv_with_no_state_yet_says_the_address_is_not_bound() {
+    let project = Project::with_yml(BASE);
+    let result = project.state_at(
+        "mv",
+        &["passes.vip", "passes.founder", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 1);
+    assert_eq!(
+        result.problems(),
+        "error: `passes.vip` is not bound in state, so there is nothing to move\n"
+    );
+    assert!(!project.state_dir("production").join("state.json").exists());
+}
+
+#[test]
+fn mv_refuses_other_sections_and_singletons() {
+    let project = project_with_sample_state();
+    assert_mv_refused(
+        &project,
+        &["passes.vip", "places.vip", "--env", "production"],
+        "error: `passes.vip` and `places.vip` are in different sections; a binding can only move within its section\n",
+    );
+    assert_mv_refused(
+        &project,
+        &["experience", "passes.founder", "--env", "production"],
+        "error: `experience` cannot be moved: only labelled resources, such as passes.vip, can be given a new label\n",
+    );
+    assert_mv_refused(
+        &project,
+        &["passes.vip", "experience", "--env", "production"],
+        "error: `experience` cannot be moved: only labelled resources, such as passes.vip, can be given a new label\n",
+    );
+}
+
+#[test]
+fn mv_with_a_live_lock_names_the_holder_and_leaves_everything() {
+    let project = project_with_sample_state();
+    let store = project.store("production");
+    let lock = LockRecord {
+        owner: "ci-runner".to_owned(),
+        acquired_at: DEC_2026 - 300,
+        expires_at: DEC_2026 + 600,
+        note: Some("apply".to_owned()),
+    };
+    assert!(runtime().block_on(store.create_lock(&lock)).unwrap());
+    let before = directory_listing(&project.state_dir("production"));
+    let result = project.state_at(
+        "mv",
+        &["passes.vip", "passes.founder", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 1);
+    assert_eq!(
+        result.problems(),
+        "error: another apply holds the lock on production (owner ci-runner, expires 2026-12-01T10:10:00Z). If that run is dead, run rollout state unlock --env production.\n"
+    );
+    assert_eq!(runtime().block_on(store.read_lock()).unwrap(), Some(lock));
+    assert_eq!(directory_listing(&project.state_dir("production")), before);
+}
+
+#[test]
+fn mv_needs_both_addresses_and_an_environment_and_validates_the_environment() {
+    let project = project_with_sample_state();
+    let no_env = project.state("mv", &["passes.vip", "passes.founder"]);
+    assert_eq!(no_env.code, 2, "{}", no_env.err);
+    assert!(no_env.err.contains("--env"), "{}", no_env.err);
+    let one_address = project.state("mv", &["passes.vip", "--env", "production"]);
+    assert_eq!(one_address.code, 2, "{}", one_address.err);
+    assert!(one_address.err.contains("<TO>") || one_address.err.contains("TO"));
+    let unknown = project.state("mv", &["passes.vip", "passes.founder", "--env", "qa"]);
+    assert_eq!(unknown.code, 1);
+    assert!(
+        unknown.err.contains("unknown environment `qa`"),
+        "{}",
+        unknown.err
+    );
+}

@@ -3,8 +3,8 @@ use std::path::Path;
 use serde_json::{Map, Value, json};
 
 use crate::{
-    AuthMode, Project, ProjectError, current_branch, get_path, glob_match, leaves, merge,
-    remove_path, select_environment, set_path,
+    AuthMode, Head, Project, ProjectError, current_branch, get_path, git_head, glob_match, leaves,
+    merge, remove_path, select_environment, select_environment_for_head, set_path,
 };
 
 const EXAMPLE_YAML: &str = r#"environments:
@@ -763,4 +763,99 @@ fn path_get_set_remove_and_leaves() {
 fn current_branch_nonexistent_directory_returns_none() {
     let missing = Path::new("this-directory-definitely-does-not-exist-rollout-engine-test");
     assert_eq!(current_branch(missing), None);
+}
+
+/// A directory of its own under the system temporary directory, which is not inside this
+/// repository, or under the target directory, which is.
+fn scratch(name: &str, inside_the_repository: bool) -> std::path::PathBuf {
+    let root = if inside_the_repository {
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/w-engine-head-tests")
+    } else {
+        std::env::temp_dir().join("rollout-engine-head-tests")
+    };
+    let dir = root.join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn git(dir: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=rollout-test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
+fn git_head_names_the_branch() {
+    let dir = scratch("branch", true);
+    git(&dir, &["init", "--quiet", "--initial-branch=feature/x"]);
+    assert_eq!(git_head(&dir), Head::Branch("feature/x".to_owned()));
+    assert_eq!(current_branch(&dir), Some("feature/x".to_owned()));
+}
+
+#[test]
+fn git_head_tells_a_detached_head_from_no_git() {
+    let dir = scratch("detached", true);
+    git(&dir, &["init", "--quiet", "--initial-branch=main"]);
+    git(&dir, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    git(&dir, &["checkout", "--quiet", "--detach"]);
+    assert_eq!(git_head(&dir), Head::Detached);
+    assert_eq!(current_branch(&dir), None);
+
+    let outside = scratch("outside", false);
+    assert_eq!(git_head(&outside), Head::Unavailable);
+    assert_eq!(current_branch(&outside), None);
+
+    let missing = Path::new("this-directory-definitely-does-not-exist-rollout-engine-head");
+    assert_eq!(git_head(missing), Head::Unavailable);
+}
+
+#[test]
+fn selecting_by_head_errors_when_the_branch_cannot_be_known() {
+    let project = Project::from_yaml_str(EXAMPLE_YAML).unwrap();
+
+    let found = select_environment_for_head(&project, None, &Head::Branch("main".to_owned()))
+        .unwrap()
+        .unwrap();
+    assert_eq!(found.name, "production");
+    // A known branch that matches nothing is not an error.
+    assert!(
+        select_environment_for_head(&project, None, &Head::Branch("other".to_owned()))
+            .unwrap()
+            .is_none()
+    );
+
+    let detached = select_environment_for_head(&project, None, &Head::Detached).unwrap_err();
+    assert_eq!(detached, ProjectError::DetachedHead);
+    assert!(detached.to_string().contains("detached HEAD"));
+    assert!(detached.to_string().contains("--env"));
+    let no_git = select_environment_for_head(&project, None, &Head::Unavailable).unwrap_err();
+    assert_eq!(no_git, ProjectError::NoGit);
+    assert!(no_git.to_string().contains("not in a git repository"));
+    assert!(no_git.to_string().contains("--env"));
+
+    // An explicit name wins over any head, and an unknown one is still an error.
+    for head in [Head::Detached, Head::Unavailable] {
+        let found = select_environment_for_head(&project, Some("staging"), &head)
+            .unwrap()
+            .unwrap();
+        assert_eq!(found.name, "staging");
+    }
+    assert!(matches!(
+        select_environment_for_head(&project, Some("qa"), &Head::Detached),
+        Err(ProjectError::UnknownEnvironment { .. })
+    ));
 }

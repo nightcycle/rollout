@@ -1,5 +1,5 @@
 //! `rollout state`: inspect stored state, list revision history, remove
-//! stale locks, and roll back to an earlier revision. Touches only the local
+//! stale locks, roll back to an earlier revision, and move a binding to a new label. Touches only the local
 //! state store; makes no network requests.
 
 use std::collections::BTreeSet;
@@ -9,7 +9,9 @@ use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Subcommand};
 use rollout_engine::select_environment;
-use rollout_state::{FileStore, RollbackError, RollbackOptions, State, StateStore, StoreError};
+use rollout_state::{
+    FileStore, MoveError, RollbackError, RollbackOptions, State, StateStore, StoreError,
+};
 use serde_json::{Value, json};
 
 use crate::context::{load_project, open_state};
@@ -31,6 +33,8 @@ enum StateCommand {
     Unlock(UnlockArgs),
     /// Write an earlier state revision back as a new revision.
     Rollback(RollbackArgs),
+    /// Record that a label was renamed, so its resource is kept and not removed and recreated.
+    Mv(MvArgs),
 }
 
 #[derive(Debug, Args)]
@@ -74,6 +78,18 @@ struct UnlockArgs {
 }
 
 #[derive(Debug, Args)]
+struct MvArgs {
+    /// The address to move from, such as passes.vip.
+    #[arg(value_name = "FROM")]
+    from: String,
+    /// The address to move to, in the same section, such as passes.founder.
+    #[arg(value_name = "TO")]
+    to: String,
+    #[command(flatten)]
+    target: TargetArgs,
+}
+
+#[derive(Debug, Args)]
 struct RollbackArgs {
     /// The revision to restore, as printed by `rollout state history`.
     #[arg(value_name = "REVISION")]
@@ -100,6 +116,7 @@ pub(crate) async fn run_at(
         StateCommand::History(args) => run_history(args, out, err).await,
         StateCommand::Unlock(args) => run_unlock(args, now, out, err).await,
         StateCommand::Rollback(args) => return run_rollback(args, now, out, err).await,
+        StateCommand::Mv(args) => return run_mv(args, now, out, err).await,
     };
     match result {
         Ok(()) => 0,
@@ -425,6 +442,56 @@ async fn run_rollback(
             1
         }
         Err(RollbackError::Store(other)) => {
+            let _ = writeln!(err, "error: {other}");
+            1
+        }
+    }
+}
+
+async fn run_mv(args: MvArgs, now: u64, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let (env, store) = match open_environment_store(&args.target.project, &args.target.env, err) {
+        Ok(opened) => opened,
+        Err(message) => {
+            let _ = writeln!(err, "error: {message}");
+            return 1;
+        }
+    };
+    let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
+    let written_at = rfc3339_utc(now);
+    let lock_owner = format!("rollout-{}-{now}", std::process::id());
+    let options = RollbackOptions {
+        lock_owner: &lock_owner,
+        now,
+        lock_seconds: 600,
+        written_by: &written_by,
+        written_at: &written_at,
+    };
+    match rollout_state::move_binding(&store, &args.from, &args.to, &options).await {
+        Ok(_) => {
+            let _ = writeln!(
+                out,
+                "Moved {} to {} in state for {env}. Rename it in rollout.yml too, or the next plan will offer to create {} again.",
+                args.from, args.to, args.from
+            );
+            0
+        }
+        Err(MoveError::Store(StoreError::Locked { holder })) => {
+            let _ = writeln!(
+                err,
+                "error: another apply holds the lock on {env} (owner {}, expires {}). If that run is dead, run rollout state unlock --env {env}.",
+                holder.owner,
+                rfc3339_utc(holder.expires_at)
+            );
+            1
+        }
+        Err(MoveError::Store(StoreError::Conflict { .. })) => {
+            let _ = writeln!(
+                err,
+                "error: the state changed while moving; nothing was written. Try again."
+            );
+            1
+        }
+        Err(other) => {
             let _ = writeln!(err, "error: {other}");
             1
         }

@@ -28,8 +28,9 @@ pub use import::{
 };
 pub use plan::{Action, Plan, PlanInput, PropertyChange, ResourcePlan, Skipped, file_sha256, plan};
 pub use project::{
-    AuthMode, Environment, Project, ProjectError, current_branch, get_path, glob_match, leaves,
-    merge, remove_path, select_environment, set_path,
+    AuthMode, Environment, Head, Project, ProjectError, current_branch, get_path, git_head,
+    glob_match, leaves, merge, remove_path, select_environment, select_environment_for_head,
+    set_path,
 };
 pub use reader::{
     ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items,

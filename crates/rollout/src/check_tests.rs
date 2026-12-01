@@ -1,0 +1,981 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use rollout_http::testing::{FakeClock, FakeTransport, RoutedTransport};
+
+use super::*;
+use crate::run_with_patches;
+
+const KEY: &str = "check-placeholder-key-not-a-credential";
+const COOKIE: &str = "check-placeholder-cookie-not-a-credential";
+const PRIVATE: &str = "private-response-canary-must-never-be-printed";
+const ITEM_ID: u64 = 710001;
+const BASE: &str =
+    "environments:\n  production:\n    universe: 100\n    branches: [check-test-branch]\n";
+
+fn definition(properties: &str) -> Definition {
+    Definition::from_yaml_str(&format!(
+        "kind: sample\nsingleton: true\nread:\n  main:\n    op: GET sample\nproperties:\n{properties}"
+    )).unwrap()
+}
+
+fn classified(properties: &str, body: Value) -> PropertyCheck {
+    let definition = definition(properties);
+    let mut sources = Sources::new();
+    sources.insert("main", body);
+    classify(&definition, &sources, &Vec::new()).remove(0)
+}
+
+#[test]
+fn classifier_ok_uses_the_typed_reader() {
+    let result = classified(
+        "  amount: {type: integer, read: 'main:/amount'}",
+        json!({"amount": "42"}),
+    );
+    assert_eq!(result.class, Class::Ok);
+    assert_eq!(result.pointer, "main:/amount");
+    assert_eq!(result.reason, None);
+}
+
+#[test]
+fn classifier_null_and_null_parent_are_unset_even_with_a_default() {
+    for body in [json!({"price": {"amount": null}}), json!({"price": null})] {
+        let result = classified(
+            "  amount: {type: integer, read: 'main:/price/amount', default: 0}",
+            body,
+        );
+        assert_eq!(result.class, Class::Unset);
+    }
+}
+
+#[test]
+fn classifier_omitted_when_unset_is_unset() {
+    let result = classified(
+        "  amount: {type: integer, read: 'main:/amount', omitted-when-unset: true}",
+        json!({}),
+    );
+    assert_eq!(result.class, Class::Unset);
+}
+
+#[test]
+fn classifier_missing_is_not_hidden_by_a_default() {
+    let result = classified(
+        "  amount: {type: integer, read: 'main:/amount', default: 0}",
+        json!({}),
+    );
+    assert_eq!(result.class, Class::Missing);
+    assert_eq!(result.pointer, "main:/amount");
+}
+
+#[test]
+fn classifier_wrong_type_is_unreadable_with_a_value_free_reader_warning() {
+    let result = classified(
+        "  amount: {type: integer, read: 'main:/amount'}",
+        json!({"amount": PRIVATE}),
+    );
+    assert_eq!(result.class, Class::Unreadable);
+    assert_eq!(
+        result.reason.as_deref(),
+        Some("expected integer, found string")
+    );
+    assert!(!format!("{result:?}").contains(PRIVATE));
+}
+
+#[test]
+fn classifier_unknown_enum_is_unreadable() {
+    let result = classified(
+        "  mode: {type: enum, values: [{name: public}, {name: private}], read: 'main:/mode'}",
+        json!({"mode": PRIVATE}),
+    );
+    assert_eq!(result.class, Class::Unreadable);
+    assert!(
+        result
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("one of public, private")
+    );
+    assert!(!format!("{result:?}").contains(PRIVATE));
+}
+
+#[test]
+fn classifier_scalar_parent_is_unreadable_not_missing() {
+    let result = classified(
+        "  amount: {type: integer, read: 'main:/price/amount'}",
+        json!({"price": PRIVATE}),
+    );
+    assert_eq!(result.class, Class::Unreadable);
+    assert_eq!(
+        result.reason.as_deref(),
+        Some("expected object or array, found string")
+    );
+}
+
+#[test]
+fn classifier_failed_source_is_unavailable_even_when_omitted_is_allowed() {
+    let definition =
+        definition("  amount: {type: integer, read: 'main:/amount', omitted-when-unset: true}");
+    let mut sources = Sources::new();
+    sources.insert_failure("main", "HTTP 404: not found");
+    let result = classify(&definition, &sources, &Vec::new());
+    assert_eq!(result[0].class, Class::Unavailable);
+    assert_eq!(result[0].reason.as_deref(), Some("HTTP 404: not found"));
+    let result = classify(&definition, &Sources::new(), &Vec::new());
+    assert_eq!(result[0].class, Class::Unavailable);
+    assert_eq!(
+        result[0].reason.as_deref(),
+        Some("source `main` was not read")
+    );
+}
+
+#[test]
+fn classifier_unreadable_context_is_unavailable() {
+    let definition = definition(
+        "  icon: {type: file, read: 'main:/data/[language=$context.language]/id', omitted-when-unset: true}",
+    );
+    let mut sources = Sources::new();
+    sources.insert("main", json!({"data": [{"language": "en", "id": 42}]}));
+    let context = vec![(
+        "language".to_owned(),
+        Err("the field `/languageCode` is null".to_owned()),
+    )];
+    let result = classify(&definition, &sources, &context);
+    assert_eq!(result[0].class, Class::Unavailable);
+    assert!(
+        result[0]
+            .reason
+            .as_deref()
+            .unwrap()
+            .contains("context value `language` could not be read")
+    );
+}
+
+#[test]
+fn classifier_reports_the_definition_pointer_without_a_resolved_context_value() {
+    let definition =
+        definition("  icon: {type: file, read: 'main:/data/[language=$context.language]/id'}");
+    let mut sources = Sources::new();
+    sources.insert("main", json!({"data": [{"language": PRIVATE, "id": {}}]}));
+    let context = vec![("language".to_owned(), Ok(PRIVATE.to_owned()))];
+    let result = classify(&definition, &sources, &context);
+    assert_eq!(result[0].class, Class::Unreadable);
+    assert_eq!(
+        result[0].pointer,
+        "main:/data/[language=$context.language]/id"
+    );
+    assert!(!format!("{result:?}").contains(PRIVATE));
+}
+
+#[test]
+fn classifier_alternatives_use_a_later_value_and_a_null_instead_of_missing() {
+    let property = "  amount: {type: integer, read: ['main:/old', 'main:/new']}";
+    for first in [None, Some(json!(PRIVATE)), Some(Value::Null)] {
+        let mut body = json!({"new": 42});
+        if let Some(first) = first {
+            body["old"] = first;
+        }
+        assert_eq!(classified(property, body).class, Class::Ok);
+    }
+    assert_eq!(
+        classified(property, json!({"new": null})).class,
+        Class::Unset
+    );
+    assert_eq!(classified(property, json!({})).class, Class::Missing);
+    // As in observe_property, an unknown beats an absent alternative.
+    assert_eq!(
+        classified(property, json!({"old": {}, "new": null})).class,
+        Class::Unreadable
+    );
+}
+
+#[test]
+fn classifier_a_later_value_can_recover_from_a_failed_source() {
+    let definition =
+        definition("  amount: {type: integer, read: ['failed:/amount', 'main:/amount']}");
+    let mut sources = Sources::new();
+    sources.insert_failure("failed", "no cookie");
+    sources.insert("main", json!({"amount": 42}));
+    assert_eq!(
+        classify(&definition, &sources, &Vec::new())[0].class,
+        Class::Ok
+    );
+}
+
+#[test]
+fn classifier_flags_with_one_missing_member_are_missing_once() {
+    let property = "  devices:\n    type: flags\n    members: {desktop: 'main:/desktop', mobile: 'main:/mobile'}";
+    let result = classified(property, json!({"desktop": true}));
+    assert_eq!(result.class, Class::Missing);
+    assert_eq!(result.pointer, "main:/mobile");
+    assert_eq!(
+        classified(property, json!({"desktop": false, "mobile": true})).class,
+        Class::Ok
+    );
+    assert_eq!(
+        classified(property, json!({"desktop": null, "mobile": null})).class,
+        Class::Unset
+    );
+}
+
+#[test]
+fn classifier_without_a_read_binding_is_unavailable() {
+    let result = classified("  amount: {type: integer}", json!({}));
+    assert_eq!(result.class, Class::Unavailable);
+    assert_eq!(
+        result.reason.as_deref(),
+        Some("the property has no read binding")
+    );
+}
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/w-spec/check-scratch")
+            .join(format!(
+                "check-{}-{stamp}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path.canonicalize().unwrap())
+    }
+
+    fn with_project() -> Self {
+        let project = Self::new();
+        project.write("rollout.yml", BASE);
+        project
+    }
+
+    fn write(&self, name: &str, content: &str) {
+        let path = self.0.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, content).unwrap();
+    }
+
+    fn run(&self, args: &[&str], transport: RoutedTransport) -> Outcome {
+        self.run_env(args, transport, &both_credentials)
+    }
+
+    fn run_env(
+        &self,
+        args: &[&str],
+        transport: RoutedTransport,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Outcome {
+        let before = snapshot(&self.0);
+        let mut argv = vec!["rollout", "check", "--project", self.0.to_str().unwrap()];
+        argv.extend_from_slice(args);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let code = runtime.block_on(run_with_patches(
+            argv.into_iter().map(str::to_owned),
+            env,
+            transport.clone(),
+            FakeClock::new(),
+            &mut out,
+            &mut err,
+            Some(&self.0.join("unrelated-patches")),
+        ));
+        let outcome = Outcome {
+            code,
+            out: String::from_utf8(out).unwrap(),
+            err: String::from_utf8(err).unwrap(),
+            requests: transport.requests(),
+        };
+        assert_eq!(
+            snapshot(&self.0),
+            before,
+            "check changed the project directory"
+        );
+        for private in [KEY, COOKIE, PRIVATE, &ITEM_ID.to_string()] {
+            assert!(
+                !outcome.out.contains(private),
+                "private data on stdout: {}",
+                outcome.out
+            );
+            assert!(
+                !outcome.err.contains(private),
+                "private data on stderr: {}",
+                outcome.err
+            );
+        }
+        assert!(
+            outcome
+                .requests
+                .iter()
+                .all(|request| request.method == Method::Get)
+        );
+        outcome
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.0);
+    }
+}
+
+fn snapshot(path: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fn visit(path: &Path, files: &mut BTreeMap<PathBuf, Vec<u8>>) {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                files.insert(path.clone(), Vec::new());
+                visit(&path, files);
+            } else {
+                files.insert(path.clone(), std::fs::read(path).unwrap());
+            }
+        }
+    }
+    let mut files = BTreeMap::new();
+    visit(path, &mut files);
+    files
+}
+
+struct Outcome {
+    code: i32,
+    out: String,
+    err: String,
+    requests: Vec<HttpRequest>,
+}
+
+impl Outcome {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.out).unwrap()
+    }
+}
+
+fn both_credentials(name: &str) -> Option<String> {
+    match name {
+        "ROLLOUT_API_KEY" => Some(KEY.to_owned()),
+        "ROBLOSECURITY" => Some(COOKIE.to_owned()),
+        _ => None,
+    }
+}
+
+fn clean_experience() -> RoutedTransport {
+    let transport = RoutedTransport::new();
+    transport.route_json(Method::Get, "/100/configuration", 200, json!({
+        "genre": "All", "universeAvatarType": "PlayerChoice", "universeAnimationType": "Standard",
+        "universeCollisionType": "OuterBox", "universeJointPositioningType": "Standard",
+        "isFriendsOnly": false, "isForSale": false, "price": 0, "allowPrivateServers": false,
+        "isStudioAccessToApisAllowed": false, "isMeshTextureApiAccessAllowed": false,
+        "isRewardedOnDemandAdsAllowed": false, "promotionalText": PRIVATE, "isArchived": false,
+    }));
+    transport.route_json(
+        Method::Get,
+        "/100/teamcreate",
+        200,
+        json!({"isEnabled": false}),
+    );
+    transport.route_json(
+        Method::Get,
+        "/source-language/games/100",
+        200,
+        json!({"languageCode": PRIVATE}),
+    );
+    transport.route_json(
+        Method::Get,
+        "/game-icon/games/100",
+        200,
+        json!({"data": [{"languageCode": PRIVATE, "imageId": ITEM_ID}]}),
+    );
+    transport.route_json(
+        Method::Get,
+        "/cloud/v2/universes/100",
+        200,
+        json!({
+            "displayName": PRIVATE, "description": PRIVATE, "visibility": "PUBLIC",
+            "desktopEnabled": true, "mobileEnabled": true, "tabletEnabled": true,
+            "consoleEnabled": false, "vrEnabled": false, "voiceChatEnabled": false,
+            "privateServerPriceRobux": null, "facebookSocialLink": null, "twitterSocialLink": null,
+            "youtubeSocialLink": null, "twitchSocialLink": null, "discordSocialLink": null,
+            "robloxGroupSocialLink": null, "guildedSocialLink": null,
+            "ageRating": PRIVATE, "user": null, "group": null, "rootPlace": PRIVATE,
+        }),
+    );
+    transport.route_json(
+        Method::Get,
+        "/v1/universes/100",
+        200,
+        json!({"isActive": true}),
+    );
+    transport
+}
+
+fn pass_body() -> Value {
+    json!({
+        "name": PRIVATE, "description": PRIVATE, "isForSale": false,
+        "priceInformation": {"defaultPriceInRobux": null}, "isManagedPricingEnabled": false,
+        "isTrialEnabled": false, "iconAssetId": ITEM_ID,
+    })
+}
+
+fn passes(count: u64, missing: bool) -> RoutedTransport {
+    let transport = RoutedTransport::new();
+    let items: Vec<_> = (0..count)
+        .map(|i| json!({"gamePassId": ITEM_ID + i}))
+        .collect();
+    transport.route_json(
+        Method::Get,
+        "/game-passes/creator",
+        200,
+        json!({"gamePasses": items, "nextPageToken": null}),
+    );
+    let mut body = pass_body();
+    if missing {
+        body.as_object_mut().unwrap().remove("description");
+    }
+    for i in 0..count {
+        transport.route_json(
+            Method::Get,
+            &format!("/game-passes/{}/creator", ITEM_ID + i),
+            200,
+            body.clone(),
+        );
+    }
+    transport
+}
+
+#[test]
+fn clean_experience_exits_zero_with_exact_text_and_reads_each_source_once() {
+    let project = Project::with_project();
+    // A corrupt state must be irrelevant, and no state may be created or changed.
+    project.write(".rollout/state/production/state.json", "invalid state");
+    let result = project.run(
+        &["--env", "production", "--kind", "experience"],
+        clean_experience(),
+    );
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert!(result.err.is_empty());
+    assert_eq!(
+        result.out,
+        "rollout check: production (universe 100)\n\nexperience: 25 ok, 17 unset\n\nResult: 0 kinds have fields that do not match (0 missing, 0 unreadable). 0 kinds could not be checked.\n"
+    );
+    assert_eq!(result.requests.len(), 6);
+    assert_eq!(
+        result
+            .requests
+            .iter()
+            .filter(|request| request.url.contains("source-language"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn missing_pass_field_exits_one_and_is_aggregated_over_two_items() {
+    let project = Project::new();
+    let result = project.run(&["--universe", "100", "--kind", "pass"], passes(2, true));
+    assert_eq!(result.code, 1);
+    assert!(result.err.is_empty());
+    assert!(
+        result
+            .out
+            .contains("passes (2 read): 10 ok, 2 unset, 2 missing\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result
+            .out
+            .contains("  missing      description  main:/description  2 of 2 items\n")
+    );
+    assert_eq!(result.out.matches("main:/description").count(), 1);
+    assert!(result.out.contains(MISSING_HINT));
+    assert!(result.out.ends_with("Result: 1 kind has fields that do not match (2 missing, 0 unreadable). 0 kinds could not be checked.\n"));
+    assert_eq!(result.requests.len(), 3);
+}
+
+#[test]
+fn limit_reads_one_of_three_in_list_order() {
+    let project = Project::new();
+    let result = project.run(
+        &["--universe", "100", "--kind", "passes", "--limit", "1"],
+        passes(3, false),
+    );
+    assert_eq!(result.code, 0);
+    assert!(result.out.contains("passes (1 of 3 read): 6 ok, 1 unset"));
+    assert_eq!(result.requests.len(), 2);
+    assert!(
+        result.requests[1]
+            .url
+            .contains(&format!("/{ITEM_ID}/creator"))
+    );
+    let default = project.run(&["--universe", "100", "--kind", "pass"], passes(7, false));
+    assert_eq!(default.requests.len(), 6);
+    assert!(default.out.contains("passes (5 of 7 read)"));
+}
+
+#[test]
+fn empty_list_is_no_items_and_does_not_fail() {
+    let project = Project::new();
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "/secrets",
+        200,
+        json!({"secrets": [], "nextPageCursor": null}),
+    );
+    let result = project.run(&["--universe", "100", "--kind", "secret"], transport);
+    assert_eq!(result.code, 0);
+    assert!(result.out.contains("secrets: no items\n"));
+    assert!(result.out.ends_with("1 kind could not be checked.\n"));
+    assert_eq!(result.requests.len(), 1);
+}
+
+#[test]
+fn forbidden_list_is_unavailable_and_not_a_mismatch_in_text_or_json() {
+    let project = Project::new();
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "/alerts",
+        403,
+        json!({"message": format!("{PRIVATE} {KEY} {COOKIE} {ITEM_ID}")}),
+    );
+    let result = project.run(
+        &["--universe", "100", "--kind", "analyticsAlert"],
+        transport.clone(),
+    );
+    assert_eq!(result.code, 0);
+    assert!(result.out.contains("analyticsAlerts: unavailable - could not be listed: HTTP 403: access denied (check credential scopes and permissions)"));
+    assert!(result.out.ends_with("1 kind could not be checked.\n"));
+    let result = project.run(
+        &["--universe", "100", "--kind", "analyticsAlert", "--json"],
+        transport,
+    );
+    let json = result.json();
+    assert_eq!(json["healthy"], true);
+    assert_eq!(json["kinds"][0]["status"], "unavailable");
+    assert_eq!(json["kinds"][0]["findings"][0]["property"], Value::Null);
+    assert!(
+        json["kinds"][0]["findings"][0]["reason"]
+            .as_str()
+            .unwrap()
+            .contains("HTTP 403")
+    );
+}
+
+#[test]
+fn repeated_kind_filters_do_not_duplicate_or_call_other_kinds() {
+    let project = Project::new();
+    let transport = passes(1, false);
+    transport.route_json(
+        Method::Get,
+        "/secrets",
+        200,
+        json!({"secrets": [{"id": ITEM_ID, "domain": PRIVATE}], "nextPageCursor": null}),
+    );
+    let result = project.run(
+        &[
+            "--universe",
+            "100",
+            "--kind",
+            "pass",
+            "--kind",
+            "secret",
+            "--kind",
+            "passes",
+            "--json",
+        ],
+        transport,
+    );
+    assert_eq!(result.code, 0);
+    let kinds = result.json()["kinds"].as_array().unwrap().clone();
+    assert_eq!(kinds.len(), 2);
+    assert_eq!(kinds[0]["kind"], "pass");
+    assert_eq!(kinds[1]["kind"], "secret");
+    assert_eq!(result.requests.len(), 3);
+}
+
+#[test]
+fn no_filter_checks_every_builtin_kind_even_when_lists_fail() {
+    let project = Project::new();
+    let result = project.run(&["--universe", "100", "--json"], RoutedTransport::new());
+    assert_eq!(result.code, 0);
+    assert_eq!(
+        result.json()["kinds"].as_array().unwrap().len(),
+        rollout_resources::builtin().unwrap().len()
+    );
+    assert!(result.requests.len() >= rollout_resources::builtin().unwrap().len());
+}
+
+#[test]
+fn json_has_every_requested_key_and_no_values_or_credentials() {
+    let project = Project::new();
+    let transport = passes(2, true);
+    let result = project.run(
+        &["--universe", "100", "--kind", "pass", "--json"],
+        transport,
+    );
+    assert_eq!(result.code, 1);
+    assert!(result.err.is_empty());
+    let report = result.json();
+    assert_eq!(report.as_object().unwrap().len(), 4);
+    assert_eq!(report["universe"], "100");
+    assert_eq!(report["environment"], Value::Null);
+    assert_eq!(report["healthy"], false);
+    assert_eq!(
+        report["kinds"][0],
+        json!({
+            "kind": "pass", "section": "passes", "listed": 2, "read": 2, "status": "mismatch",
+            "counts": {"ok": 10, "unset": 2, "missing": 2, "unreadable": 0, "unavailable": 0},
+            "findings": [{"property": "description", "class": "missing", "pointer": "main:/description", "items": 2, "of": 2, "reason": "the response has no such field"}],
+        })
+    );
+}
+
+#[test]
+fn unreadable_field_reports_a_safe_warning_in_both_formats() {
+    let project = Project::new();
+    for json_output in [false, true] {
+        let transport = RoutedTransport::new();
+        transport.route_json(
+            Method::Get,
+            "/game-passes/creator",
+            200,
+            json!({"gamePasses": [{"gamePassId": ITEM_ID}], "nextPageToken": null}),
+        );
+        let mut body = pass_body();
+        body["isForSale"] = json!(format!("{PRIVATE} {KEY} {COOKIE}"));
+        transport.route_json(Method::Get, &format!("/{ITEM_ID}/creator"), 200, body);
+        let mut args = vec!["--universe", "100", "--kind", "pass"];
+        if json_output {
+            args.push("--json");
+        }
+        let result = project.run(&args, transport);
+        assert_eq!(result.code, 1);
+        assert!(result.out.contains("unreadable"));
+        assert!(result.out.contains("main:/isForSale"));
+        assert!(result.out.contains("expected boolean, found string"));
+    }
+}
+
+#[test]
+fn branch_environment_and_universe_override_work_without_state() {
+    let project = Project::with_project();
+    let init = std::process::Command::new("git")
+        .args(["init", "--quiet", "--initial-branch=check-test-branch"])
+        .current_dir(&project.0)
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+    let result = project.run(&["--kind", "experience", "--json"], clean_experience());
+    assert_eq!(result.code, 0);
+    assert_eq!(result.json()["environment"], "production");
+    let result = project.run(
+        &["--universe", "200", "--kind", "pass", "--json"],
+        passes(1, false),
+    );
+    assert_eq!(result.code, 0);
+    assert_eq!(result.json()["universe"], "200");
+    assert!(
+        result
+            .requests
+            .iter()
+            .all(|request| request.url.contains("/universes/200/"))
+    );
+}
+
+#[test]
+fn invalid_inputs_fail_before_any_requests() {
+    let project = Project::new();
+    for args in [
+        vec![],
+        vec!["--universe", "abc"],
+        vec!["--universe", "100", "--env", "production"],
+        vec!["--universe", "100", "--kind", "unknown"],
+        vec!["--universe", "100", "--limit", "0"],
+        vec!["--universe", "100", "--limit", "-1"],
+    ] {
+        let result = project.run(&args, RoutedTransport::new());
+        assert_ne!(result.code, 0);
+        assert!(result.requests.is_empty());
+        assert!(!result.err.is_empty());
+    }
+    project.write("rollout.yml", BASE);
+    let result = project.run(&["--kind", "pass"], RoutedTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(result.err.contains("no universe selected"));
+}
+
+#[test]
+fn project_definition_patches_are_used() {
+    let project = Project::new();
+    project.write("patches/optional.yml", "rollout-patch: {reason: Test omitted field}\nresources:\n  pass:\n    properties:\n      description:\n        omitted-when-unset: true\n");
+    let result = project.run(&["--universe", "100", "--kind", "pass"], passes(2, true));
+    assert_eq!(result.code, 0);
+    assert!(result.out.contains("passes (2 read): 10 ok, 4 unset"));
+}
+
+#[test]
+fn missing_cookie_and_key_only_are_unavailable_without_failing_health() {
+    let project = Project::with_project();
+    for key_only in [false, true] {
+        if key_only {
+            project.write("rollout.yml", &format!("auth: key-only\n{BASE}"));
+        }
+        let lookup = |name: &str| {
+            if key_only || name != "ROBLOSECURITY" {
+                both_credentials(name)
+            } else {
+                None
+            }
+        };
+        let result = project.run_env(
+            &["--env", "production", "--kind", "experience", "--json"],
+            clean_experience(),
+            &lookup,
+        );
+        assert_eq!(result.code, 0, "{}", result.out);
+        assert_eq!(result.json()["healthy"], true);
+        assert!(
+            result.json()["kinds"][0]["counts"]["unavailable"]
+                .as_u64()
+                .unwrap()
+                > 0
+        );
+        assert!(
+            !result
+                .requests
+                .iter()
+                .any(|request| request.url.contains("/configuration"))
+        );
+        assert!(result.requests.iter().all(|request| {
+            request
+                .headers
+                .iter()
+                .all(|(name, _)| !name.eq_ignore_ascii_case("cookie"))
+        }));
+    }
+}
+
+#[test]
+fn every_non_get_is_blocked_before_transport_even_with_a_patched_read() {
+    let project = Project::new();
+    project.write("patches/write.yml", "rollout-patch: {reason: Test invalid read}\nresources:\n  experience:\n    read:\n      cloud:\n        op: PATCH apis/cloud/v2/universes/{universeId}\n");
+    let result = project.run(
+        &["--universe", "100", "--kind", "experience"],
+        clean_experience(),
+    );
+    assert_eq!(result.code, 0);
+    assert!(result.out.contains("check only permits GET requests"));
+    assert!(
+        !result
+            .requests
+            .iter()
+            .any(|request| request.url.contains("/cloud/v2/"))
+    );
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let transport = FakeTransport::new();
+    for method in [Method::Post, Method::Patch, Method::Put, Method::Delete] {
+        let error = runtime
+            .block_on(
+                CheckTransport(transport.clone())
+                    .send(&HttpRequest::new(method, "https://example.invalid")),
+            )
+            .unwrap_err();
+        assert!(error.to_string().contains("only permits GET"));
+    }
+    assert!(transport.requests().is_empty());
+}
+
+#[test]
+fn transport_failures_and_repeated_cursor_never_print_private_details() {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let transport = FakeTransport::new();
+    transport.push_error(TransportError::Connect(format!(
+        "{PRIVATE} {KEY} {COOKIE} {ITEM_ID}"
+    )));
+    let error = runtime
+        .block_on(
+            CheckTransport(transport)
+                .send(&HttpRequest::new(Method::Get, "https://example.invalid")),
+        )
+        .unwrap_err();
+    assert_eq!(error.to_string(), "connection failed: could not connect");
+    let project = Project::new();
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "/game-passes/creator",
+        200,
+        json!({"gamePasses": [{"gamePassId": ITEM_ID}], "nextPageToken": PRIVATE}),
+    );
+    let result = project.run(&["--universe", "100", "--kind", "pass"], transport);
+    assert_eq!(result.code, 0);
+    assert!(result.out.contains("the page cursor came back twice"));
+}
+
+#[test]
+fn pagination_counts_all_listed_items_but_reads_only_the_limit() {
+    let project = Project::new();
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "pageToken=next",
+        200,
+        json!({"gamePasses": [{"gamePassId": ITEM_ID + 2}], "nextPageToken": null}),
+    );
+    transport.route_json(Method::Get, "/game-passes/creator", 200, json!({"gamePasses": [{"gamePassId": ITEM_ID}, {"gamePassId": ITEM_ID + 1}], "nextPageToken": "next"}));
+    transport.route_json(
+        Method::Get,
+        &format!("/{ITEM_ID}/creator"),
+        200,
+        pass_body(),
+    );
+    let result = project.run(
+        &["--universe", "100", "--kind", "pass", "--limit", "1"],
+        transport,
+    );
+    assert_eq!(result.code, 0);
+    assert!(result.out.contains("passes (1 of 3 read)"));
+    assert_eq!(result.requests.len(), 3);
+}
+
+#[test]
+fn workflow_is_scheduled_and_gated_and_passes_secrets_only_through_env() {
+    let text = include_str!("../../../.github/workflows/live.yml");
+    let workflow: Value = serde_yaml_ng::from_str(text).unwrap();
+    assert!(text.starts_with("# This workflow has not been run yet."));
+    assert!(workflow["on"]["schedule"].is_array());
+    assert!(workflow["on"].get("workflow_dispatch").is_some());
+    assert!(workflow["on"].get("pull_request").is_none());
+    assert_eq!(
+        workflow["permissions"],
+        json!({"contents": "read", "issues": "write"})
+    );
+    let steps = workflow["jobs"]["check"]["steps"].as_array().unwrap();
+    assert_eq!(steps[0]["id"], "secrets");
+    for step in &steps[1..] {
+        assert!(
+            step["if"]
+                .as_str()
+                .unwrap()
+                .contains("steps.secrets.outputs.enabled == 'true'")
+        );
+    }
+    for step in steps {
+        if let Some(script) = step["run"].as_str() {
+            assert!(!script.contains("${{ secrets."));
+        }
+    }
+    let live = steps.iter().find(|step| step["id"] == "live").unwrap();
+    for name in [
+        "ROLLOUT_API_KEY",
+        "ROBLOSECURITY",
+        "ROLLOUT_TEST_UNIVERSE_ID",
+    ] {
+        assert_eq!(live["env"][name], format!("${{{{ secrets.{name} }}}}"));
+    }
+    let issue = steps.last().unwrap();
+    assert!(
+        issue["if"]
+            .as_str()
+            .unwrap()
+            .contains("steps.live.outputs.status == '1'")
+    );
+    assert!(issue["run"].as_str().unwrap().contains("--body-file"));
+}
+
+#[test]
+fn failed_context_source_is_read_once_and_blocks_only_its_dependent_properties() {
+    let project = Project::new();
+    project.write("patches/context.yml", "rollout-patch: {reason: Test context dependencies}\nresources:\n  pass:\n    context:\n      language: language:/languageCode\n    read:\n      language:\n        op: GET gameinternationalization/v1/source-language/games/{gameId}\n        params: {gameId: $experience.id}\n      main:\n        params: {gamePassId: $context.language}\n");
+    let transport = passes(2, false);
+    transport.route_json(
+        Method::Get,
+        "/source-language/games/100",
+        200,
+        json!({"languageCode": null}),
+    );
+    let result = project.run(
+        &["--universe", "100", "--kind", "pass", "--json"],
+        transport,
+    );
+    assert_eq!(result.code, 0);
+    assert!(result.err.is_empty());
+    assert_eq!(result.json()["kinds"][0]["counts"]["unavailable"], 14);
+    assert_eq!(result.json()["kinds"][0]["read"], 2);
+    assert!(
+        result
+            .out
+            .contains("context value `language` could not be read")
+    );
+    assert_eq!(result.requests.len(), 2);
+    assert_eq!(
+        result
+            .requests
+            .iter()
+            .filter(|request| request.url.contains("source-language"))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn mixed_unavailable_and_missing_items_keep_the_full_denominator_and_fail_health() {
+    let project = Project::new();
+    let transport = RoutedTransport::new();
+    transport.route_json(Method::Get, "/game-passes/creator", 200, json!({"gamePasses": [{"gamePassId": ITEM_ID}, {"gamePassId": ITEM_ID + 1}], "nextPageToken": null}));
+    transport.route_json(
+        Method::Get,
+        &format!("/{ITEM_ID}/creator"),
+        404,
+        json!({"message": PRIVATE}),
+    );
+    let mut body = pass_body();
+    body.as_object_mut().unwrap().remove("description");
+    transport.route_json(Method::Get, &format!("/{}/creator", ITEM_ID + 1), 200, body);
+    let result = project.run(&["--universe", "100", "--kind", "pass"], transport);
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .out
+            .contains("description  main:/description  1 of 2 items")
+    );
+    assert!(result.out.contains("7 unavailable"));
+    assert!(result.out.contains("HTTP 404: not found"));
+    assert!(result.out.ends_with("1 kind could not be checked.\n"));
+}
+
+#[test]
+fn project_without_a_git_branch_needs_an_environment_unless_universe_is_explicit() {
+    let project = Project::with_project();
+    let init = std::process::Command::new("git")
+        .args(["init", "--quiet"])
+        .current_dir(&project.0)
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+    // A detached HEAD requires no commit for this read-only environment-selection test.
+    project.write(".git/HEAD", "0000000000000000000000000000000000000000\n");
+    let result = project.run(&["--kind", "pass"], RoutedTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(result.err.contains("--env"));
+    assert!(result.requests.is_empty());
+    let result = project.run(
+        &["--universe", "100", "--kind", "pass", "--json"],
+        passes(1, false),
+    );
+    assert_eq!(result.code, 0);
+    assert_eq!(result.json()["environment"], Value::Null);
+}

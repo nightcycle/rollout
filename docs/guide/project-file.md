@@ -72,7 +72,7 @@ rollout does not create experiences. Create the experience on Roblox, then name 
 
 A branch pattern matches the whole branch name. `*` matches any run of characters, including `/` and nothing. `?` matches exactly one character. Everything else matches itself. So `dev/*` matches `dev/login/fix`, and `main` does not match `main2`.
 
-When no environment matches, `plan` and `apply` print `no environment matches the branch `x`; nothing to do` and exit 0. That also happens when the folder is not a git repository, or git is on a detached HEAD, as in many CI checkouts: the message then reads `no environment matches (the git branch is unknown); nothing to do`. In scripts, always pass `--env`.
+When the branch is known and no environment matches it, `plan` and `apply` print ``No environment deploys from branch `x` (environments: production, staging). Nothing to do. Pass --env to choose one.`` and exit 0. When the branch cannot be known, they exit 1 with an error that says to pass `--env`: the folder is not in a git repository (or git cannot be run), or git is on a detached HEAD, as in many CI checkouts. In scripts, always pass `--env`.
 
 Branch detection runs git in the project folder. `--env` naming an environment that is not in the file is an error that lists the known ones.
 
@@ -102,7 +102,7 @@ Removing a label with `null` has the same effect as deleting it from the file: i
 auth: key-only
 ```
 
-`allow-cookie` is the default. `key-only` stops rollout from ever sending a cookie, even if one is set. A property that needs a cookie is then skipped in `plan` with a reason, fails in `apply`, and makes `rollout doctor` report that the project needs a cookie. See [Authentication](authentication.md).
+`allow-cookie` is the default. `key-only` stops rollout from ever sending a cookie, even if one is set. A property that needs a cookie is then noted in `plan` as one apply will skip, skipped in `apply` with the reason, and makes `rollout doctor` report that the project needs a cookie. See [Authentication](authentication.md).
 
 ## Sections and properties
 
@@ -140,7 +140,7 @@ Rules that apply everywhere:
 - **Unknown properties are errors**, with a suggestion where one is close: `error: passes.vip.pric: unknown property; did you mean `price`?`. This is checked before any call to Roblox.
 - **Properties with ❌ in the Write column cannot be set.** The experience's `name` and `description` are examples. Writing one is an error: `this property is read-only and cannot be set`.
 - **Values have types.** `price: abc` is an error, with its location, before any call. Enums take the names in the definition (`visibility: public`), not Roblox's raw values. A `flags` property, such as `devices`, takes a list of the members that are on, and a member the list leaves out is off.
-- **`extra`** is reserved for fields rollout has no property for. Plan and apply ignore it today.
+- **There are no pass-through fields.** A key named `extra` under a resource is an error, like any unknown property: `passes.vip.extra: rollout has no pass-through fields. To use a field rollout does not know, add it as a property in a patch file under patches/ (see docs/guide/when-roblox-changes.md).` See [When Roblox changes](when-roblox-changes.md).
 - **A property with a 🍪** needs the cookie. See [Authentication](authentication.md).
 
 ## File properties and paths
@@ -173,7 +173,7 @@ A **label** is the key under a section: `vip` in `passes.vip`. The plan and the 
 Rollout does not find a resource by its name on Roblox. It finds it by state, which records the ID each label stands for. That has consequences:
 
 - **A label in your file that state does not know is a create.** Even if a pass with that name already exists on Roblox, plan shows `+ passes.vip (create)`. To adopt an existing resource, run `rollout import`, which writes both the file and the state.
-- **Renaming a label is a remove plus a create.** If you change `vip` to `vipPass`, plan shows `- passes.vip (remove)` and `+ passes.vipPass (create)`. Apply would take the old pass off sale and make a second one. There is no rename command today.
+- **Renaming a label is a remove plus a create.** If you change `vip` to `vipPass`, plan shows `- passes.vip (remove)` and `+ passes.vipPass (create)`. Apply would take the old pass off sale and make a second one. To rename a label without that, run `rollout state mv passes.vip passes.vipPass --env <name>` and rename it in the file too; see [State](state.md).
 - **Choose labels that are valid names in Luau**, such as `vip` or `fiftyCoins`. Import makes labels in lower camel case from the Roblox name. A label with other characters works, but is awkward in the module that `rollout outputs --format luau` writes.
 
 ## Removing a resource

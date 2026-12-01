@@ -105,6 +105,26 @@ If the revision already matches the current state it says so and does nothing.
 
 Rollback changes state only. It does not undo anything on Roblox, so use it with care. A label that rollback removes from state looks like a new resource to the next plan, which shows `+ ... (create)`. Applying that would make a second copy on Roblox. Run `rollout plan` after a rollback and read it before you apply.
 
+## `rollout state mv`
+
+Renaming a label in `rollout.yml` is, to rollout, a removal of the old label and a creation of the new one. For a pass, that takes the old one off sale and makes a second. To say that a label was only renamed, move its binding in state:
+
+```
+rollout state mv passes.vip passes.founder --env production
+```
+
+```
+Moved passes.vip to passes.founder in state for production. Rename it in rollout.yml too, or the next plan will offer to create passes.vip again.
+```
+
+The binding keeps its Roblox ID and its file bindings. The move is saved as a new revision, under the state lock, and changes nothing on Roblox. Then rename the label in `rollout.yml`, and run `rollout plan`: it should show no create and no removal for it.
+
+- Both addresses must be in the same section: `passes.vip` can move to `passes.founder`, not to `badges.founder`.
+- `experience` and the other single resources have no label, so they cannot be moved.
+- The old address must be bound in state, and the new one must not be. Each of these is an error that names the address, and nothing is written.
+- `--project <dir>` and `--env <name>` work as for the other `state` commands. `--env` is required.
+- If someone else holds the lock, the command stops, as `rollback` does.
+
 ## `rollout state unlock`
 
 While an apply runs, it holds a lock for that environment, so two applies cannot write state at once. The lock expires after ten minutes. If an apply was killed, the lock can stay behind, and the next apply stops with:

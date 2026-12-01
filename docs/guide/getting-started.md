@@ -136,7 +136,7 @@ environments:
 rollout doctor
 ```
 
-`rollout doctor` writes nothing. It makes one request with your API key to read the experience, and one with the cookie if you have set one. It then prints the API key scopes your project needs, the properties that need a cookie, and whether any of your spec patches are stale (see [When Roblox changes](when-roblox-changes.md)). Its last line is the result:
+`rollout doctor` writes nothing. It makes one request with your API key to read the experience, and one with the cookie if you have set one. It then prints the API key scopes your project needs, the properties that need a cookie, and whether any of your patches are stale (see [When Roblox changes](when-roblox-changes.md)). Its last line is the result:
 
 ```
 Result: ok
@@ -150,7 +150,7 @@ It does not test which scopes your key has. It lists the scopes the project need
 rollout plan
 ```
 
-With no `--env`, rollout picks the environment whose `branches` match your current git branch. Use `--env production` when you are not in a git repository or the branch is detached. If nothing matches, rollout prints `no environment matches the branch ...; nothing to do` and exits 0.
+With no `--env`, rollout picks the environment whose `branches` match your current git branch. If nothing matches the branch, rollout prints which branch it looked up and which environments exist, says there is nothing to do, and exits 0. When you are not in a git repository, or the branch is detached, rollout cannot tell which environment you mean and exits 1; use `--env production`.
 
 Right after an import the plan is clean:
 
@@ -199,8 +199,8 @@ A new file shows a note, such as `icon: passes/ship.png  (not uploaded by rollou
 A property is skipped when:
 
 - the key lacks a scope: `? active: skipped (HTTP 403: Scope not authorized.)`;
-- the property needs a cookie and you have none: `? genre: skipped (this operation only accepts a cookie; set ROBLOSECURITY)`;
-- the project says `auth: key-only` and the property needs a cookie;
+- the property needs a cookie to be read and you have none: `? genre: skipped (this operation only accepts a cookie; set ROBLOSECURITY)`;
+- the project says `auth: key-only` and the property needs a cookie to be read;
 - Roblox did not return the field. This is the case [When Roblox changes](when-roblox-changes.md) is about.
 
 Skips do not fail the plan, and everything else is still compared. The last line counts them: `Plan: no changes. 1 property skipped.`

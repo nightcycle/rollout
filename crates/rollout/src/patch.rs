@@ -18,10 +18,17 @@ pub struct PatchArgs {
 
 #[derive(Debug, Subcommand)]
 enum PatchCommand {
-    /// List overlays, exiting 1 if any spec patch no longer changes the document.
-    Check,
+    /// List overlays, exiting 1 if any patch no longer changes the spec or a definition.
+    Check(CheckArgs),
     /// Write a patch that changes where one property is read from or written to.
     New(NewArgs),
+}
+
+#[derive(Debug, Args)]
+struct CheckArgs {
+    /// The project directory, whose patches folder is read. Default: the current directory.
+    #[arg(long, value_name = "DIR")]
+    project: Option<PathBuf>,
 }
 
 #[derive(Debug, Args)]
@@ -50,6 +57,10 @@ struct NewArgs {
     /// Replace the file if it exists.
     #[arg(long)]
     force: bool,
+    /// Record today's date as the day the patch was verified. Use it once `rollout plan` has
+    /// come back clean with the patch in place.
+    #[arg(long)]
+    verified: bool,
 }
 
 impl PatchArgs {
@@ -57,28 +68,141 @@ impl PatchArgs {
     pub(crate) fn is_new(&self) -> bool {
         matches!(self.command, PatchCommand::New(_))
     }
+
+    /// True for `patch check --project <dir>`, which reads that project's patches.
+    pub(crate) fn is_check_in_project(&self) -> bool {
+        matches!(
+            &self.command,
+            PatchCommand::Check(CheckArgs { project: Some(_) })
+        )
+    }
 }
 
-pub(crate) fn run(args: PatchArgs, loaded: &LoadedSpec, out: &mut dyn Write) -> i32 {
+pub(crate) fn run(
+    args: PatchArgs,
+    loaded: &LoadedSpec,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
     match args.command {
-        PatchCommand::Check => {
-            let mut stale = false;
-            for (overlay, applied) in loaded.overlays.iter().zip(&loaded.applied) {
-                let status = if applied.is_stale() {
-                    "stale"
-                } else {
-                    "active"
-                };
-                stale |= applied.is_stale();
-                let _ = writeln!(
-                    out,
-                    "{} ({}): {status} - {}",
-                    overlay.name, overlay.origin, overlay.reason
-                );
-            }
-            i32::from(stale)
-        }
+        PatchCommand::Check(_) => check(loaded, out, err),
         PatchCommand::New(_) => 2,
+    }
+}
+
+/// What `patch check` and `doctor` know about one overlay.
+#[derive(Debug, Clone)]
+pub(crate) struct OverlayStatus {
+    pub(crate) name: String,
+    pub(crate) origin: Origin,
+    pub(crate) reason: String,
+    /// The overlay has an `operations` or `spec` part.
+    touches_spec: bool,
+    /// The overlay has a `resources` part for a kind rollout knows.
+    has_resources: bool,
+    stale: bool,
+}
+
+impl OverlayStatus {
+    /// True when the overlay changes neither the spec nor any definition, so it can be deleted.
+    pub(crate) fn is_stale(&self) -> bool {
+        self.stale
+    }
+
+    /// What to print after `stale - `.
+    fn stale_text(&self) -> String {
+        match (self.touches_spec, self.has_resources) {
+            (true, false) => self.reason.clone(),
+            (true, true) => {
+                "changes neither the spec nor a definition; it can be deleted".to_owned()
+            }
+            (false, _) => "changes no definition; it can be deleted".to_owned(),
+        }
+    }
+}
+
+/// Whether each overlay still does anything. A spec part is stale when it no longer changes the
+/// spec. A definition part is stale when the definitions come out the same with and without it,
+/// every other overlay applied either way. An overlay with both parts is stale only when both
+/// are. The same judgement serves `patch check` and `doctor`.
+pub(crate) fn overlay_statuses(loaded: &LoadedSpec) -> Result<Vec<OverlayStatus>, String> {
+    let kinds: Vec<String> = rollout_resources::builtin()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|definition| definition.kind)
+        .collect();
+    let all = definitions(&loaded.overlays)?;
+    let mut out = Vec::with_capacity(loaded.overlays.len());
+    for (index, (overlay, applied)) in loaded.overlays.iter().zip(&loaded.applied).enumerate() {
+        let has_resources = kinds
+            .iter()
+            .any(|kind| overlay.resource_patch(kind).is_some());
+        let spec_changes = applied.touches_spec && applied.changed;
+        let definitions_change = has_resources && {
+            let others: Vec<Overlay> = loaded
+                .overlays
+                .iter()
+                .enumerate()
+                .filter(|(other, _)| *other != index)
+                .map(|(_, overlay)| overlay.clone())
+                .collect();
+            // A set of overlays that no longer loads without this one needs it.
+            definitions(&others)
+                .map(|without| without != all)
+                .unwrap_or(true)
+        };
+        out.push(OverlayStatus {
+            name: overlay.name.clone(),
+            origin: overlay.origin,
+            reason: overlay.reason.clone(),
+            touches_spec: applied.touches_spec,
+            has_resources,
+            stale: !spec_changes && !definitions_change,
+        });
+    }
+    Ok(out)
+}
+
+fn check(loaded: &LoadedSpec, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
+    let statuses = match overlay_statuses(loaded) {
+        Ok(statuses) => statuses,
+        Err(message) => {
+            let _ = writeln!(err, "error: {message}");
+            return 1;
+        }
+    };
+    let mut stale = false;
+    for status in &statuses {
+        let text = if status.is_stale() {
+            stale = true;
+            format!("stale - {}", status.stale_text())
+        } else {
+            format!("active - {}", status.reason)
+        };
+        let _ = writeln!(out, "{} ({}): {text}", status.name, status.origin);
+    }
+    i32::from(stale)
+}
+
+/// `rollout patch check --project <dir>`: reads `<dir>/patches`, and nothing else.
+pub(crate) fn run_check_in_project(
+    args: PatchArgs,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let PatchCommand::Check(args) = args.command else {
+        return 2;
+    };
+    let Some(project) = args.project else {
+        return 2;
+    };
+    let patches = project.join("patches");
+    match rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path())) {
+        Ok(loaded) => check(&loaded, out, err),
+        Err(error) => {
+            let _ = writeln!(err, "error: {error}");
+            1
+        }
     }
 }
 
@@ -117,7 +241,7 @@ struct Draft<'a> {
     kind: &'a str,
     property: &'a str,
     reason: String,
-    verified: String,
+    verified: Option<String>,
     read: &'a [String],
     write: &'a [String],
     omitted_when_unset: bool,
@@ -126,13 +250,15 @@ struct Draft<'a> {
 
 impl Draft<'_> {
     fn render(&self) -> String {
-        let mut text = format!(
-            "rollout-patch:\n  reason: {}\n  verified: {}\nresources:\n  {}:\n    properties:\n      {}:\n",
-            scalar(&self.reason),
-            self.verified,
+        let mut text = format!("rollout-patch:\n  reason: {}\n", scalar(&self.reason));
+        if let Some(date) = &self.verified {
+            text.push_str(&format!("  verified: {date}\n"));
+        }
+        text.push_str(&format!(
+            "resources:\n  {}:\n    properties:\n      {}:\n",
             scalar(self.kind),
             scalar(self.property)
-        );
+        ));
         for (key, values) in [("read", self.read), ("write", self.write)] {
             match values {
                 [] => {}
@@ -301,7 +427,9 @@ fn new_patch(args: &NewArgs, now: u64, out: &mut dyn Write) -> Result<(), Failur
         kind,
         property,
         reason,
-        verified: rfc3339_utc(now).chars().take(10).collect(),
+        verified: args
+            .verified
+            .then(|| rfc3339_utc(now).chars().take(10).collect()),
         read: &args.read,
         write: &args.write,
         omitted_when_unset: args.omitted_when_unset,
@@ -342,7 +470,17 @@ fn new_patch(args: &NewArgs, now: u64, out: &mut dyn Write) -> Result<(), Failur
         );
     }
     let _ = writeln!(out, "Wrote patches/{}.yml", args.name);
-    let _ = writeln!(out, "Run rollout plan to check it.");
+    match &draft.verified {
+        Some(date) => {
+            let _ = writeln!(out, "Recorded verified: {date}.");
+        }
+        None => {
+            let _ = writeln!(
+                out,
+                "Run rollout plan to check it. Once it comes back clean, run this command again with --verified --force to record the date."
+            );
+        }
+    }
     Ok(())
 }
 

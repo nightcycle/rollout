@@ -47,6 +47,14 @@ pub enum ProjectError {
     Invalid { location: String, message: String },
     #[error("unknown environment `{}` (known: {})", .name, format_known(.known))]
     UnknownEnvironment { name: String, known: Vec<String> },
+    #[error(
+        "cannot tell which environment to use: this directory is not in a git repository, or git could not be run. Pass --env to choose one"
+    )]
+    NoGit,
+    #[error(
+        "cannot tell which environment to use: git is on a detached HEAD, so there is no branch to look up. Pass --env to choose one"
+    )]
+    DetachedHead,
 }
 
 impl Project {
@@ -343,23 +351,79 @@ pub fn leaves(value: &Value) -> Vec<(String, Value)> {
     out
 }
 
-/// The current git branch of `directory`, from `git symbolic-ref --short HEAD`. `None` if git is
-/// missing, the directory is not a repository, or `HEAD` is detached.
-pub fn current_branch(directory: &Path) -> Option<String> {
-    let output = Command::new("git")
+/// Where git says `HEAD` is, for choosing an environment by branch.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Head {
+    /// On this branch.
+    Branch(String),
+    /// In a repository, on no branch.
+    Detached,
+    /// Not in a repository, or git could not be run.
+    Unavailable,
+}
+
+/// Where `HEAD` is in the repository that holds `directory`.
+pub fn git_head(directory: &Path) -> Head {
+    let Ok(output) = Command::new("git")
         .args(["symbolic-ref", "--short", "HEAD"])
         .current_dir(directory)
         .output()
-        .ok()?;
-    if !output.status.success() {
-        return None;
+    else {
+        return Head::Unavailable;
+    };
+    if output.status.success() {
+        let branch = String::from_utf8(output.stdout).unwrap_or_default();
+        let trimmed = branch.trim();
+        if trimmed.is_empty() {
+            return Head::Detached;
+        }
+        return Head::Branch(trimmed.to_owned());
     }
-    let branch = String::from_utf8(output.stdout).ok()?;
-    let trimmed = branch.trim();
-    if trimmed.is_empty() {
-        None
-    } else {
-        Some(trimmed.to_owned())
+    // `HEAD` is not a branch. Inside a work tree that means it is detached; elsewhere there is
+    // no repository to ask.
+    let inside = Command::new("git")
+        .args(["rev-parse", "--is-inside-work-tree"])
+        .current_dir(directory)
+        .output();
+    match inside {
+        Ok(found)
+            if found.status.success()
+                && String::from_utf8_lossy(&found.stdout).trim() == "true" =>
+        {
+            Head::Detached
+        }
+        _ => Head::Unavailable,
+    }
+}
+
+/// The current git branch of `directory`, from `git symbolic-ref --short HEAD`. `None` if git is
+/// missing, the directory is not a repository, or `HEAD` is detached; [`git_head`] tells those
+/// apart.
+pub fn current_branch(directory: &Path) -> Option<String> {
+    match git_head(directory) {
+        Head::Branch(branch) => Some(branch),
+        Head::Detached | Head::Unavailable => None,
+    }
+}
+
+/// Which environment to use when `--env` may be absent.
+/// - `explicit` given: as [`select_environment`]; `head` is not looked at.
+/// - otherwise on a branch: the first environment whose `branches` match it, or `Ok(None)`
+///   when none does.
+/// - otherwise (a detached `HEAD`, or no git): an error that says to pass `--env`, because the
+///   environment cannot be chosen and doing nothing would hide that.
+pub fn select_environment_for_head<'a>(
+    project: &'a Project,
+    explicit: Option<&str>,
+    head: &Head,
+) -> Result<Option<&'a Environment>, ProjectError> {
+    if explicit.is_some() {
+        return select_environment(project, explicit, None);
+    }
+    match head {
+        Head::Branch(branch) => select_environment(project, None, Some(branch)),
+        Head::Detached => Err(ProjectError::DetachedHead),
+        Head::Unavailable => Err(ProjectError::NoGit),
     }
 }
 

@@ -266,6 +266,22 @@ impl<T: Transport, C: Clock> Client<T, C> {
         scopes.into_iter().collect()
     }
 
+    /// Whether a call to this operation could be authorised with the credentials at hand. Sends
+    /// nothing, and does not look at the parameters. `Err(NeedsCredential)` carries the reason.
+    pub fn check_credential(
+        &self,
+        operation: &str,
+        options: &CallOptions,
+    ) -> Result<(), ClientError> {
+        let op = self
+            .spec
+            .operation(operation)
+            .ok_or_else(|| ClientError::UnknownOperation {
+                id: operation.to_owned(),
+            })?;
+        self.choose(op, options).map(|_| ())
+    }
+
     /// Build the request without sending it.
     pub fn plan(
         &self,

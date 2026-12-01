@@ -79,7 +79,7 @@ Output:
 ```
 The spec does not document that field, so the property is marked undocumented.
 Wrote patches/price-renamed.yml
-Run rollout plan to check it.
+Run rollout plan to check it. Once it comes back clean, run this command again with --verified --force to record the date.
 ```
 
 The first line appears because Roblox's published document does not know the new field yet. rollout marks the property `undocumented` and goes ahead. It does not call Roblox. The file it writes:
@@ -87,7 +87,6 @@ The first line appears because Roblox's published document does not know the new
 ```yaml
 rollout-patch:
   reason: Read pass.price from main:/priceInformation/defaultPrice.
-  verified: 2026-12-01
 resources:
   pass:
     properties:
@@ -96,7 +95,7 @@ resources:
         undocumented: true
 ```
 
-Replace the default `reason` with one that tells the next reader what changed; use `--reason "<text>"` when you run the command. The `verified` date is the day the file was written. rollout does not check anything when it writes it.
+Replace the default `reason` with one that tells the next reader what changed; use `--reason "<text>"` when you run the command. The file has no `verified` line, because rollout checks nothing when it writes it. Once `rollout plan` comes back clean with the patch in place, run the same command again with `--verified --force` and rollout adds `verified: <today>`, the date you saw it work.
 
 A `--read` replaces the property's whole list of read locations. Give `--read` more than once to keep alternatives, tried in order, until one is present:
 
@@ -161,12 +160,9 @@ public-reads (built-in): active - On 2026-12-01 these six operations, which the 
 price-renamed (project): active - Read pass.price from main:/priceInformation/defaultPrice.
 ```
 
-A patch that changes nothing is shown as `stale`, and the command exits 1. `rollout doctor` shows the same thing: `Result: ok, with 1 stale overlay`.
+A patch that changes nothing is shown as `stale`, and the command exits 1. A patch to Roblox's API document is stale when the document already says what it says. A patch to a definition, like the one above, is stale when the definitions come out the same without it, with every other patch applied. It is then shown as `stale - changes no definition; it can be deleted`. A patch with both parts is stale only when both are. `rollout doctor` shows the same thing: `Result: ok, with 1 stale overlay`.
 
-There are two limits you should know about:
-
-- **`patch check` can only tell if a patch to Roblox's API document is stale.** A patch like the one above, which changes how a property is read, is always listed as `active`, whether or not it is still needed. To find out whether it is needed, move the file out of `patches/` and run `rollout plan`. If the plan is still clean, delete it.
-- **`patch check` reads `patches/` in the folder you run it from**, and has no `--project` flag. Run it from the project folder. (`rollout patch new` takes `--project`.)
+`patch check` reads `patches/` in the current folder. To check another project, pass `--project <dir>`, as the other commands do.
 
 ## Reporting the change to rollout
 

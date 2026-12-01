@@ -342,6 +342,20 @@ impl State {
         self.resources.remove(label)
     }
 
+    /// Move the binding of `from` to the label `to`, with its ID, file bindings and anything else
+    /// recorded for it. Returns `false`, and changes nothing, if `from` is not bound or `to` is.
+    pub fn rename(&mut self, from: &str, to: &str) -> bool {
+        if self.resources.contains_key(to) {
+            return false;
+        }
+        let Some(resource) = self.resources.remove(from) else {
+            return false;
+        };
+        self.unparsed_resources.remove(to);
+        self.resources.insert(to.to_owned(), resource);
+        true
+    }
+
     /// Called just before saving: adds one to `serial` and sets `written_by` and `written_at`.
     pub fn stamp(&mut self, written_by: &str, written_at: &str) {
         self.serial = self.serial.saturating_add(1);

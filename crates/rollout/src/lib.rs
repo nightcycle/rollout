@@ -7,6 +7,7 @@
 
 mod api;
 mod apply;
+mod check;
 mod context;
 mod doctor;
 mod import;
@@ -61,6 +62,8 @@ enum Command {
     Outputs(outputs::OutputsArgs),
     /// Check what the project needs and whether its credentials work. Writes nothing.
     Doctor(doctor::DoctorArgs),
+    /// Read live definitions and report fields that no longer match. Only sends GET requests.
+    Check(check::CheckArgs),
     /// Inspect or unlock the stored state for an environment.
     State(state::StateArgs),
 }
@@ -219,6 +222,17 @@ async fn run_with_input_and_patches<T: Transport, C: Clock>(
             )
             .await;
         }
+        Some(Command::Check(args)) if !version => {
+            return check::run(
+                args,
+                Credentials::from_lookup(env),
+                transport,
+                clock,
+                out,
+                err,
+            )
+            .await;
+        }
         Some(Command::Plan(args)) if !version => {
             return plan::run(
                 args,
@@ -247,6 +261,9 @@ async fn run_with_input_and_patches<T: Transport, C: Clock>(
         Some(Command::Patch(args)) if !version && args.is_new() => {
             return patch::run_new(args, now, out, err);
         }
+        Some(Command::Patch(args)) if !version && args.is_check_in_project() => {
+            return patch::run_check_in_project(args, out, err);
+        }
         other => other,
     };
     let loaded = match rollout_overlay::load_spec(patches) {
@@ -273,13 +290,14 @@ async fn run_with_input_and_patches<T: Transport, C: Clock>(
             )
             .await
         }
-        Some(Command::Patch(args)) => patch::run(args, &loaded, out),
+        Some(Command::Patch(args)) => patch::run(args, &loaded, out, err),
         Some(
             Command::Init(_)
             | Command::Spec(_)
             | Command::Plan(_)
             | Command::Import(_)
             | Command::Doctor(_)
+            | Command::Check(_)
             | Command::State(_)
             | Command::Apply(_)
             | Command::Outputs(_),

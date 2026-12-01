@@ -130,6 +130,9 @@ fn run_argv(argv: Vec<&str>, transport: FakeTransport) -> Outcome {
     }
 }
 
+/// The second line `patch new` prints when it was not asked to record a verification.
+const NEXT_STEP: &str = "Run rollout plan to check it. Once it comes back clean, run this command again with --verified --force to record the date.\n";
+
 const PRICE: &str = "/priceInformation/defaultPriceInRobux";
 
 #[test]
@@ -138,14 +141,11 @@ fn one_read_is_written_as_a_string_with_the_default_reason() {
     let read = format!("main:{PRICE}");
     let result = project.patch_new(&["fix", "--property", "pass.price", "--read", &read]);
     assert_eq!(result.code, 0, "{}", result.err);
-    assert_eq!(
-        result.out,
-        "Wrote patches/fix.yml\nRun rollout plan to check it.\n"
-    );
+    assert_eq!(result.out, format!("Wrote patches/fix.yml\n{NEXT_STEP}"));
     assert_eq!(
         project.read("patches/fix.yml"),
         format!(
-            "rollout-patch:\n  reason: Read pass.price from main:{PRICE}.\n  verified: 2026-12-01\n\
+            "rollout-patch:\n  reason: Read pass.price from main:{PRICE}.\n\
              resources:\n  pass:\n    properties:\n      price:\n        read: main:{PRICE}\n"
         )
     );
@@ -168,7 +168,7 @@ fn two_reads_are_written_as_a_list_in_the_order_given() {
     assert_eq!(result.code, 0, "{}", result.err);
     assert_eq!(
         project.read("patches/two.yml"),
-        "rollout-patch:\n  reason: Roblox moved the price.\n  verified: 2026-12-01\n\
+        "rollout-patch:\n  reason: Roblox moved the price.\n\
          resources:\n  pass:\n    properties:\n      price:\n        read:\n          \
          - main:/priceInformation/defaultPriceInRobux\n          \
          - main:/priceInformation/enabledFeatures\n"
@@ -192,7 +192,7 @@ fn a_write_and_a_read_with_a_reason() {
     assert_eq!(result.code, 0, "{}", result.err);
     assert_eq!(
         project.read("patches/both.yml"),
-        "rollout-patch:\n  reason: Check it.\n  verified: 2026-12-01\n\
+        "rollout-patch:\n  reason: Check it.\n\
          resources:\n  pass:\n    properties:\n      name:\n        read: main:/name\n        \
          write: main:/name\n"
     );
@@ -208,8 +208,8 @@ fn a_write_and_a_read_with_a_reason() {
     assert_eq!(write_only.code, 0, "{}", write_only.err);
     assert_eq!(
         project.read("patches/w.yml"),
-        "rollout-patch:\n  reason: Write pass.name to create:/name, main:/name.\n  \
-         verified: 2026-12-01\nresources:\n  pass:\n    properties:\n      name:\n        \
+        "rollout-patch:\n  reason: Write pass.name to create:/name, main:/name.\n\
+         resources:\n  pass:\n    properties:\n      name:\n        \
          write:\n          - create:/name\n          - main:/name\n"
     );
 }
@@ -259,7 +259,7 @@ fn the_written_file_loads_and_changes_the_definition() {
     assert_eq!(result.code, 0, "{}", result.err);
     let overlays = rollout_overlay::load_dir(&project.0.join("patches"), Origin::Project).unwrap();
     assert_eq!(overlays.len(), 1);
-    assert_eq!(overlays[0].verified.as_deref(), Some("2026-12-01"));
+    assert_eq!(overlays[0].verified, None);
     let defs = definitions(&overlays).unwrap();
     let pass = defs.iter().find(|d| d.kind == "pass").unwrap();
     let read = &pass.property("price").unwrap().read;
@@ -457,13 +457,14 @@ fn a_pointer_the_spec_lacks_marks_the_property_undocumented() {
     assert_eq!(result.code, 0, "{}", result.err);
     assert_eq!(
         result.out,
-        "The spec does not document that field, so the property is marked undocumented.\n\
-         Wrote patches/u.yml\nRun rollout plan to check it.\n"
+        format!(
+            "The spec does not document that field, so the property is marked undocumented.\nWrote patches/u.yml\n{NEXT_STEP}"
+        )
     );
     assert_eq!(
         project.read("patches/u.yml"),
-        "rollout-patch:\n  reason: Read pass.price from main:/priceInRobux.\n  \
-         verified: 2026-12-01\nresources:\n  pass:\n    properties:\n      price:\n        \
+        "rollout-patch:\n  reason: Read pass.price from main:/priceInRobux.\n\
+         resources:\n  pass:\n    properties:\n      price:\n        \
          read: main:/priceInRobux\n        undocumented: true\n"
     );
     // A write pointer the spec lacks is treated the same way.
@@ -667,14 +668,11 @@ fn omitted_when_unset_alone_is_a_change_with_its_own_default_reason() {
     let project = Project::new();
     let result = project.patch_new(&["om", "--property", "pass.price", "--omitted-when-unset"]);
     assert_eq!(result.code, 0, "{}", result.err);
-    assert_eq!(
-        result.out,
-        "Wrote patches/om.yml\nRun rollout plan to check it.\n"
-    );
+    assert_eq!(result.out, format!("Wrote patches/om.yml\n{NEXT_STEP}"));
     assert_eq!(
         project.read("patches/om.yml"),
-        "rollout-patch:\n  reason: Roblox leaves pass.price out of the response when it is not set.\n  \
-         verified: 2026-12-01\nresources:\n  pass:\n    properties:\n      price:\n        \
+        "rollout-patch:\n  reason: Roblox leaves pass.price out of the response when it is not set.\n\
+         resources:\n  pass:\n    properties:\n      price:\n        \
          omitted-when-unset: true\n"
     );
 }
@@ -696,7 +694,7 @@ fn omitted_when_unset_combines_with_read_and_write() {
     assert_eq!(
         project.read("patches/both.yml"),
         "rollout-patch:\n  reason: Read pass.name from main:/name. Write pass.name to main:/name. \
-         Roblox leaves pass.name out of the response when it is not set.\n  verified: 2026-12-01\n\
+         Roblox leaves pass.name out of the response when it is not set.\n\
          resources:\n  pass:\n    properties:\n      name:\n        read: main:/name\n        \
          write: main:/name\n        omitted-when-unset: true\n"
     );
@@ -744,4 +742,181 @@ fn after_the_patch_a_missing_field_reads_as_unset_and_plan_stops_skipping_it() {
         "no warning: {}",
         after.err
     );
+}
+
+#[test]
+fn a_patch_is_not_marked_verified_unless_asked() {
+    let project = Project::new();
+    let read = format!("main:{PRICE}");
+    let result = project.patch_new(&["plain", "--property", "pass.price", "--read", &read]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(!project.read("patches/plain.yml").contains("verified"));
+    let overlays = rollout_overlay::load_dir(&project.0.join("patches"), Origin::Project).unwrap();
+    assert_eq!(overlays[0].verified, None);
+}
+
+#[test]
+fn the_verified_flag_records_todays_date_and_says_so() {
+    let project = Project::new();
+    let read = format!("main:{PRICE}");
+    let first = project.patch_new(&["checked", "--property", "pass.price", "--read", &read]);
+    assert_eq!(first.code, 0, "{}", first.err);
+    let again = project.patch_new(&[
+        "checked",
+        "--property",
+        "pass.price",
+        "--read",
+        &read,
+        "--verified",
+        "--force",
+    ]);
+    assert_eq!(again.code, 0, "{}", again.err);
+    assert_eq!(
+        again.out,
+        "Wrote patches/checked.yml\nRecorded verified: 2026-12-01.\n"
+    );
+    assert_eq!(
+        project.read("patches/checked.yml"),
+        format!(
+            "rollout-patch:\n  reason: Read pass.price from main:{PRICE}.\n  verified: 2026-12-01\n\
+             resources:\n  pass:\n    properties:\n      price:\n        read: main:{PRICE}\n"
+        )
+    );
+    let overlays = rollout_overlay::load_dir(&project.0.join("patches"), Origin::Project).unwrap();
+    assert_eq!(overlays[0].verified.as_deref(), Some("2026-12-01"));
+}
+
+// ------------------------------------------------------------------------ patch check
+
+/// The definition part of a patch that moves the pass price to a field the built-in definition
+/// does not read, and of one that restates what the built-in definition already says.
+const MOVES_PART: &str = "resources:\n  pass:\n    properties:\n      price:\n        read: 'main:/priceInformation/other'\n";
+const RESTATES_PART: &str = "resources:\n  pass:\n    properties:\n      price:\n        read: 'main:/priceInformation/defaultPriceInRobux'\n";
+const MOVES_A_READ: &str = "rollout-patch: {reason: Roblox moved the price}\nresources:\n  pass:\n    properties:\n      price:\n        read: 'main:/priceInformation/other'\n";
+const RESTATES_A_READ: &str = "rollout-patch: {reason: Already so}\nresources:\n  pass:\n    properties:\n      price:\n        read: 'main:/priceInformation/defaultPriceInRobux'\n";
+/// A spec part that changes the document, and one the built-in overlays already made true.
+const SPEC_CHANGES: &str =
+    "operations:\n  'GET badges/v1/badges/{badgeId}': {summary: Local summary}\n";
+const SPEC_STALE: &str = "operations:\n  'GET badges/v1/badges/{badgeId}': {security: []}\n";
+
+fn check(project: &Project) -> Outcome {
+    project.run(&["patch", "check"], FakeTransport::new())
+}
+
+fn line<'a>(outcome: &'a Outcome, name: &str) -> &'a str {
+    outcome
+        .out
+        .lines()
+        .find(|line| line.starts_with(&format!("{name} (project): ")))
+        .unwrap_or_else(|| panic!("no line for {name}: {}", outcome.out))
+}
+
+#[test]
+fn a_definition_patch_that_changes_a_read_is_active() {
+    let project = Project::new();
+    project.write("patches/moves.yml", MOVES_A_READ);
+    let result = check(&project);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        line(&result, "moves"),
+        "moves (project): active - Roblox moved the price"
+    );
+}
+
+#[test]
+fn a_definition_patch_that_restates_the_built_in_definition_is_stale() {
+    let project = Project::new();
+    project.write("patches/restates.yml", RESTATES_A_READ);
+    let result = check(&project);
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert_eq!(
+        line(&result, "restates"),
+        "restates (project): stale - changes no definition; it can be deleted"
+    );
+}
+
+#[test]
+fn a_definition_patch_another_patch_already_makes_is_stale_whichever_it_is() {
+    // Each says the same thing, so with the other applied, neither adds anything.
+    let project = Project::new();
+    project.write("patches/a.yml", MOVES_A_READ);
+    project.write("patches/b.yml", MOVES_A_READ);
+    let result = check(&project);
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert!(line(&result, "a").contains("stale - changes no definition"));
+    assert!(line(&result, "b").contains("stale - changes no definition"));
+}
+
+#[test]
+fn a_patch_with_a_spec_part_and_a_definition_part_is_stale_only_when_both_are() {
+    let cases = [
+        (SPEC_CHANGES, MOVES_PART, false),
+        (SPEC_CHANGES, RESTATES_PART, false),
+        (SPEC_STALE, MOVES_PART, false),
+        (SPEC_STALE, RESTATES_PART, true),
+    ];
+    for (index, (spec, definition, stale)) in cases.into_iter().enumerate() {
+        let project = Project::new();
+        let text = format!("rollout-patch: {{reason: Mixed}}\n{spec}{definition}");
+        project.write("patches/mixed.yml", &text);
+        let result = check(&project);
+        let expected_code = i32::from(stale);
+        assert_eq!(
+            result.code, expected_code,
+            "case {index}: {}\n{text}",
+            result.out
+        );
+        let status = line(&result, "mixed");
+        if stale {
+            assert_eq!(
+                status,
+                "mixed (project): stale - changes neither the spec nor a definition; it can be deleted",
+                "case {index}"
+            );
+        } else {
+            assert_eq!(status, "mixed (project): active - Mixed", "case {index}");
+        }
+    }
+}
+
+#[test]
+fn a_spec_only_patch_that_no_longer_changes_the_spec_still_prints_its_reason() {
+    let project = Project::new();
+    project.write(
+        "patches/old.yml",
+        &format!("rollout-patch: {{reason: Already public}}\n{SPEC_STALE}"),
+    );
+    let result = check(&project);
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert_eq!(
+        line(&result, "old"),
+        "old (project): stale - Already public"
+    );
+}
+
+#[test]
+fn check_reads_the_patches_of_the_project_it_is_given_and_nothing_else() {
+    let stale = Project::new();
+    stale.write("patches/restates.yml", RESTATES_A_READ);
+    let clean = Project::new();
+    // A project with no patches folder at all lists the built-in overlays and is fine.
+    let result = check(&clean);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(!result.out.contains("(project)"), "{}", result.out);
+    assert!(result.out.contains("public-reads (built-in): active"));
+    // The other project's stale patch is found by naming that project, from anywhere.
+    let result = check(&stale);
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert!(result.out.contains("restates (project): stale"));
+    assert!(result.transport.requests().is_empty());
+}
+
+#[test]
+fn check_names_a_broken_patch_in_the_project_it_is_given() {
+    let project = Project::new();
+    project.write("patches/broken.yml", "[");
+    let result = check(&project);
+    assert_eq!(result.code, 1);
+    assert!(result.err.contains("broken.yml"), "{}", result.err);
+    assert!(result.out.is_empty());
 }

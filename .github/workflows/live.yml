@@ -1,0 +1,103 @@
+# This workflow has not been run yet.
+name: Live definition check
+
+on:
+  schedule:
+    - cron: '47 8 * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+concurrency:
+  group: live-check
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check for live test secrets
+        id: secrets
+        shell: bash
+        env:
+          ROLLOUT_API_KEY: ${{ secrets.ROLLOUT_API_KEY }}
+          ROBLOSECURITY: ${{ secrets.ROBLOSECURITY }}
+          ROLLOUT_TEST_UNIVERSE_ID: ${{ secrets.ROLLOUT_TEST_UNIVERSE_ID }}
+        run: |
+          set -euo pipefail
+          if [[ -n "$ROLLOUT_API_KEY" && -n "$ROBLOSECURITY" && -n "$ROLLOUT_TEST_UNIVERSE_ID" ]]; then
+            printf 'enabled=true\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'enabled=false\n' >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.secrets.outputs.enabled == 'true'
+      - uses: dtolnay/rust-toolchain@stable
+        if: steps.secrets.outputs.enabled == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.secrets.outputs.enabled == 'true'
+
+      - name: Build rollout
+        if: steps.secrets.outputs.enabled == 'true'
+        shell: bash
+        run: cargo build --locked --release -p rollout
+
+      - name: Check live definitions
+        id: live
+        if: steps.secrets.outputs.enabled == 'true'
+        shell: bash
+        env:
+          ROLLOUT_API_KEY: ${{ secrets.ROLLOUT_API_KEY }}
+          ROBLOSECURITY: ${{ secrets.ROBLOSECURITY }}
+          ROLLOUT_TEST_UNIVERSE_ID: ${{ secrets.ROLLOUT_TEST_UNIVERSE_ID }}
+        run: |
+          set -euo pipefail
+          # Run outside the checkout: no project, state or repository .env is needed.
+          mkdir -p "$RUNNER_TEMP/live-check"
+          cd "$RUNNER_TEMP/live-check"
+          status=0
+          "$GITHUB_WORKSPACE/target/release/rollout" check --universe "$ROLLOUT_TEST_UNIVERSE_ID" --json > "$RUNNER_TEMP/live-check.json" || status=$?
+          if [[ "$status" != 0 && "$status" != 1 ]]; then
+            exit "$status"
+          fi
+          # A setup error also exits 1, but has no report and must not open a desync issue.
+          test -s "$RUNNER_TEMP/live-check.json"
+          jq -e 'has("kinds") and (.healthy | type == "boolean")' "$RUNNER_TEMP/live-check.json" > /dev/null
+          printf 'status=%s\n' "$status" >> "$GITHUB_OUTPUT"
+          if [[ "$status" == 1 ]]; then
+            text_status=0
+            "$GITHUB_WORKSPACE/target/release/rollout" check --universe "$ROLLOUT_TEST_UNIVERSE_ID" > "$RUNNER_TEMP/live-check.txt" || text_status=$?
+            if [[ "$text_status" != 0 && "$text_status" != 1 ]] || [[ ! -s "$RUNNER_TEMP/live-check.txt" ]]; then
+              exit 1
+            fi
+          fi
+
+      - name: Upload live check report
+        if: always() && steps.secrets.outputs.enabled == 'true'
+        uses: actions/upload-artifact@v4
+        with:
+          name: live-check
+          path: |
+            ${{ runner.temp }}/live-check.json
+            ${{ runner.temp }}/live-check.txt
+          if-no-files-found: ignore
+
+      - name: Open or update live desync issue
+        if: steps.secrets.outputs.enabled == 'true' && steps.live.outputs.status == '1'
+        shell: bash
+        run: |
+          set -euo pipefail
+          gh label create live-desync --description "Live API fields differ from resource definitions" --color D93F0B --force
+          gh issue list --state open --label live-desync --limit 1 --json number > "$RUNNER_TEMP/live-issues.json"
+          issue_number="$(jq -r '.[0].number // empty' "$RUNNER_TEMP/live-issues.json")"
+          if [[ -n "$issue_number" ]]; then
+            gh issue edit "$issue_number" --title "Live API definition mismatch" --add-label live-desync --body-file "$RUNNER_TEMP/live-check.txt"
+          else
+            gh issue create --title "Live API definition mismatch" --label live-desync --body-file "$RUNNER_TEMP/live-check.txt"
+          fi

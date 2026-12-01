@@ -556,9 +556,6 @@ fn collect_section_properties(
     out: &mut Vec<(String, String)>,
 ) {
     for (path, _) in leaves(value) {
-        if path == "extra" || path.starts_with("extra.") {
-            continue;
-        }
         if definition.property(&path).is_none() {
             continue;
         }
@@ -573,7 +570,7 @@ fn collect_section_properties(
 /// [`cookie_properties`].
 ///
 /// Singletons: the leaves of the section named by the kind. Other kinds: the leaves under each
-/// label of the section. Leaves that match no property, and the key `extra`, are ignored here;
+/// label of the section. Leaves that match no property are ignored here;
 /// validating them is the plan's job.
 pub fn properties_set(
     definitions: &[Definition],

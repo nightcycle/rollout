@@ -12,7 +12,7 @@ use rollout_resources::{Definition, PropertyKind};
 use serde_json::{Value, json};
 
 use crate::api::print_warnings;
-use crate::context::{Loaded, load_context};
+use crate::context::{Loaded, load_context, no_environment_message};
 
 #[derive(Debug, Args)]
 pub struct PlanArgs {
@@ -49,17 +49,11 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     .await
     {
         Ok(Loaded::Ready(context)) => context,
-        Ok(Loaded::NoEnvironment { branch }) => {
-            let _ = match branch {
-                Some(branch) => writeln!(
-                    out,
-                    "no environment matches the branch `{branch}`; nothing to do"
-                ),
-                None => writeln!(
-                    out,
-                    "no environment matches (the git branch is unknown); nothing to do"
-                ),
-            };
+        Ok(Loaded::NoEnvironment {
+            branch,
+            environments,
+        }) => {
+            let _ = writeln!(out, "{}", no_environment_message(&branch, &environments));
             return 0;
         }
         Err(message) => {

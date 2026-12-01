@@ -3,7 +3,7 @@
 use std::sync::{Arc, OnceLock};
 use std::time::Duration;
 
-use rollout_client::{Client, Credentials, Secret};
+use rollout_client::{Client, CookiePolicy, Credentials, Secret};
 use rollout_http::testing::{FakeClock, FakeTransport, RoutedTransport};
 use rollout_http::{HttpRequest, RetryPolicy, Sender};
 use rollout_resources::{Definition, builtin};
@@ -21,7 +21,11 @@ fn spec() -> Arc<Spec> {
         .clone()
 }
 
-fn test_client<T: rollout_http::Transport>(transport: T) -> Client<T, FakeClock> {
+fn test_client_with<T: rollout_http::Transport>(
+    transport: T,
+    credentials: Credentials,
+    policy: CookiePolicy,
+) -> Client<T, FakeClock> {
     let sender = Sender::new(
         transport,
         FakeClock::new(),
@@ -32,11 +36,18 @@ fn test_client<T: rollout_http::Transport>(transport: T) -> Client<T, FakeClock>
             max_retry_after: Duration::ZERO,
         },
     );
-    let credentials = Credentials {
+    Client::new(spec(), sender, credentials).with_cookie_policy(policy)
+}
+
+fn both_credentials() -> Credentials {
+    Credentials {
         api_key: Some(Secret::new(KEY)),
         cookie: Some(Secret::new(COOKIE)),
-    };
-    Client::new(spec(), sender, credentials)
+    }
+}
+
+fn test_client<T: rollout_http::Transport>(transport: T) -> Client<T, FakeClock> {
+    test_client_with(transport, both_credentials(), CookiePolicy::Allow)
 }
 
 pub fn client() -> (TestClient, FakeTransport) {
@@ -48,6 +59,23 @@ pub fn client() -> (TestClient, FakeTransport) {
 pub fn routed_client() -> (RoutedClient, RoutedTransport) {
     let transport = RoutedTransport::new();
     (test_client(transport.clone()), transport)
+}
+
+/// Like [`routed_client`], with a key and no cookie, or a key and a cookie the policy forbids.
+pub fn routed_client_without_cookie(
+    with_cookie_but_key_only: bool,
+) -> (RoutedClient, RoutedTransport) {
+    let transport = RoutedTransport::new();
+    let client = if with_cookie_but_key_only {
+        test_client_with(transport.clone(), both_credentials(), CookiePolicy::KeyOnly)
+    } else {
+        let credentials = Credentials {
+            api_key: Some(Secret::new(KEY)),
+            cookie: None,
+        };
+        test_client_with(transport.clone(), credentials, CookiePolicy::Allow)
+    };
+    (client, transport)
 }
 
 pub fn definition(kind: &str) -> Definition {

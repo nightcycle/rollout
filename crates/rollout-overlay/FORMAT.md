@@ -59,8 +59,11 @@ or removed canonical IDs, excluding newly added ones. Comparison includes raw
 operation objects, so edits to response schemas and other unindexed metadata
 are recorded too. Both lists are sorted.
 
-The binary loads the current working directory's `patches` before running its
-commands. `patch check` lists origin, active/stale status and reason, returning
-1 if any spec overlay is stale. Resources-only overlays are listed as active.
+The binary loads the project's `patches` folder before running its commands
+(the current directory's, unless `--project` says otherwise). `patch check`
+lists origin, active/stale status and reason, returning 1 if any overlay is
+stale. An overlay is stale when its spec part no longer changes the spec and
+its `resources` part no longer changes any definition, with every other
+overlay applied.
 `api describe` prints overlay provenance and the undocumented marker when
 applicable; its JSON form includes `patched_by` and `undocumented` fields.

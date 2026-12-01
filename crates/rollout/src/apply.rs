@@ -11,7 +11,7 @@ use rollout_http::{Clock, Transport};
 use serde_json::{Value, json};
 
 use crate::api::print_warnings;
-use crate::context::{Loaded, load_context};
+use crate::context::{Loaded, load_context, no_environment_message};
 use crate::import::rfc3339_utc;
 use crate::plan::{engine_message, plan_json, print_text};
 
@@ -81,18 +81,12 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     .await
     {
         Ok(Loaded::Ready(context)) => context,
-        Ok(Loaded::NoEnvironment { branch }) => {
+        Ok(Loaded::NoEnvironment {
+            branch,
+            environments,
+        }) => {
             let human: &mut dyn Write = if args.json { err } else { out };
-            let _ = match branch {
-                Some(branch) => writeln!(
-                    human,
-                    "no environment matches the branch `{branch}`; nothing to do"
-                ),
-                None => writeln!(
-                    human,
-                    "no environment matches (the git branch is unknown); nothing to do"
-                ),
-            };
+            let _ = writeln!(human, "{}", no_environment_message(&branch, &environments));
             if args.json {
                 print_json(Value::Null, None, out);
             }

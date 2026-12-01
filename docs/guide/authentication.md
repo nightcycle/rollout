@@ -59,7 +59,7 @@ Without a cookie, a plan skips a cookie-only property with a reason:
 ? genre: skipped (this operation only accepts a cookie; set ROBLOSECURITY)
 ```
 
-An `apply` does not check ahead of time. A write that needs a cookie you have not set fails for that resource, and the other resources go on. Run `rollout doctor` first.
+A change that only a cookie can write, when you have not set one, stays in the plan with a note: `(apply will skip this: this operation only accepts a cookie; set ROBLOSECURITY)`. `apply` does not make that call. It lists the property as `skipped` with the same reason, the resource is not counted as failed, and the exit code is not affected. The other calls for the resource still run. Run `rollout doctor` first to see what needs a cookie.
 
 ## `auth: key-only`
 

@@ -689,6 +689,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     .collect();
                 Sent::Made(outcome, files)
             }
+            // Nothing was sent: no credential can make this call, which the plan said.
+            Err(ClientError::NeedsCredential { reason, .. }) => Sent::NotMade(reason),
             Err(error) => {
                 let status = match &error {
                     ClientError::Http { status, .. } => Some(*status),

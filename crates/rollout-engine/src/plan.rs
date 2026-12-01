@@ -5,7 +5,7 @@
 use std::collections::BTreeMap;
 use std::path::Path;
 
-use rollout_client::Client;
+use rollout_client::{CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
 use rollout_lenient::Warnings;
 use rollout_resources::{
@@ -170,6 +170,9 @@ fn nearest_property<'a>(definition: &'a Definition, name: &str) -> Option<&'a st
         .map(|(_, n)| n)
 }
 
+/// What a project file that sets `extra` is told.
+const EXTRA_MESSAGE: &str = "rollout has no pass-through fields. To use a field rollout does not know, add it as a property in a patch file under patches/ (see docs/guide/when-roblox-changes.md).";
+
 /// A desired property: its name and normalized value.
 type Desired = Vec<(String, Value)>;
 
@@ -186,11 +189,14 @@ fn parse_desired(
     }
     let mut out = Vec::new();
     for (path, leaf) in leaves(value) {
-        if path == "extra" || path.starts_with("extra.") {
-            continue;
-        }
         let here = format!("{location}.{path}");
         let Some(property) = definition.property(&path) else {
+            if path == "extra" || path.starts_with("extra.") {
+                return Err(EngineError::Invalid {
+                    location: format!("{location}.extra"),
+                    message: EXTRA_MESSAGE.to_owned(),
+                });
+            }
             let hint = match nearest_property(definition, &path) {
                 Some(near) => format!("did you mean `{near}`?"),
                 None => format!(
@@ -390,6 +396,7 @@ async fn plan_existing<T: Transport, C: Clock>(
             }),
         }
     }
+    note_missing_credentials(client, definition, &mut changes, false);
     let action = if changes.is_empty() {
         Action::None
     } else {
@@ -406,6 +413,88 @@ async fn plan_existing<T: Transport, C: Clock>(
     })
 }
 
+fn key_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The update targets that write a change, by name.
+fn update_targets_for(definition: &Definition, change: &PropertyChange) -> Vec<String> {
+    let Some(property) = definition.property(&change.name) else {
+        return Vec::new();
+    };
+    let named = property
+        .write
+        .iter()
+        .chain(property.flag_writes.iter().map(|(_, r)| r))
+        .map(|r| r.target.clone());
+    let chosen = property
+        .write_when
+        .iter()
+        .filter(|(key, _)| key_text(key) == key_text(&change.to))
+        .map(|(_, target)| target.clone());
+    let mut targets: Vec<String> = Vec::new();
+    for name in named.chain(chosen) {
+        if definition.update.iter().any(|(n, _)| *n == name) && !targets.contains(&name) {
+            targets.push(name);
+        }
+    }
+    targets
+}
+
+fn add_note(change: &mut PropertyChange, reason: &str) {
+    let skip = format!("apply will skip this: {reason}");
+    change.note = Some(match change.note.take() {
+        Some(existing) => format!("{existing}; {skip}"),
+        None => skip,
+    });
+}
+
+/// Adds a note to each change that apply would skip because no credential at hand can make the
+/// call that writes it. The change stays in the plan: the difference is real.
+fn note_missing_credentials<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    changes: &mut [PropertyChange],
+    creating: bool,
+) {
+    let options = CallOptions::default();
+    let refusal = |op: &str| match client.check_credential(op, &options) {
+        Err(ClientError::NeedsCredential { reason, .. }) => Some(reason),
+        _ => None,
+    };
+    // A creation that cannot be made is skipped whole.
+    if creating
+        && let Some(create) = &definition.create
+        && let Some(reason) = refusal(&create.op)
+    {
+        for change in changes.iter_mut() {
+            add_note(change, &reason);
+        }
+        return;
+    }
+    for change in changes.iter_mut() {
+        let made_by_create = creating
+            && definition
+                .property(&change.name)
+                .is_some_and(|p| p.write.iter().any(|r| r.target == "create"));
+        if made_by_create {
+            continue;
+        }
+        for target in update_targets_for(definition, change) {
+            let Some((_, def)) = definition.update.iter().find(|(n, _)| *n == target) else {
+                continue;
+            };
+            if let Some(reason) = refusal(&def.op) {
+                add_note(change, &reason);
+                break;
+            }
+        }
+    }
+}
+
 fn parent_id<'a>(definition: &Definition, input: &PlanInput<'a>) -> Option<&'a str> {
     match definition.parent.as_deref() {
         Some("experience") => Some(input.universe),
@@ -413,7 +502,8 @@ fn parent_id<'a>(definition: &Definition, input: &PlanInput<'a>) -> Option<&'a s
     }
 }
 
-fn plan_create(
+fn plan_create<T: Transport, C: Clock>(
+    client: &Client<T, C>,
     definition: &Definition,
     address: &str,
     desired: &Desired,
@@ -443,6 +533,7 @@ fn plan_create(
             note,
         });
     }
+    note_missing_credentials(client, definition, &mut changes, true);
     Ok(ResourcePlan {
         address: address.to_owned(),
         kind: definition.kind.clone(),
@@ -551,7 +642,7 @@ pub async fn plan<T: Transport, C: Clock>(
         let mut listed: Option<Result<Vec<LiveItem>, String>> = None;
         for (_, address, desired) in parsed {
             match input.state.resource(address) {
-                None => resources.push(plan_create(definition, address, desired, input)?),
+                None => resources.push(plan_create(client, definition, address, desired, input)?),
                 Some(bound) => {
                     let names: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
                     let item = if reads_item(definition, Some(&names)) {
