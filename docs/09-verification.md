@@ -182,7 +182,19 @@ What this settled:
 | Analytics alerts need an enrolment the sandbox does not have. | Import skips the kind with Roblox's own message. Nothing about alerts has run live. |
 | All six lists returned nothing. | Their property reads and every write are untested. |
 
-## Tests
+### `rollout check` against the sandbox on 2026-12-01
+
+The first run of the command that does this checking by itself. It makes GET requests only.
+
+| Kind | Result |
+|---|---|
+| `experience` | 24 properties read, 16 unset, 2 unavailable: the source language answered 403 because the key lacks `universe.localization:read`, and the icon cannot be found without it |
+| `places` (1 read) | 7 properties read |
+| `passes`, `products`, `badges`, `secrets`, `notifications`, `events`, `playerAttributes`, `serverAttributes`, `scoringConfigurations`, `logAttributeRules` | No items: the sandbox has none, so nothing about their properties could be checked |
+| `analyticsAlerts` | Could not be listed: 403, the sandbox is not enrolled |
+
+Nothing was missing or unreadable, and the command exited 0. Twelve of thirteen kinds could not be checked for want of something to read. Creating one of each in the sandbox, which needs the owner's go-ahead to write, is what would let this command prove their reads.
+
 ## Tests
 
 ### Unit tests
