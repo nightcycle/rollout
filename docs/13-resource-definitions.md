@@ -75,6 +75,7 @@ properties:
 | `create`, `update`, `remove` | no | How the resource is written. See "Writes". |
 | `order` | no | How the order of the kind's items is written. See "Order". |
 | `id` | no | `label` when an item's Roblox ID is the name it has in the project. See "Items named by the project". |
+| `example-label` | no | *Specified, not built yet.* For a kind named by the project: a label that is valid for it, such as `es` for a language or `156` for a translator. The generated reference uses it in the kind's example. It changes nothing rollout does. |
 
 Unknown keys anywhere in a definition are an error, so a typo is caught. So are a `default` that does not fit its property's type, a `default` on a `file` property, and an empty list where one or more entries are needed.
 
