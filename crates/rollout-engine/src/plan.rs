@@ -877,11 +877,32 @@ async fn plan_named<T: Transport, C: Clock>(
     } else {
         ItemRead::NotNeeded
     };
+    // The read's warnings are held back: when the read says the item is not there, nothing went
+    // wrong and they are dropped; any other outcome keeps them.
+    let mut read_warnings = Warnings::new();
     let existing = plan_existing(
-        client, definition, address, id, desired, None, &item, cache, input, warnings, identify,
+        client,
+        definition,
+        address,
+        id,
+        desired,
+        None,
+        &item,
+        cache,
+        input,
+        &mut read_warnings,
+        identify,
     )
-    .await?;
+    .await;
+    let existing = match existing {
+        Ok(existing) => existing,
+        Err(error) => {
+            warnings.extend(read_warnings);
+            return Err(error);
+        }
+    };
     if !(existing.gone || absent_from_list) {
+        warnings.extend(read_warnings);
         return Ok(existing.plan);
     }
     if definition.create.is_some() {

@@ -633,6 +633,8 @@ async fn an_unbound_label_that_answers_404_is_created_and_bound_with_no_id_from_
     assert_eq!(main.action, Action::Create, "{main:?}");
     assert_eq!(main.id.as_deref(), Some("Main"));
     assert!(env.writes().is_empty());
+    // Nothing went wrong, so the 404s leave no warning behind.
+    assert!(planned.warnings.is_empty(), "{:?}", planned.warnings);
 
     let env = Env::new("unbound-404-create-apply");
     // The plan finds the repository missing; once it is written, the read-back finds the draft.
@@ -713,6 +715,7 @@ async fn an_unbound_label_that_answers_404_without_a_create_is_skipped_with_the_
         "Main does not exist on Roblox, and rollout cannot create a config"
     );
     assert!(!planned.has_changes());
+    assert!(planned.warnings.is_empty(), "{:?}", planned.warnings);
 
     // Applying it writes nothing and binds nothing.
     let env = Env::new("unbound-404-no-create-apply");
@@ -777,6 +780,8 @@ async fn a_failure_that_is_not_a_404_does_not_make_the_item_not_exist() {
             planned.resources.iter().all(|r| r.action != Action::Create),
             "{status}"
         );
+        // The read failed for another reason, so its warnings stay.
+        assert!(!planned.warnings.is_empty(), "{status}");
     }
 }
 

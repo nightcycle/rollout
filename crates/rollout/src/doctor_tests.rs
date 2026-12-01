@@ -634,7 +634,7 @@ fn invalid_project_environment_universe_and_failed_overlays_make_no_requests() {
             FakeTransport::new(),
             &both_credentials,
         );
-        assert_eq!(result.code, 1);
+        assert_eq!(result.code, 64);
         assert!(result.err.contains("--universe must be a string of digits"));
         assert!(result.requests.is_empty());
     }

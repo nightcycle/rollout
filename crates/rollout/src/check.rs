@@ -386,6 +386,9 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
+    if crate::bad_universe(args.universe.as_deref(), err) {
+        return crate::EXIT_USAGE;
+    }
     // Also redact local errors (for example a credential pasted into an argument or patch).
     let secrets: Vec<_> = credentials
         .api_key

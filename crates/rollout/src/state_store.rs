@@ -40,6 +40,17 @@ impl<T: Transport, C: Clock> StateStore for ProjectStore<T, C> {
         }
     }
 
+    async fn replace_lock(
+        &self,
+        lock: &LockRecord,
+        expected_owner: &str,
+    ) -> Result<bool, StoreError> {
+        match self {
+            Self::Local(store) => store.replace_lock(lock, expected_owner).await,
+            Self::DataStore(store) => store.replace_lock(lock, expected_owner).await,
+        }
+    }
+
     async fn delete_lock(&self) -> Result<(), StoreError> {
         match self {
             Self::Local(store) => store.delete_lock().await,

@@ -398,6 +398,14 @@ impl StateStore for ConflictOnWriteStore {
         self.inner.create_lock(lock).await
     }
 
+    async fn replace_lock(
+        &self,
+        lock: &LockRecord,
+        expected_owner: &str,
+    ) -> Result<bool, StoreError> {
+        self.inner.replace_lock(lock, expected_owner).await
+    }
+
     async fn delete_lock(&self) -> Result<(), StoreError> {
         self.inner.delete_lock().await
     }
@@ -477,6 +485,14 @@ impl StateStore for NoCurrentStateStore {
         self.inner.create_lock(lock).await
     }
 
+    async fn replace_lock(
+        &self,
+        lock: &LockRecord,
+        expected_owner: &str,
+    ) -> Result<bool, StoreError> {
+        self.inner.replace_lock(lock, expected_owner).await
+    }
+
     async fn delete_lock(&self) -> Result<(), StoreError> {
         self.inner.delete_lock().await
     }
@@ -549,6 +565,14 @@ impl StateStore for FailingDeleteLockStore {
 
     async fn create_lock(&self, lock: &LockRecord) -> Result<bool, StoreError> {
         self.inner.create_lock(lock).await
+    }
+
+    async fn replace_lock(
+        &self,
+        lock: &LockRecord,
+        expected_owner: &str,
+    ) -> Result<bool, StoreError> {
+        self.inner.replace_lock(lock, expected_owner).await
     }
 
     async fn delete_lock(&self) -> Result<(), StoreError> {

@@ -560,7 +560,7 @@ fn universe_must_be_digits() {
         let dir = Dir::new();
         let router = scenario("100", "VIP");
         let result = dir.import(&["--env", "production", "--universe", bad], &router);
-        assert_eq!(result.code, 1, "{bad}");
+        assert_eq!(result.code, 64, "{bad}");
         assert!(
             result
                 .err
@@ -940,7 +940,7 @@ fn the_import_flags_are_part_of_the_help() {
     }
     // `--env` is required.
     let missing = dir.import(&[], &router);
-    assert_eq!(missing.code, 2);
+    assert_eq!(missing.code, 64);
     assert!(router.requests().is_empty());
 }
 

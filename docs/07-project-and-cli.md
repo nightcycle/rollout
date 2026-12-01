@@ -107,7 +107,7 @@ Flags shared by `plan` and `apply`:
 | `--json` | Machine-readable output on stdout. Human output goes to stderr. |
 | `--strict` | Turns schema warnings into errors. Not built yet. |
 | `--allow-purchases` | Permits creates that cost Robux. |
-| `--detailed-exitcode` | Exits 2 when the plan has changes. |
+| `--detailed-exitcode` | Exits 2 when the plan has changes. Exit 2 means nothing else: a command used wrongly (an unknown flag, a missing value, a bad argument) exits 64 for every command. |
 
 ## What the plan prints
 

@@ -81,6 +81,15 @@ pub trait StateStore: Send + Sync {
         lock: &LockRecord,
     ) -> impl Future<Output = Result<bool, StoreError>> + Send;
 
+    /// Replace the stored lock with `lock`, in one step, only if a lock is stored and its owner is
+    /// `expected_owner`. Returns `false`, changing nothing, when there is no lock, the lock is
+    /// someone else's, or the lock changed while this call ran.
+    fn replace_lock(
+        &self,
+        lock: &LockRecord,
+        expected_owner: &str,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send;
+
     /// Remove the lock, whoever holds it. Removing a lock that does not exist is not an error.
     fn delete_lock(&self) -> impl Future<Output = Result<(), StoreError>> + Send;
 

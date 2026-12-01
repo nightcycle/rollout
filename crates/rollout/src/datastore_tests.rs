@@ -874,6 +874,14 @@ impl StateStore for RacingFileStore {
     async fn create_lock(&self, lock: &LockRecord) -> Result<bool, StoreError> {
         self.0.create_lock(lock).await
     }
+    async fn replace_lock(
+        &self,
+        lock: &LockRecord,
+        expected_owner: &str,
+    ) -> Result<bool, StoreError> {
+        self.0.replace_lock(lock, expected_owner).await
+    }
+
     async fn delete_lock(&self) -> Result<(), StoreError> {
         self.0.delete_lock().await
     }

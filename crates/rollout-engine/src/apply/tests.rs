@@ -234,6 +234,15 @@ impl StateStore for SpyStore {
         self.inner.create_lock(lock).await
     }
 
+    async fn replace_lock(
+        &self,
+        lock: &LockRecord,
+        expected_owner: &str,
+    ) -> Result<bool, StoreError> {
+        self.note("replace_lock");
+        self.inner.replace_lock(lock, expected_owner).await
+    }
+
     async fn delete_lock(&self) -> Result<(), StoreError> {
         self.note("delete_lock");
         self.inner.delete_lock().await
@@ -2013,8 +2022,21 @@ async fn a_long_apply_renews_its_lock_and_finishes() {
     assert!(expiries[0] > NOW + 600, "{expiries:?}");
     assert!(expiries[1] > expiries[0], "{expiries:?}");
     assert!(expiries[2] > expiries[1], "{expiries:?}");
-    let creates = h.store.log().iter().filter(|l| *l == "create_lock").count();
-    assert!(creates > 1, "no renewal was made: {:?}", h.store.log());
+    let log = h.store.log();
+    let renewals = log.iter().filter(|l| *l == "replace_lock").count();
+    assert!(renewals > 0, "no renewal was made: {log:?}");
+    // A renewal replaces the lock in one step: the only create is the first, and the only delete
+    // is the release at the end.
+    assert_eq!(
+        log.iter().filter(|l| *l == "create_lock").count(),
+        1,
+        "{log:?}"
+    );
+    assert_eq!(
+        log.iter().filter(|l| *l == "delete_lock").count(),
+        1,
+        "{log:?}"
+    );
     h.assert_unlocked().await;
 }
 

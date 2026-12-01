@@ -416,7 +416,7 @@ fn invalid_universe_is_usage_error_before_any_files_are_written() {
         let dir = Dir::new();
         let missing = dir.0.join("missing");
         let outcome = command(&missing, "init", &["--universe", universe]);
-        assert_eq!(outcome.code, 2, "{}", outcome.err);
+        assert_eq!(outcome.code, 64, "{}", outcome.err);
         assert!(outcome.err.contains("--universe"), "{}", outcome.err);
         assert!(outcome.out.is_empty());
         assert!(!missing.exists());
@@ -458,7 +458,7 @@ fn clap_defaults_and_empty_environment_validation() {
     assert!(!args.force);
     let dir = Dir::new();
     let outcome = dir.init(&["--env", ""]);
-    assert_eq!(outcome.code, 2);
+    assert_eq!(outcome.code, 64);
     assert!(!dir.0.join("rollout.yml").exists());
 }
 

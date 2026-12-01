@@ -182,10 +182,10 @@ fn missing_project_and_unknown_environment_match_state_errors() {
 fn environment_and_format_usage_errors() {
     let project = Project::with("");
     let result = outputs(&project, &[]);
-    assert_eq!(result.code, 2);
+    assert_eq!(result.code, 64);
     assert!(result.err.contains("--env <NAME>"));
     let result = outputs(&project, &["--env", "production", "--format", "toml"]);
-    assert_eq!(result.code, 2);
+    assert_eq!(result.code, 64);
     assert!(result.err.contains("invalid value 'toml'"));
 }
 

@@ -50,6 +50,9 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
+    if crate::bad_universe(args.universe.as_deref(), err) {
+        return crate::EXIT_USAGE;
+    }
     match diagnose(&args, credentials, transport, clock).await {
         Ok(report) => {
             if report.state == StateBackend::DataStore {

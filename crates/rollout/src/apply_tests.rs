@@ -360,7 +360,7 @@ fn json_is_one_object_and_reuses_the_plan_json_shape() {
 fn json_requires_yes_even_if_the_project_does_not_exist() {
     let p = Project::new();
     let result = p.apply(&["--json"], "yes\n", &RoutedTransport::new(), &[]);
-    assert_eq!(result.code, 2);
+    assert_eq!(result.code, 64);
     assert_eq!(result.err, "error: --json needs --yes\n");
     assert!(result.out.is_empty());
 }
@@ -660,7 +660,9 @@ fn universe_is_an_assertion_and_mismatches_fail_before_any_request() {
             &RoutedTransport::new(),
             &[],
         );
-        assert_eq!(result.code, 1);
+        // A universe that is not the project's is a failed run; one that is not digits is usage.
+        let expected = if universe == "200" { 1 } else { 64 };
+        assert_eq!(result.code, expected, "{universe}");
         assert!(result.err.contains("error: --universe"));
         assert!(result.out.is_empty());
         assert!(result.requests.is_empty());

@@ -131,7 +131,7 @@ fn param_without_equals_is_an_error() {
     assert!(parse_param("novalue").is_err());
     assert!(parse_param("=5").is_err());
     let result = run_plain(&["api", "call", UNIVERSE, "-p", "novalue"]);
-    assert_eq!(result.code, 2);
+    assert_eq!(result.code, 64);
 }
 
 // ------------------------------------------------------------ list
@@ -579,14 +579,48 @@ fn body_and_body_file_conflict() {
         "--body-file",
         "x.json",
     ]);
-    assert_eq!(result.code, 2);
+    assert_eq!(result.code, 64);
     assert!(result.err.contains("cannot be used with"), "{}", result.err);
+}
+
+#[test]
+fn an_unknown_flag_exits_64_for_every_command_and_help_exits_0() {
+    // Exit 2 belongs to `plan --detailed-exitcode` alone, so a mistyped flag must not use it.
+    assert_eq!(EXIT_USAGE, 64);
+    let commands: [&[&str]; 11] = [
+        &["plan"],
+        &["apply"],
+        &["import"],
+        &["doctor"],
+        &["check"],
+        &["state"],
+        &["outputs"],
+        &["patch", "check"],
+        &["init"],
+        &["spec"],
+        &["api", "list"],
+    ];
+    for command in commands {
+        let mut args: Vec<&str> = Vec::new();
+        args.extend_from_slice(command);
+        args.push("--no-such-flag");
+        let result = exec(&args, FakeTransport::new());
+        assert_eq!(result.code, 64, "{command:?}: {}", result.err);
+        assert!(result.requests().is_empty(), "{command:?}");
+    }
+    for command in [&["plan"][..], &["state"][..], &[][..]] {
+        let mut args: Vec<&str> = Vec::new();
+        args.extend_from_slice(command);
+        args.push("--help");
+        let result = exec(&args, FakeTransport::new());
+        assert_eq!(result.code, 0, "{command:?}: {}", result.err);
+    }
 }
 
 #[test]
 fn invalid_inline_body_is_a_usage_error() {
     let result = run_plain(&["api", "call", KEY_PATCH, "--body", "{nope"]);
-    assert_eq!(result.code, 2);
+    assert_eq!(result.code, 64);
 }
 
 #[test]

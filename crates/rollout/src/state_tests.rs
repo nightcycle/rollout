@@ -613,7 +613,7 @@ fn env_flag_is_required() {
     let project = Project::with_yml(BASE);
     for subcommand in ["show", "history", "unlock"] {
         let result = project.state(subcommand, &[]);
-        assert_eq!(result.code, 2, "{subcommand}: {}", result.err);
+        assert_eq!(result.code, 64, "{subcommand}: {}", result.err);
         assert!(result.out.is_empty(), "{subcommand}");
         assert!(result.err.contains("--env"), "{subcommand}: {}", result.err);
         assert!(result.requests().is_empty(), "{subcommand}");
@@ -913,13 +913,13 @@ fn rollback_requires_env_and_revision() {
     let project = Project::with_yml(BASE);
 
     let missing_env = project.state("rollback", &["0000000005"]);
-    assert_eq!(missing_env.code, 2, "{}", missing_env.err);
+    assert_eq!(missing_env.code, 64, "{}", missing_env.err);
     assert!(missing_env.out.is_empty());
     assert!(missing_env.err.contains("--env"), "{}", missing_env.err);
     assert!(missing_env.requests().is_empty());
 
     let missing_revision = project.state("rollback", &["--env", "production"]);
-    assert_eq!(missing_revision.code, 2, "{}", missing_revision.err);
+    assert_eq!(missing_revision.code, 64, "{}", missing_revision.err);
     assert!(missing_revision.out.is_empty());
     assert!(
         missing_revision.err.contains("REVISION"),
@@ -1097,10 +1097,10 @@ fn mv_with_a_live_lock_names_the_holder_and_leaves_everything() {
 fn mv_needs_both_addresses_and_an_environment_and_validates_the_environment() {
     let project = project_with_sample_state();
     let no_env = project.state("mv", &["passes.vip", "passes.founder"]);
-    assert_eq!(no_env.code, 2, "{}", no_env.err);
+    assert_eq!(no_env.code, 64, "{}", no_env.err);
     assert!(no_env.err.contains("--env"), "{}", no_env.err);
     let one_address = project.state("mv", &["passes.vip", "--env", "production"]);
-    assert_eq!(one_address.code, 2, "{}", one_address.err);
+    assert_eq!(one_address.code, 64, "{}", one_address.err);
     assert!(one_address.err.contains("<TO>") || one_address.err.contains("TO"));
     let unknown = project.state("mv", &["passes.vip", "passes.founder", "--env", "qa"]);
     assert_eq!(unknown.code, 1);
@@ -1275,12 +1275,12 @@ fn unbind_refuses_an_unbound_address_a_singleton_and_no_state_at_all() {
 fn bind_and_unbind_need_their_arguments_and_a_known_environment() {
     let project = project_with_sample_state();
     let no_env = project.state("bind", &["assets.logo", "1"]);
-    assert_eq!(no_env.code, 2, "{}", no_env.err);
+    assert_eq!(no_env.code, 64, "{}", no_env.err);
     assert!(no_env.err.contains("--env"), "{}", no_env.err);
     let no_id = project.state("bind", &["assets.logo", "--env", "production"]);
-    assert_eq!(no_id.code, 2, "{}", no_id.err);
+    assert_eq!(no_id.code, 64, "{}", no_id.err);
     let no_address = project.state("unbind", &["--env", "production"]);
-    assert_eq!(no_address.code, 2, "{}", no_address.err);
+    assert_eq!(no_address.code, 64, "{}", no_address.err);
     for (subcommand, args) in [
         ("bind", vec!["assets.logo", "1", "--env", "qa"]),
         ("unbind", vec!["passes.vip", "--env", "qa"]),

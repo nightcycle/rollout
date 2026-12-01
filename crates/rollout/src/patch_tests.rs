@@ -358,23 +358,23 @@ fn a_malformed_reference_lists_the_valid_names() {
 }
 
 #[test]
-fn usage_errors_exit_two() {
+fn usage_errors_exit_64() {
     let project = Project::new();
     let result = project.patch_new(&["x", "--property", "pass.price"]);
     assert_refused(
         &result,
         &project,
-        2,
+        64,
         &["--read, --write or --omitted-when-unset"],
     );
     for name in ["", "a b", "a.b", "../x", &"a".repeat(65)] {
         let result = project.patch_new(&[name, "--property", "pass.price", "--read", "main:/a"]);
-        assert_refused(&result, &project, 2, &["not a valid patch name"]);
+        assert_refused(&result, &project, 64, &["not a valid patch name"]);
     }
     let result = project.patch_new(&["x", "--property", "price", "--read", "main:/a"]);
-    assert_refused(&result, &project, 2, &["<kind>.<property>"]);
+    assert_refused(&result, &project, 64, &["<kind>.<property>"]);
     let result = project.patch_new(&["x", "--read", "main:/a"]);
-    assert_refused(&result, &project, 2, &[]);
+    assert_refused(&result, &project, 64, &[]);
     let result = project.patch_new(&[
         &"a".repeat(64),
         "--property",

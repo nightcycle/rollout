@@ -309,6 +309,65 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
         }
     }
 
+    async fn replace_lock(
+        &self,
+        lock: &LockRecord,
+        expected_owner: &str,
+    ) -> Result<bool, StoreError> {
+        let params = self.entry_params(&self.names.lock_entry);
+        let outcome = match self
+            .client
+            .call(
+                OP_GET_ENTRY,
+                &params,
+                CallBody::None,
+                &CallOptions::default(),
+            )
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(ClientError::Http { status: 404, .. }) => return Ok(false),
+            Err(err) => return Err(StoreError::Io(err.to_string())),
+        };
+        let obj = response_object(outcome.json, "lock entry")?;
+        let Some(value) = obj.get("value") else {
+            return Err(StoreError::Corrupt(
+                "lock entry response is missing `value`".to_owned(),
+            ));
+        };
+        if parse_lock_value(value)?.owner != expected_owner {
+            return Ok(false);
+        }
+        let etag = extract_etag(&obj)?;
+
+        // The update is conditional on the version just read, so a lock that changed in between
+        // is not overwritten.
+        let body = CallBody::Json(json!({ "etag": etag, "value": lock_to_value(lock) }));
+        match self
+            .client
+            .call(OP_UPDATE_ENTRY, &params, body, &CallOptions::default())
+            .await
+        {
+            Ok(_) => Ok(true),
+            Err(err) => {
+                if let ClientError::Http {
+                    status,
+                    code,
+                    message,
+                    ..
+                } = &err
+                    && matches!(
+                        classify_write_failure(*status, code.as_deref(), message),
+                        WriteFailure::Conflict | WriteFailure::NotFound
+                    )
+                {
+                    return Ok(false);
+                }
+                Err(StoreError::Io(err.to_string()))
+            }
+        }
+    }
+
     async fn delete_lock(&self) -> Result<(), StoreError> {
         let params = self.entry_params(&self.names.lock_entry);
         match self

@@ -91,8 +91,28 @@ fn spec_line(pin: &str) -> String {
     }
 }
 
+/// The exit code for a command used wrongly: an unknown flag, a missing value, a bad argument.
+/// It is not 2, which `plan --detailed-exitcode` uses for "the plan has changes", so a job that
+/// mistypes a flag cannot read it as a plan with changes.
+pub const EXIT_USAGE: i32 = 64;
+
+/// Says, on `err`, that `--universe` is not a string of digits, and returns true when it is not.
+pub(crate) fn bad_universe(universe: Option<&str>, err: &mut dyn Write) -> bool {
+    match universe {
+        Some(value) if value.is_empty() || !value.bytes().all(|byte| byte.is_ascii_digit()) => {
+            let _ = writeln!(
+                err,
+                "error: --universe must be a string of digits, got `{value}`"
+            );
+            true
+        }
+        _ => false,
+    }
+}
+
 /// Runs the command line and returns the process exit code: 0 for success,
-/// 1 when the command ran and failed, 2 for a usage error.
+/// 1 when the command ran and failed, 64 for a usage error. 2 is used only by
+/// `plan --detailed-exitcode`, when the plan has changes.
 pub async fn run<T: Transport, C: Clock>(
     args: impl IntoIterator<Item = String>,
     env: &dyn Fn(&str) -> Option<String>,
@@ -233,7 +253,12 @@ async fn run_command<T: Transport, C: Clock>(
             } else {
                 let _ = write!(out, "{text}");
             }
-            return error.exit_code();
+            // Help and the version go to standard output and exit 0; every real error is usage.
+            return if error.use_stderr() {
+                EXIT_USAGE
+            } else {
+                error.exit_code()
+            };
         }
     };
     let (version, command) = (cli.version, cli.command);
@@ -352,10 +377,10 @@ async fn run_command<T: Transport, C: Clock>(
             | Command::State(_)
             | Command::Apply(_)
             | Command::Outputs(_),
-        ) => 2,
+        ) => EXIT_USAGE,
         None => {
             let _ = write!(err, "{}", Cli::command().render_help());
-            2
+            EXIT_USAGE
         }
     }
 }

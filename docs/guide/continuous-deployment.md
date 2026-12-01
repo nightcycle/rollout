@@ -142,7 +142,8 @@ rollout plan --env staging --detailed-exitcode
 |---|---|
 | 0 | The completed plan has no changes. It may still contain skipped properties. |
 | 1 | The command failed, for example because the project or state could not be loaded. |
-| 2 | The completed plan has changes. Argument parsing errors also exit 2, so check that a plan was produced before treating this as success. |
+| 2 | The completed plan has changes. Nothing else exits 2. |
+| 64 | The command was used wrongly: an unknown flag, a missing value, or a bad argument. Nothing ran. A job that mistypes a flag cannot mistake this for a plan with changes. |
 
 Without the detailed flag, a completed plan exits 0 whether it has changes or not. Save standard output as the plan and standard error as its diagnostics, and upload both as CI artifacts for reviewers. The example below also prints both in the job log. If another program needs the report, JSON is available:
 
@@ -170,7 +171,7 @@ experience: updated
 Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.
 ```
 
-Exit 0 means no resource or order write was reported as failed. Skips and `unconfirmed` values still allow exit 0; read them before declaring a deployment complete. Exit 1 covers a failed resource or order write, setup or state errors, a held lock, declined confirmation, and no terminal to ask when `--yes` is missing. Usage errors exit 2; requesting JSON without `--yes` also exits 2. To keep a machine-readable report, use both flags:
+Exit 0 means no resource or order write was reported as failed. Skips and `unconfirmed` values still allow exit 0; read them before declaring a deployment complete. Exit 1 covers a failed resource or order write, setup or state errors, a held lock, declined confirmation, and no terminal to ask when `--yes` is missing. Usage errors exit 64; requesting JSON without `--yes` also exits 64. To keep a machine-readable report, use both flags:
 
 ```
 rollout apply --env staging --yes --json
@@ -189,7 +190,7 @@ error: another apply holds the lock on staging (owner other-run, expires 2027-01
 Some changes may have been made before this error. Run rollout plan to see where things stand.
 ```
 
-The lock lasts ten minutes, and apply renews it as it runs: when less than half of it remains, before each resource and before each wait for an operation. A run that finds its lock gone or taken by someone else stops before its next write, leaves that lock alone, and reports that another run may be writing. Keep CI concurrency control as well, including for long jobs; the example does not cancel a running deploy when a newer push arrives.
+The lock lasts ten minutes, and apply renews it as it runs: when less than half of it remains, before each resource and before each wait for an operation. A renewal replaces the lock in one step, so there is never a moment with no lock for another run to take. A run that finds its lock gone or taken by someone else stops before its next write, leaves that lock alone, and reports that another run may be writing. Keep CI concurrency control as well, including for long jobs; the example does not cancel a running deploy when a newer push arrives.
 
 A killed run can leave its lock behind. Once you know the run has stopped:
 
@@ -222,7 +223,7 @@ rollout check --env staging
 
 It sends GET requests only, uses the project's patches, and neither reads nor writes state. It checks definitions rather than comparing live values with your desired settings. By default it visits every kind and reads up to five items per non-singleton kind, in list order. Use `--kind` to select kinds, `--limit` to change that count, and `--json` for a JSON report.
 
-The report counts `ok`, `unset`, `missing`, `unreadable` and `unavailable` properties. Missing or unreadable fields make it exit 1. No such mismatch means exit 0, even when reads were unavailable, a list was empty, or Roblox cannot list a kind; read the final count of kinds that could not be checked. Setup errors also exit 1, without a report; argument parsing errors exit 2.
+The report counts `ok`, `unset`, `missing`, `unreadable` and `unavailable` properties. Missing or unreadable fields make it exit 1. No such mismatch means exit 0, even when reads were unavailable, a list was empty, or Roblox cannot list a kind; read the final count of kinds that could not be checked. Setup errors also exit 1, without a report; usage errors exit 64.
 
 The repository's [live.yml](../../.github/workflows/live.yml) is an example of scheduling this nightly and opening or updating a `live-desync` issue. It checks that its secrets exist, builds from source, runs outside the checkout with an explicit universe, uploads reports, and validates that a JSON report exists before opening an issue for exit 1. It needs `issues: write` for that step. A project check can use `--env` as above; the repository's standalone check uses `--universe` because it needs no project.
 
@@ -298,7 +299,7 @@ jobs:
           cat "$RUNNER_TEMP/rollout-plan-errors.txt" >&2
           case "$status" in
             0|2)
-              # Usage errors also exit 2; accept it only with a completed plan.
+              # Exit 2 means only that the plan has changes; a usage error exits 64.
               grep -q '^rollout plan: staging (universe ' "$RUNNER_TEMP/rollout-plan.txt"
               grep -q '^Plan: ' "$RUNNER_TEMP/rollout-plan.txt"
               ;;

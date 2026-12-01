@@ -610,6 +610,14 @@ impl StateStore for SpyStore {
         self.inner.create_lock(lock).await
     }
 
+    async fn replace_lock(
+        &self,
+        lock: &LockRecord,
+        expected_owner: &str,
+    ) -> Result<bool, StoreError> {
+        self.inner.replace_lock(lock, expected_owner).await
+    }
+
     async fn delete_lock(&self) -> Result<(), StoreError> {
         self.inner.delete_lock().await
     }

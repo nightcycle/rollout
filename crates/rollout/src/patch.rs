@@ -86,7 +86,7 @@ pub(crate) fn run(
 ) -> i32 {
     match args.command {
         PatchCommand::Check(_) => check(loaded, out, err),
-        PatchCommand::New(_) => 2,
+        PatchCommand::New(_) => crate::EXIT_USAGE,
     }
 }
 
@@ -191,10 +191,10 @@ pub(crate) fn run_check_in_project(
     err: &mut dyn Write,
 ) -> i32 {
     let PatchCommand::Check(args) = args.command else {
-        return 2;
+        return crate::EXIT_USAGE;
     };
     let Some(project) = args.project else {
-        return 2;
+        return crate::EXIT_USAGE;
     };
     let patches = project.join("patches");
     match rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path())) {
@@ -210,7 +210,7 @@ pub(crate) fn run_check_in_project(
 struct Failure(i32, String);
 
 fn usage(message: impl Into<String>) -> Failure {
-    Failure(2, message.into())
+    Failure(crate::EXIT_USAGE, message.into())
 }
 
 fn failed(message: impl Into<String>) -> Failure {
@@ -225,7 +225,7 @@ pub(crate) fn run_new(
     err: &mut dyn Write,
 ) -> i32 {
     let PatchCommand::New(args) = args.command else {
-        return 2;
+        return crate::EXIT_USAGE;
     };
     match new_patch(&args, now(), out) {
         Ok(()) => 0,

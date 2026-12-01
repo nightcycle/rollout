@@ -62,16 +62,10 @@ pub(crate) async fn run<T: Transport, C: Clock>(
 ) -> i32 {
     if args.json && !args.yes {
         let _ = writeln!(err, "error: --json needs --yes");
-        return 2;
+        return crate::EXIT_USAGE;
     }
-    if let Some(universe) = &args.universe
-        && (universe.is_empty() || !universe.chars().all(|c| c.is_ascii_digit()))
-    {
-        let _ = writeln!(
-            err,
-            "error: --universe must be a string of digits, got `{universe}`"
-        );
-        return 1;
+    if crate::bad_universe(args.universe.as_deref(), err) {
+        return crate::EXIT_USAGE;
     }
     let mut context = match load_context(
         &args.project,

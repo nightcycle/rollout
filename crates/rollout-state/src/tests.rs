@@ -649,6 +649,14 @@ impl StateStore for RacingLockStore {
         self.inner.create_lock(lock).await
     }
 
+    async fn replace_lock(
+        &self,
+        lock: &LockRecord,
+        expected_owner: &str,
+    ) -> Result<bool, StoreError> {
+        self.inner.replace_lock(lock, expected_owner).await
+    }
+
     async fn delete_lock(&self) -> Result<(), StoreError> {
         self.inner.delete_lock().await
     }
@@ -722,6 +730,145 @@ async fn renew_lock_refuses_another_owners_lock_and_no_lock() {
     let lock = acquire_lock(&store, "bob", 100, 60, None).await.unwrap();
     assert!(!renew_lock(&store, "alice", 130, 60).await.unwrap());
     assert_eq!(store.read_lock().await.unwrap(), Some(lock));
+}
+
+fn lock_for(owner: &str, expires_at: u64) -> LockRecord {
+    LockRecord {
+        owner: owner.to_owned(),
+        acquired_at: 100,
+        expires_at,
+        note: Some("note".to_owned()),
+    }
+}
+
+async fn run_replace_lock_contract<S: StateStore>(store: &S) {
+    // No lock: nothing is stored, and the answer is false.
+    assert!(
+        !store
+            .replace_lock(&lock_for("alice", 200), "alice")
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.read_lock().await.unwrap(), None);
+
+    // A lock owned by this run is replaced, and its expiry moves.
+    assert!(store.create_lock(&lock_for("alice", 160)).await.unwrap());
+    assert!(
+        store
+            .replace_lock(&lock_for("alice", 250), "alice")
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        store.read_lock().await.unwrap(),
+        Some(lock_for("alice", 250))
+    );
+
+    // A lock owned by someone else is left alone.
+    store.delete_lock().await.unwrap();
+    assert!(store.create_lock(&lock_for("bob", 300)).await.unwrap());
+    assert!(
+        !store
+            .replace_lock(&lock_for("alice", 999), "alice")
+            .await
+            .unwrap()
+    );
+    assert_eq!(store.read_lock().await.unwrap(), Some(lock_for("bob", 300)));
+}
+
+#[tokio::test]
+async fn memory_store_replaces_a_lock_only_for_its_owner() {
+    run_replace_lock_contract(&MemoryStore::new()).await;
+}
+
+#[tokio::test]
+async fn file_store_replaces_a_lock_only_for_its_owner() {
+    let temp = TempDir::new("replace-lock");
+    run_replace_lock_contract(&FileStore::new(temp.path())).await;
+    // The temporary file used for the rename is not left behind.
+    let leftovers: Vec<_> = std::fs::read_dir(temp.path())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.ends_with(".tmp"))
+        .collect();
+    assert!(leftovers.is_empty(), "{leftovers:?}");
+}
+
+/// A store that fails the test if the lock is ever deleted.
+struct NoDeleteStore {
+    inner: MemoryStore,
+    deletes: AtomicU64,
+}
+
+impl StateStore for NoDeleteStore {
+    async fn read(&self) -> Result<Option<Versioned<State>>, StoreError> {
+        self.inner.read().await
+    }
+
+    async fn write(&self, state: &State, expected: Option<&str>) -> Result<String, StoreError> {
+        self.inner.write(state, expected).await
+    }
+
+    async fn read_lock(&self) -> Result<Option<LockRecord>, StoreError> {
+        self.inner.read_lock().await
+    }
+
+    async fn create_lock(&self, lock: &LockRecord) -> Result<bool, StoreError> {
+        self.inner.create_lock(lock).await
+    }
+
+    async fn replace_lock(
+        &self,
+        lock: &LockRecord,
+        expected_owner: &str,
+    ) -> Result<bool, StoreError> {
+        self.inner.replace_lock(lock, expected_owner).await
+    }
+
+    async fn delete_lock(&self) -> Result<(), StoreError> {
+        self.deletes.fetch_add(1, Ordering::Relaxed);
+        Err(StoreError::Io(
+            "the lock was deleted during a renewal".to_owned(),
+        ))
+    }
+
+    async fn history(&self) -> Result<Vec<Revision>, StoreError> {
+        self.inner.history().await
+    }
+
+    async fn read_version(&self, version: &str) -> Result<Option<State>, StoreError> {
+        self.inner.read_version(version).await
+    }
+}
+
+#[tokio::test]
+async fn renewing_a_lock_never_leaves_a_moment_with_no_lock() {
+    let store = NoDeleteStore {
+        inner: MemoryStore::new(),
+        deletes: AtomicU64::new(0),
+    };
+    assert!(
+        store
+            .inner
+            .create_lock(&lock_for("alice", 160))
+            .await
+            .unwrap()
+    );
+    assert!(renew_lock(&store, "alice", 130, 60).await.unwrap());
+    assert_eq!(store.deletes.load(Ordering::Relaxed), 0);
+    let held = store.read_lock().await.unwrap().unwrap();
+    assert_eq!(held.expires_at, 190);
+    assert_eq!(held.acquired_at, 100);
+}
+
+#[tokio::test]
+async fn file_store_renewal_extends_the_expiry_in_place() {
+    let temp = TempDir::new("renew-file");
+    let store = FileStore::new(temp.path());
+    acquire_lock(&store, "alice", 100, 60, None).await.unwrap();
+    assert!(renew_lock(&store, "alice", 130, 60).await.unwrap());
+    assert_eq!(store.read_lock().await.unwrap().unwrap().expires_at, 190);
+    assert!(!renew_lock(&store, "bob", 130, 60).await.unwrap());
 }
 
 #[tokio::test]

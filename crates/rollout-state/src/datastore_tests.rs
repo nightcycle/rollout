@@ -560,6 +560,115 @@ async fn lock_create_success_and_conflicts() {
     );
 }
 
+fn lock_response(owner: &str, etag: &str, expires_at: u64) -> serde_json::Value {
+    json!({
+        "etag": etag,
+        "value": {
+            "owner": owner,
+            "acquiredAt": 1000,
+            "expiresAt": expires_at,
+            "note": null
+        }
+    })
+}
+
+fn renewed_lock() -> LockRecord {
+    LockRecord {
+        owner: "alice".to_owned(),
+        acquired_at: 1000,
+        expires_at: 1900,
+        note: None,
+    }
+}
+
+#[tokio::test]
+async fn replace_lock_updates_conditionally_on_the_version_it_read() {
+    let (backend, transport) = default_backend();
+    transport.push_json(200, lock_response("alice", "lock-v7", 1300));
+    transport.push_json(200, lock_response("alice", "lock-v8", 1900));
+
+    assert!(
+        backend
+            .replace_lock(&renewed_lock(), "alice")
+            .await
+            .unwrap()
+    );
+
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(requests[0].method, Method::Get);
+    assert_eq!(requests[1].method, Method::Patch);
+    assert_eq!(
+        requests[1].url,
+        format!("{}/entries/lock", base_url("rollout"))
+    );
+    assert_eq!(
+        requests[1].body,
+        Some(Body::Json(json!({
+            "etag": "lock-v7",
+            "value": {
+                "owner": "alice",
+                "acquiredAt": 1000,
+                "expiresAt": 1900
+            }
+        })))
+    );
+    // The lock is never deleted.
+    assert!(requests.iter().all(|r| r.method != Method::Delete));
+}
+
+#[tokio::test]
+async fn replace_lock_returns_false_on_a_conflict_with_the_version() {
+    for status in [409, 412, 404] {
+        let (backend, transport) = default_backend();
+        transport.push_json(200, lock_response("alice", "lock-v7", 1300));
+        transport.push_json(status, json!({ "message": "the entry changed" }));
+        assert!(
+            !backend
+                .replace_lock(&renewed_lock(), "alice")
+                .await
+                .unwrap(),
+            "{status}"
+        );
+        assert_eq!(transport.requests().len(), 2);
+    }
+}
+
+#[tokio::test]
+async fn replace_lock_leaves_another_owners_or_a_missing_lock_alone() {
+    let (backend, transport) = default_backend();
+    transport.push_json(200, lock_response("bob", "lock-v7", 1300));
+    transport.push_json(404, json!({ "message": "not found" }));
+
+    assert!(
+        !backend
+            .replace_lock(&renewed_lock(), "alice")
+            .await
+            .unwrap()
+    );
+    assert!(
+        !backend
+            .replace_lock(&renewed_lock(), "alice")
+            .await
+            .unwrap()
+    );
+    let requests = transport.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests.iter().all(|r| r.method == Method::Get));
+}
+
+#[tokio::test]
+async fn replace_lock_reports_a_failed_write_as_an_error() {
+    let (backend, transport) = default_backend();
+    transport.push_json(200, lock_response("alice", "lock-v7", 1300));
+    transport.push_json(500, json!({ "message": "server error" }));
+    let err = backend
+        .replace_lock(&renewed_lock(), "alice")
+        .await
+        .unwrap_err();
+    assert!(matches!(err, StoreError::Io(_)), "{err:?}");
+}
+
 #[tokio::test]
 async fn lock_delete_success_and_404() {
     let (backend, transport) = default_backend();
