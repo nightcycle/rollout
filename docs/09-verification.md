@@ -230,6 +230,21 @@ What this settled:
 
 Not settled: whether a supported language with nothing translated has a row. The sandbox has one language. The `translation` definition has a `create` in case it has none.
 
+### Audit of every write against the pinned spec on 2026-12-01
+
+Offline, by Codex, changing nothing: each of the 54 write targets in the sixteen definitions of the time, checked against the request and response schemas of its operation for required fields and parameters, types, encodings, masks, response pointers, credentials and a read that can confirm the write. It is not a live check; it finds what a simulated Roblox cannot.
+
+| Finding | Standing |
+|---|---|
+| An asset update that changes only the file sent no `request` form field, which the form requires. The spec's prose also says an update's request names the asset. | Fixed: the update always carries `request` with the asset's ID. |
+| A create can be planned without a field the document requires: a pass, a product or a notification with no name, an analytics alert with nothing set. A `json` value can leave a required field out of one of its elements. | Being built: "What Roblox requires" in `docs/13`. |
+| The legacy experience settings `genre`, `universeAvatarType`, `universeAnimationType`, `universeCollisionType` and `universeJointPositioningType` are sent as names. The document types them as integers, where they are read and where they are written. | A read-only GET the same day returned all five, and `universeScaleType` and `universeBodyType`, as text: the document is wrong about the read, and a patch file records it. The write is untested; rollout sends what the read returns. |
+| `templateRootPlace` on the experience's Cloud update and `templatePlace` on the place's are marked required and never sent. | The same schemas call them inputs to creation only. Left as it is: a masked update names what it changes. The first live write of each settles it. |
+| An explicit `null` in the project is sent as null, also to fields the document does not mark nullable. | By design a null means "not set on Roblox". Left as it is, and listed as a known problem. |
+| A scoring configuration's `template` is written when one is created and cannot be read back. | Known, and said in the definition. |
+
+It found no missing parameter, no wrong encoding, no mask naming a field the schema lacks, no response pointer missing from its schema, and no write to a field marked read-only. Eleven operations have no response schema, so their responses could not be checked. The two localization kinds were added while it ran and were not covered.
+
 ## Tests
 
 ### Unit tests
