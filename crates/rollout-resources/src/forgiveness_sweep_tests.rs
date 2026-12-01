@@ -570,8 +570,6 @@ fn locate<'a>(root: &'a Value, path: &[Step]) -> Cell<'a> {
         let next = match (step, current) {
             (Step::Key(key), Value::Object(map)) => map.get(key),
             (Step::Index(index), Value::Array(array)) => array.get(*index),
-            (Step::Index(index), Value::Object(map)) => map.get(&index.to_string()),
-            (Step::Key(_), Value::Array(_)) => None,
             (Step::Select(key, wanted), Value::Array(array)) => {
                 array.iter().find(|v| matches_selection(v, key, wanted))
             }
@@ -741,7 +739,7 @@ fn predict(property: &PropertyDef, sources: &Sources) -> Expected {
             Read::Known(v) => {
                 return Expected {
                     value: Observed::Known(v),
-                    warnings,
+                    warnings: Vec::new(),
                 };
             }
             Read::Missing => missing.push(reference.pointer.clone()),
@@ -997,19 +995,7 @@ fn definition_minimum(definition: &Definition, sources: &Sources) -> usize {
     count + source_names.len() * 5
 }
 
-// Keep quarantine exact and visible. New kinds, pointers, or damage shapes do not
-// inherit an exemption. The ignored regression below asserts the desired contract.
-fn selection_container_finding(definition: &Definition, target: &Target, damage: &Damage) -> bool {
-    definition.kind == "experience"
-        && target.owner == "icon"
-        && target.reference.source == "icons"
-        && target.reference.pointer == "/data/[languageCode=$context.language]/imageId"
-        && damage.name == "array-object"
-        && pointer(&damage.path) == "/data"
-}
-
 #[test]
-#[ignore = "experience.icon treats an object in place of the selection array as Absent without warning"]
 fn experience_icon_wrong_selection_container_must_be_unknown_with_warning() {
     let definition = builtin()
         .unwrap()
@@ -1017,22 +1003,35 @@ fn experience_icon_wrong_selection_container_must_be_unknown_with_warning() {
         .find(|d| d.kind == "experience")
         .unwrap();
     let fixture = fixture(&definition);
-    let mut checked = 0;
-    for target in &fixture.targets {
-        for damage in damages(target, &fixture) {
-            if selection_container_finding(&definition, target, &damage) {
-                check_case(
-                    &definition,
-                    &fixture,
-                    &target.owner,
-                    &target.reference,
-                    &damage,
-                );
-                checked += 1;
-            }
-        }
-    }
-    assert_eq!(checked, 1, "the quarantined case must not disappear");
+    let target = fixture
+        .targets
+        .iter()
+        .find(|target| target.owner == "icon")
+        .expect("experience icon target");
+    let damage = damages(target, &fixture)
+        .into_iter()
+        .find(|damage| damage.name == "array-object")
+        .expect("selection container damage");
+    assert_eq!(pointer(&damage.path), "/data");
+    let sources = apply_damage(&fixture.sources, &damage);
+    let property = definition.property("icon").unwrap();
+    let mut warnings = Warnings::new();
+    assert_eq!(
+        crate::observe_property("icon", property, &sources, "experience", &mut warnings),
+        Observed::Unknown
+    );
+    assert_eq!(warnings.len(), 1);
+    let warning = warnings.iter().next().unwrap();
+    assert_eq!(warning.pointer, "/data");
+    assert_eq!(warning.expected, "array");
+    assert_eq!(warning.found, "object");
+    check_case(
+        &definition,
+        &fixture,
+        &target.owner,
+        &target.reference,
+        &damage,
+    );
 }
 
 #[test]
@@ -1040,20 +1039,14 @@ fn every_builtin_survives_forgiveness_sweep_with_definition_derived_counts() {
     let definitions = builtin().expect("built-in definitions parse");
     let mut total = 0;
     let mut minimum = 0;
-    let mut quarantined_total = 0;
     for definition in &definitions {
         let fixture = fixture(definition);
         let mut property_cases = 0;
         let mut label_cases = 0;
         let mut source_cases = 0;
-        let mut quarantined = 0;
         let floor = definition_minimum(definition, &fixture.sources);
         for target in &fixture.targets {
             for damage in damages(target, &fixture) {
-                if selection_container_finding(definition, target, &damage) {
-                    quarantined += 1;
-                    continue;
-                }
                 check_case(
                     definition,
                     &fixture,
@@ -1098,29 +1091,25 @@ fn every_builtin_survives_forgiveness_sweep_with_definition_derived_counts() {
             label_cases += 1;
         }
         let count = 1 + property_cases + label_cases + source_cases;
-        assert!(
-            count + quarantined >= floor,
-            "{} ran {count} cases + {quarantined} explicitly quarantined, definitions require at least {floor}",
+        assert_eq!(
+            count, floor,
+            "{} ran {count} cases, definitions require {floor}",
             definition.kind
         );
         println!(
-            "forgiveness {}: {count} executed cases (baseline=1, property={property_cases}, label={label_cases}, source={source_cases}; quarantined={quarantined})",
+            "forgiveness {}: {count} executed cases (baseline=1, property={property_cases}, label={label_cases}, source={source_cases})",
             definition.kind
         );
         total += count;
         minimum += floor;
-        quarantined_total += quarantined;
     }
+    assert!(total > 0);
     assert_eq!(
-        quarantined_total, 1,
-        "only the explicitly reproduced selection defect is quarantined"
-    );
-    assert!(
-        total + quarantined_total >= minimum && total > 0,
-        "ran {total}; quarantined={quarantined_total}; definition-derived minimum={minimum}"
+        total, minimum,
+        "executed cases must equal the definition-derived minimum"
     );
     println!(
-        "forgiveness TOTAL: {total} executed cases across {} kinds; quarantined={quarantined_total}; definition-derived minimum={minimum}",
+        "forgiveness TOTAL: {total} executed cases across {} kinds; definition-derived minimum={minimum}",
         definitions.len()
     );
 }

@@ -109,8 +109,47 @@ fn classifier_scalar_parent_is_unreadable_not_missing() {
     assert_eq!(result.class, Class::Unreadable);
     assert_eq!(
         result.reason.as_deref(),
-        Some("expected object or array, found string")
+        Some("expected object, found string")
     );
+}
+
+#[test]
+fn classifier_wrong_shape_is_unreadable_even_when_omitted_or_defaulted() {
+    for (pointer, body, reason) in [
+        (
+            "/parent/amount",
+            json!({"parent": PRIVATE}),
+            "expected object, found string",
+        ),
+        (
+            "/parent/amount",
+            json!({"parent": []}),
+            "expected object, found array",
+        ),
+        (
+            "/parent/0",
+            json!({"parent": {}}),
+            "expected array, found object",
+        ),
+        (
+            "/parent/[name=wanted]/amount",
+            json!({"parent": {}}),
+            "expected array, found object",
+        ),
+    ] {
+        for options in [
+            "",
+            ", omitted-when-unset: true",
+            ", default: 0",
+            ", omitted-when-unset: true, default: 0",
+        ] {
+            let property = format!("  amount: {{type: integer, read: 'main:{pointer}'{options}}}");
+            let result = classified(&property, body.clone());
+            assert_eq!(result.class, Class::Unreadable, "{property}");
+            assert_eq!(result.reason.as_deref(), Some(reason));
+            assert!(!format!("{result:?}").contains(PRIVATE));
+        }
+    }
 }
 
 #[test]

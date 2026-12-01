@@ -260,7 +260,7 @@ fn universe_social_link_as_bare_string() {
     assert_eq!(ws.len(), 1);
     let w = ws.iter().next();
     assert_eq!(w.map(|w| w.pointer.as_str()), Some("/discordSocialLink"));
-    assert_eq!(w.map(|w| w.expected.as_str()), Some("object or array"));
+    assert_eq!(w.map(|w| w.expected.as_str()), Some("object"));
 }
 
 #[test]
@@ -706,7 +706,7 @@ fn config_list_replaced_by_single_value() {
     assert_eq!(ws.len(), 1);
     let w = ws.iter().next();
     assert_eq!(w.map(|w| w.pointer.as_str()), Some("/playableDevices"));
-    assert_eq!(w.map(|w| w.expected.as_str()), Some("object or array"));
+    assert_eq!(w.map(|w| w.expected.as_str()), Some("array"));
 }
 
 #[test]

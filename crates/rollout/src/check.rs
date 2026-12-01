@@ -214,20 +214,15 @@ fn classify_reference(
     let observed = observe_property(name, &single, sources, "check", &mut warnings);
     let mut scratch = Warnings::new();
     let presence = Reader::new(root, "check", &mut scratch).presence(&pointer);
-    // The typed reader also catches a scalar parent, which presence calls missing.
-    let type_warning = warnings
-        .iter()
-        .find(|warning| warning.found != "no such field");
     result.class = match observed {
         Observed::Known(_) => Class::Ok,
         Observed::Absent => Class::Unset,
-        Observed::Unknown if type_warning.is_some() => Class::Unreadable,
         Observed::Unknown if presence == Presence::Missing => Class::Missing,
         Observed::Unknown => Class::Unreadable,
     };
     result.reason = match result.class {
         Class::Missing => Some("the response has no such field".to_owned()),
-        Class::Unreadable => Some(match type_warning {
+        Class::Unreadable => Some(match warnings.iter().next() {
             Some(warning) => {
                 // Reader warnings describe scalars with their value. Retain only the type.
                 let found = ["string", "number", "boolean", "array", "object", "null"]

@@ -134,8 +134,16 @@ fn empty_lists() -> Vec<(String, Value)> {
             "no list URL piece for {}",
             definition.kind
         );
+        // An empty list in the shape the definition reads. A selection step (`[name=value]`)
+        // picks an element of an array, so everything from there on is an empty array: no
+        // element matches, which is "no items".
         let mut body = json!([]);
-        let segments: Vec<&str> = list.items.split('/').skip(1).collect();
+        let segments: Vec<&str> = list
+            .items
+            .split('/')
+            .skip(1)
+            .take_while(|segment| !segment.starts_with('['))
+            .collect();
         for segment in segments.into_iter().rev() {
             body = json!({ segment: body });
         }

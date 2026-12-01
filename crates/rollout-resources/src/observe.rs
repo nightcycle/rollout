@@ -131,11 +131,15 @@ fn observe_with(
     if !readable(property) {
         return Observed::Unknown;
     }
+    // An alternative that yields a value also supersedes earlier warnings. Commit
+    // warning deduplication only when those warnings are actually reported.
+    let mut pending_warnings = Warnings::new();
+    let mut pending_warned = warned.clone();
     let mut ctx = Ctx {
         sources,
         context,
-        warnings,
-        warned,
+        warnings: &mut pending_warnings,
+        warned: &mut pending_warned,
     };
     let lookup = match &property.kind {
         PropertyKind::Flags { members } => {
@@ -175,6 +179,10 @@ fn observe_with(
             }
         }
     };
+    if !lookup.is_known() {
+        warnings.extend(pending_warnings);
+        *warned = pending_warned;
+    }
     match lookup {
         Lookup::Known(v) => Observed::Known(v),
         Lookup::Unknown => Observed::Unknown,

@@ -49,9 +49,10 @@ pub enum Presence {
     Present,
     /// The field is there, and null. A null parent counts too: the field is not set.
     Null,
-    /// No such field: a key on the way does not exist, an index is out of range, or a parent
-    /// is not an object or an array.
+    /// No such field: a key does not exist, an index is out of range, or a selection has no match.
     Missing,
+    /// A step needed an object or array, but its parent was a different, non-null type.
+    WrongShape,
 }
 
 /// One allowed value of an enumeration: its name and, optionally, its number.
@@ -67,9 +68,10 @@ enum Walk<'v> {
     Null,
     /// A key on the way does not exist, or an index is out of range.
     Absent,
-    /// A scalar was met where an object or array was needed to continue.
-    Wrong {
+    /// A non-null value had the wrong container type for the next step.
+    WrongShape {
         at: String,
+        expected: &'static str,
         found: String,
     },
     BadPointer,
@@ -121,14 +123,10 @@ fn parse_selection(raw: &str) -> Option<(String, String)> {
     Some((unescape(name), unescape(value)))
 }
 
-fn array_index(token: &str) -> Option<usize> {
-    if token.is_empty() || !token.bytes().all(|b| b.is_ascii_digit()) {
-        return None;
-    }
-    if token.len() > 1 && token.starts_with('0') {
-        return None;
-    }
-    token.parse().ok()
+fn is_array_index(token: &str) -> bool {
+    !token.is_empty()
+        && token.bytes().all(|b| b.is_ascii_digit())
+        && (token.len() == 1 || !token.starts_with('0'))
 }
 
 /// Resolve `pointer` under `root`. `base` is prepended to pointers named in warnings.
@@ -156,7 +154,13 @@ fn walk<'v>(root: &'v Value, pointer: &str, base: &str) -> Walk<'v> {
                             .and_then(selection_text)
                             .is_some_and(|text| text == wanted)
                     }),
-                    _ => None,
+                    other => {
+                        return Walk::WrongShape {
+                            at: format!("{base}{prefix}"),
+                            expected: "array",
+                            found: describe(other),
+                        };
+                    }
                 };
                 match next {
                     Some(value) => current = value,
@@ -167,14 +171,18 @@ fn walk<'v>(root: &'v Value, pointer: &str, base: &str) -> Walk<'v> {
                 continue;
             }
             let token = unescape(raw);
+            let index_step = is_array_index(&token);
             let next = match current {
                 Value::Null => return Walk::Null,
-                Value::Object(map) => map.get(&token),
-                Value::Array(items) => array_index(&token).and_then(|i| items.get(i)),
-                scalar => {
-                    return Walk::Wrong {
+                Value::Object(map) if !index_step => map.get(&token),
+                Value::Array(items) if index_step => {
+                    token.parse::<usize>().ok().and_then(|i| items.get(i))
+                }
+                other => {
+                    return Walk::WrongShape {
                         at: format!("{base}{prefix}"),
-                        found: describe(scalar),
+                        expected: if index_step { "array" } else { "object" },
+                        found: describe(other),
                     };
                 }
             };
@@ -264,8 +272,12 @@ impl<'v, 'w> Reader<'v, 'w> {
         let root = self.root;
         match walk(root, pointer, "") {
             Walk::Found(v) => return Ok(Some(v)),
-            Walk::Wrong { at, found } => {
-                self.warn(&at, "object or array", found);
+            Walk::WrongShape {
+                at,
+                expected,
+                found,
+            } => {
+                self.warn(&at, expected, found);
                 return Err(());
             }
             Walk::BadPointer => {
@@ -297,8 +309,12 @@ impl<'v, 'w> Reader<'v, 'w> {
                     }
                     return Ok(Some(v));
                 }
-                Walk::Wrong { at, found } => {
-                    self.warn(&at, "object or array", found);
+                Walk::WrongShape {
+                    at,
+                    expected,
+                    found,
+                } => {
+                    self.warn(&at, expected, found);
                     return Err(());
                 }
                 Walk::BadPointer | Walk::Absent | Walk::Null => {}
@@ -313,8 +329,9 @@ impl<'v, 'w> Reader<'v, 'w> {
         let mut null = false;
         match walk(self.root, pointer, "") {
             Walk::Found(_) => return Presence::Present,
+            Walk::WrongShape { .. } => return Presence::WrongShape,
             Walk::Null => null = true,
-            Walk::Absent | Walk::Wrong { .. } | Walk::BadPointer => {}
+            Walk::Absent | Walk::BadPointer => {}
         }
         for fallback in &self.fallbacks {
             let Walk::Found(inner) = walk(self.root, fallback, "") else {
@@ -322,8 +339,9 @@ impl<'v, 'w> Reader<'v, 'w> {
             };
             match walk(inner, pointer, fallback) {
                 Walk::Found(_) => return Presence::Present,
+                Walk::WrongShape { .. } => return Presence::WrongShape,
                 Walk::Null => null = true,
-                Walk::Absent | Walk::Wrong { .. } | Walk::BadPointer => {}
+                Walk::Absent | Walk::BadPointer => {}
             }
         }
         if null {
@@ -784,6 +802,191 @@ mod tests {
     }
 
     // ---- path walking ----
+    fn typed_lookups(r: &mut Reader<'_, '_>, pointer: &str) -> [(&'static str, Lookup<()>); 10] {
+        [
+            ("value", r.value(pointer).map(|_| ())),
+            ("string", r.string(pointer).map(|_| ())),
+            ("integer", r.integer(pointer).map(|_| ())),
+            ("unsigned", r.unsigned(pointer).map(|_| ())),
+            ("number", r.number(pointer).map(|_| ())),
+            ("boolean", r.boolean(pointer).map(|_| ())),
+            ("id", r.id(pointer).map(|_| ())),
+            ("enumeration", r.enumeration(pointer, &[]).map(|_| ())),
+            ("array", r.array(pointer).map(|_| ())),
+            ("object", r.object(pointer).map(|_| ())),
+        ]
+    }
+
+    #[test]
+    fn every_lookup_distinguishes_wrong_shape_from_nothing_there() {
+        let cases = [
+            (
+                "[name=wanted]/value",
+                json!({"name": "wanted"}),
+                "array",
+                "object",
+                json!([]),
+            ),
+            (
+                "[name=wanted]/value",
+                json!("text"),
+                "array",
+                "string \"text\"",
+                json!([{"name": "other"}, 5, null]),
+            ),
+            (
+                "[name=wanted]/value",
+                json!(7),
+                "array",
+                "number 7",
+                json!([]),
+            ),
+            (
+                "[name=wanted]/value",
+                json!(true),
+                "array",
+                "boolean true",
+                json!([]),
+            ),
+            (
+                "key/value",
+                json!("text"),
+                "object",
+                "string \"text\"",
+                json!({}),
+            ),
+            ("key/value", json!(7), "object", "number 7", json!({})),
+            (
+                "key/value",
+                json!(false),
+                "object",
+                "boolean false",
+                json!({}),
+            ),
+            ("key/value", json!([]), "object", "array", json!({})),
+            ("0/value", json!({}), "array", "object", json!([])),
+            (
+                "0/value",
+                json!({"0": {"value": 7}}),
+                "array",
+                "object",
+                json!([]),
+            ),
+        ];
+        for (suffix, wrong, expected, found, absent) in cases {
+            let pointer = format!("/outer/a~1b/{suffix}");
+            for (parent, presence, lookup) in [
+                (wrong, Presence::WrongShape, Lookup::Unknown),
+                (absent, Presence::Missing, Lookup::Absent),
+                (Value::Null, Presence::Null, Lookup::Absent),
+            ] {
+                let body = json!({"outer": {"a/b": parent}});
+                let (actual, warnings) = run(&body, |r| r.presence(&pointer));
+                assert_eq!(actual, presence, "{pointer}: {body}");
+                assert!(warnings.is_empty(), "presence must not warn");
+                let (results, warnings) = run(&body, |r| typed_lookups(r, &pointer));
+                for (name, actual) in &results {
+                    assert_eq!(actual, &lookup, "{name} {pointer}: {body}");
+                }
+                if presence == Presence::WrongShape {
+                    assert_eq!(warnings.len(), results.len());
+                    for warning in warnings {
+                        one_warning(&[warning], "/outer/a~1b", expected, found);
+                    }
+                } else {
+                    assert!(warnings.is_empty(), "{pointer}: {warnings:?}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn every_lookup_keeps_missing_null_and_out_of_range_absent() {
+        let body = json!({"null": null, "array": [null], "empty": [], "object": {}});
+        for (pointer, presence) in [
+            ("/missing/child", Presence::Missing),
+            ("/object/missing", Presence::Missing),
+            ("/null", Presence::Null),
+            ("/null/[name=wanted]/child", Presence::Null),
+            ("/array/0/child", Presence::Null),
+            ("/array/1", Presence::Missing),
+            ("/array/184467440737095516160", Presence::Missing),
+            ("/empty/[name=wanted]", Presence::Missing),
+        ] {
+            let (actual, warnings) = run(&body, |r| r.presence(pointer));
+            assert_eq!(actual, presence, "{pointer}");
+            assert!(warnings.is_empty());
+            let (results, warnings) = run(&body, |r| typed_lookups(r, pointer));
+            for (name, actual) in results {
+                assert_eq!(actual, Lookup::Absent, "{name} {pointer}");
+            }
+            assert!(warnings.is_empty(), "{pointer}: {warnings:?}");
+        }
+    }
+
+    #[test]
+    fn wrong_shape_warnings_bound_the_value_excerpt_for_every_lookup() {
+        let body = json!({"parent": "\u{e9}".repeat(200)});
+        let found = format!("string \"{}...\"", "\u{e9}".repeat(60));
+        for pointer in ["/parent/key", "/parent/0", "/parent/[name=wanted]"] {
+            let (results, warnings) = run(&body, |r| typed_lookups(r, pointer));
+            assert_eq!(warnings.len(), results.len());
+            for (name, result) in results {
+                assert_eq!(result, Lookup::Unknown, "{name} {pointer}");
+            }
+            for warning in warnings {
+                assert_eq!(warning.found, found);
+                assert!(warning.found.chars().count() <= 72);
+                let fixed = warning.context.chars().count()
+                    + warning.pointer.chars().count()
+                    + warning.expected.chars().count();
+                assert!(warning.to_string().chars().count() <= fixed + 100);
+                one_warning(
+                    &[warning],
+                    "/parent",
+                    if pointer.ends_with("/key") {
+                        "object"
+                    } else {
+                        "array"
+                    },
+                    &found,
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn presence_and_typed_lookups_agree_on_wrong_shape_under_fallback_roots() {
+        for (body, at) in [
+            (
+                json!({"parent": "bad", "result": {"parent": {"key": 7}}}),
+                "/parent",
+            ),
+            (
+                json!({"parent": null, "result": {"parent": "bad"}}),
+                "/result/parent",
+            ),
+        ] {
+            let mut warnings = Warnings::new();
+            let mut reader =
+                Reader::new(&body, "ctx", &mut warnings).with_fallback_roots(&["/result"]);
+            assert_eq!(reader.presence("/parent/key"), Presence::WrongShape);
+            let results = typed_lookups(&mut reader, "/parent/key");
+            assert_eq!(warnings.len(), results.len());
+            for (name, result) in results {
+                assert_eq!(result, Lookup::Unknown, "{name}");
+            }
+            for warning in &warnings {
+                one_warning(
+                    std::slice::from_ref(warning),
+                    at,
+                    "object",
+                    "string \"bad\"",
+                );
+            }
+        }
+    }
+
     #[test]
     fn missing_key_is_absent_without_warning() {
         let v = json!({"a": {}});
@@ -813,8 +1016,13 @@ mod tests {
             )
         });
         assert_eq!(r.0, Lookup::Known(20));
-        assert!(r.1.is_absent() && r.2.is_absent() && r.3.is_absent() && r.4.is_absent());
-        assert!(ws.is_empty());
+        assert!(r.1.is_absent());
+        // These are keys, not array indices; the array has the wrong shape for them.
+        assert!(r.2.is_unknown() && r.3.is_unknown() && r.4.is_unknown());
+        assert_eq!(ws.len(), 3);
+        for warning in ws {
+            one_warning(&[warning], "/a", "object", "array");
+        }
     }
 
     #[test]
@@ -822,7 +1030,7 @@ mod tests {
         let v = json!({"a": {"b": "text"}});
         let (r, ws) = run(&v, |r| r.string("/a/b/c"));
         assert!(r.is_unknown());
-        one_warning(&ws, "/a/b", "object or array", "string \"text\"");
+        one_warning(&ws, "/a/b", "object", "string \"text\"");
     }
 
     #[test]
@@ -830,7 +1038,7 @@ mod tests {
         let v = json!(5);
         let (r, ws) = run(&v, |r| r.string("/a"));
         assert!(r.is_unknown());
-        one_warning(&ws, "", "object or array", "number 5");
+        one_warning(&ws, "", "object", "number 5");
     }
 
     #[test]
@@ -997,8 +1205,8 @@ mod tests {
         assert_eq!(r.presence("/l/0"), Presence::Present);
         assert_eq!(r.presence("/l/1"), Presence::Null);
         assert_eq!(r.presence("/l/2"), Presence::Missing);
-        assert_eq!(r.presence("/s/x"), Presence::Missing);
-        assert_eq!(r.presence("/a/x"), Presence::Missing);
+        assert_eq!(r.presence("/s/x"), Presence::WrongShape);
+        assert_eq!(r.presence("/a/x"), Presence::WrongShape);
         assert_eq!(r.presence("/n/x"), Presence::Null);
         assert_eq!(r.presence("/e/x"), Presence::Missing);
         assert_eq!(r.presence(""), Presence::Present);
@@ -1056,18 +1264,21 @@ mod tests {
     }
 
     #[test]
-    fn selection_on_an_object_or_scalar_is_missing() {
+    fn selection_on_an_object_or_scalar_is_wrong_shape() {
         let v = json!({"obj": {"lang": "fr"}, "s": "text", "n": null, "list": []});
         let mut ws = Warnings::new();
         let mut r = Reader::new(&v, "ctx", &mut ws);
-        assert_eq!(r.string("/obj/[lang=fr]"), Lookup::Absent);
-        assert_eq!(r.presence("/obj/[lang=fr]"), Presence::Missing);
-        assert_eq!(r.string("/s/[lang=fr]"), Lookup::Absent);
-        assert_eq!(r.presence("/s/[lang=fr]"), Presence::Missing);
+        assert_eq!(r.string("/obj/[lang=fr]"), Lookup::Unknown);
+        assert_eq!(r.presence("/obj/[lang=fr]"), Presence::WrongShape);
+        assert_eq!(r.string("/s/[lang=fr]"), Lookup::Unknown);
+        assert_eq!(r.presence("/s/[lang=fr]"), Presence::WrongShape);
         assert_eq!(r.string("/n/[lang=fr]"), Lookup::Absent);
         assert_eq!(r.presence("/n/[lang=fr]"), Presence::Null);
         assert_eq!(r.presence("/list/[lang=fr]"), Presence::Missing);
-        assert!(ws.iter().next().is_none());
+        let warnings: Vec<_> = ws.iter().cloned().collect();
+        assert_eq!(warnings.len(), 2);
+        one_warning(&warnings[..1], "/obj", "array", "object");
+        one_warning(&warnings[1..], "/s", "array", "string \"text\"");
     }
 
     #[test]
