@@ -509,11 +509,11 @@ parent: experience
 id: label
 ```
 
-- An item's Roblox ID is its label, exactly as written under the section in `rollout.yml`. `$id` is that text, in `create` too.
+- An item's Roblox ID is its label, exactly as written under the section in `rollout.yml`. `$id` is that text, in `create` too. What state holds for the item is never used as its ID: state only says that rollout manages it. `rollout state bind` accepts nothing but the label as the ID, and `rollout state mv` refuses such an item, since moving a binding renames nothing on Roblox.
 - Nothing has to be recorded for rollout to find the item: the plan reads every item the project names, by its label. Whether it exists is what Roblox says. With a `list`, the list decides, after its filters: an item that is not in it does not exist, whether or not state records it, and a list that cannot be read leaves the question open, with a skip that says so. Without a `list`, the first source under `read` that is not `optional` decides: when it answers 404 the item does not exist, and any other failure leaves it an existing item whose properties could not be read. With a `create` the plan creates a missing item; without one the item is skipped, with the reason that it does not exist on Roblox and rollout cannot create it.
 - State records the item once rollout has created or first updated it, so that removing it from the project is noticed, and so its file bindings have somewhere to live.
-- With a `list`, import names each item by its ID, as it is, and needs no `label` rule. Without a `list`, import finds only what the project or state already names.
-- `create` needs no `id` pointer: the new item's ID is its label.
+- With a `list`, import names each item by its ID, as it is, and needs no `label` rule. Without a `list`, import reads what the project or state already names, each by its label: one that exists is written into the project and recorded in state; one whose identifying read answers 404 is left as the project has it, with a skip saying it is not on Roblox yet.
+- `create` needs no `id` pointer: the new item's ID is its label. When the kind has a `list` and the create wrote nothing that can be read back, the list is read again to confirm it: an item that is not there is still reported as created, with `unconfirmed: Roblox's list does not have it yet`.
 
 ### A follow-up call
 

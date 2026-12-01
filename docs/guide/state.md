@@ -208,6 +208,8 @@ Bound assets.logo to 123456 in state for production. Add it to rollout.yml, then
 
 From then on rollout manages `assets.logo` without creating it. Add the label to `rollout.yml`, then run `rollout plan`: it reads the item by its ID and shows how it differs from what you wrote.
 
+A config repository, a language and a translation are known by their names, so there is no ID to choose: `bind` accepts only the label itself for them, and refuses anything else with `configs.InExperienceConfig is named by the project: its ID is its label.` For a config, naming it in `rollout.yml` and running `rollout import` does the same and reads its values too.
+
 To forget a label without touching Roblox:
 
 ```
@@ -334,7 +336,7 @@ To recover, import again:
 rollout import --env production
 ```
 
-Import rebuilds bindings for kinds Roblox can list. Assets and config repositories cannot be discovered that way: restore their bindings from a saved revision or use `state bind` with their known IDs; a config's ID is its repository name. In a project with one environment, import fills in missing values without replacing existing ones. When the project describes another environment too, it writes live differences into the selected environment's overrides and can replace values there; see [Importing a second environment](project-file.md#importing-a-second-environment). Then run `rollout plan` and review what still differs.
+Import rebuilds bindings for kinds Roblox can list, and for each config repository `rollout.yml` names. Assets cannot be discovered: restore their bindings from a saved revision or use `state bind` with their known IDs. In a project with one environment, import fills in missing values without replacing existing ones. When the project describes another environment too, it writes live differences into the selected environment's overrides and can replace values there; see [Importing a second environment](project-file.md#importing-a-second-environment). Then run `rollout plan` and review what still differs.
 
 Two things to know:
 

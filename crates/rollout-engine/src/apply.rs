@@ -27,8 +27,8 @@ use sha2::{Digest, Sha256};
 
 use crate::plan::{Action, OrderPlan, Plan, PlanInput, ResourcePlan, Skipped, plan};
 use crate::reader::{
-    ContextCache, ContextRead, EngineError, ItemRead, ReadContext, list_items, read_fresh,
-    read_sources,
+    ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items,
+    read_fresh, read_sources,
 };
 
 const PURCHASE_REASON: &str = "creating this can cost Robux; pass --allow-purchases";
@@ -655,7 +655,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             matches!(rp.action, Action::Create | Action::Replace),
             matches!(rp.action, Action::Remove | Action::Replace),
         ) || reading_uses_context(definition, Some(&names))
-            || (reads_item(definition, Some(&names)) && listing_uses_context(definition));
+            || (reads_item(definition, Some(&names)) && listing_uses_context(definition))
+            // A create of an item named by the project is confirmed by its kind's list.
+            || (matches!(rp.action, Action::Create | Action::Replace)
+                && definition.id_is_label()
+                && definition.list.is_some()
+                && listing_uses_context(definition));
         let ctx = if needs_context {
             self.context_for(definition, rp).await
         } else {
@@ -1156,6 +1161,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         for label in &order.to {
             let address = format!("{}.{label}", order.section);
             match self.state.resource(&address) {
+                // An item named by the project has its label for an ID, whatever state holds.
+                Some(_) if definition.id_is_label() => managed.push(label.clone()),
                 Some(bound) => managed.push(bound.id.clone()),
                 None => {
                     return OrderOutcome::Skipped(format!(
@@ -1544,7 +1551,22 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             .filter(|n| !is_file(n))
             .collect();
         names.extend(work.pending.iter().map(|f| f.property.as_str()));
+        // An item named by the project that has a list is confirmed by the list, so a create
+        // that wrote nothing that can be read back still has evidence. One list request is made for
+        // each such item. A create that wrote properties is confirmed by reading them back, and
+        // does not read the list again.
+        let verify_listed = work.created && definition.id_is_label() && definition.list.is_some();
         if names.is_empty() {
+            if verify_listed {
+                let context = ReadContext {
+                    experience_id: self.input.universe,
+                    parent_id: parent_id(definition, self.input.universe),
+                };
+                let listed = list_items(self.client, definition, &context, ctx, &mut self.warnings)
+                    .await
+                    .map_err(|e| e.to_string());
+                check_listed(result, &listed, id);
+            }
             return;
         }
         let needed = sources_needed(definition, Some(&names));
@@ -1722,6 +1744,16 @@ fn skip(result: &mut ResourceResult, work: &mut Work, name: &str, reason: String
         name: name.to_owned(),
         reason,
     });
+}
+
+/// Say, in `unconfirmed`, that the kind's list does not show a newly created item.
+fn check_listed(result: &mut ResourceResult, listed: &Result<Vec<LiveItem>, String>, id: &str) {
+    let reason = match listed {
+        Ok(items) if items.iter().any(|i| i.id == id) => return,
+        Ok(_) => "Roblox's list does not have it yet".to_owned(),
+        Err(reason) => format!("could not read Roblox's list to confirm it: {reason}"),
+    };
+    unconfirmed(result, "(list)", reason);
 }
 
 fn unconfirmed(result: &mut ResourceResult, name: &str, reason: String) {

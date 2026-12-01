@@ -345,7 +345,7 @@ struct Existing {
 /// under `read` that is not `optional`. A source marked `optional` is allowed to fail, so its
 /// failure says nothing about the item. `None` when every source is optional, or the kind has only
 /// its list (see `plan`, which then looks for the label in the list).
-fn identifying_source(definition: &Definition) -> Option<&str> {
+pub(crate) fn identifying_source(definition: &Definition) -> Option<&str> {
     definition
         .read
         .iter()
@@ -831,9 +831,9 @@ pub async fn plan<T: Transport, C: Clock>(
         let mut listed: Option<Result<Vec<LiveItem>, String>> = None;
         for (label, address, desired) in parsed {
             match input.state.resource(address) {
-                // A kind that names its items and lists them: the list says whether one exists,
-                // whatever state says (see `plan_named`).
-                bound if definition.id_is_label() && (bound.is_none() || has_list(definition)) => {
+                // A kind that names its items: the label is the ID and Roblox says whether the item
+                // exists, whatever state says (see `plan_named`).
+                _ if definition.id_is_label() => {
                     resources.push(
                         plan_named(
                             client,
@@ -897,7 +897,11 @@ pub async fn plan<T: Transport, C: Clock>(
             resources.push(ResourcePlan {
                 address: address.clone(),
                 kind: definition.kind.clone(),
-                id: Some(bound.id.clone()),
+                id: Some(if definition.id_is_label() {
+                    label.to_owned()
+                } else {
+                    bound.id.clone()
+                }),
                 action: Action::Remove,
                 changes: Vec::new(),
                 skipped: Vec::new(),
@@ -933,10 +937,6 @@ pub async fn plan<T: Transport, C: Clock>(
         orders,
         warnings,
     })
-}
-
-fn has_list(definition: &Definition) -> bool {
-    definition.list.is_some()
 }
 
 /// Plan an item named by the project. Its ID is its label, so the plan reads it by that and lets

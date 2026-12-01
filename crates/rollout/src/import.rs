@@ -129,9 +129,14 @@ async fn run_inner<T: Transport, C: Clock>(
         }
         (result, update.written)
     } else {
-        let result = rollout_engine::import(&context.client, &input)
-            .await
-            .map_err(|error| error.to_string())?;
+        // An existing project names items Roblox cannot list; import reads those too.
+        let result = if project_is_new {
+            rollout_engine::import(&context.client, &input).await
+        } else {
+            let resolved = project.resolved_sections(&context.environment);
+            rollout_engine::import_in_project(&context.client, &input, &resolved).await
+        }
+        .map_err(|error| error.to_string())?;
         let added = merge_into_sections_for(
             &context.definitions,
             &mut project.sections,
@@ -309,6 +314,11 @@ fn print_report_for(report: &Report<'_>, additional: bool, out: &mut dyn Write) 
             .any(|skipped| skipped.property.is_none() && skipped.address == section);
         if !labels.is_empty() {
             let _ = writeln!(out, "{section}: {} ({})", labels.len(), labels.join(", "));
+        } else if definition.list.is_none() && definition.id_is_label() {
+            let _ = writeln!(
+                out,
+                "{section}: none named (Roblox cannot list these; name one in rollout.yml)"
+            );
         } else if definition.list.is_none() {
             // Not a failure: there is nothing to list. Say it here, not among the skips.
             let _ = writeln!(

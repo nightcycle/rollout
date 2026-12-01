@@ -313,6 +313,7 @@ async fn an_update_overwrites_the_draft_quoting_a_fresh_hash_then_publishes_quot
  {
     let env = Env::new("all-three");
     draft_three_times(&env);
+    env.route(Method::Get, PUBLISHED, 200, json!({"entries": {"a": 1}}));
     env.route(
         Method::Put,
         OVERWRITE,
@@ -329,11 +330,12 @@ async fn an_update_overwrites_the_draft_quoting_a_fresh_hash_then_publishes_quot
     )
     .await;
 
-    // The first call, then the second, in that order, with the draft read again just before the
+    // The identifying read first, then the first call, then the second, in that order, with the draft read again just before the
     // write and read back after the follow-up.
     assert_eq!(
         env.sequence(),
         [
+            "GET Main",
             "GET Main/draft",
             "GET Main/draft",
             "PUT Main/draft:overwrite",
@@ -371,6 +373,7 @@ async fn a_follow_up_after_a_wait_reads_the_value_from_the_final_progress_respon
     );
     let definition = Definition::from_yaml_str(&text).unwrap();
     draft_three_times(&env);
+    env.route(Method::Get, PUBLISHED, 200, json!({"entries": {"a": 1}}));
     // The overwrite answers with a receipt; the operation is finished at its second look.
     env.route(Method::Put, OVERWRITE, 200, json!({"draftHash": "op-1"}));
     env.route_times(
@@ -422,6 +425,7 @@ fn half_done(message: &str) {
 async fn a_follow_up_that_fails_fails_the_resource_and_counts_nothing_as_written() {
     let env = Env::new("follow-up-fails");
     draft_three_times(&env);
+    env.route(Method::Get, PUBLISHED, 200, json!({"entries": {"a": 1}}));
     env.route(
         Method::Put,
         OVERWRITE,
@@ -463,6 +467,7 @@ async fn a_follow_up_that_fails_fails_the_resource_and_counts_nothing_as_written
 async fn a_missing_response_value_fails_the_resource_without_making_the_follow_up() {
     let env = Env::new("response-missing");
     draft_three_times(&env);
+    env.route(Method::Get, PUBLISHED, 200, json!({"entries": {"a": 1}}));
     env.route(Method::Put, OVERWRITE, 200, json!({"somethingElse": 1}));
     env.route(Method::Post, PUBLISH, 200, json!({"configVersion": 4}));
 
@@ -496,6 +501,7 @@ async fn a_fresh_read_that_fails_makes_no_write_and_fails_the_resource() {
         500,
         json!({"errors": [{"code": 0, "message": "down"}]}),
     );
+    env.route(Method::Get, PUBLISHED, 200, json!({"entries": {"a": 1}}));
 
     let applied = run_apply(
         &env,
@@ -523,6 +529,7 @@ async fn a_fresh_value_that_is_missing_or_null_makes_no_write() {
         let env = Env::new(&format!("fresh-{name}"));
         env.route_times(Method::Get, DRAFT, 200, draft("h-plan", json!({"a": 1})), 1);
         env.route(Method::Get, DRAFT, 200, body);
+        env.route(Method::Get, PUBLISHED, 200, json!({"entries": {"a": 1}}));
 
         let applied = run_apply(
             &env,
@@ -839,6 +846,7 @@ async fn a_label_with_a_capital_and_one_with_a_hyphen_are_used_verbatim_in_the_u
 async fn the_removal_of_a_bound_address_is_planned_as_before() {
     let env = Env::new("removal");
     env.route(Method::Get, DRAFT, 200, draft("h", json!({"a": 1})));
+    env.route(Method::Get, PUBLISHED, 200, json!({"entries": {"a": 1}}));
     let mut state = bound("Main", "Main");
     state.bind("configs.Old", "Old");
 
@@ -1046,5 +1054,247 @@ async fn the_id_of_a_create_still_comes_from_its_first_response() {
     assert_eq!(
         applied.state.resource("configs.anything").unwrap().id,
         "H-1"
+    );
+}
+
+// ------------------------------------------------------------------ the built-in config, named by the project
+
+fn builtin_config() -> Definition {
+    rollout_resources::builtin_definition("config")
+        .unwrap()
+        .unwrap()
+}
+
+fn published_body() -> Value {
+    json!({
+        "entries": {"a": 1},
+        "conditionalRules": {"rules": [], "rulesOrder": []},
+        "metadata": {"configVersion": 3},
+    })
+}
+
+/// No request used anything but the label.
+fn assert_only_label_used(env: &Env, wrong: &str) {
+    for request in env.requests() {
+        assert!(
+            !request.url.contains(wrong),
+            "{} used the ID state holds",
+            request.url
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_bound_config_is_planned_and_applied_by_its_label_whatever_state_holds() {
+    let env = Env::new("label-wins-plan");
+    env.route(Method::Get, PUBLISHED, 200, published_body());
+    let mut state = bound("Main", "wrong-id");
+    state.bind("configs.Old", "also-wrong");
+    let planned = run_plan(
+        &env,
+        &builtin_config(),
+        project("Main", json!({"a": 2})),
+        &state,
+    )
+    .await;
+    let main = resource(&planned, "configs.Main");
+    assert_eq!(main.action, Action::Update, "{main:?}");
+    assert_eq!(main.id.as_deref(), Some("Main"));
+    // State still says rollout manages the old one, so taking it out of the project is a removal,
+    // and the removal is of the item its label names.
+    let old = resource(&planned, "configs.Old");
+    assert_eq!(old.action, Action::Remove);
+    assert_eq!(old.id.as_deref(), Some("Old"));
+    assert_only_label_used(&env, "wrong-id");
+
+    let env = Env::new("label-wins-apply");
+    env.route(Method::Get, PUBLISHED, 200, published_body());
+    env.route(Method::Put, OVERWRITE, 200, json!({"draftHash": "h"}));
+    env.route(Method::Post, PUBLISH, 200, json!({"configVersion": 4}));
+    let applied = run_apply(
+        &env,
+        &builtin_config(),
+        json!({"configs": {"Main": {
+            "entries": {"a": 2},
+            "conditionalRules": {"rules": [], "rulesOrder": []}
+        }}}),
+        bound("Main", "wrong-id"),
+    )
+    .await;
+    env.assert_writes(&[(Method::Put, OVERWRITE), (Method::Post, PUBLISH)]);
+    assert_only_label_used(&env, "wrong-id");
+    let main = result(&applied, "configs.Main");
+    assert_eq!(main.outcome, Outcome::Updated, "{main:?}");
+    assert_eq!(main.id.as_deref(), Some("Main"));
+}
+
+#[tokio::test]
+async fn import_reads_a_bound_config_by_its_label_whatever_state_holds() {
+    let env = Env::new("label-wins-import");
+    env.route(Method::Get, PUBLISHED, 200, published_body());
+    let state = bound("Main", "wrong-id");
+    let definitions = [builtin_config()];
+    let imported = import(
+        &env.client,
+        &ImportInput {
+            definitions: &definitions,
+            universe: "100",
+            project_dir: &env.dir,
+            state: &state,
+            options: ImportOptions {
+                download_files: false,
+                overwrite_files: false,
+            },
+        },
+    )
+    .await
+    .unwrap();
+    assert_only_label_used(&env, "wrong-id");
+    assert_eq!(imported.bindings.len(), 1);
+    assert_eq!(imported.bindings[0].address, "configs.Main");
+    assert_eq!(imported.bindings[0].id, "Main");
+    assert_eq!(
+        imported.sections["configs"]["Main"]["entries"],
+        json!({"a": 1})
+    );
+}
+
+// ------------------------------------------------------------------ a bound item Roblox no longer has
+
+#[tokio::test]
+async fn a_bound_config_that_answers_404_is_planned_as_a_create_with_no_warning() {
+    let env = Env::new("bound-404");
+    env.route(Method::Get, PUBLISHED, 404, json!({"errors": []}));
+    let planned = run_plan(
+        &env,
+        &builtin_config(),
+        project("Main", json!({"a": 2})),
+        &bound("Main", "Main"),
+    )
+    .await;
+    let main = resource(&planned, "configs.Main");
+    assert_eq!(main.action, Action::Create, "{main:?}");
+    assert_eq!(main.id.as_deref(), Some("Main"));
+    assert!(planned.warnings.is_empty(), "{:?}", planned.warnings);
+    assert!(env.writes().is_empty());
+
+    // Unbound, the same read gives the same plan.
+    let env = Env::new("unbound-404-same");
+    env.route(Method::Get, PUBLISHED, 404, json!({"errors": []}));
+    let unbound = run_plan(
+        &env,
+        &builtin_config(),
+        project("Main", json!({"a": 2})),
+        &State::new(),
+    )
+    .await;
+    assert_eq!(resource(&unbound, "configs.Main").action, Action::Create);
+    assert!(unbound.warnings.is_empty());
+}
+
+#[tokio::test]
+async fn a_bound_config_that_answers_500_is_unreadable_as_before() {
+    let env = Env::new("bound-500");
+    env.route(Method::Get, PUBLISHED, 500, json!({"errors": []}));
+    let planned = run_plan(
+        &env,
+        &builtin_config(),
+        project("Main", json!({"a": 2})),
+        &bound("Main", "Main"),
+    )
+    .await;
+    let main = resource(&planned, "configs.Main");
+    assert_eq!(main.action, Action::None, "{main:?}");
+    assert_eq!(main.skipped.len(), 1, "{main:?}");
+    assert!(!planned.warnings.is_empty());
+    assert!(planned.resources.iter().all(|r| r.action != Action::Create));
+}
+
+// ------------------------------------------------------------------ import reads what the project names
+
+async fn import_in(
+    env: &Env,
+    definitions: &[Definition],
+    state: &State,
+    sections: Value,
+) -> crate::ImportResult {
+    let sections: Map<String, Value> = sections.as_object().cloned().unwrap();
+    crate::import_in_project(
+        &env.client,
+        &ImportInput {
+            definitions,
+            universe: "100",
+            project_dir: &env.dir,
+            state,
+            options: ImportOptions {
+                download_files: false,
+                overwrite_files: false,
+            },
+        },
+        &sections,
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn import_reads_a_repository_the_project_names_and_state_does_not_bind() {
+    let env = Env::new("import-named");
+    env.route(Method::Get, PUBLISHED, 200, published_body());
+    let named = json!({"configs": {"Main": {}}});
+    let imported = import_in(&env, &[builtin_config()], &State::new(), named).await;
+    assert_eq!(
+        imported.sections["configs"]["Main"]["entries"],
+        json!({"a": 1})
+    );
+    assert_eq!(imported.bindings.len(), 1);
+    assert_eq!(imported.bindings[0].address, "configs.Main");
+    assert_eq!(imported.bindings[0].id, "Main");
+    let kind_skip = imported
+        .skipped
+        .iter()
+        .find(|s| s.address == "configs" && s.property.is_none())
+        .unwrap();
+    assert_eq!(
+        kind_skip.reason,
+        "Roblox cannot list these. Name one in rollout.yml, and rollout import reads it."
+    );
+}
+
+#[tokio::test]
+async fn import_leaves_a_named_repository_that_answers_404_alone() {
+    let env = Env::new("import-named-404");
+    env.route(Method::Get, PUBLISHED, 404, json!({"errors": []}));
+    let named = json!({"configs": {"Main": {}}});
+    let imported = import_in(&env, &[builtin_config()], &State::new(), named).await;
+    assert!(imported.bindings.is_empty(), "{:?}", imported.bindings);
+    assert!(!imported.sections.contains_key("configs"));
+    assert!(
+        imported.skipped.iter().any(|s| s.address == "configs.Main"
+            && s.property.is_none()
+            && s.reason.contains("not on Roblox yet")),
+        "{:?}",
+        imported.skipped
+    );
+    assert!(imported.warnings.is_empty(), "{:?}", imported.warnings);
+}
+
+#[tokio::test]
+async fn import_does_not_read_an_asset_the_project_names_and_state_does_not_bind() {
+    let asset = rollout_resources::builtin_definition("asset")
+        .unwrap()
+        .unwrap();
+    let env = Env::new("import-asset-named");
+    let named = json!({"assets": {"logo": {}}});
+    let imported = import_in(&env, &[asset], &State::new(), named).await;
+    // Nothing was requested, and nothing came of the asset.
+    assert!(env.requests().is_empty(), "{:?}", env.requests());
+    assert!(imported.bindings.is_empty());
+    let reasons: Vec<&str> = imported.skipped.iter().map(|s| s.reason.as_str()).collect();
+    assert_eq!(
+        reasons,
+        [
+            "Roblox cannot list these; rollout knows only the ones in its state. Adopt one with rollout state bind."
+        ]
     );
 }

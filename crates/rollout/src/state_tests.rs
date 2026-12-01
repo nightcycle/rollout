@@ -1295,3 +1295,64 @@ fn bind_and_unbind_need_their_arguments_and_a_known_environment() {
         assert!(unknown.requests().is_empty());
     }
 }
+
+// -------------------------------------------------------------- items named by the project
+
+#[test]
+fn bind_of_an_item_named_by_the_project_takes_only_its_label_as_the_id() {
+    let project = project_with_sample_state();
+    assert_refused(
+        &project,
+        "bind",
+        &["configs.Main", "something-else", "--env", "production"],
+        "error: configs.Main is named by the project: its ID is its label. Bind it as rollout state bind configs.Main Main.\n",
+    );
+    assert_refused(
+        &project,
+        "bind",
+        &["languages.es", "spanish", "--env", "production"],
+        "error: languages.es is named by the project: its ID is its label. Bind it as rollout state bind languages.es es.\n",
+    );
+    // With the label as the ID it works.
+    let result = project.state_at(
+        "bind",
+        &["configs.Main", "Main", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    let current = runtime()
+        .block_on(project.store("production").read())
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(current.resource("configs.Main").unwrap().id, "Main");
+    // A kind that is not named by the project takes any ID, as before.
+    let result = project.state_at(
+        "bind",
+        &["assets.logo", "123456", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+}
+
+#[test]
+fn mv_refuses_an_item_named_by_the_project_and_still_moves_a_pass() {
+    let project = project_with_sample_state();
+    let bound = project.state_at(
+        "bind",
+        &["configs.Main", "Main", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(bound.code, 0, "{}", bound.err);
+    assert_mv_refused(
+        &project,
+        &["configs.Main", "configs.Other", "--env", "production"],
+        "error: configs.Main is named by the project: its label is its name on Roblox, and moving the binding would not rename it.\n",
+    );
+    let result = project.state_at(
+        "mv",
+        &["passes.vip", "passes.founder", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+}

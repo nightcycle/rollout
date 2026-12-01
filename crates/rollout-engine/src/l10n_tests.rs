@@ -1407,3 +1407,121 @@ async fn the_list_of_supported_languages_alone_decides_whether_a_language_exists
     let found = run_plan(&env, json!({"languages": {"es": {}}}), &State::new()).await;
     assert_eq!(resource(&found, "languages.es").action, Action::None);
 }
+
+// ------------------------------------------------- a create is confirmed by the list
+
+/// The list of supported languages: English, Spanish and, when asked, French.
+fn with_french() -> Value {
+    supported(vec![
+        language_row("en", "Language", "English"),
+        language_row("es", "Language", "Spanish"),
+        language_row("fr", "Language", "French"),
+    ])
+}
+
+/// The plan sees `english_and_spanish`; every later request sees `later`.
+fn list_then(env: &Env, later: Value) {
+    env.transport
+        .route_json_times(Method::Get, LANGUAGES, 200, english_and_spanish(), 1);
+    env.route(Method::Get, LANGUAGES, 200, later);
+}
+
+const CREATE_FR: &str = "supported-languages/games/100";
+
+fn create_fr_body() -> Value {
+    json!([{"languageCode": "fr", "languageCodeType": "Language"}])
+}
+
+#[tokio::test]
+async fn a_language_with_no_setting_is_confirmed_by_reading_the_list_again() {
+    let env = Env::new("create-confirmed");
+    env.source("en");
+    list_then(&env, with_french());
+    env.route(Method::Patch, LANGUAGES, 200, json!({}));
+    let applied = run_apply(&env, json!({"languages": {"fr": {}}}), State::new()).await;
+    env.assert_writes(&[(Method::Patch, CREATE_FR, create_fr_body())]);
+    let fr = result(&applied, "languages.fr");
+    assert_eq!(fr.outcome, Outcome::Created);
+    assert!(fr.unconfirmed.is_empty(), "{:?}", fr.unconfirmed);
+    // The plan listed once and the confirmation listed once more.
+    assert_eq!(env.gets_at("supported-languages/games/100"), 2);
+    assert_eq!(applied.state.resource("languages.fr").unwrap().id, "fr");
+}
+
+#[tokio::test]
+async fn a_language_the_list_does_not_have_yet_is_created_and_unconfirmed() {
+    let env = Env::new("create-not-listed");
+    env.source("en");
+    list_then(&env, english_and_spanish());
+    env.route(Method::Patch, LANGUAGES, 200, json!({}));
+    let applied = run_apply(&env, json!({"languages": {"fr": {}}}), State::new()).await;
+    env.assert_writes(&[(Method::Patch, CREATE_FR, create_fr_body())]);
+    let fr = result(&applied, "languages.fr");
+    assert_eq!(fr.outcome, Outcome::Created);
+    assert_eq!(fr.unconfirmed.len(), 1, "{:?}", fr.unconfirmed);
+    assert_eq!(
+        fr.unconfirmed[0].reason,
+        "Roblox's list does not have it yet"
+    );
+    // It stays bound: the next plan shows what is true.
+    assert_eq!(applied.state.resource("languages.fr").unwrap().id, "fr");
+}
+
+#[tokio::test]
+async fn a_list_that_cannot_be_read_after_a_create_gives_its_reason() {
+    let env = Env::new("create-list-fails");
+    env.source("en");
+    env.transport
+        .route_json_times(Method::Get, LANGUAGES, 200, english_and_spanish(), 1);
+    env.route(
+        Method::Get,
+        LANGUAGES,
+        500,
+        json!({"errors": [{"code": 0, "message": "down"}]}),
+    );
+    env.route(Method::Patch, LANGUAGES, 200, json!({}));
+    let applied = run_apply(&env, json!({"languages": {"fr": {}}}), State::new()).await;
+    env.assert_writes(&[(Method::Patch, CREATE_FR, create_fr_body())]);
+    let fr = result(&applied, "languages.fr");
+    assert_eq!(fr.outcome, Outcome::Created);
+    assert_eq!(fr.unconfirmed.len(), 1, "{:?}", fr.unconfirmed);
+    assert!(
+        fr.unconfirmed[0].reason.contains("500"),
+        "{:?}",
+        fr.unconfirmed
+    );
+    assert_eq!(applied.state.resource("languages.fr").unwrap().id, "fr");
+}
+
+#[tokio::test]
+async fn a_language_created_with_a_setting_does_not_list_the_languages_again() {
+    let env = Env::new("create-with-setting-one-list");
+    env.source("en");
+    env.settings_then(
+        (
+            translation_rows(vec![translation_row("es", false, false)]),
+            display_rows(vec![display_row("es", false)]),
+        ),
+        (
+            translation_rows(vec![
+                translation_row("es", false, false),
+                translation_row("fr", true, false),
+            ]),
+            display_rows(vec![display_row("es", false), display_row("fr", false)]),
+        ),
+    );
+    route_setting_writes(&env, "fr");
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    env.route(Method::Patch, LANGUAGES, 200, json!({}));
+    let applied = run_apply(
+        &env,
+        json!({"languages": {"fr": {"automaticTranslation": true}}}),
+        State::new(),
+    )
+    .await;
+    let fr = result(&applied, "languages.fr");
+    assert_eq!(fr.outcome, Outcome::Created);
+    assert!(fr.unconfirmed.is_empty(), "{:?}", fr.unconfirmed);
+    // Only the plan listed the supported languages: the setting was read back from its own list.
+    assert_eq!(env.gets_at("supported-languages/games/100"), 1);
+}

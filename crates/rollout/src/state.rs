@@ -4,7 +4,7 @@
 
 use std::collections::BTreeSet;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use rollout_engine::project::StateBackend;
@@ -222,13 +222,17 @@ async fn run_command<T: Transport, C: Clock>(
     }
     let store = open_state(&target.project, project.state, environment, client, err)?;
     let env = environment.name.as_str();
+    let named = match &args.command {
+        StateCommand::Mv(_) | StateCommand::Bind(_) => named_sections(&target.project),
+        _ => Vec::new(),
+    };
     match args.command {
         StateCommand::Show(args) => run_show(args, env, &store, out).await.map(|()| 0),
         StateCommand::History(args) => run_history(args, env, &store, out).await.map(|()| 0),
         StateCommand::Unlock(args) => run_unlock(args, env, &store, now, out).await.map(|()| 0),
         StateCommand::Rollback(args) => Ok(run_rollback(args, env, &store, now, out, err).await),
-        StateCommand::Mv(args) => Ok(run_mv(args, env, &store, now, out, err).await),
-        StateCommand::Bind(args) => Ok(run_bind(args, env, &store, now, out, err).await),
+        StateCommand::Mv(args) => Ok(run_mv(args, env, &store, now, &named, out, err).await),
+        StateCommand::Bind(args) => Ok(run_bind(args, env, &store, now, &named, out, err).await),
         StateCommand::Unbind(args) => Ok(run_unbind(args, env, &store, now, out, err).await),
         StateCommand::Push(_) | StateCommand::Pull(_) => Err("expected a state command".to_owned()),
     }
@@ -600,14 +604,56 @@ async fn run_rollback(
     }
 }
 
+/// The sections whose items are named by the project (`id: label`), from the definitions with the
+/// project's patches. Empty when the definitions cannot be loaded: the check is then skipped.
+fn named_sections(dir: &Path) -> Vec<String> {
+    let patches = dir.join("patches");
+    let Ok(loaded) = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
+    else {
+        return Vec::new();
+    };
+    let Ok(definitions) = crate::context::definitions(&loaded.overlays) else {
+        return Vec::new();
+    };
+    definitions
+        .iter()
+        .filter(|definition| definition.id_is_label() && !definition.singleton)
+        .map(|definition| {
+            definition
+                .section
+                .clone()
+                .unwrap_or_else(|| definition.kind.clone())
+        })
+        .collect()
+}
+
+/// The label of an address in one of the named sections, when it is in one.
+fn named_label<'a>(named: &[String], address: &'a str) -> Option<&'a str> {
+    named.iter().find_map(|section| {
+        address
+            .strip_prefix(section.as_str())
+            .and_then(|rest| rest.strip_prefix('.'))
+    })
+}
+
 async fn run_mv(
     args: MvArgs,
     env: &str,
     store: &impl StateStore,
     now: u64,
+    named: &[String],
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
+    for address in [&args.from, &args.to] {
+        if named_label(named, address).is_some() {
+            let _ = writeln!(
+                err,
+                "error: {address} is named by the project: its label is its name on Roblox, and moving the binding would not rename it."
+            );
+            return 1;
+        }
+    }
     let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
     let written_at = rfc3339_utc(now);
     let lock_owner = format!("rollout-{}-{now}", std::process::id());
@@ -695,9 +741,20 @@ async fn run_bind(
     env: &str,
     store: &impl StateStore,
     now: u64,
+    named: &[String],
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
+    if let Some(label) = named_label(named, &args.address)
+        && args.id != label
+    {
+        let _ = writeln!(
+            err,
+            "error: {} is named by the project: its ID is its label. Bind it as rollout state bind {} {label}.",
+            args.address, args.address
+        );
+        return 1;
+    }
     let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
     let written_at = rfc3339_utc(now);
     let lock_owner = format!("rollout-{}-{now}", std::process::id());

@@ -50,6 +50,19 @@ impl Router {
         self.route(needle, 200, serde_json::to_vec(&value).unwrap())
     }
 
+    /// As `json`, but ahead of every route already there, which are tried in order.
+    fn json_first(&self, needle: &str, value: Value) -> &Self {
+        self.0.lock().unwrap().routes.insert(
+            0,
+            Route {
+                needle: needle.to_owned(),
+                status: 200,
+                body: serde_json::to_vec(&value).unwrap(),
+            },
+        );
+        self
+    }
+
     fn on_first_request(&self, action: impl FnOnce() + Send + 'static) {
         self.0.lock().unwrap().first_request = Some(Box::new(action));
     }
@@ -426,7 +439,12 @@ fn new_report() -> String {
         if let Some(section) = &definition.section
             && !filled.contains(&section.as_str())
         {
-            if definition.list.is_none() {
+            if definition.list.is_none() && definition.id_is_label() {
+                empty.push_str(&format!(
+                    "{section}: none named (Roblox cannot list these; name one in rollout.yml)
+"
+                ));
+            } else if definition.list.is_none() {
                 empty.push_str(&format!(
                     "{section}: none in state (Roblox cannot list these; adopt one with rollout state bind)\n"
                 ));
@@ -728,6 +746,37 @@ fn existing_values_win_and_missing_ones_are_added() {
         result.out.contains("Wrote rollout.yml (7 values added)"),
         "{}",
         result.out
+    );
+}
+
+#[test]
+fn a_repository_the_project_names_is_read_and_written_into_the_project_and_state() {
+    let dir = Dir::with_yml(&format!(
+        "{BASE}configs:
+  Main: {{}}
+"
+    ));
+    let router = scenario("100", "VIP");
+    router.json_first(
+        "repositories/Main",
+        json!({
+            "entries": {"a": 1},
+            "conditionalRules": {"rules": [], "rulesOrder": []},
+            "metadata": {"configVersion": 3},
+        }),
+    );
+    let result = dir.import(&["--env", "production"], &router);
+    ok(&result);
+    let project = rollout_engine::Project::from_yaml_str(&dir.yml().unwrap()).unwrap();
+    let sections = Value::Object(project.sections);
+    assert_eq!(sections["configs"]["Main"]["entries"], json!({"a": 1}));
+    assert_eq!(
+        dir.state("production")
+            .unwrap()
+            .resource("configs.Main")
+            .unwrap()
+            .id,
+        "Main"
     );
 }
 

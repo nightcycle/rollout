@@ -43,7 +43,7 @@ pub use doctor::{
 };
 pub use import::{
     Binding, ImportInput, ImportOptions, ImportResult, ImportedFile, SkippedImport, apply_to_state,
-    import, merge_into_sections, merge_into_sections_for,
+    import, import_in_project, merge_into_sections, merge_into_sections_for,
 };
 pub use plan::{
     Action, OrderPlan, Plan, PlanInput, PropertyChange, ResourcePlan, Skipped, file_sha256, plan,

@@ -21,13 +21,19 @@ use rollout_state::{FileBinding, State};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::plan::identifying_source;
 use crate::project::{Environment, Project, get_path, leaves_for, remove_path, set_path};
 use crate::reader::{
     ContextRead, EngineError, LiveItem, ReadContext, list_items, read_context_full, read_sources,
+    read_sources_status,
 };
 
 /// Why import finds nothing of a kind that has no `list`.
 const CANNOT_LIST_REASON: &str = "Roblox cannot list these; rollout knows only the ones in its state. Adopt one with rollout state bind.";
+
+/// The same, for a kind whose items the project names: naming one is enough.
+const CANNOT_LIST_NAMED_REASON: &str =
+    "Roblox cannot list these. Name one in rollout.yml, and rollout import reads it.";
 
 /// What to do with file properties.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -147,7 +153,18 @@ pub async fn import<T: Transport, C: Clock>(
     client: &Client<T, C>,
     input: &ImportInput<'_>,
 ) -> Result<ImportResult, EngineError> {
-    import_with(client, input, None).await
+    import_with(client, input, None, None).await
+}
+
+/// As [`import`], into a project that already exists. `sections` are the project's sections: for a
+/// kind that is named by the project and cannot be listed, each item named there is read, as well
+/// as each one state binds.
+pub async fn import_in_project<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    input: &ImportInput<'_>,
+    sections: &Map<String, Value>,
+) -> Result<ImportResult, EngineError> {
+    import_with(client, input, None, Some(sections)).await
 }
 
 /// As [`import`], for an additional import (see [`is_additional_import`]): a downloaded file goes
@@ -159,13 +176,14 @@ pub async fn import_additional<T: Transport, C: Clock>(
     input: &ImportInput<'_>,
     additional: &AdditionalImport<'_>,
 ) -> Result<ImportResult, EngineError> {
-    import_with(client, input, Some(additional)).await
+    import_with(client, input, Some(additional), Some(additional.sections)).await
 }
 
 async fn import_with<T: Transport, C: Clock>(
     client: &Client<T, C>,
     input: &ImportInput<'_>,
     additional: Option<&AdditionalImport<'_>>,
+    project_sections: Option<&Map<String, Value>>,
 ) -> Result<ImportResult, EngineError> {
     let mut result = ImportResult {
         sections: Map::new(),
@@ -243,22 +261,48 @@ async fn import_with<T: Transport, C: Clock>(
         let mut found: Vec<(Option<String>, LiveItem)> = Vec::new();
         if definition.list.is_none() {
             // Roblox cannot list these, so nothing is discovered: only the items already bound
-            // in state are read, each by its ID.
+            // in state are read, each by its ID. An item named by the project has its label for
+            // an ID, and the project's own items are read too.
+            let named = definition.id_is_label();
+            let mut labels: BTreeSet<String> = BTreeSet::new();
             for (address, bound) in &input.state.resources {
                 if let Some(label) = address.strip_prefix(&format!("{section}.")) {
-                    found.push((
-                        Some(label.to_owned()),
-                        LiveItem {
-                            id: bound.id.clone(),
-                            item: Value::Null,
-                        },
-                    ));
+                    if named {
+                        labels.insert(label.to_owned());
+                    } else {
+                        found.push((
+                            Some(label.to_owned()),
+                            LiveItem {
+                                id: bound.id.clone(),
+                                item: Value::Null,
+                            },
+                        ));
+                    }
                 }
             }
+            if named
+                && let Some(Value::Object(items)) = project_sections.and_then(|s| s.get(section))
+            {
+                labels.extend(items.keys().cloned());
+            }
+            found.extend(labels.into_iter().map(|label| {
+                (
+                    Some(label.clone()),
+                    LiveItem {
+                        id: label,
+                        item: Value::Null,
+                    },
+                )
+            }));
             result.skipped.push(SkippedImport {
                 address: section.to_owned(),
                 property: None,
-                reason: CANNOT_LIST_REASON.to_owned(),
+                reason: if named {
+                    CANNOT_LIST_NAMED_REASON
+                } else {
+                    CANNOT_LIST_REASON
+                }
+                .to_owned(),
             });
         } else {
             // A kind that cannot be listed is left out, with the reason: a key without that scope
@@ -289,7 +333,13 @@ async fn import_with<T: Transport, C: Clock>(
             .collect();
         let mut labelled = Map::new();
         for (kept, LiveItem { id, item }) in found {
-            let sources = read_sources(
+            // An item named by the project, read by its label, may not exist yet: the first
+            // source that is not optional says so with a 404, and then nothing is imported.
+            let identify = (definition.list.is_none() && definition.id_is_label())
+                .then(|| identifying_source(definition))
+                .flatten();
+            let mut read_warnings = Warnings::new();
+            let (sources, statuses) = read_sources_status(
                 client,
                 definition,
                 &id,
@@ -297,9 +347,22 @@ async fn import_with<T: Transport, C: Clock>(
                 &ctx,
                 Some(&item),
                 &names,
-                &mut result.warnings,
+                &mut read_warnings,
             )
             .await;
+            if identify.is_some_and(|source| {
+                statuses
+                    .iter()
+                    .any(|(name, status)| name == source && *status == 404)
+            }) {
+                result.skipped.push(SkippedImport {
+                    address: format!("{prefix}{id}"),
+                    property: None,
+                    reason: format!("{id} is not on Roblox yet; the project is left as it is"),
+                });
+                continue;
+            }
+            result.warnings.extend(read_warnings);
             // An item named by the project is known by its ID, as it is: no rule, no renaming and
             // no numbering.
             let label = if definition.id_is_label() {
@@ -330,9 +393,11 @@ async fn import_with<T: Transport, C: Clock>(
             let value = import_resource(client, input, &resource, &sources, &mut result).await;
             labelled.insert(label, value);
         }
-        result
-            .sections
-            .insert(section.to_owned(), Value::Object(labelled));
+        if !labelled.is_empty() {
+            result
+                .sections
+                .insert(section.to_owned(), Value::Object(labelled));
+        }
     }
     Ok(result)
 }

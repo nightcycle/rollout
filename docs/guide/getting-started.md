@@ -72,7 +72,7 @@ analyticsAlerts: none
 logAttributeRules: none
 thumbnails: none
 assets: none in state (Roblox cannot list these; adopt one with rollout state bind)
-configs: none in state (Roblox cannot list these; adopt one with rollout state bind)
+configs: none named (Roblox cannot list these; name one in rollout.yml)
 languages: none
 translations: none
 
@@ -85,7 +85,7 @@ Wrote rollout.yml (14 values added) and state for production.
 
 Each line is a kind of resource and what was found. `skipped` in place of `none` means rollout could not list that kind, usually because the key lacks a scope; a `Skipped:` block after the files says why. The rest of the import still goes ahead.
 
-`none in state` means Roblox has no list for that kind and rollout has no bindings to read. Import reads assets and config repositories already bound in state; it cannot discover them.
+`none in state` means Roblox has no list for that kind and rollout has no bindings to read: import reads the assets already bound in state, and cannot discover others. A config repository is known by its name, so writing that name under `configs` in `rollout.yml` is enough: the next import reads it. One that has nothing published yet is left as you wrote it.
 
 On standard error, rollout also prints a line such as `state: local (./.rollout/state/production)`. That is where state is kept.
 
