@@ -4,16 +4,16 @@ Last updated: 2026-12-01
 
 ## Progress
 
-**Overall: about 6%.**
+**Overall: about 14%.**
 
 Each milestone's weight is its share of the estimated work, taken from the token estimate in `docs/12-build-agents.md`. That estimate has not been tested against a finished milestone, so treat the overall figure as rough. Overall is the sum of weight × done.
 
 | Milestone | Weight | Done | What "done" rests on |
 |---|---|---|---|
 | M0 Scaffold | 1% | 100% | Workspace, lints, pinned spec, CI file, `.env.example`. |
-| M1 Spec and generic client | 9% | 50% | Three of five crates built and reviewed. The client is in progress; the binary and the live check are not started. |
-| M2 Spec watcher | 5% | 0% | The diff is in progress. The workflow is not started. |
-| M3 State | 5% | 0% | The format and local backends are in progress. The spike and the data store backend are not started. |
+| M1 Spec and generic client | 9% | 90% | All five crates built and reviewed. The live check passed through the real binary. Left: two more response shapes in the forgiveness suite, in progress. |
+| M2 Spec watcher | 5% | 50% | The diff and `cargo xtask spec-diff` are done. The workflow is in progress, and cannot be proven until the repository is pushed. |
+| M3 State | 5% | 40% | The format, storage trait, lock logic and two local backends are done. Left: the live spike on conditional writes, the data store backend, and the `rollout state` commands. |
 | M4 Read-only resources | 15% | 0% | |
 | M5 Writes for the core resources | 15% | 0% | |
 | M6 Cookie auth and legacy settings | 8% | 0% | |
@@ -43,29 +43,40 @@ Work in progress counts as zero until the director has reviewed and committed it
   | `rollout-http` | Antigravity | Transport, retries, rate limiter, CSRF handshake, secret redaction, test doubles. |
   | `rollout-lenient` | Claude Sonnet | Forgiving property reads, warnings, error-body decoding, the forgiveness suite. |
 
-## In progress
+- **M1, second wave, and the start of M2 and M3.** Reviewed by the director, with 241 tests passing across the workspace:
 
-Second wave, one implementer each:
+  | Work | Implementer |
+  |---|---|
+  | `rollout-client`: call an operation by ID | Claude Sonnet |
+  | The `rollout` binary: `api list`, `api describe`, `api call` | Claude Sonnet |
+  | Spec diff in `rollout-spec`, and `cargo xtask spec-diff` | Codex |
+  | `rollout-state`: the format, the storage trait, the lock, memory and file backends | Antigravity |
+
+- **M1 live check.** Real read operations called through the built binary with the owner's credentials. See "Live check through the binary" in `docs/09-verification.md`.
+
+## In progress
 
 | Work | Implementer | Milestone |
 |---|---|---|
-| `rollout-client`: call an operation by ID | Claude Sonnet | M1 |
-| Spec diff in `rollout-spec`, and `cargo xtask spec-diff` | Codex | M2 |
-| `rollout-state`: the format, the storage trait, the lock, memory and file backends | Antigravity | M3 |
+| Two more response shapes in the forgiveness suite | Claude Sonnet | M1 |
+| `cargo xtask spec-report` and `spec-pin`, and the hourly watcher workflow | Codex | M2 |
+| Design of the resource definition format and the engine | Director | M4 |
 
 ## Next
 
-1. Review the second wave and run the whole workspace's checks.
-2. The `rollout` binary with `rollout api list`, `describe` and `call`.
-3. Live check that closes M1: call real operations through the client with the API key.
-4. The watcher workflow for M2.
-5. The M3 spike on conditional writes, then the data store backend for state.
+1. Review the watcher and the new fixtures.
+2. The M3 spike on conditional writes. It writes to the sandbox's data store, so it waits for the owner's go-ahead.
+3. The data store backend for state, and the `rollout state` commands.
+4. M4: resource definitions and `rollout import` and `plan`, reads only.
 
 ## Waiting on the project owner
 
 | Question | Blocks | Where |
 |---|---|---|
-| Project file format | M4 | `docs/11-decisions.md`, open question 3 |
+| May the director write to the sandbox experience? | The M3 spike, then every write check in M5 | `AGENTS.md` says to ask first |
+| Add the `universe.localization:read` scope to the API key | Checking the localization reads | "Live check through the binary" in `docs/09-verification.md` |
+| May Antigravity run with `--dangerously-skip-permissions`? | Nothing; it only affects how much the director re-runs | "Known problems" below |
+| Project file format | M4 uses YAML, the recommendation, unless told otherwise | `docs/11-decisions.md`, open question 3 |
 | Does an identity-only read count as seamless? | M5 | open question 1 |
 | What happens to a removed pass, product or badge? | M5 | open question 5 |
 | Where does the cookie come from? | M6 | open question 4 |

@@ -25,12 +25,12 @@ Tasks:
 - `rollout-spec`: load the document, index operations, synthesize operation IDs, merge the endpoints listed on two hosts.
 - `rollout-client`: call an operation with an API key or no credentials. Parameter placement, JSON bodies, retries on reads, rate-limit buckets.
 - Forgiving decode and structured warnings.
-- `rollout api list`, `describe` and `<operation>`.
+- `rollout api list`, `describe` and `call`.
 
 Done when:
 
 - `rollout api list` prints 958 operations for the pinned spec.
-- `rollout api "GET apis/cloud/v2/universes/{universeId}" --param universeId=<id>` returns a real experience.
+- `rollout api call "GET apis/cloud/v2/universes/{universeId}" -p universeId=<id>` returns a real experience.
 - The forgiveness tests pass for at least three recorded responses.
 
 ## M2: Spec watcher

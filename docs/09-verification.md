@@ -72,7 +72,28 @@ What this settled:
 | An empty list can come back as `{}` with no array key at all. | List reads must treat a missing array as empty. |
 | The notification string list answers 400 without a `Count` parameter between 1 and 100. | The resource definition must send it. |
 
-Not settled: the localized name, source language, supported languages and thumbnail list with an API key. The script called them on the wrong host, which is the kind of mistake the spec-driven client exists to prevent. They are re-checked when the client lands.
+Not settled by that script: the localized name, source language, supported languages and thumbnail list with an API key. The script called them on the wrong host, which is the kind of mistake the spec-driven client exists to prevent.
+
+### Live check through the binary on 2026-12-01
+
+This closed M1's live criterion. Every call went through `rollout api call`, so the host, the credential and the parameter placement all came from the spec.
+
+| Check | Result |
+|---|---|
+| Cloud v2 experience and place, with the API key | 200 |
+| An operation listed on two hosts (Team Create settings) | Sent to the API key host, 200 |
+| A cookie-only operation (legacy experience configuration) | Sent with the cookie, 200 |
+| The same with `--key-only` | Refused before sending, with the reason |
+| A public operation | Sent with no credential, 200 |
+| A cookie-labelled operation sent with `--anonymous` (badge list) | 200, confirming the label is wrong |
+| An experience the key cannot see | Exit 1, with Roblox's message decoded: "The desired Universe was not found." |
+| An unknown parameter | Sent as query, with a warning, 200 |
+| Localized name, source language, supported languages, thumbnail list, with the API key | 403 "Scope not authorized." |
+
+The last row is a finding about the key, and about Roblox:
+
+- The spec lists the scope `universe.localization:read` for all four. The owner's key does not have it.
+- The same four answered 200 with no credential at all in the earlier anonymous probe. So a key without the scope is refused where no key succeeds. If that holds once the scope is added, nothing changes; if these stay readable anonymously, an overlay marking them public would let a key-only project read them without the scope.
 
 ### Cookie labels
 

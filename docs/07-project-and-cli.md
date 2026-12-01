@@ -93,7 +93,7 @@ Points to note:
 | `rollout apply` | Runs the plan and executes it. |
 | `rollout publish [place]` | Publishes place files. Whether `apply` also does this is open. |
 | `rollout outputs` | Prints the Roblox IDs for each label, as JSON, YAML or a Luau module. |
-| `rollout api <operation>` | Calls any operation in the spec. `rollout api list` and `rollout api describe` browse them. |
+| `rollout api call <operation>` | Calls any operation in the spec. `rollout api list` and `rollout api describe` browse them. Built. |
 | `rollout spec status`, `pull`, `diff` | Shows, updates or compares the pinned spec. |
 | `rollout patch new`, `check` | Scaffolds an overlay from a warning, or lists overlays that no longer change anything. |
 | `rollout state show`, `history`, `rollback`, `unlock` | Inspects and repairs state. |

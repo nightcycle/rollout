@@ -13,7 +13,7 @@ client.call("GET apis/cloud/v2/universes/{universeId}", params, body).await
 - `body` is JSON, a file, or a multipart form described as JSON plus file paths.
 - `Response` carries the status, the headers and the body as `serde_json::Value` or raw bytes.
 
-The same call is exposed on the command line as `rollout api`, which gives every operation in the document a working command on day one (requirement 4).
+The same call is exposed on the command line as `rollout api call`, which gives every operation in the document a working command on day one (requirement 4).
 
 ## Auth
 
