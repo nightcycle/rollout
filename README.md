@@ -4,7 +4,7 @@ Infrastructure-as-code for Roblox experiences. You describe an experience in a f
 
 rollout is inspired by [Mantle](https://github.com/blake-mealey/mantle), which is no longer maintained.
 
-> **Status: early, and not yet proven for writes.** rollout can import an experience, show a plan and apply it. Reading has been run against Roblox for the experience and its places. **No write has been run against Roblox yet**, so treat `rollout apply` as untested. The table under [What rollout implements today](#what-rollout-implements-today) says how far each property has been proven. To use it, start with the [user guide](docs/guide/README.md).
+> **Status: early, and not yet proven for writes.** rollout can import an experience, show a plan and apply it. Reading has been run against Roblox for the experience and its places. **No write has been run against Roblox yet**, so treat `rollout apply` as untested. A few writes are **in doubt**: Roblox's own document gives a reason to think they will be refused, among them the experience's icon and its thumbnails. The table marks each one and says why, and `rollout plan` says so under any change that would make one. The table under [What rollout implements today](#what-rollout-implements-today) says how far each property has been proven. To use it, start with the [user guide](docs/guide/README.md).
 
 ## How rollout differs from Mantle
 

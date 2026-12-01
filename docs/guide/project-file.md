@@ -212,7 +212,7 @@ The translation's code must be a language the experience supports. The source la
 
 A config change overwrites a draft and then publishes it immediately. For an update, set all three writable values: `entries`, `conditionalRules.rules` and `conditionalRules.rulesOrder`. They are written together even when only one changes. If a companion is missing from the project or unreadable, apply skips the change so the overwrite cannot clear an unmanaged value. These writes are untested against Roblox.
 
-The order of labels under `thumbnails` is the wanted order. Apply writes that order after the thumbnail changes, with unmanaged live thumbnails appended in their existing order. Changing `image` creates a replacement with a new ID before removing the old thumbnail; `altText` updates in place. Thumbnails are managed for the experience's source language. Whether Roblox's list order is the display order remains untested.
+The order of labels under `thumbnails` is the wanted order. Apply writes that order after the thumbnail changes, with unmanaged live thumbnails appended in their existing order. Changing `image` creates a replacement with a new ID before removing the old thumbnail; `altText` updates in place. Thumbnails are managed for the experience's source language. **Their writes are in doubt**: Roblox's document says the calls rollout uses refuse the source language, and no upload has been tried. The plan says so under each such change. The same holds for `experience.icon`; an icon for another language, under `icons`, is not affected. Whether Roblox's list order is the display order remains untested.
 
 ## Removing a resource
 

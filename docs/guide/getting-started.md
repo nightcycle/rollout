@@ -222,6 +222,8 @@ A property is skipped when:
 
 Skips do not fail the plan, and everything else is still compared. The last line counts them: `Plan: no changes. 1 property skipped.`
 
+A change may carry a line that begins `in doubt:`. It marks a write that Roblox's own document, or a read of the live API, gives a reason to think will be refused, and that nobody has yet tried. rollout still plans it and will send it; the line says why it may fail. The README's table lists every such property.
+
 A create is also skipped when it would lack a field Roblox requires. The reason names the property to set when rollout knows it, for example `Roblox requires name: set passes.vip.name`. The missing fields come from the pinned spec with patches applied.
 
 Warnings print on standard error after the plan, one per line, starting `warning: `. They name the resource, the field and what was found. When there are warnings, the plan ends with a hint to run `rollout patch new`.
