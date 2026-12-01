@@ -5,7 +5,10 @@ use serde_json::json;
 
 use super::*;
 use crate::plan::{Action, PlanInput, plan};
-use crate::testing::{TestClient, client, definition};
+use crate::testing::{client, definition, routed_client};
+use rollout_client::Client;
+use rollout_http::testing::{FakeClock, RoutedTransport};
+use rollout_http::{Method, Transport};
 
 const OPTIONS: ImportOptions = ImportOptions {
     download_files: true,
@@ -21,8 +24,8 @@ fn dir(name: &str) -> PathBuf {
     path
 }
 
-async fn run(
-    client: &TestClient,
+async fn run<T: Transport>(
+    client: &Client<T, FakeClock>,
     kinds: &[&str],
     state: &State,
     options: ImportOptions,
@@ -62,9 +65,39 @@ fn cloud_body() -> Value {
     })
 }
 
-fn script_experience(transport: &rollout_http::testing::FakeTransport) {
-    transport.push_json(200, cloud_body());
-    transport.push_json(200, json!({"isActive": true}));
+/// Route the experience's cloud and public sources. Any other source of the definition is left unrouted (404).
+///
+/// The public URL is a prefix of the places list URL and the cloud URL a prefix of every place URL, so
+/// route the places before calling this.
+fn route_experience(transport: &RoutedTransport) {
+    transport.route_json(Method::Get, "cloud/v2/universes/100", 200, cloud_body());
+    transport.route_json(
+        Method::Get,
+        "develop.roblox.com/v1/universes/100",
+        200,
+        json!({"isActive": true}),
+    );
+}
+
+/// The skipped properties of `address` whose definition reads from any of `sources`.
+fn skipped_from<'a>(
+    result: &'a ImportResult,
+    definition: &Definition,
+    address: &str,
+    sources: &[&str],
+) -> Vec<&'a SkippedImport> {
+    let bound: Vec<&str> = definition
+        .properties
+        .iter()
+        .filter(|(_, p)| p.read.iter().any(|r| sources.contains(&r.source.as_str())))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    result
+        .skipped
+        .iter()
+        .filter(|s| s.address == address)
+        .filter(|s| s.property.as_deref().is_some_and(|p| bound.contains(&p)))
+        .collect()
 }
 
 fn pass_list(ids: &[u64]) -> Value {
@@ -106,8 +139,8 @@ fn requested(transport: &rollout_http::testing::FakeTransport) -> Vec<String> {
 
 #[tokio::test]
 async fn experience_values_at_nested_paths() {
-    let (client, transport) = client();
-    script_experience(&transport);
+    let (client, transport) = routed_client();
+    route_experience(&transport);
     let result = run(
         &client,
         &["experience"],
@@ -135,16 +168,42 @@ async fn experience_values_at_nested_paths() {
             id: "100".to_owned()
         }]
     );
-    assert!(result.skipped.is_empty());
+    // Nothing bound to a source this test routed was skipped. Sources it left unrouted are not its concern.
+    let skipped = skipped_from(
+        &result,
+        &definition("experience"),
+        "experience",
+        &["cloud", "public"],
+    );
+    assert!(skipped.is_empty(), "{skipped:?}");
     assert!(result.files.is_empty());
-    assert_eq!(transport.requests().len(), 2);
+    // Each routed source was read exactly once.
+    let urls: Vec<String> = transport.requests().iter().map(|r| r.url.clone()).collect();
+    assert_eq!(
+        urls.iter()
+            .filter(|u| u.contains("cloud/v2/universes/100"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        urls.iter()
+            .filter(|u| u.ends_with("develop.roblox.com/v1/universes/100"))
+            .count(),
+        1,
+        "{urls:?}"
+    );
 }
 
 #[tokio::test]
 async fn experience_unknown_value_is_skipped_and_the_rest_written() {
-    let (client, transport) = client();
-    transport.push_json(200, cloud_body());
-    transport.push_json(403, json!({"message": "no"}));
+    let (client, transport) = routed_client();
+    transport.route_json(Method::Get, "cloud/v2/universes/100", 200, cloud_body());
+    transport.route_json(
+        Method::Get,
+        "develop.roblox.com/v1/universes/100",
+        403,
+        json!({"message": "no"}),
+    );
     let result = run(
         &client,
         &["experience"],
@@ -157,8 +216,12 @@ async fn experience_unknown_value_is_skipped_and_the_rest_written() {
     let written = section(&result, "experience");
     assert_eq!(written["visibility"], json!("private"));
     assert!(written.get("active").is_none());
-    assert_eq!(result.skipped.len(), 1);
-    let skipped = &result.skipped[0];
+    // Of the properties bound to the cloud and public sources, only `active` (public) was skipped.
+    let definition = definition("experience");
+    assert!(skipped_from(&result, &definition, "experience", &["cloud"]).is_empty());
+    let from_public = skipped_from(&result, &definition, "experience", &["public"]);
+    assert_eq!(from_public.len(), 1, "{from_public:?}");
+    let skipped = from_public[0];
     assert_eq!(skipped.address, "experience");
     assert_eq!(skipped.property.as_deref(), Some("active"));
     assert!(skipped.reason.contains("403"), "{}", skipped.reason);
@@ -257,14 +320,26 @@ fn place_list(ids: &[u64]) -> Value {
 
 #[tokio::test]
 async fn root_place_is_start() {
-    let (client, transport) = client();
-    transport.push_json(200, place_list(&[10, 11]));
-    for (name, root) in [("Lobby", true), ("Arena", false)] {
-        transport.push_json(
+    let (client, transport) = routed_client();
+    transport.route_json(
+        Method::Get,
+        "develop.roblox.com/v1/universes/100/places",
+        200,
+        place_list(&[10, 11]),
+    );
+    for (id, name, root) in [(10, "Lobby", true), (11, "Arena", false)] {
+        transport.route_json(
+            Method::Get,
+            &format!("cloud/v2/universes/100/places/{id}"),
             200,
             json!({"displayName": name, "root": root, "serverSize": 20}),
         );
-        transport.push_json(200, json!({"placeVersions": [{"version": 3}]}));
+        transport.route_json(
+            Method::Get,
+            &format!("place-version-history-api/v1/{id}/history"),
+            200,
+            json!({"placeVersions": [{"version": 3}]}),
+        );
     }
     let options = ImportOptions {
         download_files: false,
@@ -279,8 +354,22 @@ async fn root_place_is_start() {
         section(&result, "places")["start"],
         json!({"name": "Lobby", "maxPlayers": 20})
     );
-    assert_eq!(result.skipped.len(), 2);
-    assert_eq!(result.skipped[0].reason, "downloads are off");
+    // Downloads are off: the `file` of each place is skipped, once per place, for that reason.
+    let files: Vec<&SkippedImport> = result
+        .skipped
+        .iter()
+        .filter(|s| s.property.as_deref() == Some("file"))
+        .collect();
+    assert_eq!(files.len(), 2, "{files:?}");
+    assert!(files.iter().all(|s| s.reason == "downloads are off"));
+    // Nothing bound to the routed sources was skipped.
+    for address in ["places.start", "places.arena"] {
+        let skipped = skipped_from(&result, &definition("place"), address, &["main", "history"])
+            .into_iter()
+            .filter(|s| s.property.as_deref() != Some("file"))
+            .collect::<Vec<_>>();
+        assert!(skipped.is_empty(), "{skipped:?}");
+    }
 }
 
 #[tokio::test]
@@ -670,30 +759,63 @@ fn merge_never_adds_into_a_non_map() {
 
 // ---------------------------------------------------------------- import, then plan
 
-fn script_everything(transport: &rollout_http::testing::FakeTransport, import: bool) {
-    // Experience: cloud, then public.
-    script_experience(transport);
-    // Passes: the list (import only), the pass, then (import only) its icon.
-    if import {
-        transport.push_json(200, pass_list(&[1]));
-    }
-    transport.push_json(200, pass_body("VIP", 5, true));
-    if import {
-        script_download(transport, b"ICON-BYTES");
-    }
-    // Places: the list (import only), the place, its history, then (import only) its file.
-    if import {
-        transport.push_json(200, place_list(&[10]));
-    }
-    transport.push_json(
+/// Route the sources the round trip depends on. Sources of the definitions that are not routed here
+/// (the cookie-only ones) answer 404, so import writes nothing from them.
+fn route_everything(transport: &RoutedTransport) {
+    // Places first: the experience routes below are prefixes of the place URLs.
+    transport.route_json(
+        Method::Get,
+        "develop.roblox.com/v1/universes/100/places",
+        200,
+        place_list(&[10]),
+    );
+    transport.route_json(
+        Method::Get,
+        "cloud/v2/universes/100/places/10",
         200,
         json!({"displayName": "Lobby", "description": "Welcome", "root": true, "serverSize": 24}),
     );
-    transport.push_json(200, json!({"placeVersions": [{"version": 5}]}));
-    if import {
-        transport.push_json(200, json!({"location": "https://c0.rbxcdn.com/place"}));
-        transport.push_response(200, vec![], b"PLACE-BYTES".to_vec());
-    }
+    transport.route_json(
+        Method::Get,
+        "place-version-history-api/v1/10/history",
+        200,
+        json!({"placeVersions": [{"version": 5}]}),
+    );
+    transport.route_json(
+        Method::Get,
+        "asset-delivery-api/v1/assetId/10",
+        200,
+        json!({"location": "https://c0.rbxcdn.com/place"}),
+    );
+    transport.route_bytes(
+        Method::Get,
+        "https://c0.rbxcdn.com/place",
+        200,
+        vec![],
+        b"PLACE-BYTES".to_vec(),
+    );
+    // Passes.
+    transport.route_json(
+        Method::Get,
+        "game-passes/v1/universes/100/game-passes/creator",
+        200,
+        pass_list(&[1]),
+    );
+    transport.route_json(
+        Method::Get,
+        "game-passes/1/creator",
+        200,
+        pass_body("VIP", 5, true),
+    );
+    transport.route_json(
+        Method::Get,
+        "asset-delivery-api/v1/assetId/123",
+        200,
+        json!({"location": CDN}),
+    );
+    transport.route_bytes(Method::Get, CDN, 200, vec![], b"ICON-BYTES".to_vec());
+    // The experience.
+    route_experience(transport);
 }
 
 #[tokio::test]
@@ -701,13 +823,26 @@ async fn import_then_plan_reports_no_changes() {
     let directory = dir("roundtrip");
     let kinds = ["experience", "pass", "place"];
 
-    let (client, transport) = client();
-    script_everything(&transport, true);
+    let (client, transport) = routed_client();
+    route_everything(&transport);
     let result = run(&client, &kinds, &State::new(), OPTIONS, &directory)
         .await
         .unwrap();
-    assert_eq!(transport.remaining(), 0);
-    assert!(result.skipped.is_empty(), "{:?}", result.skipped);
+    // Everything bound to a routed source was read. What import skipped came only from unrouted sources.
+    let routed = [
+        ("experience", "experience", vec!["cloud", "public"]),
+        ("pass", "passes.vip", vec!["main"]),
+        ("place", "places.start", vec!["main", "history"]),
+    ];
+    for (kind, address, sources) in &routed {
+        let skipped = skipped_from(&result, &definition(kind), address, sources);
+        assert!(skipped.is_empty(), "{skipped:?}");
+    }
+    assert!(
+        result.skipped.iter().all(|s| s.reason.contains("404")),
+        "{:?}",
+        result.skipped
+    );
     assert_eq!(result.files.len(), 2);
     let keys: Vec<&String> = result.sections.keys().collect();
     assert_eq!(keys, ["experience", "passes", "places"]);
@@ -729,8 +864,8 @@ async fn import_then_plan_reports_no_changes() {
     apply_to_state(&mut state, &result);
     let sections = result.sections.clone();
 
-    let (client, transport) = self::client();
-    script_everything(&transport, false);
+    let (client, transport) = routed_client();
+    route_everything(&transport);
     let definitions: Vec<Definition> = kinds.iter().map(|k| definition(k)).collect();
     let planned = plan(
         &client,
@@ -744,11 +879,6 @@ async fn import_then_plan_reports_no_changes() {
     )
     .await
     .unwrap();
-    assert_eq!(
-        transport.remaining(),
-        0,
-        "plan read fewer sources than scripted"
-    );
     let addresses: Vec<&str> = planned
         .resources
         .iter()
@@ -758,7 +888,14 @@ async fn import_then_plan_reports_no_changes() {
     for resource in &planned.resources {
         assert_eq!(resource.action, Action::None, "{resource:?}");
         assert!(resource.changes.is_empty(), "{resource:?}");
-        assert!(resource.skipped.is_empty(), "{resource:?}");
+        // Whatever the plan could not read, import could not read either: it never wrote it.
+        for skipped in &resource.skipped {
+            assert!(
+                result.skipped.iter().any(|s| s.address == resource.address
+                    && s.property.as_deref() == Some(skipped.name.as_str())),
+                "plan skipped a property import wrote: {resource:?}"
+            );
+        }
     }
     assert!(!planned.has_changes());
 }

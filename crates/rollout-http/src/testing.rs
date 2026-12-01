@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use crate::clock::Clock;
 use crate::transport::Transport;
-use crate::types::{HttpRequest, HttpResponse, TransportError};
+use crate::types::{HttpRequest, HttpResponse, Method, TransportError};
 
 #[derive(Debug, Default)]
 struct FakeTransportState {
@@ -86,6 +86,153 @@ impl Transport for FakeTransport {
                 "fake transport queue is empty".to_owned(),
             )),
         }
+    }
+}
+
+#[derive(Debug)]
+struct Route {
+    method: Method,
+    url_contains: String,
+    response: HttpResponse,
+    /// `None` answers forever; `Some(n)` answers `n` more requests.
+    remaining: Option<usize>,
+}
+
+#[derive(Debug, Default)]
+struct RoutedTransportState {
+    routes: Vec<Route>,
+    requests: Vec<HttpRequest>,
+    unmatched: Vec<HttpRequest>,
+}
+
+/// Answers each request from the first route whose method and URL match. Unmatched requests get a 404 with a JSON body.
+/// Records every request, like `FakeTransport`. Cheap to clone; clones share routes and the record.
+#[derive(Debug, Clone, Default)]
+pub struct RoutedTransport {
+    state: Arc<Mutex<RoutedTransportState>>,
+}
+
+impl RoutedTransport {
+    /// Create a transport with no routes.
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn add(
+        &self,
+        method: Method,
+        url_contains: &str,
+        response: HttpResponse,
+        remaining: Option<usize>,
+    ) -> &Self {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.routes.push(Route {
+            method,
+            url_contains: url_contains.to_owned(),
+            response,
+            remaining,
+        });
+        drop(state);
+        self
+    }
+
+    fn json_response(status: u16, body: &serde_json::Value) -> HttpResponse {
+        HttpResponse {
+            status,
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body: serde_json::to_vec(body).unwrap_or_default(),
+        }
+    }
+
+    /// Answer matching requests with a JSON body. `url_contains` is matched as a plain substring of the
+    /// full request URL. Routes are tried in the order added.
+    pub fn route_json(
+        &self,
+        method: Method,
+        url_contains: &str,
+        status: u16,
+        body: serde_json::Value,
+    ) -> &Self {
+        self.add(
+            method,
+            url_contains,
+            Self::json_response(status, &body),
+            None,
+        )
+    }
+
+    /// Answer matching requests with raw bytes and the given headers.
+    pub fn route_bytes(
+        &self,
+        method: Method,
+        url_contains: &str,
+        status: u16,
+        headers: Vec<(String, String)>,
+        body: Vec<u8>,
+    ) -> &Self {
+        self.add(
+            method,
+            url_contains,
+            HttpResponse {
+                status,
+                headers,
+                body,
+            },
+            None,
+        )
+    }
+
+    /// Like `route_json`, but answers only the first `times` matching requests, then stops matching.
+    pub fn route_json_times(
+        &self,
+        method: Method,
+        url_contains: &str,
+        status: u16,
+        body: serde_json::Value,
+        times: usize,
+    ) -> &Self {
+        self.add(
+            method,
+            url_contains,
+            Self::json_response(status, &body),
+            Some(times),
+        )
+    }
+
+    /// Return a snapshot of every request received so far.
+    pub fn requests(&self) -> Vec<HttpRequest> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.requests.clone()
+    }
+
+    /// Requests that matched no route.
+    pub fn unmatched(&self) -> Vec<HttpRequest> {
+        let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.unmatched.clone()
+    }
+}
+
+impl Transport for RoutedTransport {
+    async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.requests.push(request.clone());
+        let found = state.routes.iter_mut().find(|route| {
+            route.method == request.method
+                && request.url.contains(&route.url_contains)
+                && route.remaining != Some(0)
+        });
+        if let Some(route) = found {
+            if let Some(left) = route.remaining.as_mut() {
+                *left -= 1;
+            }
+            return Ok(route.response.clone());
+        }
+        state.unmatched.push(request.clone());
+        Ok(HttpResponse {
+            status: 404,
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body: br#"{"errors":[{"code":0,"message":"no route"}]}"#.to_vec(),
+        })
     }
 }
 
