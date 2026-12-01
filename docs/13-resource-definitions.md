@@ -292,6 +292,7 @@ Body kinds:
 - A `flags` property has no `write` of its own. Each member carries one: `members: { desktop: { read: cloud:/desktopEnabled, write: cloud:/desktopEnabled } }`. A member may still be written as a plain `source:pointer` string when it is read-only.
 - A property whose value selects the call, such as activating an experience, uses `write-when`: a map from value to target name. `write-when: { true: activate, false: deactivate }`. The target must have `body: none`. A key is matched against the desired value by its text, because YAML does not keep the difference between `true` and `"true"` in a map key. A property has `write` or `write-when`, never both.
 - For a `multipart` target the pointer is a single segment: the form field's name.
+- **Properties written together.** A mask names top-level fields, so on a target with a `mask`, properties whose pointers share a first segment are one field to Roblox: a social link's title and its address both sit under `/twitchSocialLink`. Whenever one of them changes, apply sends all of them, taking the unchanged ones from the project. If the project does not set a companion, or its live value could not be read, the change is skipped with a reason, because sending one alone could clear the other. Whether Roblox would in fact clear it is not yet tested; this is the safe reading.
 - Field names are matched as the spec spells them. The badge icon upload's field is `Files`, with a capital.
 
 ### What `apply` does with them

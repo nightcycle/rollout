@@ -19,26 +19,47 @@ read:
     op: GET apis/developer-products/v2/universes/{universeId}/developer-products/{productId}/creator
     params: { universeId: $experience.id, productId: $id }
 
+create:
+  op: POST apis/developer-products/v2/universes/{universeId}/developer-products
+  params: { universeId: $experience.id }
+  body: multipart
+  id: /productId
+
+update:
+  main:
+    op: PATCH apis/developer-products/v2/universes/{universeId}/developer-products/{productId}
+    params: { universeId: $experience.id, productId: $id }
+    body: multipart
+
+# Removal takes the product off sale; Roblox cannot delete a developer product.
+remove: { set: { forSale: false } }
+
 properties:
   name:
     type: string
     read: main:/name
+    write: [create:/name, main:/name]
   description:
     type: string
     read: main:/description
+    write: [create:/description, main:/description]
     default: ""
   forSale:
     type: boolean
     read: main:/isForSale
+    write: [create:/isForSale, main:/isForSale]
   price:
     type: integer
     read: main:/priceInformation/defaultPriceInRobux
+    write: [create:/price, main:/price]
   regionalPricing:
     type: boolean
     read: main:/isManagedPricingEnabled
+    write: [create:/isManagedPricingEnabled, main:/isManagedPricingEnabled]
   icon:
     type: file
     read: main:/iconImageAssetId
+    write: [create:/imageFile, main:/imageFile]
     extension: png
     import:
       - op: GET apis/asset-delivery-api/v1/assetId/{assetId}

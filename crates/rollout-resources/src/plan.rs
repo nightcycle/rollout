@@ -114,6 +114,44 @@ fn target_refs<'a>(
         .filter(move |r| r.target == target)
 }
 
+/// The other properties that must be sent whenever `name` is written.
+///
+/// A masked update names top-level fields. When several properties write into one such field,
+/// as a social link's title and address do, the field is replaced as a whole, so sending one
+/// property without the others could clear them. The companions of a property are the
+/// properties that share the first pointer segment with it on an update target that has a
+/// `mask`. Returned in definition order, without `name` itself.
+pub fn written_together(definition: &Definition, name: &str) -> Vec<String> {
+    let Some(property) = definition.property(name) else {
+        return Vec::new();
+    };
+    let first = |reference: &WriteRef| segments(&reference.pointer).into_iter().next();
+    let mut out: Vec<String> = Vec::new();
+    for (target_name, target) in &definition.update {
+        if target.mask.is_none() {
+            continue;
+        }
+        let mine: Vec<String> = target_refs(property, target_name)
+            .filter_map(first)
+            .collect();
+        if mine.is_empty() {
+            continue;
+        }
+        for (other_name, other) in &definition.properties {
+            if other_name == name || out.contains(other_name) {
+                continue;
+            }
+            if target_refs(other, target_name)
+                .filter_map(first)
+                .any(|segment| mine.contains(&segment))
+            {
+                out.push(other_name.clone());
+            }
+        }
+    }
+    out
+}
+
 fn flag_on(desired: &Value, member: &str) -> bool {
     matches!(desired, Value::Array(items) if items.iter().any(|i| i.as_str() == Some(member)))
 }

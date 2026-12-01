@@ -23,20 +23,46 @@ read:
     # Labelled cookie-only in the spec; answered without credentials on 2026-12-01.
     anonymous: true
 
+create:
+  op: POST badges/v1/universes/{universeId}/badges
+  params: { universeId: $experience.id }
+  body: multipart
+  id: /id
+  costs-robux: true
+  # Free badges only. Paying for a badge is not supported yet.
+  fixed: { /paymentSourceType: 1, /expectedCost: 0 }
+
+update:
+  main:
+    op: PATCH badges/v1/badges/{badgeId}
+    params: { badgeId: $id }
+    body: json
+  icon:
+    op: POST publish/v1/badges/{badgeId}/icon
+    params: { badgeId: $id }
+    body: multipart
+
+# Removal disables the badge; Roblox cannot delete a badge.
+remove: { set: { enabled: false } }
+
 properties:
   name:
     type: string
     read: main:/name
+    write: [create:/name, main:/name]
   description:
     type: string
     read: main:/description
+    write: [create:/description, main:/description]
     default: ""
   enabled:
     type: boolean
     read: main:/enabled
+    write: [create:/isActive, main:/enabled]
   icon:
     type: file
     read: main:/iconImageId
+    write: [create:/files, icon:/Files]
     extension: png
     import:
       - op: GET apis/asset-delivery-api/v1/assetId/{assetId}

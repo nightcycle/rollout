@@ -19,29 +19,51 @@ read:
     op: GET apis/game-passes/v1/universes/{universeId}/game-passes/{gamePassId}/creator
     params: { universeId: $experience.id, gamePassId: $id }
 
+create:
+  op: POST apis/game-passes/v1/universes/{universeId}/game-passes
+  params: { universeId: $experience.id }
+  body: multipart
+  id: /gamePassId
+
+update:
+  main:
+    op: PATCH apis/game-passes/v1/universes/{universeId}/game-passes/{gamePassId}
+    params: { universeId: $experience.id, gamePassId: $id }
+    body: multipart
+
+# Removal takes the pass off sale; Roblox cannot delete a pass.
+remove: { set: { forSale: false } }
+
 properties:
   name:
     type: string
     read: main:/name
+    write: [create:/name, main:/name]
   description:
     type: string
     read: main:/description
+    write: [create:/description, main:/description]
     default: ""
   forSale:
     type: boolean
     read: main:/isForSale
+    write: [create:/isForSale, main:/isForSale]
   price:
     type: integer
     read: main:/priceInformation/defaultPriceInRobux
+    write: [create:/price, main:/price]
   regionalPricing:
     type: boolean
     read: main:/isManagedPricingEnabled
+    write: [create:/isManagedPricingEnabled, main:/isManagedPricingEnabled]
   trial:
     type: boolean
     read: main:/isTrialEnabled
+    write: [create:/isTrialEnabled, main:/isTrialEnabled]
   icon:
     type: file
     read: main:/iconAssetId
+    write: [create:/imageFile, main:/imageFile]
     extension: png
     import:
       - op: GET apis/asset-delivery-api/v1/assetId/{assetId}

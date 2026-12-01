@@ -22,7 +22,9 @@ pub use definition::{
 pub use desired::{Difference, compare, normalize_desired};
 pub use helpers::{ParamContext, resolve_params, sources_needed, suggest_label, to_label};
 pub use observe::{Observed, Sources, observe, observe_property};
-pub use plan::{FilePart, WriteBody, WriteCall, plan_create, plan_update, wire_value};
+pub use plan::{
+    FilePart, WriteBody, WriteCall, plan_create, plan_update, wire_value, written_together,
+};
 pub use writes::{BodyKind, RemoveDef, TargetDef, WriteRef};
 
 #[cfg(test)]

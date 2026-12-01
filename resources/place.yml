@@ -30,20 +30,41 @@ read:
     params: { placeId: $id }
     optional: true
 
+update:
+  main:
+    op: PATCH apis/cloud/v2/universes/{universeId}/places/{placeId}
+    params: { universeId: $experience.id, placeId: $id }
+    body: json
+    mask: updateMask
+  # Accepts only a cookie.
+  legacy:
+    op: PATCH develop/v2/places/{placeId}
+    params: { placeId: $id }
+    body: json
+  publish:
+    op: POST apis/universes/v1/{universeId}/places/{placeId}/versions
+    params: { universeId: $experience.id, placeId: $id, versionType: Published }
+    body: raw
+    identity: /versionNumber
+
 properties:
   name:
     type: string
     read: main:/displayName
+    write: main:/displayName
   description:
     type: string
     read: main:/description
+    write: main:/description
     default: ""
   maxPlayers:
     type: integer
     read: main:/serverSize
+    write: main:/serverSize
   serverFill:
     type: enum
     read: legacy:/socialSlotType
+    write: legacy:/socialSlotType
     values:
       - { name: robloxOptimized, wire: Automatic }
       - { name: maximum, wire: Empty }
@@ -51,12 +72,15 @@ properties:
   reservedSlots:
     type: integer
     read: legacy:/customSocialSlotsCount
+    write: legacy:/customSocialSlotsCount
   allowCopying:
     type: boolean
     read: legacy:/allowCopying
+    write: legacy:/allowCopying
   file:
     type: file
     read: history:/placeVersions/0/version
+    write: publish:/
     extension: rbxl
     import:
       - op: GET apis/asset-delivery-api/v1/assetId/{assetId}

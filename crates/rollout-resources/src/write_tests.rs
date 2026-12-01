@@ -468,19 +468,10 @@ fn unknown_targets_in_writes_still_parse() {
 }
 
 #[test]
-fn builtin_definitions_have_no_writes_and_report_no_write_problems() {
+fn builtin_definitions_report_no_write_problems() {
+    // What the built-in definitions write is asserted in `builtin_tests.rs`.
     let spec = spec();
     for definition in builtin().unwrap() {
-        assert_eq!(definition.create, None, "{}", definition.kind);
-        assert!(definition.update.is_empty());
-        assert_eq!(definition.remove, RemoveDef::None);
-        for (_, property) in &definition.properties {
-            assert!(
-                property.write.is_empty()
-                    && property.write_when.is_empty()
-                    && property.flag_writes.is_empty()
-            );
-        }
         let found = validate(&definition, &spec);
         assert!(
             found.iter().all(|p| !matches!(
@@ -1078,4 +1069,94 @@ fn pointer_segments_are_unescaped() {
     let (calls, _) = plan_update(&def, &desired(&[("a", json!("v"))]), &ctx()).unwrap();
     assert_eq!(json_body(&calls[0]), &json!({ "a/b": { "c~d": "v" } }));
     assert_eq!(calls[0].params.get("m"), Some(&json!("a/b")));
+}
+
+// ------------------------------------------------------------ written together
+
+const LINKS: &str = r#"
+kind: experience
+singleton: true
+read:
+  cloud:
+    op: GET apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+update:
+  main:
+    op: PATCH apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+    body: json
+    mask: updateMask
+  plain:
+    op: PATCH develop/v2/universes/{universeId}/configuration
+    params: { universeId: $id }
+    body: json
+properties:
+  visibility:
+    type: string
+    read: cloud:/visibility
+    write: main:/visibility
+  twitchTitle:
+    type: string
+    read: cloud:/twitchSocialLink/title
+    write: main:/twitchSocialLink/title
+  twitchUri:
+    type: string
+    read: cloud:/twitchSocialLink/uri
+    write: main:/twitchSocialLink/uri
+  discordTitle:
+    type: string
+    read: cloud:/discordSocialLink/title
+    write: main:/discordSocialLink/title
+  a:
+    type: string
+    read: cloud:/displayName
+    write: plain:/shared/a
+  b:
+    type: string
+    read: cloud:/description
+    write: plain:/shared/b
+"#;
+
+#[test]
+fn properties_sharing_a_masked_field_are_written_together() {
+    let definition = Definition::from_yaml_str(LINKS).unwrap();
+    assert_eq!(written_together(&definition, "twitchTitle"), ["twitchUri"]);
+    assert_eq!(written_together(&definition, "twitchUri"), ["twitchTitle"]);
+}
+
+#[test]
+fn a_property_alone_in_its_field_has_no_companions() {
+    let definition = Definition::from_yaml_str(LINKS).unwrap();
+    assert!(written_together(&definition, "visibility").is_empty());
+    assert!(written_together(&definition, "discordTitle").is_empty());
+    assert!(written_together(&definition, "no-such-property").is_empty());
+}
+
+#[test]
+fn a_target_without_a_mask_merges_fields_so_nothing_goes_together() {
+    let definition = Definition::from_yaml_str(LINKS).unwrap();
+    assert!(written_together(&definition, "a").is_empty());
+    assert!(written_together(&definition, "b").is_empty());
+}
+
+#[test]
+fn every_builtin_social_link_title_goes_with_its_address() {
+    let experience = builtin_definition("experience").unwrap().unwrap();
+    for link in [
+        "facebook",
+        "twitter",
+        "youtube",
+        "twitch",
+        "discord",
+        "robloxGroup",
+        "guilded",
+    ] {
+        let title = format!("socialLinks.{link}.title");
+        let uri = format!("socialLinks.{link}.uri");
+        assert_eq!(written_together(&experience, &title), [uri.as_str()]);
+        assert_eq!(written_together(&experience, &uri), [title.as_str()]);
+    }
+    assert!(written_together(&experience, "visibility").is_empty());
+    assert!(written_together(&experience, "devices").is_empty());
+    assert!(written_together(&experience, "genre").is_empty());
 }

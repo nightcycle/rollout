@@ -20,6 +20,30 @@ read:
     params: { universeId: $id }
     optional: true
 
+update:
+  cloud:
+    op: PATCH apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+    body: json
+    mask: updateMask
+  # Accepts only a cookie.
+  legacy:
+    op: PATCH develop/v2/universes/{universeId}/configuration
+    params: { universeId: $id }
+    body: json
+  teamCreate:
+    op: PATCH develop/v1/universes/{universeId}/teamcreate
+    params: { universeId: $id }
+    body: json
+  activate:
+    op: POST develop/v1/universes/{universeId}/activate
+    params: { universeId: $id }
+    body: none
+  deactivate:
+    op: POST develop/v1/universes/{universeId}/deactivate
+    params: { universeId: $id }
+    body: none
+
 properties:
   name:
     type: string
@@ -32,68 +56,86 @@ properties:
   visibility:
     type: enum
     read: cloud:/visibility
+    write: cloud:/visibility
     values:
       - { name: public, wire: PUBLIC }
       - { name: private, wire: PRIVATE }
   active:
     type: boolean
     read: public:/isActive
+    write-when: { true: activate, false: deactivate }
   devices:
     type: flags
     members:
-      desktop: cloud:/desktopEnabled
-      mobile: cloud:/mobileEnabled
-      tablet: cloud:/tabletEnabled
-      console: cloud:/consoleEnabled
-      vr: cloud:/vrEnabled
+      desktop: { read: cloud:/desktopEnabled, write: cloud:/desktopEnabled }
+      mobile: { read: cloud:/mobileEnabled, write: cloud:/mobileEnabled }
+      tablet: { read: cloud:/tabletEnabled, write: cloud:/tabletEnabled }
+      console: { read: cloud:/consoleEnabled, write: cloud:/consoleEnabled }
+      vr: { read: cloud:/vrEnabled, write: cloud:/vrEnabled }
   voiceChat:
     type: boolean
     read: cloud:/voiceChatEnabled
+    write: cloud:/voiceChatEnabled
   privateServers.price:
     type: integer
     read: cloud:/privateServerPriceRobux
+    write: cloud:/privateServerPriceRobux
   socialLinks.facebook.title:
     type: string
     read: cloud:/facebookSocialLink/title
+    write: cloud:/facebookSocialLink/title
   socialLinks.facebook.uri:
     type: string
     read: cloud:/facebookSocialLink/uri
+    write: cloud:/facebookSocialLink/uri
   socialLinks.twitter.title:
     type: string
     read: cloud:/twitterSocialLink/title
+    write: cloud:/twitterSocialLink/title
   socialLinks.twitter.uri:
     type: string
     read: cloud:/twitterSocialLink/uri
+    write: cloud:/twitterSocialLink/uri
   socialLinks.youtube.title:
     type: string
     read: cloud:/youtubeSocialLink/title
+    write: cloud:/youtubeSocialLink/title
   socialLinks.youtube.uri:
     type: string
     read: cloud:/youtubeSocialLink/uri
+    write: cloud:/youtubeSocialLink/uri
   socialLinks.twitch.title:
     type: string
     read: cloud:/twitchSocialLink/title
+    write: cloud:/twitchSocialLink/title
   socialLinks.twitch.uri:
     type: string
     read: cloud:/twitchSocialLink/uri
+    write: cloud:/twitchSocialLink/uri
   socialLinks.discord.title:
     type: string
     read: cloud:/discordSocialLink/title
+    write: cloud:/discordSocialLink/title
   socialLinks.discord.uri:
     type: string
     read: cloud:/discordSocialLink/uri
+    write: cloud:/discordSocialLink/uri
   socialLinks.robloxGroup.title:
     type: string
     read: cloud:/robloxGroupSocialLink/title
+    write: cloud:/robloxGroupSocialLink/title
   socialLinks.robloxGroup.uri:
     type: string
     read: cloud:/robloxGroupSocialLink/uri
+    write: cloud:/robloxGroupSocialLink/uri
   socialLinks.guilded.title:
     type: string
     read: cloud:/guildedSocialLink/title
+    write: cloud:/guildedSocialLink/title
   socialLinks.guilded.uri:
     type: string
     read: cloud:/guildedSocialLink/uri
+    write: cloud:/guildedSocialLink/uri
   ageRating:
     type: string
     read: cloud:/ageRating
@@ -114,6 +156,7 @@ properties:
   genre:
     type: enum
     read: legacy:/genre
+    write: legacy:/genre
     values:
       - { name: all, wire: All }
       - { name: adventure, wire: Adventure }
@@ -133,6 +176,7 @@ properties:
   avatar.type:
     type: enum
     read: legacy:/universeAvatarType
+    write: legacy:/universeAvatarType
     values:
       - { name: r6, wire: MorphToR6 }
       - { name: r15, wire: MorphToR15 }
@@ -140,49 +184,62 @@ properties:
   avatar.animation:
     type: enum
     read: legacy:/universeAnimationType
+    write: legacy:/universeAnimationType
     values:
       - { name: standard, wire: Standard }
       - { name: playerChoice, wire: PlayerChoice }
   avatar.collision:
     type: enum
     read: legacy:/universeCollisionType
+    write: legacy:/universeCollisionType
     values:
       - { name: innerBox, wire: InnerBox }
       - { name: outerBox, wire: OuterBox }
   avatar.jointPositioning:
     type: enum
     read: legacy:/universeJointPositioningType
+    write: legacy:/universeJointPositioningType
     values:
       - { name: standard, wire: Standard }
       - { name: artistIntent, wire: ArtistIntent }
   friendsOnly:
     type: boolean
     read: legacy:/isFriendsOnly
+    write: legacy:/isFriendsOnly
   paidAccess.enabled:
     type: boolean
     read: legacy:/isForSale
+    write: legacy:/isForSale
   paidAccess.price:
     type: integer
     read: legacy:/price
+    write: legacy:/price
   privateServers.allowed:
     type: boolean
     read: legacy:/allowPrivateServers
+    write: legacy:/allowPrivateServers
   studioAccessToApis:
     type: boolean
     read: legacy:/isStudioAccessToApisAllowed
+    write: legacy:/studioAccessToApisAllowed
   meshTextureApiAccess:
     type: boolean
     read: legacy:/isMeshTextureApiAccessAllowed
+    write: legacy:/isMeshTextureApiAccessAllowed
   rewardedAds:
     type: boolean
     read: legacy:/isRewardedOnDemandAdsAllowed
+    write: legacy:/isRewardedOnDemandAdsAllowed
   promotionalText:
     type: string
     read: legacy:/promotionalText
+    write: legacy:/promotionalText
     default: ""
   archived:
     type: boolean
     read: legacy:/isArchived
+    write: legacy:/isArchived
   teamCreate:
     type: boolean
     read: teamCreate:/isEnabled
+    write: teamCreate:/isEnabled

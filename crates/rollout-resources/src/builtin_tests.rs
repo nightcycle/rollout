@@ -698,3 +698,628 @@ fn product_and_badge_read_their_fields() {
     assert_eq!(value_of(&observed, "enabled"), Observed::Known(json!(true)));
     assert_eq!(value_of(&observed, "name"), Observed::Known(json!("First")));
 }
+
+#[test]
+fn builtin_write_targets_and_removal_policies() {
+    for (kind, targets, create_id, remove) in [
+        (
+            "experience",
+            vec!["cloud", "legacy", "teamCreate", "activate", "deactivate"],
+            None,
+            RemoveDef::None,
+        ),
+        (
+            "place",
+            vec!["main", "legacy", "publish"],
+            None,
+            RemoveDef::None,
+        ),
+        (
+            "pass",
+            vec!["main"],
+            Some("/gamePassId"),
+            RemoveDef::Set(vec![("forSale".into(), json!(false))]),
+        ),
+        (
+            "product",
+            vec!["main"],
+            Some("/productId"),
+            RemoveDef::Set(vec![("forSale".into(), json!(false))]),
+        ),
+        (
+            "badge",
+            vec!["main", "icon"],
+            Some("/id"),
+            RemoveDef::Set(vec![("enabled".into(), json!(false))]),
+        ),
+    ] {
+        let definition = get(kind);
+        assert_eq!(
+            definition
+                .update
+                .iter()
+                .map(|(name, _)| name.as_str())
+                .collect::<Vec<_>>(),
+            targets,
+            "{kind}"
+        );
+        assert_eq!(definition.create.is_some(), create_id.is_some(), "{kind}");
+        assert_eq!(
+            definition
+                .create
+                .as_ref()
+                .and_then(|target| target.id.as_deref()),
+            create_id,
+            "{kind}"
+        );
+        assert_eq!(definition.remove, remove, "{kind}");
+    }
+}
+
+#[test]
+fn every_writable_builtin_property_has_a_write() {
+    // No exceptions: the pinned request schemas include every non-read-only property.
+    let unwritable: &[(&str, &str, &str)] = &[];
+    let mut found_exceptions = Vec::new();
+    for definition in builtin().unwrap() {
+        for (name, property) in &definition.properties {
+            let any_write = !property.write.is_empty()
+                || !property.write_when.is_empty()
+                || !property.flag_writes.is_empty();
+            if property.read_only {
+                assert!(!any_write, "{}.{name} is read-only", definition.kind);
+                continue;
+            }
+            if let Some((kind, name, reason)) = unwritable
+                .iter()
+                .find(|(kind, property, _)| *kind == definition.kind && *property == name)
+            {
+                assert!(!reason.is_empty());
+                assert!(!any_write, "{kind}.{name} no longer needs an exception");
+                found_exceptions.push((*kind, *name));
+                continue;
+            }
+            if let PropertyKind::Flags { members } = &property.kind {
+                assert_eq!(property.flag_writes.len(), members.len());
+                for (member, _) in members {
+                    assert!(
+                        property.flag_writes.iter().any(|(name, _)| name == member),
+                        "{}.{name}.{member} has no write",
+                        definition.kind
+                    );
+                }
+            } else {
+                assert!(any_write, "{}.{name} has no write", definition.kind);
+            }
+        }
+    }
+    assert_eq!(found_exceptions.len(), unwritable.len());
+}
+
+#[test]
+fn builtin_writes_validate_and_use_exact_spec_field_spelling() {
+    let spec = rollout_spec::Spec::embedded().unwrap();
+    let mut document = spec.document().clone();
+    // The existing place-list overlay supplies the list's item ID for full validation.
+    // Use the checked-in patch instead of duplicating its schema in this test.
+    let overlay: Value =
+        serde_yaml_ng::from_str(include_str!("../../../overlays/place-list-items.yml")).unwrap();
+    for (op, patch) in overlay["operations"].as_object().unwrap() {
+        for transport in &spec.operation(op).unwrap().transports {
+            rollout_spec::merge_patch(document.pointer_mut(&transport.pointer).unwrap(), patch);
+        }
+    }
+    let spec = rollout_spec::Spec::from_value(document).unwrap();
+    for definition in builtin().unwrap() {
+        assert_eq!(validate(&definition, &spec), [], "{}", definition.kind);
+        for (name, target) in definition
+            .create
+            .iter()
+            .map(|t| ("create", t))
+            .chain(definition.update.iter().map(|(name, t)| (name.as_str(), t)))
+        {
+            let op = spec.operation(&target.op).unwrap();
+            assert_eq!(op.id, target.op);
+            let transport = op
+                .transports
+                .iter()
+                .find(|t| t.auth.api_key)
+                .unwrap_or(&op.transports[0]);
+            for parameter in target
+                .params
+                .iter()
+                .map(|(name, _)| name)
+                .chain(target.mask.iter())
+            {
+                assert!(
+                    transport.parameters.iter().any(|p| p.name == *parameter),
+                    "{}.{name}: {parameter}",
+                    definition.kind
+                );
+            }
+            let responses = rollout_spec::response_fields(&spec, transport);
+            for pointer in target.id.iter().chain(target.identity.iter()) {
+                assert!(
+                    responses.contains_key(pointer),
+                    "{}.{name}: {pointer}",
+                    definition.kind
+                );
+            }
+            if matches!(target.body, BodyKind::Raw | BodyKind::None) {
+                continue;
+            }
+            let fields = rollout_spec::request_fields(&spec, transport);
+            for (pointer, _) in &target.fixed {
+                assert!(
+                    fields.contains_key(pointer),
+                    "{}.{name}: {pointer}",
+                    definition.kind
+                );
+            }
+            for (property_name, property) in &definition.properties {
+                for reference in property
+                    .write
+                    .iter()
+                    .chain(property.flag_writes.iter().map(|(_, reference)| reference))
+                    .filter(|reference| reference.target == name)
+                {
+                    assert!(
+                        fields.contains_key(&reference.pointer),
+                        "{}.{property_name}: {}",
+                        definition.kind,
+                        reference.pointer
+                    );
+                    if matches!(property.kind, PropertyKind::File { .. }) {
+                        assert!(fields[&reference.pointer].contains("(binary)"));
+                    }
+                }
+            }
+        }
+    }
+}
+
+fn write_context() -> ParamContext<'static> {
+    ParamContext {
+        id: Some("42"),
+        experience_id: Some("7"),
+        ..ParamContext::default()
+    }
+}
+
+fn desired_writes(values: &[(&str, Value)]) -> Vec<(String, Value)> {
+    values
+        .iter()
+        .map(|(name, value)| ((*name).into(), value.clone()))
+        .collect()
+}
+
+fn update_calls(kind: &str, values: &[(&str, Value)]) -> Vec<WriteCall> {
+    let (calls, left) = plan_update(&get(kind), &desired_writes(values), &write_context()).unwrap();
+    assert!(left.is_empty(), "{kind}: {left:?}");
+    calls
+}
+
+fn icon_part(field: &str) -> FilePart {
+    FilePart {
+        field: field.into(),
+        property: "icon".into(),
+        path: "icon.png".into(),
+    }
+}
+
+#[test]
+fn experience_groups_visibility_and_all_device_flags_with_a_mask() {
+    for (visibility, wire) in [("public", "PUBLIC"), ("private", "PRIVATE")] {
+        let calls = update_calls(
+            "experience",
+            &[
+                ("devices", json!(["desktop", "tablet", "vr"])),
+                ("visibility", json!(visibility)),
+            ],
+        );
+        assert_eq!(calls.len(), 1);
+        let call = &calls[0];
+        assert_eq!(call.target, "cloud");
+        assert_eq!(call.op, "PATCH apis/cloud/v2/universes/{universeId}");
+        assert_eq!(call.params, json!({
+            "universeId": "42",
+            "updateMask": "visibility,desktopEnabled,mobileEnabled,tabletEnabled,consoleEnabled,vrEnabled"
+        }).as_object().unwrap().clone());
+        assert_eq!(
+            call.body,
+            WriteBody::Json(json!({
+                "visibility": wire, "desktopEnabled": true, "mobileEnabled": false,
+                "tabletEnabled": true, "consoleEnabled": false, "vrEnabled": true,
+            }))
+        );
+        assert_eq!(call.properties, ["visibility", "devices"]);
+        assert!(!call.costs_robux);
+    }
+}
+
+#[test]
+fn experience_writes_legacy_enum_names_and_the_studio_write_field() {
+    let calls = update_calls(
+        "experience",
+        &[
+            ("genre", json!("building")),
+            ("avatar.type", json!("r15")),
+            ("studioAccessToApis", json!(true)),
+        ],
+    );
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].target, "legacy");
+    assert_eq!(
+        calls[0].op,
+        "PATCH develop/v2/universes/{universeId}/configuration"
+    );
+    assert_eq!(
+        calls[0].params,
+        json!({"universeId": "42"}).as_object().unwrap().clone()
+    );
+    assert_eq!(
+        calls[0].body,
+        WriteBody::Json(json!({
+            "genre": "Tutorial", "universeAvatarType": "MorphToR15", "studioAccessToApisAllowed": true
+        }))
+    );
+}
+
+#[test]
+fn experience_selects_activate_and_deactivate_without_a_body() {
+    for (active, target) in [(true, "activate"), (false, "deactivate")] {
+        let calls = update_calls("experience", &[("active", json!(active))]);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].target, target);
+        assert_eq!(
+            calls[0].op,
+            format!("POST develop/v1/universes/{{universeId}}/{target}")
+        );
+        assert_eq!(
+            calls[0].params,
+            json!({"universeId": "42"}).as_object().unwrap().clone()
+        );
+        assert_eq!(calls[0].body, WriteBody::None);
+        assert_eq!(calls[0].properties, ["active"]);
+    }
+}
+
+#[test]
+fn experience_social_links_write_nested_objects_with_one_mask_field() {
+    for link in [
+        "facebook",
+        "twitter",
+        "youtube",
+        "twitch",
+        "discord",
+        "robloxGroup",
+        "guilded",
+    ] {
+        let field = format!("{link}SocialLink");
+        let calls = update_calls(
+            "experience",
+            &[
+                (&format!("socialLinks.{link}.title"), json!("Community")),
+                (
+                    &format!("socialLinks.{link}.uri"),
+                    json!("https://example.com/community"),
+                ),
+            ],
+        );
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].target, "cloud");
+        assert_eq!(calls[0].params["updateMask"], field);
+        assert_eq!(
+            calls[0].body,
+            WriteBody::Json(json!({
+                (field): {"title": "Community", "uri": "https://example.com/community"}
+            }))
+        );
+    }
+}
+
+#[test]
+fn experience_groups_updates_in_target_order() {
+    let calls = update_calls(
+        "experience",
+        &[
+            ("teamCreate", json!(true)),
+            ("archived", json!(false)),
+            ("voiceChat", json!(true)),
+        ],
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .map(|call| call.target.as_str())
+            .collect::<Vec<_>>(),
+        ["cloud", "legacy", "teamCreate"]
+    );
+    assert_eq!(
+        calls[0].body,
+        WriteBody::Json(json!({"voiceChatEnabled": true}))
+    );
+    assert_eq!(calls[0].params["updateMask"], "voiceChatEnabled");
+    assert_eq!(calls[1].body, WriteBody::Json(json!({"isArchived": false})));
+    assert_eq!(calls[2].body, WriteBody::Json(json!({"isEnabled": true})));
+    assert_eq!(
+        calls[2].op,
+        "PATCH develop/v1/universes/{universeId}/teamcreate"
+    );
+}
+
+#[test]
+fn place_groups_cloud_and_legacy_updates_and_publishes_raw_files() {
+    let calls = update_calls(
+        "place",
+        &[
+            ("file", json!("start.rbxl")),
+            ("serverFill", json!("reservedSlots")),
+            ("name", json!("Start")),
+        ],
+    );
+    assert_eq!(
+        calls
+            .iter()
+            .map(|call| call.target.as_str())
+            .collect::<Vec<_>>(),
+        ["main", "legacy", "publish"]
+    );
+    assert_eq!(
+        calls[0].op,
+        "PATCH apis/cloud/v2/universes/{universeId}/places/{placeId}"
+    );
+    assert_eq!(
+        calls[0].params,
+        json!({
+            "universeId": "7", "placeId": "42", "updateMask": "displayName"
+        })
+        .as_object()
+        .unwrap()
+        .clone()
+    );
+    assert_eq!(
+        calls[0].body,
+        WriteBody::Json(json!({"displayName": "Start"}))
+    );
+    assert_eq!(calls[1].op, "PATCH develop/v2/places/{placeId}");
+    assert_eq!(
+        calls[1].params,
+        json!({"placeId": "42"}).as_object().unwrap().clone()
+    );
+    assert_eq!(
+        calls[1].body,
+        WriteBody::Json(json!({"socialSlotType": "Custom"}))
+    );
+
+    let publish = &calls[2];
+    assert_eq!(
+        publish.op,
+        "POST apis/universes/v1/{universeId}/places/{placeId}/versions"
+    );
+    assert_eq!(
+        publish.params,
+        json!({
+            "universeId": "7", "placeId": "42", "versionType": "Published"
+        })
+        .as_object()
+        .unwrap()
+        .clone()
+    );
+    assert_eq!(
+        publish.body,
+        WriteBody::Raw {
+            property: "file".into(),
+            path: "start.rbxl".into()
+        }
+    );
+    assert_eq!(publish.identity_pointer.as_deref(), Some("/versionNumber"));
+    assert_eq!(publish.properties, ["file"]);
+    assert_eq!(
+        update_calls("place", &[("file", json!("start.rbxl"))]),
+        std::slice::from_ref(publish)
+    );
+}
+
+#[test]
+fn pass_and_product_create_multipart_fields_and_files_without_leftovers() {
+    for (kind, op, id) in [
+        (
+            "pass",
+            "POST apis/game-passes/v1/universes/{universeId}/game-passes",
+            "/gamePassId",
+        ),
+        (
+            "product",
+            "POST apis/developer-products/v2/universes/{universeId}/developer-products",
+            "/productId",
+        ),
+    ] {
+        let (call, left) = plan_create(
+            &get(kind),
+            &desired_writes(&[
+                ("icon", json!("icon.png")),
+                ("price", json!(99)),
+                ("name", json!("Item")),
+            ]),
+            &write_context(),
+        )
+        .unwrap();
+        assert!(left.is_empty(), "{kind}: {left:?}");
+        assert_eq!(call.target, "create");
+        assert_eq!(call.op, op);
+        assert_eq!(
+            call.params,
+            json!({"universeId": "7"}).as_object().unwrap().clone()
+        );
+        assert_eq!(call.id_pointer.as_deref(), Some(id));
+        assert!(!call.costs_robux);
+        assert_eq!(
+            call.body,
+            WriteBody::Multipart {
+                fields: vec![
+                    ("name".into(), "Item".into()),
+                    ("price".into(), "99".into())
+                ],
+                files: vec![icon_part("imageFile")],
+            }
+        );
+        assert_eq!(call.properties, ["name", "price", "icon"]);
+    }
+}
+
+#[test]
+fn pass_and_product_update_multipart_text_and_upload_icons_alone() {
+    for (kind, op, parameter) in [
+        (
+            "pass",
+            "PATCH apis/game-passes/v1/universes/{universeId}/game-passes/{gamePassId}",
+            "gamePassId",
+        ),
+        (
+            "product",
+            "PATCH apis/developer-products/v2/universes/{universeId}/developer-products/{productId}",
+            "productId",
+        ),
+    ] {
+        let calls = update_calls(
+            kind,
+            &[
+                ("price", json!(25)),
+                ("forSale", json!(true)),
+                ("regionalPricing", json!(false)),
+            ],
+        );
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].target, "main");
+        assert_eq!(calls[0].op, op);
+        assert_eq!(
+            calls[0].params,
+            json!({"universeId": "7", (parameter): "42"})
+                .as_object()
+                .unwrap()
+                .clone()
+        );
+        assert_eq!(
+            calls[0].body,
+            WriteBody::Multipart {
+                fields: vec![
+                    ("isForSale".into(), "true".into()),
+                    ("price".into(), "25".into()),
+                    ("isManagedPricingEnabled".into(), "false".into())
+                ],
+                files: vec![],
+            }
+        );
+        let icon = update_calls(kind, &[("icon", json!("icon.png"))]);
+        assert_eq!(icon.len(), 1);
+        assert_eq!(icon[0].target, "main");
+        assert_eq!(icon[0].op, op);
+        assert_eq!(icon[0].params, calls[0].params);
+        assert_eq!(
+            icon[0].body,
+            WriteBody::Multipart {
+                fields: vec![],
+                files: vec![icon_part("imageFile")],
+            }
+        );
+        assert_eq!(icon[0].properties, ["icon"]);
+    }
+}
+
+#[test]
+fn badge_create_has_free_quota_fixed_fields_and_the_purchase_guard() {
+    let (call, left) = plan_create(
+        &get("badge"),
+        &desired_writes(&[
+            ("name", json!("First")),
+            ("enabled", json!(true)),
+            ("icon", json!("icon.png")),
+        ]),
+        &write_context(),
+    )
+    .unwrap();
+    assert!(left.is_empty());
+    assert_eq!(call.target, "create");
+    assert_eq!(call.op, "POST badges/v1/universes/{universeId}/badges");
+    assert_eq!(
+        call.params,
+        json!({"universeId": "7"}).as_object().unwrap().clone()
+    );
+    assert_eq!(call.id_pointer.as_deref(), Some("/id"));
+    assert!(call.costs_robux);
+    assert_eq!(
+        call.body,
+        WriteBody::Multipart {
+            fields: vec![
+                ("paymentSourceType".into(), "1".into()),
+                ("expectedCost".into(), "0".into()),
+                ("name".into(), "First".into()),
+                ("isActive".into(), "true".into())
+            ],
+            files: vec![icon_part("files")],
+        }
+    );
+}
+
+#[test]
+fn badge_updates_metadata_before_the_separate_icon_target() {
+    let calls = update_calls(
+        "badge",
+        &[
+            ("icon", json!("icon.png")),
+            ("enabled", json!(false)),
+            ("name", json!("First")),
+        ],
+    );
+    assert_eq!(calls.len(), 2);
+    assert_eq!(calls[0].target, "main");
+    assert_eq!(calls[0].op, "PATCH badges/v1/badges/{badgeId}");
+    assert_eq!(
+        calls[0].params,
+        json!({"badgeId": "42"}).as_object().unwrap().clone()
+    );
+    assert_eq!(
+        calls[0].body,
+        WriteBody::Json(json!({"name": "First", "enabled": false}))
+    );
+    assert_eq!(calls[1].target, "icon");
+    assert_eq!(calls[1].op, "POST publish/v1/badges/{badgeId}/icon");
+    assert_eq!(calls[1].params, calls[0].params);
+    assert_eq!(
+        calls[1].body,
+        WriteBody::Multipart {
+            fields: vec![],
+            files: vec![icon_part("Files")],
+        }
+    );
+    assert_eq!(
+        update_calls("badge", &[("icon", json!("icon.png"))]),
+        [calls[1].clone()]
+    );
+}
+
+#[test]
+fn removal_plans_disable_sales_or_the_badge() {
+    for kind in ["pass", "product", "badge"] {
+        let definition = get(kind);
+        let RemoveDef::Set(values) = &definition.remove else {
+            panic!("{kind} has no removal values");
+        };
+        let (calls, left) = plan_update(&definition, values, &write_context()).unwrap();
+        assert!(left.is_empty());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].target, "main");
+        if kind == "badge" {
+            assert_eq!(calls[0].body, WriteBody::Json(json!({"enabled": false})));
+        } else {
+            assert_eq!(
+                calls[0].body,
+                WriteBody::Multipart {
+                    fields: vec![("isForSale".into(), "false".into())],
+                    files: vec![],
+                }
+            );
+        }
+    }
+}
