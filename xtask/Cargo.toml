@@ -10,6 +10,8 @@ repository.workspace = true
 
 [dependencies]
 rollout-spec.workspace = true
+rollout-overlay.workspace = true
+rollout-resources.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 
