@@ -281,6 +281,23 @@ What follows from it:
 
 What a live write will settle, in this order: whether the per-language upload really refuses the source language; if it does, whether the documented upload without a language is the source language's, and what ID it returns; and then, only with the owner's agreement since they are not in Roblox's document, whether the calls Mantle used to order and delete thumbnails and to upload the icon still work.
 
+### Audit of the document's words against every call on 2026-12-01
+
+Offline, by Codex, changing nothing: for the 106 operations the 24 definitions use, on every transport, the summaries and descriptions of the operation, its parameters, the request fields rollout writes and the response fields it reads, and above all the description of every documented error. The first audit read the schemas; the asset update's missing field and the refusal of the source language were both in the words. It reported 38 places where the words say something the definitions do not respect.
+
+| Finding | Standing |
+|---|---|
+| A translation's name and description changed together are sent as two elements with the same language code, and the document lists `49: Duplicate language codes are not allowed.` Removal sends both too. | A defect. Being fixed: one element in a call, so two calls. |
+| The asset read does not send `readMask`, which the document says is needed for the description and display name. | A defect. Being fixed in the definition. |
+| An asset's revision moves on any change, by the document, and rollout uses it as the file's identity: a renamed asset would be uploaded again. | A defect. Being fixed in the engine. |
+| Creating an asset needs `displayName`, `description` and `assetType`; an alert's condition needs three members on create; an event needs its title and times. The document says so in words, and its schemas do not. | Being recorded as patch files, so the plan's check of what Roblox requires sees them. |
+| An event's `moderated` visibility is set by Roblox and refused when written; rollout offered it as a value to write. | Being fixed: a value of an enum may be read-only. |
+| Enabling paid access needs the price in the same call (`15: Price is required when isForSale is true`); rollout sends only what changed. | Being fixed: a property may name others to be sent with it. |
+| Changing a private server price cancels every subscription, and unsetting it disables every active private server. Changing the avatar type shuts servers down. Deleting a secret is permanent. Changing the source language turns off automatic translation. | True as built, and unsaid. The plan will print each under the change (`caution`). |
+| A label under `icons` or `translations` must be a supported language (`53`). A place open in Team Create answers 409. Trials need the pass on sale. An archived experience cannot be public. | Left to Roblox's own refusal, which the apply reports. |
+| Limits a plan could check: a description of 1000 characters, an icon of 5 MB, names that must be unique, counts of at least 1. | Not built. The document states them in words, not in its schemas; recorded here as candidates. |
+| Rules inside the documents rollout carries whole (a dashboard's charts, a config's rules, an alert's webhooks). | Left to Roblox. rollout does not look inside a whole value. |
+
 ## Tests
 
 ### Unit tests
