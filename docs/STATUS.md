@@ -2,6 +2,27 @@
 
 Last updated: 2026-12-01
 
+## Progress
+
+**Overall: about 6%.**
+
+Each milestone's weight is its share of the estimated work, taken from the token estimate in `docs/12-build-agents.md`. That estimate has not been tested against a finished milestone, so treat the overall figure as rough. Overall is the sum of weight × done.
+
+| Milestone | Weight | Done | What "done" rests on |
+|---|---|---|---|
+| M0 Scaffold | 1% | 100% | Workspace, lints, pinned spec, CI file, `.env.example`. |
+| M1 Spec and generic client | 9% | 50% | Three of five crates built and reviewed. The client is in progress; the binary and the live check are not started. |
+| M2 Spec watcher | 5% | 0% | The diff is in progress. The workflow is not started. |
+| M3 State | 5% | 0% | The format and local backends are in progress. The spike and the data store backend are not started. |
+| M4 Read-only resources | 15% | 0% | |
+| M5 Writes for the core resources | 15% | 0% | |
+| M6 Cookie auth and legacy settings | 8% | 0% | |
+| M7 Patching in projects | 5% | 0% | |
+| M8 The rest of the coverage table | 28% | 0% | |
+| M9 Hardening and release | 9% | 0% | |
+
+Work in progress counts as zero until the director has reviewed and committed it.
+
 ## Done
 
 - Build plan written (`docs/01` to `docs/12`).
@@ -14,23 +35,31 @@ Last updated: 2026-12-01
   - CI workflow for format, lint and tests on Linux, Windows and macOS (`.github/workflows/ci.yml`). It has not run yet, because nothing has been pushed.
   - `.env.example`, and `.env` ignored by git.
 
+- **M1, first wave.** Three crates, each reviewed by the director, with 116 tests passing across the workspace:
+
+  | Crate | Implementer | What it does |
+  |---|---|---|
+  | `rollout-spec` | Codex | Loads and indexes the document, operation identity, twin merging, merge patch. |
+  | `rollout-http` | Antigravity | Transport, retries, rate limiter, CSRF handshake, secret redaction, test doubles. |
+  | `rollout-lenient` | Claude Sonnet | Forgiving property reads, warnings, error-body decoding, the forgiveness suite. |
+
 ## In progress
 
-**M1: Spec and generic client.** Three crates are being built in parallel, one implementer each:
+Second wave, one implementer each:
 
-| Crate | Implementer | Brief |
+| Work | Implementer | Milestone |
 |---|---|---|
-| `rollout-spec` | Codex | Load and index the document, operation identity, twin merging, merge patch. |
-| `rollout-http` | Antigravity | Transport, retries, rate limiter, CSRF handshake, secret redaction, test doubles. |
-| `rollout-lenient` | Claude Sonnet | Forgiving property reads, warnings, error-body decoding, the forgiveness test suite. |
+| `rollout-client`: call an operation by ID | Claude Sonnet | M1 |
+| Spec diff in `rollout-spec`, and `cargo xtask spec-diff` | Codex | M2 |
+| `rollout-state`: the format, the storage trait, the lock, memory and file backends | Antigravity | M3 |
 
 ## Next
 
-1. Review the three crates and run the whole workspace's checks.
-2. `rollout-client`: compose the three into "call an operation by ID".
-3. The `rollout` binary with `rollout api list`, `describe` and `call`.
-4. The spec diff for M2.
-5. Live check of M1 with an API key.
+1. Review the second wave and run the whole workspace's checks.
+2. The `rollout` binary with `rollout api list`, `describe` and `call`.
+3. Live check that closes M1: call real operations through the client with the API key.
+4. The watcher workflow for M2.
+5. The M3 spike on conditional writes, then the data store backend for state.
 
 ## Waiting on the project owner
 
@@ -43,10 +72,14 @@ Last updated: 2026-12-01
 
 The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01, and both credentials passed read-only checks. See "Live reads on 2026-12-01" in `docs/09-verification.md`.
 
-## Not yet in the repository
+## Where the work is
 
-- Any commit beyond the initial one. Nothing has been committed or pushed.
-- The crates for resources, state, the engine and the command-line binary. Each is created with its milestone.
+- Commits go to the `dev` branch. Nothing has been pushed, so CI has not run yet.
+- The crates for resources, the engine and the command-line binary do not exist yet. Each is created with its milestone.
+
+## Known problems
+
+- **Antigravity cannot run commands in one-shot mode.** `agy -p` denies every shell command, and a `command(cargo)` allow rule passed with `--settings` did not change that. It still writes code and tests, so the director runs them and feeds back failures. `--dangerously-skip-permissions` would lift the limit; it has not been used, and needs the project owner's say-so.
 
 ## Handoff log
 
@@ -54,5 +87,6 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-01 | Claude (director) | First wave reviewed and committed. Second wave issued. Read-only live checks run with the owner's credentials. | Antigravity's HTTP crate arrived untested, because it could not run cargo; one of its tests was wrong and the director fixed it. Expect to run Antigravity's tests yourself. |
 | 2026-12-01 | Claude (director) | M0 scaffold. Briefs issued for the three M1 crates. | The briefs were temporary files; the interfaces they specify are in each crate's own docs once built. |
 | 2026-11-30 | Claude (Fable 5.2) | Wrote the plan, the README coverage table and the agent instructions. No code. | The scripts used to analyse the spec were temporary and are not in the repository. Their findings are in `docs/03`, `docs/09` and the README. |
