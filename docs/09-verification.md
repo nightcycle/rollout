@@ -481,6 +481,21 @@ Between 15:51 and 15:53, with a binary built from `fa1163b`.
 | A server attribute created, its constant changed, removed (16:07). Not one of the listed steps: the same calls as a player attribute, in the sandbox, free and removable | **Passed.** The first server-attribute writes. Its unset alternatives, like a player attribute's, read back as explicit nulls. |
 | A second apply started 0.6, 1.0, 1.4 and 1.8 seconds behind a first | The first three were refused by the lock; the fourth planned after the first had finished and found nothing to do. The window in which an older plan meets a released lock was not hit. The serial of state rose by one with each apply, though each changed only a setting: the save before the first write is made. |
 
+### A secret, on 2026-12-01
+
+**The sealing, checked against LibSodium itself** (16:18), before anything was sent. Two boxes sealed by rollout's own function to a test key were opened with PyNaCl, LibSodium's Python binding: the right text each time, and 48 bytes longer than it. A box sealed by PyNaCl is opened by a test in `crates/rollout-engine/src/seal.rs`, with the public key LibSodium derives for the same secret key.
+
+**The live run** (16:23 to 16:25), with a binary built from `005058a`. Not one of the listed steps of `docs/15`: it could not be, until rollout could seal a value. A test value, not a real secret, in an environment variable.
+
+| What was run | Result |
+|---|---|
+| A plan with the variable not set, then set | The first skips the value with `the environment variable ... is not set` and plans nothing. The second plans a create and shows `value: (sealed, from $NAME)`. |
+| The secret created, with a domain | **Roblox accepted the sealed value.** The list then shows the secret with its domain and two times, and no value. Whether the value opens inside a game cannot be checked from outside one. |
+| Reading it back | **Failed, in rollout's pager.** The list returns a cursor on its last page; the page after it is empty and has another cursor; rollout went on and stopped with `the page cursor ... came back twice`. A patch file in the test project, reading the first page only, got past it. Being fixed: a list can say that an empty page is its end. |
+| The domain changed, alone | **Refused: `HTTP 400: Secret content required.`** The doubt recorded on it was right. A change of domain must carry the value again. Being fixed: the value is sealed from its variable and sent with it, and the plan says so. |
+| The value sent again with `--rewrite` | **Passed.** Sent with its key ID alone; the domain was kept, and the secret's update time moved. |
+| The secret removed from the project | **Passed.** Deleted, and gone from the list. An empty list still carries a cursor. |
+
 ## Tests
 
 ### Unit tests
