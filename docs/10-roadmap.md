@@ -116,7 +116,7 @@ Tasks:
 - Overlay loading in every layer, with the header and the two targets.
 - `rollout patch new`, which writes an overlay from a warning.
 - `rollout patch check` and the stale-patch report in `doctor`.
-- Pass-through fields under `extra`.
+- A field rollout does not know is added as a property in a project patch. This replaces pass-through fields under `extra`, which are dropped; see [05-resources.md](05-resources.md).
 - Documentation: a worked example of fixing a renamed field in a project.
 
 Done when:

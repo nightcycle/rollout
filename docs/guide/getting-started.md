@@ -1,0 +1,281 @@
+# Getting started
+
+This page takes you from nothing to a clean plan, then through one change. The examples use an invented experience called Harbor Run, with universe ID `5678901234`. Every ID and number below is made up.
+
+Three terms first:
+
+- A **plan** is a comparison of your project file with what Roblox holds now. It changes nothing.
+- A **label** is the name your project file gives a resource, such as `vip` for a game pass. Roblox knows the pass by a number; the label is yours.
+- **State** is rollout's record of which Roblox ID each label stands for. It is described in [State](state.md).
+
+## 1. Build rollout
+
+There are no release downloads yet. Build from source with `cargo` (Rust 1.90 or later):
+
+```
+git clone https://github.com/nightcycle/rollout
+cd rollout
+cargo build --release -p rollout
+```
+
+The binary is `target/release/rollout` (`rollout.exe` on Windows). Put it on your `PATH`, or install it:
+
+```
+cargo install --path crates/rollout
+```
+
+Check it runs:
+
+```
+rollout --version
+```
+
+## 2. Create an API key and set credentials
+
+Create an Open Cloud API key for your experience by following [Roblox's guide](https://create.roblox.com/docs/cloud/auth/api-keys). The key needs access to your experience and the scopes for the things you manage. You do not have to work out the scopes by hand. Once you have a key and a project, `rollout doctor` lists them (step 4).
+
+Make a folder for your project and put the key in a file called `.env` inside it:
+
+```
+ROLLOUT_API_KEY=<your API key>
+```
+
+rollout reads `.env` from the folder you run it in, or a parent folder. A variable already set in your shell wins over `.env`. Add `.env` to your `.gitignore` now. The [authentication](authentication.md) page covers the optional cookie and what rollout prints.
+
+## 3. Import your experience
+
+`rollout import` reads an existing experience and writes a project from it. It only reads from Roblox. In your project folder:
+
+```
+rollout import --env production --universe 5678901234
+```
+
+`--env` names the environment, which is one target experience in your project file. You pick the name. `--universe` is needed the first time, while the environment is not in `rollout.yml` yet.
+
+Output:
+
+```
+rollout import: production (universe 5678901234)
+
+experience: 4 properties
+places: 1 (start)
+passes: 1 (vip)
+products: 1 (fiftyCoins)
+badges: none
+secrets: none
+notifications: none
+events: none
+playerAttributes: none
+serverAttributes: none
+scoringConfigurations: none
+analyticsAlerts: none
+logAttributeRules: none
+
+Files: 2 downloaded
+  places.start.file -> assets/places/start/file.rbxl
+  passes.vip.icon -> assets/passes/vip/icon.png
+
+Wrote rollout.yml (14 values added) and state for production.
+```
+
+Each line is a kind of resource and what was found. `skipped` in place of `none` means rollout could not list that kind, usually because the key lacks a scope; a `Skipped:` block after the files says why. The rest of the import still goes ahead.
+
+On standard error, rollout also prints a line such as `state: local (./.rollout/state/production)`. That is where state is kept.
+
+Import leaves three things behind:
+
+**`rollout.yml`**, the project file:
+
+```yaml
+environments:
+  production:
+    universe: 5678901234
+experience:
+  visibility: public
+  active: true
+  devices:
+  - desktop
+  - mobile
+  voiceChat: false
+places:
+  start:
+    name: Harbor Run
+    maxPlayers: 24
+    file: assets/places/start/file.rbxl
+passes:
+  vip:
+    name: VIP
+    forSale: true
+    price: 499
+    icon: assets/passes/vip/icon.png
+products:
+  fiftyCoins:
+    name: 50 Coins
+    forSale: true
+    price: 25
+```
+
+Import names each resource itself: `vip` and `fiftyCoins` come from the names on Roblox, and the experience's root place is always `start`. You can keep these labels. Import leaves out properties that sit at their default value. The file's every key is explained in [The project file](project-file.md).
+
+**`assets/`**, the files import downloaded: the place file and any icons. A line ending `(thumbnail copy)` means Roblox would only give a re-rendered, size-capped image, not the file that was uploaded.
+
+**`.rollout/state/production/`**, the state for this environment. Do not delete it.
+
+Add a `branches` list to the environment so rollout can pick it from your git branch. This is optional; without it you pass `--env` each time.
+
+```yaml
+environments:
+  production:
+    universe: 5678901234
+    branches: [main]
+```
+
+## 4. Check your setup
+
+```
+rollout doctor
+```
+
+`rollout doctor` writes nothing. It makes one request with your API key to read the experience, and one with the cookie if you have set one. It then prints the API key scopes your project needs, the properties that need a cookie, and whether any of your spec patches are stale (see [When Roblox changes](when-roblox-changes.md)). Its last line is the result:
+
+```
+Result: ok
+```
+
+It does not test which scopes your key has. It lists the scopes the project needs, so you can compare them with your key. If a scope is missing, the property that needs it is skipped in the plan with `HTTP 403: Scope not authorized.`
+
+## 5. Plan
+
+```
+rollout plan
+```
+
+With no `--env`, rollout picks the environment whose `branches` match your current git branch. Use `--env production` when you are not in a git repository or the branch is detached. If nothing matches, rollout prints `no environment matches the branch ...; nothing to do` and exits 0.
+
+Right after an import the plan is clean:
+
+```
+rollout plan: production (universe 5678901234)
+
+Plan: no changes.
+```
+
+That is the goal of this page: your file and Roblox agree.
+
+## 6. Change one value and plan again
+
+Open `rollout.yml` and change the VIP pass price from `499` to `599`:
+
+```yaml
+passes:
+  vip:
+    price: 599
+```
+
+```
+rollout plan
+```
+
+```
+rollout plan: production (universe 5678901234)
+
+~ passes.vip
+    price: 499 → 599
+
+Plan: 1 to update.
+```
+
+### Reading a plan
+
+| Mark | Meaning |
+|---|---|
+| `+ passes.x (create)` | The label is in your file and has no entry in state, so rollout would create it on Roblox. |
+| `~ passes.x` | The resource exists. The lines under it are the properties that differ, as `live → wanted`. |
+| `- passes.x (remove)` | The label is in state but no longer in your file. What removal does depends on the kind; see [The project file](project-file.md#removing-a-resource). |
+| `? price: skipped (reason)` | rollout could not read the live value, so it did not compare it. Nothing will be written for that property. |
+
+A new file shows a note, such as `icon: passes/ship.png  (not uploaded by rollout yet)`. The other notes are `the local file changed` and `changed on Roblox since the last apply`.
+
+A property is skipped when:
+
+- the key lacks a scope: `? active: skipped (HTTP 403: Scope not authorized.)`;
+- the property needs a cookie and you have none: `? genre: skipped (this operation only accepts a cookie; set ROBLOSECURITY)`;
+- the project says `auth: key-only` and the property needs a cookie;
+- Roblox did not return the field. This is the case [When Roblox changes](when-roblox-changes.md) is about.
+
+Skips do not fail the plan, and everything else is still compared. The last line counts them: `Plan: no changes. 1 property skipped.`
+
+Warnings print on standard error after the plan, one per line, starting `warning: `. They name the resource, the field and what was found. When there are warnings, the plan ends with a hint to run `rollout patch new`.
+
+Useful flags: `--env <name>` chooses the environment, `--json` prints the plan as JSON on standard output, and `--detailed-exitcode` makes the exit code 2 when the plan has changes (the default is 0). `--project <dir>` points at a project folder other than the current one.
+
+A mistake in your file, such as a misspelled property, stops the plan before it reads anything from Roblox:
+
+```
+error: passes.vip.pric: unknown property; did you mean `price`?
+```
+
+## 7. Apply
+
+`rollout apply` makes Roblox match your file.
+
+**What has been tested.** `rollout import` and `rollout plan` have read a real experience and place from Roblox. No write has run against Roblox yet: `rollout apply` passes its tests against a simulated Roblox, not the real one. Try it on a sandbox experience before you use it on a live game, and run `rollout plan` afterwards to check the result.
+
+```
+rollout apply
+```
+
+Apply makes the same plan, prints it, and asks:
+
+```
+rollout plan: production (universe 5678901234)
+
+~ passes.vip
+    price: 499 → 599
+
+Plan: 1 to update.
+Apply these changes to production (universe 5678901234)? Type "yes" to continue: 
+```
+
+Only `yes`, in lower case, continues. Anything else, including an empty answer, prints `Cancelled. Nothing was changed.` and exits 1. Apply carries out the plan it printed, not a fresh one.
+
+After the changes, it prints a report:
+
+```
+passes.vip: updated
+    wrote: price
+Apply complete: 0 created, 1 updated, 0 removed, 0 skipped, 0 failed.
+```
+
+### Reading the report
+
+Each resource that changed gets a line with its outcome: `created` (with the new ID), `updated`, `removed`, `skipped` or `failed`. Under it:
+
+- `wrote:` lists the properties rollout sent.
+- `unconfirmed:` marks a property that was sent, but whose live value did not change when rollout read it back. Run `rollout plan` to see what differs.
+- `skipped:` marks something rollout chose not to do, with the reason.
+- `error:` gives the reason for a failure.
+
+The exit code is 1 if any resource failed and 0 otherwise. Skipped items do not make it 1.
+
+### Flags
+
+| Flag | What it does |
+|---|---|
+| `--yes` | Skip the question. Use it for scripts. |
+| `--publish` | Include changed place files. Without it, a changed place file is skipped with `file - needs --publish`. A published place file becomes the live version of that place. |
+| `--allow-purchases` | Allow creates that can cost Robux. Today that is creating a badge. Without it, the create is skipped with `creating this can cost Robux; pass --allow-purchases`. |
+| `--json` | Print one JSON object on standard output, and the readable report on standard error. Needs `--yes`. |
+| `--universe <id>` | Stop with an error if the chosen environment's universe is not this one. A guard against applying to the wrong experience. |
+| `--env`, `--project` | As for `plan`. |
+
+If someone else is applying to the same environment, rollout stops with `another apply holds the lock`. If that run is dead, see `rollout state unlock` in [State](state.md).
+
+If apply stops partway, some changes may already be made. Run `rollout plan` to see where things stand.
+
+## Where next
+
+- [The project file](project-file.md) for everything you can write in `rollout.yml`.
+- [Authentication](authentication.md) if `rollout doctor` says you need a cookie.
+- [When Roblox changes](when-roblox-changes.md) when a plan skips a property you expected to compare.
+- [State](state.md) for `rollout outputs`, which gives your game scripts the Roblox IDs.

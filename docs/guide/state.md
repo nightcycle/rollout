@@ -1,0 +1,226 @@
+# State
+
+**State** is rollout's record of what it manages. It holds two things for each environment:
+
+- **Which Roblox ID each label stands for.** Your file says `passes.vip`. Roblox knows that pass as `3001002003`. State is the link between them, and it is how rollout finds a resource on later runs. It does not look resources up by name.
+- **Which upload each local file matches.** For each file property, such as a pass icon, state keeps a hash of the local file and the ID Roblox gave the upload. That is how a plan can tell that you changed `passes/vip.png`, or that someone replaced the icon on Roblox.
+
+State also records a serial number, when it was last written and by which version of rollout. It holds no credentials.
+
+## Where it is kept
+
+Today state is a local folder, one per environment:
+
+```
+.rollout/state/production/
+├── state.json         the current state
+├── history/           one file per revision
+└── lock.json          present only while an apply is running
+```
+
+Storing state in a data store inside your experience is built, but it is not switched on yet. Nothing in a command chooses it. For now, state exists only on the machine that holds this folder.
+
+Consequences:
+
+- Do not delete `.rollout/state/`. Without it, rollout no longer knows which IDs your labels stand for. See [If state is lost](#if-state-is-lost).
+- rollout does not decide whether to commit the folder. If you work on more than one machine, you have to share it yourself, and two people with separate copies of it will disagree about what exists. Commit it, or keep it in shared storage, and take care that only one person applies at a time.
+- `plan` reads state and never writes it. `import` and `apply` write it.
+
+`plan`, `import`, `apply`, `outputs` and `rollout state` print `state: local (<path>)` on standard error, so you can see which folder they used.
+
+## `rollout state show`
+
+```
+rollout state show --env production
+```
+
+```
+state for production: serial 7, written 2026-12-01T10:00:00Z by rollout 0.1.0
+
+experience  ->  5678901234
+passes.vip  ->  3001002003
+    icon: 41ab8c…  ->  987654
+places.start  ->  7001002003
+    file: 9f2c11…  ->  57
+```
+
+Each `label -> ID` line is a binding. The `experience` entry is the universe ID. The indented lines are file bindings: the first six characters of the file's hash, and the ID of the upload. `(thumbnail copy)` after one means the file import saved was a re-rendered thumbnail, not the original.
+
+If there is no state yet, it prints `no state for production yet`.
+
+`--json` prints the state file's own JSON, and `null` if there is none. `--revision <version>` shows an earlier revision instead of the current one (a version from `history`).
+
+## `rollout state history`
+
+```
+rollout state history --env production
+```
+
+```
+0000000007  serial 7  2026-12-01T10:00:00Z  rollout 0.1.0
+0000000006  serial 6  2026-11-30T18:22:10Z  rollout 0.1.0
+0000000005  serial 5  2026-11-29T09:15:00Z  rollout 0.1.0
+```
+
+Newest first. Every `import` writes a revision, and so does an `apply` that changes something (an apply may write several). The first column is the version to give `show --revision` and `rollback`. `--json` prints the same as a JSON list.
+
+## `rollout state rollback`
+
+```
+rollout state rollback 0000000005 --env production
+```
+
+Rollback writes an earlier revision back as a new revision. It shows what would change and asks you to add `--yes`:
+
+```
+Roll back state for production to revision 0000000005 (serial 5, written 2026-11-29T09:15:00Z by rollout 0.1.0):
+
+  - passes.new  ->  777
+  + passes.old  ->  555
+  ~ passes.vip  files differ
+  ~ places.start  ->  5 (now 6)
+
+This changes only rollout's record of which Roblox IDs its labels stand for. Nothing on Roblox is changed.
+Run again with --yes to roll back.
+```
+
+The marks are:
+
+- `+` a binding that comes back;
+- `-` a binding that goes away;
+- `~ ... (now 6)` a label that will point at a different ID;
+- `~ ... files differ` the recorded file hashes differ.
+
+Without `--yes` the command exits 1 and writes nothing. With it:
+
+```
+rollout state rollback 0000000005 --env production --yes
+```
+
+```
+Rolled back. State for production is now version 0000000008 (serial 8).
+```
+
+If the revision already matches the current state it says so and does nothing.
+
+Rollback changes state only. It does not undo anything on Roblox, so use it with care. A label that rollback removes from state looks like a new resource to the next plan, which shows `+ ... (create)`. Applying that would make a second copy on Roblox. Run `rollout plan` after a rollback and read it before you apply.
+
+## `rollout state unlock`
+
+While an apply runs, it holds a lock for that environment, so two applies cannot write state at once. The lock expires after ten minutes. If an apply was killed, the lock can stay behind, and the next apply stops with:
+
+```
+error: another apply holds the lock on production (owner rollout-4242-1796119200, expires 2026-12-01T10:10:00Z). If that run is dead, run rollout state unlock --env production.
+```
+
+```
+rollout state unlock --env production
+```
+
+- With no lock: `no lock on production`.
+- With an expired lock, it removes it: `removed expired lock on production (held by ..., expired at ...)`.
+- With a lock that has not expired, it refuses and says who holds it, until when, and to pass `--force` if that run is really dead. Use `--force` only when you are sure no other apply is running.
+
+## `rollout outputs`
+
+Your game scripts need Roblox IDs, such as a game pass ID to prompt a purchase. `rollout outputs` prints the IDs in state, keyed by label, so you do not copy them by hand.
+
+```
+rollout outputs --env production
+```
+
+`--env` is required. The command reads state only: it needs no credentials, makes no request and writes nothing. All IDs are strings. There are three formats, chosen with `--format`.
+
+`json` (the default):
+
+```json
+{
+  "experience": "5678901234",
+  "passes": {
+    "vip": "3001002003"
+  },
+  "places": {
+    "start": "7001002003"
+  },
+  "products": {
+    "fiftyCoins": "4001002003"
+  }
+}
+```
+
+`yaml`:
+
+```yaml
+experience: '5678901234'
+passes:
+  vip: '3001002003'
+places:
+  start: '7001002003'
+products:
+  fiftyCoins: '4001002003'
+```
+
+`luau`:
+
+```lua
+-- Generated by rollout. Do not edit.
+return {
+	experience = "5678901234",
+	passes = {
+		vip = "3001002003",
+	},
+	places = {
+		start = "7001002003",
+	},
+	products = {
+		fiftyCoins = "4001002003",
+	},
+}
+```
+
+A label that is not a valid Luau name, such as `double-coins`, is written as `["double-coins"] = ...`.
+
+### Using the Luau module in a game
+
+Write the module into your game's source, then regenerate it whenever IDs change:
+
+```
+rollout outputs --env production --format luau > src/shared/Ids.luau
+```
+
+Standard output holds only the module. The `state:` line goes to standard error. Add the file to your game as a ModuleScript called `Ids` in `ReplicatedStorage`, then use it:
+
+```lua
+local MarketplaceService = game:GetService("MarketplaceService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Ids = require(ReplicatedStorage.Ids)
+
+local function promptVip(player: Player)
+	-- IDs are strings. Roblox's API takes numbers.
+	MarketplaceService:PromptGamePassPurchase(player, tonumber(Ids.passes.vip) :: number)
+end
+```
+
+Because the module is generated, do not edit it by hand. Edit `rollout.yml` and run `rollout apply`, then `rollout outputs` again.
+
+## If state is lost
+
+Signs: `rollout plan` shows `+ ... (create)` for resources that already exist on Roblox, because no state says they do.
+
+Do not run `rollout apply` in that condition. It would create a second copy of every resource it can create.
+
+To recover, import again:
+
+```
+rollout import --env production
+```
+
+Import rebuilds the bindings from what is live on Roblox. It fills in what your file is missing and never overwrites values you have written, so your file is not lost. Then run `rollout plan` and check that it is clean.
+
+Two things to know:
+
+- **Labels are made again from Roblox's names.** rollout does not read the labels in your `rollout.yml` when it rebuilds state. If you had renamed a label, such as `vip` to `vipPass`, import binds the live pass to `vip` and adds a `vip` entry to your file, next to your `vipPass`. Keep the label import chose: copy any values you want from `vipPass` into `vip`, then delete `vipPass`. If you keep `vipPass` instead, the plan shows `- passes.vip (remove)` and `+ passes.vipPass (create)`, which takes the live pass off sale and makes a second one.
+- **Files.** Import does not replace a file that already exists on disk unless you pass `--overwrite-files`. A file it skips has no hash recorded in state, so the next plan reports `not uploaded by rollout yet` for it. Passing `--overwrite-files` records it, but replaces the local file with the copy from Roblox. Commit or back up your files first. This follows from the code and has not been run against Roblox.
+
+If you only lost recent changes, `rollout state history` may still have a revision to roll back to.

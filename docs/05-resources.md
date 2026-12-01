@@ -114,19 +114,26 @@ Asset delivery is the better source because it serves the asset itself. It is ma
 - **No create for experiences or places.** A project adopts them by ID.
 - **Purchases.** A create that costs Robux is skipped unless `--allow-purchases` is given, and the plan shows the price first.
 
-## Pass-through
+## Fields rollout does not know yet
 
-A project can set a field rollout has no property for:
+A project can use a field Roblox added yesterday without waiting for a release, by adding the property in a patch file under `patches/`:
 
 ```yaml
-passes:
-  vip:
-    name: VIP
-    extra:
-      someNewRobloxField: true
+rollout-patch:
+  reason: Roblox added a trial length to passes.
+resources:
+  pass:
+    properties:
+      trialDays:
+        type: integer
+        read: main:/trialDays
+        write: [create:/trialDays, main:/trialDays]
+        undocumented: true
 ```
 
-Fields under `extra` are merged into the write body as they are, with a warning. This lets a project use a field Roblox added yesterday. A pass-through field has no read binding, so it is graded none.
+The property then behaves like any built-in one: it is read, compared, written and confirmed.
+
+An earlier version of this plan had an `extra` map under each resource, whose fields were merged into the write body unread. That is dropped. A field that is written and never read cannot be compared or confirmed, which breaks the rule that what cannot be read is not written, and a patch already does the job properly. `extra` in a project file is an error that says so.
 
 ## Coverage order
 

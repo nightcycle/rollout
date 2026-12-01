@@ -1,0 +1,91 @@
+# Authentication
+
+rollout can use two credentials. Use the first and add the second only if you must.
+
+| Credential | Variable | What it is |
+|---|---|---|
+| Open Cloud API key | `ROLLOUT_API_KEY` | A key you create for one experience, limited to the scopes you grant. |
+| `.ROBLOSECURITY` cookie | `ROBLOSECURITY` | The login cookie of a Roblox account. |
+
+## Where to put them
+
+Put both in a file called `.env` in your project folder:
+
+```
+ROLLOUT_API_KEY=<your API key>
+ROBLOSECURITY=<your cookie value>
+```
+
+- For the cookie, paste the value only, without the `.ROBLOSECURITY=` prefix.
+- Surrounding spaces and one pair of quotes are stripped. An empty value counts as not set.
+- rollout reads `.env` from the folder you run it in, or a parent folder. A variable already set in your shell or your CI settings wins over `.env`.
+
+Create the API key by following [Roblox's guide](https://create.roblox.com/docs/cloud/auth/api-keys). Run `rollout doctor` to see which scopes your project needs.
+
+## Keeping them out of your repository
+
+- Add `.env` to `.gitignore` before you create it.
+- Do not paste a key or cookie into an issue, a log, a test or a commit message.
+- Commit a `.env.example` with empty values, so other people know the variable names.
+- In continuous integration, set the variables as secrets. There is no guide for that yet.
+
+rollout's own repository follows the same pattern: `.env` is ignored and `.env.example` is committed.
+
+## Which one is used when
+
+rollout decides for each request, from what Roblox's API document says that operation accepts:
+
+1. If the operation accepts an API key and you set one, the key is sent.
+2. Otherwise, if the operation needs no credential, none is sent, even if you have set both.
+3. Otherwise, if the operation accepts the cookie, you set one, and the project is not `key-only`, the cookie is sent.
+4. Otherwise the request is not sent, and the reason names the missing variable, for example `this operation only accepts a cookie; set ROBLOSECURITY`.
+
+This is tried host by host for an operation that Roblox lists on more than one. So with both set, the cookie is used only where the key cannot be. A credential goes only to the host the API document lists for that operation. Downloads from Roblox's content servers are made with no credential at all.
+
+## What needs a cookie
+
+Properties marked 🍪 in the [coverage tables](../../README.md#what-rollout-implements-today) need the cookie to be imported, read or written. Examples are an experience's `genre`, its `avatar.*` settings, and a place's `serverFill` and `reservedSlots`. Everything marked ✅ works with a key alone.
+
+`rollout doctor` shows how this applies to your project. For the project's environment it prints:
+
+- `Needs a cookie (N properties this project sets)`: properties you have written in `rollout.yml` that need a cookie to be read, each with the operation that needs it;
+- `Needs a cookie to write (N properties this project sets)`: properties that only a cookie can write.
+
+If nothing in your file needs a cookie it says `nothing this project sets needs a cookie`. Without a project file, it lists every property that needs one.
+
+Without a cookie, a plan skips a cookie-only property with a reason:
+
+```
+? genre: skipped (this operation only accepts a cookie; set ROBLOSECURITY)
+```
+
+An `apply` does not check ahead of time. A write that needs a cookie you have not set fails for that resource, and the other resources go on. Run `rollout doctor` first.
+
+## `auth: key-only`
+
+```yaml
+auth: key-only
+```
+
+With this line in `rollout.yml`, rollout never sends the cookie, even when `ROBLOSECURITY` is set. A property that needs one is skipped in the plan with `this operation only accepts a cookie, and the project is set to key-only`. `rollout doctor` exits 1 with `this project needs a cookie, but auth: key-only disables cookie auth.` if your file sets such a property.
+
+Use it to make a project that cannot depend on a cookie by accident, for example in CI.
+
+## What rollout prints
+
+- Credentials are never printed: not in plans, reports, warnings or error messages. Where a credential would appear, rollout writes `[redacted]`.
+- `rollout doctor` checks a credential from the response status alone. It discards the response body, so it never shows the account name or ID the cookie belongs to, even in an error.
+- `rollout doctor` sends only GET requests.
+- `rollout state` and `rollout outputs` need no credentials and make no requests.
+- State holds Roblox IDs, file hashes and timestamps. It holds no credential.
+
+What rollout does print is your project's IDs, labels and values, and Roblox's error messages. Read a plan before you paste it into a public issue.
+
+## The cookie is a full login
+
+The cookie is not limited to your experience, as an API key is. Anyone who has it can act as your Roblox account: change its settings, spend its Robux and manage everything it owns. Treat it like your password.
+
+- Prefer the API key wherever it works. Most properties do not need the cookie.
+- Set `auth: key-only` in any project that does not need the cookie.
+- Keep the cookie on machines you control. Do not put it in shared CI settings unless you must.
+- If it leaks, treat it as a leaked password: sign out of Roblox on all devices and change the password.

@@ -1,0 +1,181 @@
+# When Roblox changes
+
+Roblox's API changes without notice. A field is renamed, moved, removed, or starts coming back as a different type. rollout is built so that this costs you one property, not the whole run. This page shows what you see when it happens and how to fix it yourself, without waiting for a new release of rollout.
+
+## What rollout does
+
+When a response from Roblox is missing a field rollout expects, or the field has the wrong type:
+
+1. **That one property is skipped.** The plan lists it with a `?` and the reason. Nothing is compared for it.
+2. **Nothing is written for it.** The plan holds no change for a property it could not read, and `apply` sends only what the plan shows. A changed API cannot cause a blind overwrite.
+3. **A warning is printed** on standard error, naming the resource, the field it looked for, and what it found.
+4. **Everything else carries on.** Other properties, other resources and the rest of the plan are unaffected, and `plan` still exits 0.
+
+When there are warnings, the plan ends with a hint: `If Roblox renamed a field, rollout patch new writes a patch for it.`
+
+A mistake in your own file is different. A misspelled property or a wrong type in `rollout.yml` is an error that stops the plan, because that is a problem you can fix at once. See [The project file](project-file.md).
+
+## A worked example
+
+Roblox's pass read returns the price at `/priceInformation/defaultPriceInRobux`. Suppose Roblox renames that field to `defaultPrice`. Your project has this:
+
+```yaml
+passes:
+  vip:
+    price: 499
+```
+
+### The plan shows the problem
+
+```
+rollout plan
+```
+
+Standard output:
+
+```
+rollout plan: production (universe 5678901234)
+
+~ passes.vip
+    ? price: skipped (the live value could not be read)
+
+Plan: no changes. 1 property skipped.
+```
+
+Standard error:
+
+```
+state: local (./.rollout/state/production)
+warning: passes.vip: /priceInformation/defaultPriceInRobux: expected the field to be in the response, found no such field
+If Roblox renamed a field, rollout patch new writes a patch for it.
+```
+
+The warning gives the field rollout looked for. Nothing else in the plan is affected.
+
+### Find the new name
+
+Look at the live response. This reads from Roblox and changes nothing. The operation and its parameters come from the definition in [`resources/pass.yml`](../../resources/pass.yml):
+
+```
+rollout api call "GET apis/game-passes/v1/universes/{universeId}/game-passes/{gamePassId}/creator" -p universeId=5678901234 -p gamePassId=3001002003
+```
+
+The JSON that comes back has `"priceInformation": {"defaultPrice": 499}`. Roblox's own change notes, if there are any, are the other place to look.
+
+### Write the patch
+
+A **patch** is a small YAML file in your project's `patches/` folder that corrects how rollout reads or writes a property. Make one with `rollout patch new`:
+
+```
+rollout patch new price-renamed --property pass.price --read main:/priceInformation/defaultPrice
+```
+
+- `price-renamed` is the patch's name, and becomes `patches/price-renamed.yml`. Use 1 to 64 letters, digits, `-` and `_`.
+- `--property` is `<kind>.<property>`. The kind is the resource's own name, `pass`, not the section name `passes`. The kinds are the file names in `resources/` and are listed in the error if you get one wrong.
+- `--read` is `<source>:<pointer>`. The source is the name of the call in the definition: `main` for a pass (see `read:` in `resources/pass.yml`), or `item` for a value taken from a list. The pointer is the path to the field in the JSON response. If the source name is wrong, the error lists the valid ones.
+
+Output:
+
+```
+The spec does not document that field, so the property is marked undocumented.
+Wrote patches/price-renamed.yml
+Run rollout plan to check it.
+```
+
+The first line appears because Roblox's published document does not know the new field yet. rollout marks the property `undocumented` and goes ahead. It does not call Roblox. The file it writes:
+
+```yaml
+rollout-patch:
+  reason: Read pass.price from main:/priceInformation/defaultPrice.
+  verified: 2026-12-01
+resources:
+  pass:
+    properties:
+      price:
+        read: main:/priceInformation/defaultPrice
+        undocumented: true
+```
+
+Replace the default `reason` with one that tells the next reader what changed; use `--reason "<text>"` when you run the command. The `verified` date is the day the file was written. rollout does not check anything when it writes it.
+
+A `--read` replaces the property's whole list of read locations. Give `--read` more than once to keep alternatives, tried in order, until one is present:
+
+```
+rollout patch new price-renamed --force --property pass.price --read main:/priceInformation/defaultPrice --read main:/priceInformation/defaultPriceInRobux
+```
+
+That is useful while Roblox rolls a change out and some responses still have the old field. `--force` replaces an existing patch file of the same name.
+
+If the request field was renamed too, add `--write <target>:<pointer>` in the same way. The targets are the names under `create:` and `update:` in the definition.
+
+### The plan is clean
+
+```
+rollout plan
+```
+
+```
+rollout plan: production (universe 5678901234)
+
+Plan: no changes.
+```
+
+No skip, no warning and no hint. `plan`, `apply`, `import` and `doctor` all read `patches/` in the project folder, so the same fix applies to all of them. Commit `patches/` so the people and the CI jobs that share your project get the fix as well.
+
+## A false alarm: the field is missing because it is not set
+
+Some Roblox responses leave a field out when it has no value. rollout cannot tell that from a removed field, so it skips the property and warns, with exactly the output above, even though nothing changed on Roblox's side.
+
+If the property is genuinely unset on Roblox, tell rollout that a missing field means "not set":
+
+```
+rollout patch new price-unset --property pass.price --omitted-when-unset
+```
+
+```
+Wrote patches/price-unset.yml
+Run rollout plan to check it.
+```
+
+Afterwards, a missing field reads as "no value". The plan then compares it with your file, and shows a change from nothing if you have set a value:
+
+```
+~ passes.vip
+    price: 499
+```
+
+Use `--omitted-when-unset` only when you know Roblox omits the field when it is unset. Otherwise a field that really was removed would be read as "not set", and the plan would offer to write a value over something rollout cannot read. If you are unsure, look at the live response with `rollout api call` first.
+
+You can combine `--omitted-when-unset` with `--read` and `--write` in one patch.
+
+## Checking whether patches are still needed
+
+```
+rollout patch check
+```
+
+It lists every patch rollout has loaded, built-in and yours, with whether it still does anything:
+
+```
+public-reads (built-in): active - On 2026-12-01 these six operations, which the document labels cookie-only, answered 200 to requests with no credentials.
+price-renamed (project): active - Read pass.price from main:/priceInformation/defaultPrice.
+```
+
+A patch that changes nothing is shown as `stale`, and the command exits 1. `rollout doctor` shows the same thing: `Result: ok, with 1 stale overlay`.
+
+There are two limits you should know about:
+
+- **`patch check` can only tell if a patch to Roblox's API document is stale.** A patch like the one above, which changes how a property is read, is always listed as `active`, whether or not it is still needed. To find out whether it is needed, move the file out of `patches/` and run `rollout plan`. If the plan is still clean, delete it.
+- **`patch check` reads `patches/` in the folder you run it from**, and has no `--project` flag. Run it from the project folder. (`rollout patch new` takes `--project`.)
+
+## Reporting the change to rollout
+
+A patch in your project fixes your project. The built-in definitions in rollout's own `resources/` and `overlays/` folders fix everyone's. When you have a working patch, open an issue at <https://github.com/nightcycle/rollout/issues> with:
+
+- the warning line from your plan;
+- the contents of your patch file;
+- the date you saw the change, and, if you can, a few lines of the live response around the field with any IDs removed. Never include your key or cookie.
+
+With that, the maintainers can fix the built-in definition. When you upgrade to a release that has the fix, delete your patch and run `rollout plan` to check it is clean.
+
+For your own patches to Roblox's API document (rather than to how a property is read), the file format is in [`crates/rollout-overlay/FORMAT.md`](../../crates/rollout-overlay/FORMAT.md).

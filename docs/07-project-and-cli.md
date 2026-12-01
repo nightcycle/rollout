@@ -8,7 +8,7 @@ Everything in this file is **Proposed**. The file format in particular is **Open
 my-game/
 ├── rollout.yml          the project file
 ├── patches/             overlays for the spec or resource definitions (optional)
-├── .rollout/            pinned spec and cache; safe to delete
+├── .rollout/            state for each environment, until state moves to a Roblox data store; do not delete
 └── .env                 credentials; never committed
 ```
 
@@ -80,7 +80,7 @@ Points to note:
 - **The branch picks the environment** when `--env` is not given, as in Mantle. If no environment matches, rollout exits successfully without doing anything.
 - **`overrides` is a deep merge** onto the base project for that environment.
 - **Labels such as `start` and `shipOfTheLine` are the project's names.** State maps each one to a Roblox ID per environment.
-- **Unknown keys are an error** in the top-level structure, to catch typos. Inside a resource, unrecognised API fields go under `extra`; see [05-resources.md](05-resources.md).
+- **Unknown keys are an error**, to catch typos. An unknown top-level key is taken for a section and rejected when the project is planned. Inside a resource, a property rollout does not know is rejected too; a field Roblox added yesterday is added as a property in a project patch, see [05-resources.md](05-resources.md).
 - **`auth: key-only`** turns any property that needs a cookie into a plan-time error.
 
 ## Commands
@@ -97,7 +97,7 @@ Points to note:
 | `rollout spec status`, `pull`, `diff` | Shows, updates or compares the pinned spec. |
 | `rollout patch new`, `check` | Scaffolds an overlay from a warning, or lists overlays that no longer change anything. |
 | `rollout state show`, `history`, `rollback`, `unlock` | Inspects and repairs state. |
-| `rollout doctor` | Checks credentials, key scopes, whether the project needs a cookie, and stale patches. |
+| `rollout doctor` | Checks that the credentials work, lists the key scopes the project needs for reading and for applying (Roblox offers no way to ask which scopes a key has), lists what needs a cookie, and reports stale patches. |
 
 Flags shared by `plan` and `apply`:
 
@@ -105,7 +105,7 @@ Flags shared by `plan` and `apply`:
 |---|---|
 | `--env <name>` | Chooses the environment. |
 | `--json` | Machine-readable output on stdout. Human output goes to stderr. |
-| `--strict` | Turns schema warnings into errors. |
+| `--strict` | Turns schema warnings into errors. Not built yet. |
 | `--allow-purchases` | Permits creates that cost Robux. |
 | `--detailed-exitcode` | Exits 2 when the plan has changes. |
 
