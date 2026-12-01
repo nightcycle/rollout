@@ -974,3 +974,72 @@ fn without_a_terminal_and_nothing_to_change_apply_says_nothing_extra() {
     );
     assert!(!read);
 }
+
+// ------------------------------------------------ translators
+
+const ROLES: &str = "https://translationroles.roblox.com/v1/game-localization-roles/games/100";
+const ASSIGNEES: &str = "https://translationroles.roblox.com/v1/game-localization-roles/games/100/roles/translator/assignees";
+
+#[test]
+fn a_translator_to_add_is_shown_as_a_create_and_reported_as_created_with_its_one_patch() {
+    let p = Project::with("translators:\n  200: {}\n");
+    let t = RoutedTransport::new();
+    // The list lacks the user when the plan reads it, and has the user when the write is confirmed.
+    t.route_json_times(Method::Get, ASSIGNEES, 200, json!({"data": []}), 1);
+    t.route_json(
+        Method::Get,
+        ASSIGNEES,
+        200,
+        json!({"data": [{"id": 200, "type": "user", "name": "carol"}]}),
+    );
+    t.route_json(Method::Patch, ROLES, 200, json!({}));
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[(Method::Patch, ROLES)],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\n+ translators.200 (create)\n\nPlan: 1 to create.\ntranslators.200: created (id 200)\nApply complete: 1 created, 0 replaced, 0 updated, 0 removed, 0 skipped, 0 failed.\n"
+    );
+    let writes: Vec<_> = result
+        .requests
+        .iter()
+        .filter(|r| r.method != Method::Get)
+        .collect();
+    assert_eq!(
+        writes[0].body,
+        Some(Body::Json(json!({
+            "assigneeId": 200,
+            "assigneeType": "user",
+            "role": "translator",
+            "revoke": false
+        })))
+    );
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert_eq!(state.resource("translators.200").unwrap().id, "200");
+}
+
+#[test]
+fn a_translator_the_list_does_not_show_after_the_write_is_created_with_a_note() {
+    let p = Project::with("translators:\n  200: {}\n");
+    let t = RoutedTransport::new();
+    t.route_json(Method::Get, ASSIGNEES, 200, json!({"data": []}));
+    t.route_json(Method::Patch, ROLES, 200, json!({}));
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[(Method::Patch, ROLES)],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains(
+            "translators.200: created (id 200)\n    unconfirmed: (list) - Roblox's list does not have it yet\n"
+        ),
+        "{}",
+        result.out
+    );
+}

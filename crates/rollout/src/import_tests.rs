@@ -1441,3 +1441,141 @@ fn a_file_already_at_the_new_path_is_not_replaced_without_overwrite_files() {
         json!("assets/staging/passes/vip/icon.png")
     );
 }
+
+// ------------------------------------------------ translators and plugins
+
+/// The router for `scenario`, with these people on the list of translators.
+fn with_translators(rows: Value) -> Router {
+    let router = scenario("100", "VIP");
+    router.json_first(
+        "game-localization-roles/games/100/roles/translator/assignees",
+        json!({"data": rows}),
+    );
+    router
+}
+
+fn list_requests(router: &Router) -> usize {
+    router
+        .urls()
+        .iter()
+        .filter(|u| u.contains("roles/translator/assignees"))
+        .count()
+}
+
+#[test]
+fn a_user_a_group_and_a_group_role_with_one_id_are_three_labels_and_a_plan_finds_no_change() {
+    let dir = Dir::new();
+    let router = with_translators(json!([
+        {"id": 156, "type": "user", "name": "alice"},
+        {"id": 156, "type": "group", "name": "The Group"},
+        {"id": 77, "type": "groupRole", "name": "Moderators"}
+    ]));
+    let result = dir.import(&["--env", "production", "--universe", "100"], &router);
+    ok(&result);
+    assert!(
+        result.out.contains("translators: 1 (156)\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains("translatorGroups: 1 (156)\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains("translatorGroupRoles: 1 (77)\n"),
+        "{}",
+        result.out
+    );
+    // Each of the three kinds asks for the list once.
+    assert_eq!(list_requests(&router), 3);
+
+    // The written file reads back to the same labels, however the numbers were written.
+    let yml = dir.yml().unwrap();
+    let project = rollout_engine::Project::from_yaml_str(&yml).unwrap();
+    for (section, label) in [
+        ("translators", "156"),
+        ("translatorGroups", "156"),
+        ("translatorGroupRoles", "77"),
+    ] {
+        assert_eq!(
+            project.sections.get(section),
+            Some(&json!({ label: {} })),
+            "{section}\n{yml}"
+        );
+    }
+    let state = dir.state("production").unwrap();
+    assert_eq!(state.resource("translators.156").unwrap().id, "156");
+    assert_eq!(state.resource("translatorGroups.156").unwrap().id, "156");
+    assert_eq!(state.resource("translatorGroupRoles.77").unwrap().id, "77");
+
+    let second = with_translators(json!([
+        {"id": 156, "type": "user", "name": "alice"},
+        {"id": 156, "type": "group", "name": "The Group"},
+        {"id": 77, "type": "groupRole", "name": "Moderators"}
+    ]));
+    let planned = dir.run(
+        "plan",
+        &["--env", "production", "--detailed-exitcode"],
+        &second,
+    );
+    assert_eq!(
+        planned.code, 0,
+        "stdout: {}\nstderr: {}",
+        planned.out, planned.err
+    );
+    assert_eq!(
+        planned.out,
+        "rollout plan: production (universe 100)\n\nPlan: no changes.\n"
+    );
+    assert_eq!(list_requests(&second), 3);
+}
+
+#[test]
+fn a_plugin_in_state_is_read_and_its_settings_are_written_into_the_project() {
+    let dir = Dir::new();
+    let mut state = State::new();
+    state.bind("plugins.editor", "4242");
+    runtime()
+        .block_on(FileStore::new(dir.state_dir("production")).write(&state, None))
+        .unwrap();
+    let router = scenario("100", "VIP");
+    router.json_first(
+        "/v1/plugins",
+        json!({"data": [
+            {"id": 1, "name": "Other", "description": "x", "commentsEnabled": false,
+             "versionId": 1, "created": "2026-01-01T00:00:00Z", "updated": "2026-01-01T00:00:00Z"},
+            {"id": 4242, "name": "Editor", "description": "Edits", "commentsEnabled": true,
+             "versionId": 9, "created": "2026-01-01T00:00:00Z", "updated": "2026-02-01T00:00:00Z"}
+        ]}),
+    );
+    let result = dir.import(&["--env", "production", "--universe", "100"], &router);
+    ok(&result);
+    // The kind's line is the one for a kind Roblox cannot list, with the items in state named.
+    assert!(
+        result.out.contains("plugins: 1 (editor)\n"),
+        "{}",
+        result.out
+    );
+    let project = rollout_engine::Project::from_yaml_str(&dir.yml().unwrap()).unwrap();
+    assert_eq!(
+        project.sections.get("plugins"),
+        Some(&json!({"editor": {
+            "name": "Editor",
+            "description": "Edits",
+            "commentsEnabled": true
+        }}))
+    );
+    let state = dir.state("production").unwrap();
+    assert_eq!(state.resource("plugins.editor").unwrap().id, "4242");
+    let reads: Vec<String> = router
+        .urls()
+        .into_iter()
+        .filter(|u| u.contains("/v1/plugins"))
+        .collect();
+    assert_eq!(reads.len(), 1, "{reads:?}");
+    assert!(
+        reads[0].ends_with("/v1/plugins?pluginIds=4242"),
+        "{reads:?}"
+    );
+}

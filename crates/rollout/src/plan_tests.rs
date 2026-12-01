@@ -803,3 +803,86 @@ fn a_property_read_through_an_undocumented_operation_is_labelled_too() {
     );
     assert!(result.out.contains("does not document"), "{}", result.out);
 }
+
+// ------------------------------------------------ translators and plugins
+
+const TRANSLATORS: &str = "https://translationroles.roblox.com/v1/game-localization-roles/games/100/roles/translator/assignees";
+
+#[test]
+fn a_translator_to_add_is_planned_as_a_create_at_its_address_and_nothing_is_written() {
+    // The key is a whole number in YAML, which is read as its digits.
+    let project = Project::with_yml(&project_text("translators:\n  200: {}\n"));
+    let transport = FakeTransport::new();
+    transport.push_json(
+        200,
+        json!({"data": [{"id": 156, "type": "user", "name": "alice"}]}),
+    );
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 2, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\n+ translators.200 (create)\n\nPlan: 1 to create.\n"
+    );
+    // One read of the list, and nothing that changes anything.
+    let requests = result.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0].method, rollout_http::Method::Get);
+    assert_eq!(requests[0].url, TRANSLATORS);
+}
+
+#[test]
+fn a_plugin_bound_by_hand_is_read_by_its_id_and_its_change_is_planned() {
+    let project = Project::with_yml(&project_text(
+        "plugins:\n  editor:\n    name: Editor 2\n    commentsEnabled: false\n",
+    ));
+    // Binding is a command of its own, with no request.
+    let dir = project.0.to_str().unwrap();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = runtime().block_on(run_with_patches(
+        [
+            "rollout",
+            "state",
+            "bind",
+            "plugins.editor",
+            "4242",
+            "--project",
+            dir,
+            "--env",
+            "production",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+        &lookup,
+        FakeTransport::new(),
+        FakeClock::new(),
+        &mut out,
+        &mut err,
+        None,
+    ));
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+
+    let transport = FakeTransport::new();
+    transport.push_json(
+        200,
+        json!({"data": [
+            {"id": 1, "name": "Other", "description": "x", "commentsEnabled": true,
+             "versionId": 1, "created": "2026-01-01T00:00:00Z", "updated": "2026-01-01T00:00:00Z"},
+            {"id": 4242, "name": "Editor", "description": "x", "commentsEnabled": true,
+             "versionId": 9, "created": "2026-01-01T00:00:00Z", "updated": "2026-02-01T00:00:00Z"}
+        ]}),
+    );
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\n~ plugins.editor\n    name: Editor \u{2192} \"Editor 2\"\n    commentsEnabled: true \u{2192} false\n\nPlan: 1 to update.\n"
+    );
+    let requests = result.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(
+        requests[0].url.ends_with("/v1/plugins?pluginIds=4242"),
+        "{}",
+        requests[0].url
+    );
+}

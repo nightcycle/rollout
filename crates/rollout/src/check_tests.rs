@@ -1802,3 +1802,36 @@ fn a_source_every_item_shares_is_read_once_and_each_item_reads_its_own_row() {
         assert_eq!(finding["of"], 3);
     }
 }
+
+#[test]
+fn a_plugin_in_state_is_read_by_id_with_get_requests_only() {
+    let project = Project::with_project();
+    local_state(&project, "production", &[("plugins.editor", "4242")]);
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "/v1/plugins",
+        200,
+        json!({"data": [
+            {"id": 1, "name": PRIVATE, "description": "x", "commentsEnabled": false,
+             "versionId": 1, "created": "2026-01-01T00:00:00Z", "updated": "2026-01-01T00:00:00Z"},
+            {"id": 4242, "name": PRIVATE, "description": null, "commentsEnabled": true,
+             "versionId": 9, "created": "2026-01-01T00:00:00Z", "updated": "2026-02-01T00:00:00Z"}
+        ]}),
+    );
+    // `run` fails the test if any request is not a GET, or if private data is printed.
+    let result = project.run(&["--env", "production", "--kind", "plugin"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout check: production (universe 100)\n\nplugins (1 read): 5 ok, 1 unset\n\nResult: 0 kinds have fields that do not match (0 missing, 0 unreadable). 0 kinds could not be checked.\n"
+    );
+    assert_eq!(result.requests.len(), 1);
+    assert!(
+        result.requests[0]
+            .url
+            .ends_with("/v1/plugins?pluginIds=4242"),
+        "{}",
+        result.requests[0].url
+    );
+}
