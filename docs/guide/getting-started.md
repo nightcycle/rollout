@@ -226,6 +226,10 @@ A change may carry a line that begins `in doubt:`. It marks a write that Roblox'
 
 A change may also carry a line that begins `caution:`. It is a sentence from Roblox's document about what else the change does: changing a private server price cancels every subscription, deleting a secret is permanent. Nothing is in doubt there; rollout tells you before you apply.
 
+A line that begins `sent with it:` names properties that travel in the same call because Roblox wants them together: turning paid access on sends the price too. If one of them could not be read, the change is skipped, and the reason says which.
+
+Two more skips say that a change cannot happen at all: `<property> can only be set when the item is created`, and `rollout cannot write <property>`. Neither counts as a change.
+
 A create is also skipped when it would lack a field Roblox requires. The reason names the property to set when rollout knows it, for example `Roblox requires name: set passes.vip.name`. The missing fields come from the pinned spec with patches applied.
 
 Warnings print on standard error after the plan, one per line, starting `warning: `. They name the resource, the field and what was found. When there are warnings, the plan ends with a hint to run `rollout patch new`.
