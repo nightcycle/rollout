@@ -160,14 +160,14 @@ You can combine `--omitted-when-unset` with `--read` and `--write` in one patch.
 rollout patch check
 ```
 
-It lists every patch rollout has loaded, built-in and yours, with whether it still does anything. There are eight built-in patch files. Five record what a live read showed: `legacy-settings-text`, `localization-reads-cookie`, `log-rule-list-status`, `place-list-items` and `public-reads` correct read schemas, authentication and a required list parameter. Three record what Roblox's document says in words and leaves out of its schemas: `asset-create-required`, `analytics-alert-create-required` and `event-create-required` mark the fields a create must carry, so that a plan can say one is missing. None verifies a write. For the first read-only example, an excerpt of the report:
+It lists every patch rollout has loaded, built-in and yours, with whether it still does anything. Built-in patches correct read schemas, authentication, required list parameters and required create fields. A patch alone does not verify a write. During the live writes on 2026-12-01, project patches corrected the asset read's `readMask` and the handling of null conditional rules in a config; the built-in definitions then received those fixes. For the first read-only example, an excerpt of the report:
 
 ```
 public-reads (built-in): active - On 2026-12-01 these six operations, which the document labels cookie-only, answered 200 to requests with no credentials.
 price-renamed (project): active - Read pass.price from main:/priceInformation/defaultPrice.
 ```
 
-A patch that changes nothing is shown as `stale`, and the command exits 1. A patch to Roblox's API document is stale when the document already says what it says. A patch to a definition, like the one above, is stale when the definitions come out the same without it, with every other patch applied. It is then shown as `stale - changes no definition; it can be deleted`. A patch with both parts is stale only when both are. `rollout doctor` shows the same thing: `Result: ok, with 1 stale overlay`.
+A patch that changes nothing is shown as `stale`, and the command exits 1. A patch to Roblox's API document is stale when the document already says what it says. A patch to a definition, like the one above, is stale when the definitions come out the same without it, with every other patch applied. It is then shown as `stale - changes no definition; it can be deleted`. Both project patches from the first live run were reported this way when the fixed steps ran again on 2026-12-01. A patch with both parts is stale only when both are. `rollout doctor` shows the same thing: `Result: ok, with 1 stale overlay`.
 
 `patch check` reads `patches/` in the current folder. To check another project, pass `--project <dir>`, as the other commands do.
 

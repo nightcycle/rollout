@@ -4,7 +4,7 @@ Import the experience Mantle already deployed, then compare the result with `man
 
 ## Before you start
 
-rollout is early: reads have run against Roblox for the experience and its places, and no write has run against Roblox yet. Keep your Mantle project, its state and its original files until rollout has applied cleanly on a test experience.
+rollout is early: its first live writes ran under supervision in one sandbox experience on 2026-12-01. The [coverage table](../../README.md#what-rollout-implements-today) marks completed write/read-back round trips as `verified`; the rest remain `documented` or `probed`. Run one job at a time: the lock held when applies were started together in a live check, but faults that need other timings are still known. Keep your Mantle project, its state and its original files until rollout has applied cleanly on a test experience.
 
 ## The short version
 
@@ -202,8 +202,8 @@ Here and in the remaining resource tables, Mantle paths start under `target.expe
 
 | Mantle key | rollout equivalent | What changes |
 |---|---|---|
-| `icon` | `experience.icon` | A file path. rollout manages the icon for the experience's source language. |
-| `thumbnails` | `thumbnails` (section) | Replace the ordered list with a map of labels in the wanted order, each with `image: <path>` and optional `altText`. rollout manages source-language thumbnails; changing an image replaces that thumbnail. Writes and the interpretation of the list's order are untested against Roblox. |
+| `icon` | `experience.icon` | A file path. rollout reads and imports the source-language icon but cannot write it: Roblox refused its upload live on 2026-12-01, and no other documented upload sets it. Other languages were not tried. |
+| `thumbnails` | `thumbnails` (section) | Replace the ordered list with a map of labels, each with `image: <path>` and optional `altText`. rollout reads and imports source-language thumbnails but cannot write them. Roblox refused their per-language upload, alt text, order and delete calls live on 2026-12-01. The upload with no language was accepted but returned an ID the list does not use. Other languages and the interpretation of the list's order were not tried. |
 
 ### Social links
 
@@ -249,7 +249,7 @@ Here and in the remaining resource tables, Mantle paths start under `target.expe
 
 | Mantle key | rollout equivalent | What changes |
 |---|---|---|
-| `assets` | `assets` (section) | Use a map of labels, with `type`, `name`, `description`, `file` and a creator ID for a new upload; see the [resource reference](reference.md). No file globs or `rbxgameasset` aliases. Bind an existing asset with `rollout state bind`; Roblox cannot list these. Asset creation needs `--allow-purchases` and requests a cost of zero. Uploads are untested against Roblox, and the type enum does not establish which uploads Roblox accepts. |
+| `assets` | `assets` (section) | Use a map of labels, with `type`, `name`, `description`, `file` and a creator ID for a new upload; see the [resource reference](reference.md). No file globs or `rbxgameasset` aliases. Bind an existing asset with `rollout state bind`; Roblox cannot list these. Asset creation needs `--allow-purchases` and requests a cost of zero. An image upload, read-back, rename, archive and restore were seen live in the sandbox on 2026-12-01. Other upload types were not tried; the type enum does not establish which uploads Roblox accepts. |
 | `assets[].file` | `assets.<label>.file` | One path per label. Content updates are documented for Models and Places only. |
 | `assets[].name` | not yet | No counterpart for the `rbxgameasset` alias. |
 
@@ -274,7 +274,7 @@ Here and in the remaining resource tables, Mantle paths start under `target.expe
 
 | Mantle key | rollout equivalent | What changes |
 |---|---|---|
-| `state` | `state` (project key) | `local` (the default) uses `.rollout/state/<env>/`; `datastore` uses a Roblox data store in each environment's experience. The data store backend is untested against Roblox. |
+| `state` | `state` (project key) | `local` (the default) uses `.rollout/state/<env>/`; `datastore` uses a Roblox data store in each environment's experience. The data store backend ran live on 2026-12-01 for one job at a time, and its lock held when two and three applies were started at once. It still prints a warning. |
 | `state.localKey` | no equivalent | No configurable prefix for the local state filename. |
 | `state.remote` | `state: datastore` | Uses Roblox, not Mantle's S3 storage. Existing Mantle state is not converted. |
 | `state.remote.region` | no equivalent | No S3 region setting. |
@@ -299,7 +299,7 @@ There are also workflow differences in the table: no automatic commit tags or na
 
 ### State is rebuilt by import
 
-Mantle keeps deployment state in `.mantle-state.yml`, a custom `<key>.mantle-state.yml`, or remote storage. Its documentation covers S3 and Cloudflare R2. rollout does not read those files: import builds its own label-to-ID and file-hash records from Roblox. With the default local state, keep `.rollout/state/<env>/` with the project and arrange to share it if you use more than one machine. Alternatively, `state: datastore` selects the Roblox backend, which is untested against Roblox. Use `state push` before switching an existing local project to it. See [State](state.md) for recovery and revisions.
+Mantle keeps deployment state in `.mantle-state.yml`, a custom `<key>.mantle-state.yml`, or remote storage. Its documentation covers S3 and Cloudflare R2. rollout does not read those files: import builds its own label-to-ID and file-hash records from Roblox. With the default local state, keep `.rollout/state/<env>/` with the project and arrange to share it if you use more than one machine. Alternatively, `state: datastore` selects the Roblox backend, which ran live on 2026-12-01 for one job at a time. Collisions were not tried; it still prints a warning and is not the default. Roblox keeps about one revision per hour, so state history and rollback reach back by the hour. Use `state push` before switching an existing local project to it. See [State](state.md) for recovery and revisions.
 
 ### Choose the environment explicitly while migrating
 
@@ -327,11 +327,11 @@ Mantle deploys the configured changes with its deploy command. rollout's apply c
 
 ### Removing a label acts on the existing resource
 
-Mantle documents removal of products and passes as renaming them to `zzz_Deprecated(<date-time>)` and saving their previous details in the description; badges are also disabled. rollout takes products and passes off sale, disables badges, and leaves their names and descriptions alone. It then drops their bindings from state. Removing a place only drops rollout's binding; it leaves the place on Roblox. Removing a notification archives it. There is no destroy command; read [Removing a resource](project-file.md#removing-a-resource) before deleting labels or whole sections.
+Mantle documents removal of products and passes as renaming them to `zzz_Deprecated(<date-time>)` and saving their previous details in the description; badges are also disabled. rollout takes products and passes off sale, disables badges, and leaves their names and descriptions alone. It then drops their bindings from state. A disabled badge is absent from Roblox's list, so import does not find it again; seen live on 2026-12-01. Removing a place only drops rollout's binding; it leaves the place on Roblox. Removing a notification archives it. There is no destroy command; read [Removing a resource](project-file.md#removing-a-resource) before deleting labels or whole sections.
 
 ### Credentials have different roles
 
-Mantle's authentication guide requires a cookie for most resource management and an Open Cloud key for such operations as place publishing and asset management. It can extract a cookie from a logged-in Studio installation. rollout reads only `ROLLOUT_API_KEY` and `ROBLOSECURITY`, preferring the key where the operation accepts it. Cookie-only settings include genre, avatar type, friends-only access and server-fill settings. With `auth: key-only`, rollout never sends the cookie and skips those settings. Use doctor with an explicit environment to check what the imported project needs; see [Authentication](authentication.md).
+Mantle's authentication guide requires a cookie for most resource management and an Open Cloud key for such operations as place publishing and asset management. It can extract a cookie from a logged-in Studio installation. rollout reads only `ROLLOUT_API_KEY` and `ROBLOSECURITY`, preferring the key where the operation accepts it. Cookie-only settings include genre, avatar type, friends-only access, server-fill settings and localization. No key can have the localization scopes Roblox's document asks for. A refused read is retried with the cookie when the operation and project allow it, and rollout says so. With `auth: key-only`, rollout never sends the cookie and skips those settings. Use doctor with an explicit environment to check what the imported project needs; see [Authentication](authentication.md).
 
 ### Regenerate outputs for game code
 

@@ -4,14 +4,14 @@ Infrastructure-as-code for Roblox experiences. You describe an experience in a f
 
 rollout is inspired by [Mantle](https://github.com/blake-mealey/mantle), which is no longer maintained.
 
-> **Status: early, and not yet proven for writes.** rollout can import an experience, show a plan and apply it. Reading has been run against Roblox for the experience and its places. **No write has been run against Roblox yet**, so treat `rollout apply` as untested. A few writes are **in doubt**: Roblox's own document gives a reason to think they will be refused, among them the experience's icon and its thumbnails. The table marks each one and says why, and `rollout plan` says so under any change that would make one. **Do not run it unattended yet.** An independent review of the write engine has found it fit for a first supervised write and not for a CI job: faults that need two runs at once, or a long wait on a rate limit, are still being closed. The table under [What rollout implements today](#what-rollout-implements-today) says how far each property has been proven. To use it, start with the [user guide](docs/guide/README.md).
+> **Status: early. Its writes were first run against Roblox on 2026-12-01**, under supervision, in one sandbox experience: experience and place settings, a place published, and passes, products, badges, notification strings, events, assets, configs, languages and translations each created, changed and removed. The table under [What rollout implements today](#what-rollout-implements-today) says how far each property has been proven: `verified` means it was written to Roblox and read back as written. The rest remain `documented` or `probed`. **Three things do not work, because Roblox refuses them**: uploading the experience's icon, and ordering, describing or deleting its thumbnails, for the experience's own language. Its documented calls answer "You can't update translations for source language". A few other writes are **in doubt**; the table marks each one and says why, and `rollout plan` says so under any change that would make one. **Run it from one job at a time, and watch the first runs.** Five independent reviews of the write engine have left faults that need two runs at once; they are being closed. What happened in the live run, step by step, is in [verification](docs/09-verification.md). To use rollout, start with the [user guide](docs/guide/README.md).
 
 ## How rollout differs from Mantle
 
 - **The API layer is data, not code.** rollout reads Roblox's published OpenAPI document at run time, so a new or changed endpoint does not need a new release.
 - **It is forgiving.** A renamed field or an unexpected value produces a warning, not a crash.
 - **Projects can patch it.** A project can ship its own fixes for an endpoint without waiting for an upstream release.
-- **State can live in Roblox.** `state: datastore` selects a data store inside each environment's experience, with no S3 bucket. The backend is untested against Roblox and prints a warning. Local state in the project folder is still the default; `rollout state push` and `pull` copy snapshots between the two.
+- **State can live in Roblox.** `state: datastore` selects a data store inside each environment's experience, with no S3 bucket. It ran against Roblox on 2026-12-01: for one job at a time, and with two and three applies started at once, where its lock let exactly one through. A run that dies holding the lock has not been tried, and the backend still prints a warning. Local state in the project folder is the default; `rollout state push` and `pull` copy snapshots between the two.
 - **It reads before it writes.** rollout only manages a property automatically when it can read the live value back.
 - **It watches the docs.** A scheduled job compares Roblox's API document with the copy rollout was built against and opens an issue when they differ.
 
@@ -420,8 +420,8 @@ The [resource reference](docs/guide/reference.md) gives accepted values and exam
 ### Where these marks come from
 
 - Derived on 2026-11-30 from Roblox's [pinned OpenAPI document](spec/openapi.json), commit `47ec857d6a` (2026-11-25); re-checked on 2026-12-01 with the built-in overlays and [remaining-resource survey](docs/14-remaining-resources.md). Credentials come from the merged operation's transports.
-- Live results are in [verification](docs/09-verification.md). No write has been checked live; these marks describe API capability, not implementation or verification status.
-- Anonymous probes overrode cookie labels for badge reads, the experience media list, and experience icon, thumbnail and developer product thumbnail downloads. Localization reads also succeeded anonymously, but a key without `universe.localization:read` received 403.
+- Live results are in [verification](docs/09-verification.md). These sections describe what Roblox's API allows, from its document; they are not a record of what was run. The first live writes, on 2026-12-01, contradicted them in places: where they did, the row says so.
+- Anonymous probes overrode cookie labels for badge reads, the experience media list, and experience icon, thumbnail and developer product thumbnail downloads. Some localization reads also succeeded anonymously. With an API key they are refused: Roblox's document asks for the scope `universe.localization:read`, and Roblox's own catalog of the scopes a key can be given has no such scope. rollout reads and writes localization with the cookie.
 - Many endpoints used here are marked BETA or EXPERIMENTAL by Roblox. Stability is listed per section.
 
 ### Experience
@@ -452,7 +452,7 @@ Legacy: `GET develop/v1/universes/{id}/configuration`, `PATCH develop/v1/univers
 | Voice chat | `voiceChatEnabled` | ✅ | ✅ | ✅ | |
 | Private server price | `privateServerPriceRobux` | ✅ | ✅ | ✅ | Unset means private servers are unsupported. Disabling needs a field mask; changing price cancels subscriptions. |
 | Private servers allowed | `allowPrivateServers` | 🍪 | 🍪 | 🍪 | Legacy. The price field above covers the same setting with an API key. |
-| Social links | `facebookSocialLink`, `twitterSocialLink`, `youtubeSocialLink`, `twitchSocialLink`, `discordSocialLink`, `robloxGroupSocialLink`, `guildedSocialLink` | ✅ | ✅ | ✅ | Each has `title` and `uri`; removal needs a field mask. Unset links were omitted in the live read. |
+| Social links | `facebookSocialLink`, `twitterSocialLink`, `youtubeSocialLink`, `twitchSocialLink`, `discordSocialLink`, `robloxGroupSocialLink`, `guildedSocialLink` | ✅ | ✅ | ✅ | Each has `title` and `uri`; removal sends the whole link as null with a field mask, seen live on 2026-12-01. Unset links were omitted in the live read. Roblox removed `www.` from the test Twitch address; rollout reports the stored value so the project can match it. |
 | Age rating | `ageRating` | ✅ | ✅ | ❌ | The referenced age-rating enum explicitly says this field is read-only. |
 | Owner | `user`, `group` | ✅ | ✅ | ❌ | `user` is read-only. The document does not say whether PATCH can set `group`; no transfer-initiation operation is published. |
 | Start place | `rootPlace` | ✅ | ✅ | ❌ | |
@@ -483,14 +483,14 @@ Legacy: `GET develop/v1/universes/{id}/configuration`, `PATCH develop/v1/univers
 
 ### Icon and thumbnails
 
-Icon reads and writes use `legacy-game-internationalization/v1/game-icon/...`; thumbnail writes use `/game-thumbnails/...` (EXPERIMENTAL, API key). The localized thumbnail list is `gameinternationalization/v1/game-thumbnails/.../images`, with scope `universe.localization:read`. Rendered downloads also come from `thumbnails.roblox.com` without credentials.
+Icon reads and writes use `legacy-game-internationalization/v1/game-icon/...`; thumbnail writes use `/game-thumbnails/...` (EXPERIMENTAL). The localized thumbnail list is `gameinternationalization/v1/game-thumbnails/.../images`. Localization needs the cookie: Roblox's document asks for `universe.localization:read` or `:write`, but its catalog of key scopes has neither. Rendered downloads also come from `thumbnails.roblox.com` without credentials.
 
 | Property | API field | Import | Read | Write | Notes |
 |---|---|---|---|---|---|
-| Icon | `Files` (write), `imageId`, `imageUrl` (read) | ✅ | ✅ | ✅ | ID-only read per language; rendered import defaults to 512×512. Upload returns no image ID; re-list. Icon listing uses `legacy-universe:manage`. |
-| Thumbnail images | `Files` (write), `mediaAssetId`, `mediaAssetUrl` (read) | ✅ | ✅ | ✅ | ID-only read per language; rendered import defaults to 768×432. Upload returns an ID; replacement needs upload and delete. Key reads need `universe.localization:read`. rollout implements source-language images under `thumbnails`, with order and alt text; writes are untested. |
-| Thumbnail order | `mediaAssetIds` (write) | ✅ | ✅ | ✅ | Read as the order in which the thumbnail list returns the images. The document does not say that this is the display order, or what an order write does with IDs it leaves out; both are untested. rollout sends every ID. |
-| Thumbnail alt text | `mediaAssetAltText` (localized read), `altText` (write and public media read) | ✅ | ✅ | ✅ | Localized reads need `universe.localization:read`; writes use `thumbnailId` and language. The document does not say which language the public media list represents. |
+| Icon | `Files` (write), `imageId`, `imageUrl` (read) | 🍪 | 🍪 | ❌ (source language) | ID-only read per language; rendered import defaults to 512×512. Icon listing uses `legacy-universe:manage`, but finding the source language needs the cookie. Roblox refused the source-language upload live on 2026-12-01; no other documented upload sets it. rollout reads and imports it but cannot write it. Other languages were not tried. |
+| Thumbnail images | `Files` (write), `mediaAssetId`, `mediaAssetUrl` (read) | 🍪 | 🍪 | ❌ (source language) | ID-only read per language; rendered import defaults to 768×432. On 2026-12-01 Roblox refused the source-language upload and delete through the per-language calls. The upload with no language was accepted, but its `targetId` differs from the list's `mediaAssetId`. rollout reads and imports source-language images under `thumbnails` but cannot write them. Other languages were not tried. |
+| Thumbnail order | `mediaAssetIds` (write) | 🍪 | 🍪 | ❌ (source language) | Read with the cookie as the order in which the thumbnail list returns the images. Whether this is the display order, or what an order write does with IDs it leaves out, remains untested; rollout sends every ID. Roblox refused the source-language order write live on 2026-12-01. Other languages were not tried. |
+| Thumbnail alt text | `mediaAssetAltText` (localized read), `altText` (write and public media read) | 🍪 | 🍪 | ❌ (source language) | Localized reads need the cookie; writes use `thumbnailId` and language. Roblox refused the source-language write live on 2026-12-01. Other languages were not tried. The document does not say which language the public media list represents; it did not list the uploaded thumbnail a minute later. |
 | Video thumbnails | `videoHash`, `videoTitle`, `videoId` | ✅ | ✅ | ❌ | Metadata only from `games/v2/games/{id}/media`; no video attachment, update or removal operation. The document does not say how to download the video. Asked for in Mantle #217. |
 | Homepage thumbnails | `files` (write), `assetId` (read) | ✅ | ✅ | ✅ | `thumbnail-personalization-api/v1` (EXPERIMENTAL). ID-only read; upload needs polling. Import uses asset delivery and is untested for these images. Personalization selects up to five thumbnails. |
 
@@ -513,9 +513,9 @@ Legacy: `GET` and `PATCH develop/v2/places/{placeId}` (EXPERIMENTAL, cookie).
 |---|---|---|---|---|---|
 | Name | `displayName` | ✅ | ✅ | ✅ | The start place's name is the experience's name. |
 | Description | `description` | ✅ | ✅ | ✅ | |
-| Maximum players | `serverSize` | ✅ | ✅ | ✅ | |
+| Maximum players | `serverSize` | ✅ | ✅ | ✅ | Changing this also changed reserved slots live on 2026-12-01; the next plan saw the difference and put them back. |
 | Server fill | `socialSlotType`, `customSocialSlotsCount` | 🍪 | 🍪 | 🍪 | Legacy. |
-| Allow copying | `allowCopying` | 🍪 | 🍪 | 🍪 | Legacy. |
+| Allow copying | `allowCopying` | 🍪 | 🍪 | 🍪 | Legacy. Roblox refused to enable copying for the test account on 2026-12-01: `You are ineligible to unlock this place for copying`. Enabling it is not verified. |
 | Gear settings | `allowedGearTypes`, `isAllGenresAllowed` | 🍪 | 🍪 | 🍪 | Legacy. `allowedGearTypes` is an integer enum on read and strings on write; the document does not give their mapping. |
 | Place file contents | `.rbxl` or `.rbxlx` file, read back as a version number | ✅ | ✅ | ✅ | Read is ID only. Import uses asset delivery, which returned a valid binary place file on 2026-12-01. Whether the bytes match what was last published is untested. |
 | Version history | `version`, `isPublished`, `createdBy`, `createdTime` | ✅ | ✅ | ❌ | `place-version-history-api/v1` (EXPERIMENTAL). |
@@ -583,13 +583,13 @@ Legacy: `GET` and `PATCH develop/v2/places/{placeId}` (EXPERIMENTAL, cookie).
 |---|---|---|---|---|---|
 | Name | `name` | ✅ | ✅ | ✅ | |
 | Description | `description` | ✅ | ✅ | ✅ | |
-| Enabled | `isActive` (create), `enabled` (update and read) | ✅ | ✅ | ✅ | Create uses a different field name. |
+| Enabled | `isActive` (create), `enabled` (update and read) | ✅ | ✅ | ✅ | Create uses a different field name. A disabled badge is absent from Roblox's list, so import does not find it again; seen live on 2026-12-01. |
 | Icon | `files` (create), `Files` (icon update), `iconImageId` (read) | ✅ | ✅ | ✅ | Read is ID only. Import is a thumbnail; the document lists 150×150. Written with `POST legacy-publish/v1/badges/{badgeId}/icon`. |
 | Translated name, description and icon | `name`, `description`, `imageId`, `imageUrl` per `languageCode`; icon write `Files` | ✅ | ✅ | ✅ | `legacy-game-internationalization/v1/badges/...` (EXPERIMENTAL). Icon read is ID only; import uses rendered `imageUrl`. Icon upload returns no ID; re-list. |
 
 ### Assets
 
-`POST /assets/v1/assets`, `PATCH` and `GET /assets/v1/assets/{assetId}` (BETA, API key). The asset-type enum is not a list of supported uploads. Content updates are documented for Models and Places; no asset upload has been checked live.
+`POST /assets/v1/assets`, `PATCH` and `GET /assets/v1/assets/{assetId}` (BETA, API key). The asset-type enum is not a list of supported uploads. An image was uploaded, read back, renamed, archived and restored in the sandbox on 2026-12-01. Other upload types were not tried. Content updates are documented for Models and Places.
 
 | Operation | | Notes |
 |---|---|---|
@@ -604,31 +604,31 @@ Legacy: `GET` and `PATCH develop/v2/places/{placeId}` (EXPERIMENTAL, cookie).
 
 | Property | API field | Import | Read | Write | Notes |
 |---|---|---|---|---|---|
-| Display name | `displayName` | ✅ | ✅ | ✅ | Include this field in `readMask`; writes put metadata in multipart `request`. |
-| Description | `description` | ✅ | ✅ | ✅ | Include this field in `readMask`; writes put metadata in multipart `request`. |
+| Display name | `displayName` | ✅ | ✅ | ✅ | `readMask` narrows the read; rollout omits it to read every field, seen live on 2026-12-01. Writes put metadata in multipart `request`. |
+| Description | `description` | ✅ | ✅ | ✅ | `readMask` narrows the read; rollout omits it to read every field, seen live on 2026-12-01. Writes put metadata in multipart `request`. |
 | File contents | `fileContent`, read back as `revisionId` | ✅ | ✅ | ✅ (Models and Places on update) | Read is ID only; every asset change creates a revision, including metadata changes. Download uses asset delivery. |
 | Asset type | `assetType` | ✅ | ✅ | ✅ (at creation) | Required on create; supported upload types are not established by the enum. No type-change operation is described. |
 | Creator | `creationContext.creator` | ✅ | ✅ | ✅ (at creation) | Supply one creator ID on create. No creator-change operation is described. |
 | Asset privacy on creation | `creationContext.assetPrivacy` | ❌ | ❌ | ✅ (at creation) | Write-only; applies only to types supporting privacy override. |
 | Moderation state | `moderationResult.moderationState` | ✅ | ✅ | ❌ | |
 | Archived | `state` | ✅ | ✅ | ✅ | Written with the archive and restore actions. |
-| Creator Store listing | `published`, `basePrice` (Store product); `icon`, `previews`, social links (asset) | ✅ | ✅ | ✅ | Store distribution uses `/cloud/v2/creator-store-products`, separate from asset-version publication. Asset metadata needs `readMask`; social links are update-only. Video-preview schema and PATCH prose disagree. |
+| Creator Store listing | `published`, `basePrice` (Store product); `icon`, `previews`, social links (asset) | ✅ | ✅ | ✅ | Store distribution uses `/cloud/v2/creator-store-products`, separate from asset-version publication. On the asset read, `readMask` narrows the fields returned and rollout omits it; social links are update-only. Video-preview schema and PATCH prose disagree. Store distribution was not tried. |
 | Permission to use the asset | `subjectType`, `subjectId`, `action` | ❌ | ❌ | ✅ | `PATCH /asset-permissions-api/v1/assets/permissions` grants only; no read or revoke. Check per-asset successes and errors, even on HTTP 200. |
 | Named asset aliases (`rbxgameasset://`) | none | ❌ | ❌ | ❌ | No list/create/update/delete or target-ID read contract. Cookie-only `assetdelivery/v1` and `v2/alias/{universeId}/{assetName}` resolve known names, but document no response schema. |
 
 ### Localization
 
-Reads use `gameinternationalization/v1/...`; writes and table operations also use `legacy-game-internationalization/v1/...` and `legacy-localization-tables/v1/...` (EXPERIMENTAL, API key unless noted). Asked for in Mantle #80.
+Reads use `gameinternationalization/v1/...`; writes and table operations also use `legacy-game-internationalization/v1/...` and `legacy-localization-tables/v1/...` (EXPERIMENTAL). The calls that ask for `universe.localization:read` or `:write` need the cookie: neither scope is in Roblox's catalog of key scopes. Asked for in Mantle #80.
 
 | Property | API field | Import | Read | Write | Notes |
 |---|---|---|---|---|---|
-| Source language | `languageCode` | ✅ | ✅ | ✅ | Key reads need `universe.localization:read`; the sandbox key returned 403 without it, while anonymous reads succeeded. Write `languageCode` in the query. Implemented as `experience.sourceLanguage`; it is excluded from rollout's `languages` and `translations` lists. |
-| Supported languages | `languageCode`, `languageCodeType` | ✅ | ✅ | ✅ | Key reads need `universe.localization:read` (403 without it live). PATCH adds/removes language-and-type pairs in a root array; returns no IDs. rollout implements `Language` entries under `languages`, with the exact language code as the label. Writes are untested. |
-| Translated experience name and description | `name`, `description` per `languageCode` | ✅ | ✅ | ✅ | Key reads need `universe.localization:read` (403 without it live). PATCH returns per-language successes/failures; the document does not say how to reset a translation. rollout implements `translations`, labelled by language code, and treats `failedOperations` as a failed write. Removal sends empty name and description; acceptance is untested. |
+| Source language | `languageCode` | 🍪 | 🍪 | 🍪 | Needs the cookie; no key can have the documented localization scopes. Write `languageCode` in the query; changing the source language was not tried. Implemented as `experience.sourceLanguage`; it is excluded from rollout's `languages` and `translations` lists. |
+| Supported languages | `languageCode`, `languageCodeType` | 🍪 | 🍪 | 🍪 | Needs the cookie. PATCH adds/removes language-and-type pairs in a root array; returns no IDs. rollout implements `Language` entries under `languages`, with the exact language code as the label. Spanish was added and removed live on 2026-12-01. |
+| Translated experience name and description | `name`, `description` per `languageCode` | 🍪 | 🍪 | 🍪 | Needs the cookie. PATCH returns per-language successes/failures; rollout implements `translations`, labelled by language code, and treats `failedOperations` as a failed write. Writing and changing Spanish text, then removing it by blanking both fields, were seen live on 2026-12-01. Roblox drops the blank row, but rollout kept its state binding and offered removal again; `state unbind translations.<code>` settles it. |
 | Automatic translation settings | `isAutomaticTranslationEnabled`, `isImageTranslationEnabled`, `isUniverseDisplayInfoAutomaticTranslationEnabled` per language | ✅ | ✅ | ✅ | Per-language writes are JSON booleans. Table settings come from a POST; the document does not say whether it has side effects. |
 | Localization table entries | not yet broken down by field | ✅ | ✅ (list only) | ✅ (text entries) | Entries/translations use composite identifiers and per-entry failure results. Creating a table does not attach it; ordinary association needs a cookie, automatic-table selection accepts a key. |
 | Image localization source fields | `sourceAssetId`, `sourceAssetVersion`, `assetType`, `assetClass`, `assetProp` | ✅ | ✅ (list only) | ❌ | The asset-entry list exposes these fields; no matching mutation schema is documented. |
-| Translator roles | `id`, `type` (read); `assigneeId`, `assigneeType`, `role`, `revoke` (write) | ✅ | ✅ | ✅ | `translationroles/v1`; only the `translator` role is documented. List users, groups or group roles; grant/revoke by type and ID. |
+| Translator roles | `id`, `type` (read); `assigneeId`, `assigneeType`, `role`, `revoke` (write) | 🍪 | 🍪 | ✅ | `translationroles/v1`; only the `translator` role is documented. List users, groups or group roles; reads need the cookie and are skipped with `auth: key-only`. Grant/revoke by type and ID was not tried live. |
 
 ### Other experience resources
 
@@ -636,19 +636,19 @@ These are not yet broken down by field. Each resource stays in one row; exceptio
 
 | Resource | Import | Read | Write | Notes |
 |---|---|---|---|---|
-| Secret name and domain | ✅ (list only) | ✅ (list only) | ✅ (partial) | `/cloud/v2/universes/{id}/secrets` (BETA). Name is `id`, set only at creation; domain can be updated. No single-secret GET; list needs `universe.secret:read`. |
-| Secret value | ❌ | ❌ | ✅ | Write-only. Fetch the universe public key, encrypt with a LibSodium sealed box, base64-encode and send `secret` plus `key_id`. List prose excludes content despite the shared schema. |
+| Secret name and domain | ✅ (list only) | ✅ (list only) | ✅ (partial) | `/cloud/v2/universes/{id}/secrets` (BETA). Name is `id`, set only at creation; domain can be updated. rollout cannot create a secret until value encryption is built. No single-secret GET; list needs `universe.secret:read`. |
+| Secret value | ❌ | ❌ | ✅ | Write-only in the API; rollout cannot write it because encryption is not built. Fetch the universe public key, encrypt with a LibSodium sealed box, base64-encode and send `secret` plus `key_id`. List prose excludes content despite the shared schema. |
 | Notification strings | ✅ | ✅ | ✅ | `notifications/v1/developer-configuration` (EXPERIMENTAL). List requires `Count` 1–100, confirmed live; removal is an archive. |
-| Configs | ✅ | ✅ | ✅ (partial) | `creator-configs-public-api/v1/configs` (BETA). Stage then publish using `draftHash`; null deletes, overwrite removes omissions. Entry descriptions are readable but have no documented writer. rollout implements `configs`, labelled by repository name, with draft overwrite followed by immediate publish. Updates require entries, rules and rule order together; writes are untested. |
+| Configs | ✅ | ✅ | ✅ (partial) | `creator-configs-public-api/v1/configs` (BETA). Stage then publish using `draftHash`; null deletes, overwrite removes omissions. Entry descriptions are readable but have no documented writer. rollout implements `configs`, labelled by repository name, with draft overwrite followed by immediate publish. Updates require entries, rules and rule order together. First publish, an entry change and its removal were seen live on 2026-12-01; no conditional rules returns null, treated as empty rules and order. |
 | Experiments | ✅ | ✅ | ✅ (partial) | `creator-configs-public-api/v1/experimentation` (EXPERIMENTAL). Poll mutations; PATCH replaces mutable fields. Start/schedule/complete are transitions; completion rolls out a variant, deletion retains a Deleted record. |
-| Data store entries | ✅ | ✅ | ✅ | `/cloud/v2/.../data-stores` (STABLE). Lists return keys only; GET returns values. PATCH requires the value and clears omitted users/attributes; use the live etag for conditional writes. |
+| Data store entries | ✅ | ✅ | ✅ | `/cloud/v2/.../data-stores` (STABLE). Lists return keys only; GET returns values. PATCH requires the value and clears omitted users/attributes; use the live etag for conditional writes. State saves ran live on 2026-12-01 for one job at a time, and the lock held when two and three applies were started at once. Roblox keeps about one revision per hour, so data store state history and rollback reach back by the hour. |
 | Ordered data store entries | ✅ | ✅ | ✅ | Cloud v2 (STABLE) lists/reads/writes numeric entries within a supplied store and scope. This family has no store/scope enumeration. |
 | Memory store items | ✅ (maps) | ✅ (maps) | ✅ (partial) | Sorted/hash maps have CRUD; hash lists return keys only. Queues support add/read/discard, not item updates. Queue reads use an invisibility window; sorted-map/queue TTL is write-only, expiry is readable. |
 | Non-mutating queue inventory | ❌ | ❌ | ❌ | No queue inventory or individual-item GET. Queue read uses dequeue scope and an invisibility window. |
 | User restrictions (bans) | ✅ | ✅ | ✅ (ban/unban) | `/cloud/v2/.../user-restrictions` (BETA). PATCH sets `active`; no create/delete. Start time and inheritance are read-only; lists include past bans. |
-| Matchmaking attributes and scoring configurations | ✅ (attributes: list only) | ✅ (attributes: list only) | ✅ (partial) | `matchmaking-api/v1` (BETA). Attribute names/types are create-only; scoring template is write-only at creation. Configurations also have a single-resource GET; custom signals have separate writes. |
+| Matchmaking attributes and scoring configurations | ✅ (attributes: list only) | ✅ (attributes: list only) | ✅ (partial) | `matchmaking-api/v1` (BETA). Attribute names/types are create-only; scoring template is write-only at creation. Configurations also have a single-resource GET; custom signals have separate writes. A player attribute and scoring configuration were created and removed live on 2026-12-01. Their updates replace the whole item; a scoring weight left out was deleted. rollout's update is being reworked and has not been tried with that change. |
 | Game events | ✅ | ✅ | ✅ (partial) | `virtual-events/v3` (EXPERIMENTAL). Group host is create-only; display text is read-only. PATCH null/omitted fields stay unchanged; default listing excludes ended events. Deletion is permanent. |
-| Analytics alerts and custom dashboards | ✅ (alerts: list only) | ✅ (alerts: list only) | ✅ (partial) | Alerts (EXPERIMENTAL) need PerformanceMonitoringV2 enrolment (403 live); firing status is read-only. Dashboards (BETA) have a single-resource GET; metadata/publish/delete use the live `headEtag`. |
+| Analytics alerts and custom dashboards | ✅ (alerts: list only) | ✅ (alerts: list only) | ✅ (partial) | Alerts (EXPERIMENTAL) need PerformanceMonitoringV2 enrolment (403 live); firing status is read-only. Dashboards (BETA) have a single-resource GET; metadata/publish/delete use the live `headEtag`. A dashboard create with a hand-written document was refused on 2026-12-01: `Dashboard validation failed`. It is not verified; a document made in Creator Hub and imported is needed to continue. |
 | Log attribute rules | ✅ (list only) | ✅ (list only) | ✅ (partial) | `log-attribute-http-service/v1` (EXPERIMENTAL). List requires one `status`, confirmed live; no single-rule GET. Create returns only `order`; ignore has no documented inverse. |
 | Create a log rule and get its ID | ❌ | ❌ | ❌ | Create returns no ID. The list returns IDs, but the document gives no unique match to the newly created rule. |
 | Ad campaigns and creatives | ✅ | ✅ | ✅ (partial) | `ads-management/v1` (BETA; some actions EXPERIMENTAL). Targeting and budget type are create-only; creative IDs append. Running budget decreases wait until next midnight in the account time zone; cancellation is permanent. Creative paths use `assetId`, not registration `id`. |

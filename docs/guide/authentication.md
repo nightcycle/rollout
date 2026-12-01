@@ -42,13 +42,13 @@ rollout decides for each request, from what Roblox's API document says that oper
 
 This is tried host by host for an operation that Roblox lists on more than one. So with both set, the cookie is used only where the key cannot be, and for a read the key is refused for (next paragraph). A credential goes only to the host the API document lists for that operation. Downloads from Roblox's content servers are made with no credential at all.
 
-There is one more case. When the key is sent for a read and Roblox refuses it (HTTP 401 or 403), usually because the key lacks a scope, rollout asks again: with no credential if the operation is public, then with the cookie if the operation accepts one, you set one and the project is not `key-only`. This is how the experience's source language, thumbnails, languages and translations are read when your key cannot be given the `universe.localization:read` scope. A request carries the key or the cookie, never both. Only reads are asked again. A change that the key is refused for is not tried with the cookie: it stays refused, with the key's reason.
+There is one more case. When the key is sent for a read and Roblox refuses it (HTTP 401 or 403), usually because the key lacks a scope, rollout asks again: with no credential if the operation is public, then with the cookie if the operation accepts one, you set one and the project is not `key-only`. This fallback was seen live on 2026-12-01 for localization reads. No API key can have the `universe.localization:read` or `:write` scope Roblox's document asks for: its catalog of key scopes has neither. rollout uses the cookie for those calls. A request carries the key or the cookie, never both. Only reads are asked again. A change that the key is refused for is not tried with the cookie: it stays refused, with the key's reason.
 
 When this happens, rollout says so once for each operation, for example `the API key was refused for GET gameinternationalization/v1/source-language/games/{gameId} (Insufficient scope); read with the cookie instead`. If the second try fails too, the error is the key's, followed by what else was tried. `rollout doctor` does not ask again: it shows the key's own answer.
 
 ## What needs a cookie
 
-Properties marked 🍪 in the [coverage tables](../../README.md#what-rollout-implements-today) need the cookie to be imported, read or written. Examples are an experience's `genre`, its `avatar.*` settings, and a place's `serverFill` and `reservedSlots`. Everything marked ✅ works with a key alone.
+Properties marked 🍪 in the [coverage tables](../../README.md#what-rollout-implements-today) need the cookie to be imported, read or written. Examples are an experience's `genre`, its `avatar.*` settings, a place's `serverFill` and `reservedSlots`, and localization. A ✅ describes access with a key or no credential; the verification level says whether a round trip was run.
 
 `rollout doctor` shows how this applies to your project. For the project's environment it prints:
 
@@ -73,7 +73,7 @@ auth: key-only
 
 With this line in `rollout.yml`, rollout never sends the cookie, even when `ROBLOSECURITY` is set. A property that needs one is skipped in the plan with `this operation only accepts a cookie, and the project is set to key-only`. `rollout doctor` exits 1 with `this project needs a cookie, but auth: key-only disables cookie auth.` if your file sets such a property.
 
-Use it to make a project that cannot depend on a cookie by accident, for example in CI. It also turns off the cookie for a read the key is refused for: that read is skipped with the key's reason, as before.
+Use it to make a project that cannot depend on a cookie by accident, for example in CI. It also turns off the cookie for a read the key is refused for: that read is skipped with the key's reason, as before. Source language, thumbnails, icons, languages, translations and translators are skipped with `auth: key-only`.
 
 ## What rollout prints
 

@@ -26,4 +26,4 @@ The continuous deployment page includes a GitHub Actions example and explains th
 
 ## What has been tested
 
-`rollout import` and `rollout plan` have read a real experience and place from Roblox. No write has run against Roblox yet, so `rollout apply` is untested against the real service. The [getting started](getting-started.md) page repeats this where you reach `apply`.
+The first live writes ran under supervision in one sandbox experience on 2026-12-01. The [coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip as `verified`; the rest remain `documented` or `probed`. State in a data store ran with one job at a time. Two and three applies started at the same moment were also tried: one applied each time and the others were refused before sending anything. The [verification report](../09-verification.md#first-live-writes-on-2026-12-01) records what passed, what Roblox refused and what remains untried. The [getting started](getting-started.md) page repeats these limits where you reach `apply`.

@@ -157,7 +157,7 @@ rollout doctor
 Result: ok
 ```
 
-It does not test which scopes your key has. It lists the scopes the project needs, so you can compare them with your key. If a scope is missing, the property that needs it is skipped in the plan with `HTTP 403: Scope not authorized.`
+It does not test which scopes your key has. It lists the scopes the project needs, so you can compare them with your key. If a read is refused for a missing scope, rollout retries with the cookie when the operation accepts it and the project allows it, and says so. Without a successful fallback, the property is skipped with the key's error, such as `HTTP 403: Scope not authorized.` Localization needs the cookie: no key can have the localization scopes Roblox's document asks for. See [Authentication](authentication.md).
 
 ## 5. Plan
 
@@ -206,8 +206,8 @@ Plan: 1 to update.
 |---|---|
 | `+ passes.x (create)` | The label is in your file and has no entry in state, so rollout plans a create. Kinds whose labels are Roblox names are checked live first; see [Labels](project-file.md#labels). |
 | `~ passes.x` | The resource exists. The lines under it are the properties that differ, as `live → wanted`. |
-| `-/+ thumbnails.hero (replace)` | The image changed. Apply creates a new thumbnail, records its ID, then removes the old one. |
-| `~ thumbnails (order)` | The order of the thumbnail labels changed, or a create, replacement or removal needs the order written again. |
+| `-/+ thumbnails.hero (replace)` | The image changed. This plans an upload followed by deletion of the old thumbnail, but Roblox refused both per-language calls for the source language live on 2026-12-01. |
+| `~ thumbnails (order)` | The order of the thumbnail labels changed, or a create, replacement or removal plans an order write. Roblox refused the source-language order write live on 2026-12-01. |
 | `- passes.x (remove)` | The label is in state but no longer in your file. What removal does depends on the kind; see [The project file](project-file.md#removing-a-resource). |
 | `? price: skipped (reason)` | rollout could not read the live value, so it did not compare it. Nothing will be written for that property, unless the item is replaced: a replacement is a new item, and gets everything your file sets. |
 
@@ -215,14 +215,14 @@ A new file shows a note, such as `icon: passes/ship.png  (not uploaded by rollou
 
 A property is skipped when:
 
-- the key lacks a scope: `? active: skipped (HTTP 403: Scope not authorized.)`;
+- the key lacks a scope and no fallback read succeeds: `? active: skipped (HTTP 403: Scope not authorized.)`;
 - the property needs a cookie to be read and you have none: `? genre: skipped (this operation only accepts a cookie; set ROBLOSECURITY)`;
 - the project says `auth: key-only` and the property needs a cookie to be read;
 - Roblox did not return the field. This is the case [When Roblox changes](when-roblox-changes.md) is about.
 
 Skips do not fail the plan, and everything else is still compared. The last line counts them: `Plan: no changes. 1 property skipped.`
 
-A change may carry a line that begins `in doubt:`. It marks a write that Roblox's own document, or a read of the live API, gives a reason to think will be refused, and that nobody has yet tried. rollout still plans it and will send it; the line says why it may fail. The README's table lists every such property.
+A change may carry a line that begins `in doubt:`. It marks a write that Roblox's document or live calls give a reason to think will be refused. Some remain untried; the source-language icon and thumbnail calls were refused live on 2026-12-01. rollout still plans and sends them; the line explains the known refusal or why a write may fail. The README's table lists every such property.
 
 A change may also carry a line that begins `caution:`. It is a sentence from Roblox's document about what else the change does: changing a private server price cancels every subscription, deleting a secret is permanent. Nothing is in doubt there; rollout tells you before you apply.
 
@@ -248,7 +248,7 @@ error: passes.vip.pric: unknown property; did you mean `price`?
 
 `rollout apply` makes Roblox match your file.
 
-**What has been tested.** `rollout import` and `rollout plan` have read a real experience and place from Roblox. No write has run against Roblox yet: `rollout apply` passes its tests against a simulated Roblox, not the real one. Try it on a sandbox experience before you use it on a live game, and run `rollout plan` afterwards to check the result.
+**What has been tested.** The first live writes ran under supervision in one sandbox experience on 2026-12-01. The [coverage table](../../README.md#what-rollout-implements-today) marks completed write/read-back round trips as `verified`; everything else remains `documented` or `probed`. Some writes were refused, including the source-language icon and thumbnail calls; see the [verification report](../09-verification.md#first-live-writes-on-2026-12-01). State in a data store ran for one job at a time; two jobs colliding was not tried. Run one job at a time, try your changes on a sandbox experience before using a live game, and run `rollout plan` afterwards to check the result.
 
 ```
 rollout apply
@@ -285,7 +285,7 @@ Each resource that changed gets a line with its outcome: `created` or `replaced`
 - `skipped:` marks something rollout chose not to do, with the reason.
 - `error:` gives the reason for a failure.
 
-An order write gets its own line, such as `thumbnails: order written` or `thumbnails: order failed`. The completed apply exits 1 if any resource or order write failed and 0 otherwise. Skipped and unconfirmed items do not make it 1.
+An order write gets its own line, such as `thumbnails: order written` or `thumbnails: order failed`; the source-language thumbnail order write was refused live on 2026-12-01. The completed apply exits 1 if any resource or order write failed and 0 otherwise. Skipped and unconfirmed items do not make it 1.
 
 Before sending each write, apply checks the built body for required fields, including fields inside a JSON value. A call that lacks one is not sent and the resource fails, for example `not sent: Roblox requires filter/1/values`. A response with HTTP 200 can also be a failed write: when the definition names a failure field, rollout checks it. Translations use `failedOperations` for this.
 
@@ -300,7 +300,7 @@ Before sending each write, apply checks the built body for required fields, incl
 | `--universe <id>` | Stop with an error if the chosen environment's universe is not this one. A guard against applying to the wrong experience. |
 | `--env`, `--project` | As for `plan`. |
 
-If someone else is applying to the same environment, rollout stops with `another apply holds the lock`. If that run is dead, see `rollout state unlock` in [State](state.md).
+rollout uses a lock to reject another apply with `another apply holds the lock`. With state in a data store, two and three applies started at the same moment were tried live on 2026-12-01, and the lock let exactly one through each time. Faults are still known that need other timings, such as a machine that sleeps past its lease; run one job at a time. If a run is dead, see `rollout state unlock` in [State](state.md).
 
 If apply stops partway, some changes may already be made. Run `rollout plan` to see where things stand.
 

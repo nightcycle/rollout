@@ -117,13 +117,13 @@ state: datastore
 
 `local` is the default: state stays in `.rollout/state/<env>/`. `datastore` keeps each environment's state in its `universe`, in the data store named `rollout`, under the entries `state` and `lock`. It does not read or write the local state folder. No other setting is accepted. This is a top-level setting for all environments, not a resource section or an environment override.
 
-**The data store backend has not yet been checked against Roblox.** Every command that uses it prints a warning. Keep a copy of `rollout state show --env production --json` until the live check has confirmed it. Each machine or CI run needs `ROLLOUT_API_KEY`, including for `outputs` and the `state` commands. `rollout doctor` lists the required data store scopes from the spec. Local state commands continue to work without credentials or requests.
+**The data store backend ran live on 2026-12-01 for one job at a time.** Two and three applies started at the same moment were also tried: one applied each time and the others were refused before sending anything. A run that dies holding the lock was not tried. It still prints a warning and is not the default. Roblox keeps about one entry revision per hour, so `state history` and `rollback` reach back by the hour, not by each save. Each machine or CI run needs `ROLLOUT_API_KEY`, including for `outputs` and the `state` commands. `rollout doctor` lists the required data store scopes from the spec. Local state commands continue to work without credentials or requests.
 
 Changing the setting does not move existing state. Run `rollout state push --env production` to copy the local snapshot to the data store, then select `datastore`. Run `rollout state pull --env production` to copy back, then select `local`. Both commands accept `--project <dir>`, always need the API key, and use those directions whatever the setting says. They refuse an empty source or an occupied destination. `--force` allows replacing the destination as a new revision, still under its lock and version check. The source is kept. See [State](state.md) for the workflow and limits.
 
 ## Sections and properties
 
-Each section holds one kind of resource. There are twenty-four built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) shows what has been proven live; no write has been checked against Roblox.
+Each section holds one kind of resource. There are twenty-four built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip in the sandbox on 2026-12-01 as `verified`; the rest remain `documented` or `probed`.
 
 There are two shapes of section.
 
@@ -210,9 +210,9 @@ The translation's code must be a language the experience supports. The source la
 
 ## Configs and thumbnails
 
-A config change overwrites a draft and then publishes it immediately. For an update, set all three writable values: `entries`, `conditionalRules.rules` and `conditionalRules.rulesOrder`. They are written together even when only one changes. If a companion is missing from the project or unreadable, apply skips the change so the overwrite cannot clear an unmanaged value. These writes are untested against Roblox.
+A config change overwrites a draft and then publishes it immediately. For an update, set all three writable values: `entries`, `conditionalRules.rules` and `conditionalRules.rulesOrder`. They are written together even when only one changes. If a companion is missing from the project or unreadable, apply skips the change so the overwrite cannot clear an unmanaged value. First publish, an entry change and its removal were seen live in the sandbox on 2026-12-01. Roblox returned null for no conditional rules; rollout treats that as empty rules and order.
 
-The order of labels under `thumbnails` is the wanted order. Apply writes that order after the thumbnail changes, with unmanaged live thumbnails appended in their existing order. Changing `image` creates a replacement with a new ID before removing the old thumbnail; `altText` updates in place. Thumbnails are managed for the experience's source language. **Their writes are in doubt**: Roblox's document says the calls rollout uses refuse the source language, and no upload has been tried. The plan says so under each such change. The same holds for `experience.icon`; an icon for another language, under `icons`, is not affected. Whether Roblox's list order is the display order remains untested.
+The order of labels under `thumbnails` is the wanted order, for the experience's source language. **Roblox refused its per-language upload, alt text, order and delete calls live on 2026-12-01.** The documented upload with no language was accepted, but returned an ID the thumbnail list does not use. rollout reads and imports these thumbnails but cannot write them; the plan still carries the warning under those changes. Roblox also refused the source-language upload for `experience.icon`, and no other documented call sets it. Icons under `icons` and thumbnails for other languages were not tried. Whether Roblox's list order is the display order remains untested.
 
 ## Removing a resource
 
@@ -226,7 +226,7 @@ What removal does depends on the kind. This is taken from the `remove` key of ea
 | `places` | Drops the label from state. The place stays on Roblox. |
 | `passes` | Sets `forSale` to `false`. Roblox cannot delete a pass. |
 | `products` | Sets `forSale` to `false`. Roblox cannot delete a product. |
-| `badges` | Sets `enabled` to `false`. Roblox cannot delete a badge. |
+| `badges` | Sets `enabled` to `false`. Roblox cannot delete a badge. A disabled badge is absent from Roblox's list, so import does not find it again; seen live on 2026-12-01. |
 | `notifications` | Calls Roblox to archive the notification, then drops it from state. |
 | `secrets` | Calls Roblox to delete the secret, then drops it from state. |
 | `events` | Calls Roblox to delete the event, then drops it from state. |
@@ -235,11 +235,11 @@ What removal does depends on the kind. This is taken from the `remove` key of ea
 | `scoringConfigurations` | Calls Roblox to delete the configuration, then drops it from state. |
 | `analyticsAlerts` | Calls Roblox to delete the alert, then drops it from state. |
 | `logAttributeRules` | Calls Roblox to delete the rule, then drops it from state. |
-| `thumbnails` | Calls Roblox to delete the thumbnail, then drops it from state. |
+| `thumbnails` | Attempts the per-language delete, which Roblox refused for the source language live on 2026-12-01. rollout cannot remove these thumbnails. |
 | `assets` | Drops the label from state. The asset stays on Roblox; set its `state: archived` to archive it explicitly. |
 | `configs` | Drops the label from state. The published config and its draft stay on Roblox. |
-| `languages` | Calls Roblox to remove the supported language, then drops it from state. Whether this also deletes translations is untested. |
-| `translations` | Sets `name` and `description` to empty strings, then drops it from state. Whether Roblox accepts an empty translated name is untested. |
+| `languages` | Calls Roblox with the cookie to remove the supported language, then drops it from state; seen live for Spanish on 2026-12-01. Whether this also deletes translations is untested: the translation was removed first. |
+| `translations` | Sets `name` and `description` to empty strings. Roblox removed the row live on 2026-12-01, but rollout kept its binding and offered removal again. `rollout state unbind translations.<code> --env <name>` clears the binding. |
 
 Where it says delete, the item is gone from Roblox. Read the plan's `-` lines before you answer `yes`.
 
