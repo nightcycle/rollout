@@ -33,6 +33,15 @@ struct Outcome {
 }
 
 impl Outcome {
+    /// What was written to stderr, without the line that says where state is kept.
+    fn problems(&self) -> String {
+        self.err
+            .lines()
+            .filter(|line| !line.starts_with("state: "))
+            .map(|line| format!("{line}\n"))
+            .collect()
+    }
+
     fn requests(&self) -> Vec<HttpRequest> {
         self.transport.requests()
     }
@@ -631,6 +640,293 @@ fn corrupt_state_prints_store_error_display_text() {
     project.write(".rollout/state/production/state.json", "{not json");
 
     let result = project.state("show", &["--env", "production"]);
+    assert_eq!(result.code, 1);
+    assert!(result.out.is_empty());
+    assert!(
+        result
+            .err
+            .lines()
+            .any(|line| line.starts_with("error: corrupt state storage:")),
+        "{}",
+        result.err
+    );
+    assert!(result.requests().is_empty());
+}
+
+// ---------------------------------------------------------- rollback
+
+#[test]
+fn rollback_with_yes_prints_exact_diff_restores_first_version_and_appends_history() {
+    let project = Project::with_yml(BASE);
+    let store = project.store("production");
+    let rt = runtime();
+
+    let mut s1 = State::new();
+    s1.bind("experience", "100");
+    s1.bind("passes.old", "555");
+    s1.bind("places.start", "5");
+    s1.bind("passes.vip", "123");
+    assert!(s1.bind_file(
+        "passes.vip",
+        "icon",
+        FileBinding::new("aaaa11", "901", false)
+    ));
+    s1.stamp("rollout 0.1.0", "2026-11-29T09:15:00Z");
+    let v1 = rt.block_on(store.write(&s1, None)).unwrap();
+
+    let mut s2 = s1.clone();
+    s2.bind("places.start", "6");
+    s2.bind("passes.new", "777");
+    s2.stamp("rollout 0.1.0", "2026-11-30T18:22:10Z");
+    let v2 = rt.block_on(store.write(&s2, Some(&v1))).unwrap();
+
+    let mut s3 = s2.clone();
+    s3.unbind("passes.old");
+    assert!(s3.bind_file(
+        "passes.vip",
+        "icon",
+        FileBinding::new("bbbb22", "902", true)
+    ));
+    s3.stamp("rollout 0.1.0", "2026-12-01T10:00:00Z");
+    let _v3 = rt.block_on(store.write(&s3, Some(&v2))).unwrap();
+
+    let result = project.state_at(
+        "rollback",
+        &[&v1, "--env", "production", "--yes"],
+        DEC_2026 + 3_600,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.problems().is_empty(), "{}", result.err);
+    assert_eq!(
+        result.out,
+        "\
+Roll back state for production to revision 0000000001 (serial 1, written 2026-11-29T09:15:00Z by rollout 0.1.0):
+
+  - passes.new  ->  777
+  + passes.old  ->  555
+  ~ passes.vip  files differ
+  ~ places.start  ->  5 (now 6)
+
+This changes only rollout's record of which Roblox IDs its labels stand for. Nothing on Roblox is changed.
+Rolled back. State for production is now version 0000000004 (serial 4).
+"
+    );
+
+    let current = rt.block_on(store.read()).unwrap().unwrap();
+    assert_eq!(current.version, "0000000004");
+    assert_eq!(current.value.serial, 4);
+    assert_eq!(current.value.written_at, "2026-12-01T11:00:00Z");
+    assert_eq!(
+        current.value.written_by,
+        format!("rollout {}", env!("CARGO_PKG_VERSION"))
+    );
+    assert_eq!(current.value.resources, s1.resources);
+    assert_eq!(rt.block_on(store.read_lock()).unwrap(), None);
+
+    let history = project.state("history", &["--env", "production"]);
+    assert_eq!(history.code, 0, "{}", history.err);
+    assert!(history.requests().is_empty());
+    let expected_writer = format!("rollout {}", env!("CARGO_PKG_VERSION"));
+    assert_eq!(
+        history.out,
+        format!(
+            "\
+0000000004  serial 4  2026-12-01T11:00:00Z  {expected_writer}
+0000000003  serial 3  2026-12-01T10:00:00Z  rollout 0.1.0
+0000000002  serial 2  2026-11-30T18:22:10Z  rollout 0.1.0
+0000000001  serial 1  2026-11-29T09:15:00Z  rollout 0.1.0
+"
+        )
+    );
+}
+
+#[test]
+fn rollback_without_yes_prints_differences_and_leaves_state_unchanged() {
+    let project = Project::with_yml(BASE);
+    let versions = project.write_three_revisions("production");
+    let before = directory_listing(&project.state_dir("production"));
+
+    let result = project.state("rollback", &[&versions[0], "--env", "production"]);
+    assert_eq!(result.code, 1);
+    assert!(result.problems().is_empty(), "{}", result.err);
+    assert_eq!(
+        result.out,
+        "\
+Roll back state for production to revision 0000000005 (serial 5, written 2026-11-29T09:15:00Z by rollout 0.1.0):
+
+  ~ passes.vip  ->  111 (now 333)
+
+This changes only rollout's record of which Roblox IDs its labels stand for. Nothing on Roblox is changed.
+Run again with --yes to roll back.
+"
+    );
+    assert!(result.requests().is_empty());
+    assert_eq!(directory_listing(&project.state_dir("production")), before);
+}
+
+#[test]
+fn rollback_through_cli_makes_no_requests_and_writes_new_revision() {
+    let project = Project::with_yml(BASE);
+    let versions = project.write_three_revisions("production");
+
+    let result = project.state("rollback", &[&versions[0], "--env", "production", "--yes"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.problems().is_empty(), "{}", result.err);
+    assert!(
+        result
+            .out
+            .ends_with("Rolled back. State for production is now version 0000000008 (serial 8).\n"),
+        "{}",
+        result.out
+    );
+    assert!(result.requests().is_empty());
+
+    let store = project.store("production");
+    let current = runtime().block_on(store.read()).unwrap().unwrap();
+    assert_eq!(current.version, "0000000008");
+    assert_eq!(current.value.serial, 8);
+    assert_eq!(current.value.resource("passes.vip").unwrap().id, "111");
+    assert_eq!(runtime().block_on(store.read_lock()).unwrap(), None);
+}
+
+#[test]
+fn rollback_unknown_revision_prints_error_and_writes_nothing() {
+    let project = Project::with_yml(BASE);
+    project.write_three_revisions("production");
+    let before = directory_listing(&project.state_dir("production"));
+
+    let result = project.state("rollback", &["0000000099", "--env", "production", "--yes"]);
+    assert_eq!(result.code, 1);
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert_eq!(
+        result.problems(),
+        "error: there is no revision 0000000099 for production\n"
+    );
+    assert!(result.requests().is_empty());
+    assert_eq!(directory_listing(&project.state_dir("production")), before);
+}
+
+#[test]
+fn rollback_matching_current_state_exits_zero_without_writing() {
+    let project = Project::with_yml(BASE);
+    let versions = project.write_three_revisions("production");
+    let before = directory_listing(&project.state_dir("production"));
+
+    for flags in [
+        vec![versions[2].as_str(), "--env", "production", "--yes"],
+        vec![versions[2].as_str(), "--env", "production"],
+    ] {
+        let result = project.state("rollback", &flags);
+        assert_eq!(result.code, 0, "{}", result.err);
+        assert!(result.problems().is_empty(), "{}", result.err);
+        assert_eq!(
+            result.out,
+            "Revision 0000000007 already matches the current state. Nothing to do.\n"
+        );
+        assert!(result.requests().is_empty());
+        assert_eq!(directory_listing(&project.state_dir("production")), before);
+    }
+
+    // After rolling back to v5, rolling back to v5 again matches even though serial differs.
+    let first = project.state("rollback", &[&versions[0], "--env", "production", "--yes"]);
+    assert_eq!(first.code, 0, "{}", first.err);
+    let after_first = directory_listing(&project.state_dir("production"));
+
+    let second = project.state("rollback", &[&versions[0], "--env", "production", "--yes"]);
+    assert_eq!(second.code, 0, "{}", second.err);
+    assert!(second.problems().is_empty(), "{}", second.err);
+    assert_eq!(
+        second.out,
+        "Revision 0000000005 already matches the current state. Nothing to do.\n"
+    );
+    assert!(second.requests().is_empty());
+    assert_eq!(
+        directory_listing(&project.state_dir("production")),
+        after_first
+    );
+}
+
+#[test]
+fn rollback_with_live_lock_prints_lock_message_and_leaves_lock_and_state() {
+    let project = Project::with_yml(BASE);
+    let versions = project.write_three_revisions("production");
+    let store = project.store("production");
+    let rt = runtime();
+
+    let lock = LockRecord {
+        owner: "ci-runner".to_owned(),
+        acquired_at: DEC_2026 - 300,
+        expires_at: DEC_2026 + 600,
+        note: Some("apply".to_owned()),
+    };
+    assert!(rt.block_on(store.create_lock(&lock)).unwrap());
+    let before = directory_listing(&project.state_dir("production"));
+
+    let result = project.state_at(
+        "rollback",
+        &[&versions[0], "--env", "production", "--yes"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 1);
+    assert_eq!(
+        result.problems(),
+        "error: another apply holds the lock on production (owner ci-runner, expires 2026-12-01T10:10:00Z). If that run is dead, run rollout state unlock --env production.\n"
+    );
+    assert_eq!(rt.block_on(store.read_lock()).unwrap(), Some(lock));
+    assert_eq!(directory_listing(&project.state_dir("production")), before);
+
+    // Also verify through the full CLI entry point with a far-future lock.
+    rt.block_on(store.delete_lock()).unwrap();
+    let future_lock = LockRecord {
+        owner: "live-ci".to_owned(),
+        acquired_at: DEC_2026,
+        expires_at: FAR_FUTURE,
+        note: None,
+    };
+    assert!(rt.block_on(store.create_lock(&future_lock)).unwrap());
+    let before_cli = directory_listing(&project.state_dir("production"));
+
+    let cli_result = project.state("rollback", &[&versions[0], "--env", "production", "--yes"]);
+    assert_eq!(cli_result.code, 1);
+    assert_eq!(
+        cli_result.problems(),
+        "error: another apply holds the lock on production (owner live-ci, expires 2100-01-01T00:00:00Z). If that run is dead, run rollout state unlock --env production.\n"
+    );
+    assert!(cli_result.requests().is_empty());
+    assert_eq!(rt.block_on(store.read_lock()).unwrap(), Some(future_lock));
+    assert_eq!(
+        directory_listing(&project.state_dir("production")),
+        before_cli
+    );
+}
+
+#[test]
+fn rollback_requires_env_and_revision() {
+    let project = Project::with_yml(BASE);
+
+    let missing_env = project.state("rollback", &["0000000005"]);
+    assert_eq!(missing_env.code, 2, "{}", missing_env.err);
+    assert!(missing_env.out.is_empty());
+    assert!(missing_env.err.contains("--env"), "{}", missing_env.err);
+    assert!(missing_env.requests().is_empty());
+
+    let missing_revision = project.state("rollback", &["--env", "production"]);
+    assert_eq!(missing_revision.code, 2, "{}", missing_revision.err);
+    assert!(missing_revision.out.is_empty());
+    assert!(
+        missing_revision.err.contains("REVISION"),
+        "{}",
+        missing_revision.err
+    );
+    assert!(missing_revision.requests().is_empty());
+}
+
+#[test]
+fn rollback_corrupt_state_prints_store_error() {
+    let project = Project::with_yml(BASE);
+    project.write(".rollout/state/production/state.json", "{not json");
+
+    let result = project.state("rollback", &["0000000001", "--env", "production", "--yes"]);
     assert_eq!(result.code, 1);
     assert!(result.out.is_empty());
     assert!(

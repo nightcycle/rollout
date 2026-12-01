@@ -1,13 +1,15 @@
-//! `rollout state`: inspect stored state, list revision history, and remove
-//! stale locks. Touches only the local state store; makes no network requests.
+//! `rollout state`: inspect stored state, list revision history, remove
+//! stale locks, and roll back to an earlier revision. Touches only the local
+//! state store; makes no network requests.
 
+use std::collections::BTreeSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Args, Subcommand};
 use rollout_engine::select_environment;
-use rollout_state::{FileStore, State, StateStore};
+use rollout_state::{FileStore, RollbackError, RollbackOptions, State, StateStore, StoreError};
 use serde_json::{Value, json};
 
 use crate::context::{load_project, open_state};
@@ -27,6 +29,8 @@ enum StateCommand {
     History(HistoryArgs),
     /// Remove the state lock for an environment.
     Unlock(UnlockArgs),
+    /// Write an earlier state revision back as a new revision.
+    Rollback(RollbackArgs),
 }
 
 #[derive(Debug, Args)]
@@ -69,6 +73,18 @@ struct UnlockArgs {
     force: bool,
 }
 
+#[derive(Debug, Args)]
+struct RollbackArgs {
+    /// The revision to restore, as printed by `rollout state history`.
+    #[arg(value_name = "REVISION")]
+    revision: String,
+    #[command(flatten)]
+    target: TargetArgs,
+    /// Confirm the rollback and write the new state revision.
+    #[arg(long)]
+    yes: bool,
+}
+
 pub(crate) async fn run(args: StateArgs, out: &mut dyn Write, err: &mut dyn Write) -> i32 {
     run_at(args, now_unix_secs(), out, err).await
 }
@@ -83,6 +99,7 @@ pub(crate) async fn run_at(
         StateCommand::Show(args) => run_show(args, out, err).await,
         StateCommand::History(args) => run_history(args, out, err).await,
         StateCommand::Unlock(args) => run_unlock(args, now, out, err).await,
+        StateCommand::Rollback(args) => return run_rollback(args, now, out, err).await,
     };
     match result {
         Ok(()) => 0,
@@ -284,4 +301,174 @@ async fn run_unlock(
         lock.owner
     );
     Ok(())
+}
+
+async fn run_rollback(
+    args: RollbackArgs,
+    now: u64,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    let (env, store) = match open_environment_store(&args.target.project, &args.target.env, err) {
+        Ok(opened) => opened,
+        Err(message) => {
+            let _ = writeln!(err, "error: {message}");
+            return 1;
+        }
+    };
+
+    let current = match store.read().await {
+        Ok(current) => current,
+        Err(error) => {
+            let _ = writeln!(err, "error: {error}");
+            return 1;
+        }
+    };
+
+    let target = match store.read_version(&args.revision).await {
+        Ok(Some(state)) => state,
+        Ok(None) => {
+            let _ = writeln!(
+                err,
+                "error: there is no revision {} for {env}",
+                args.revision
+            );
+            return 1;
+        }
+        Err(error) => {
+            let _ = writeln!(err, "error: {error}");
+            return 1;
+        }
+    };
+
+    let diffs = state_diff(current.as_ref().map(|v| &v.value), &target);
+    if diffs.is_empty() {
+        let _ = writeln!(
+            out,
+            "Revision {} already matches the current state. Nothing to do.",
+            args.revision
+        );
+        return 0;
+    }
+
+    let _ = writeln!(
+        out,
+        "Roll back state for {env} to revision {} ({}):",
+        args.revision,
+        revision_summary(&target)
+    );
+    let _ = writeln!(out);
+    for line in &diffs {
+        let _ = writeln!(out, "{line}");
+    }
+    let _ = writeln!(out);
+    let _ = writeln!(
+        out,
+        "This changes only rollout's record of which Roblox IDs its labels stand for. Nothing on Roblox is changed."
+    );
+
+    if !args.yes {
+        let _ = writeln!(out, "Run again with --yes to roll back.");
+        return 1;
+    }
+
+    let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
+    let written_at = rfc3339_utc(now);
+    let lock_owner = format!("rollout-{}-{now}", std::process::id());
+    let options = RollbackOptions {
+        lock_owner: &lock_owner,
+        now,
+        lock_seconds: 600,
+        written_by: &written_by,
+        written_at: &written_at,
+    };
+
+    match rollout_state::rollback(&store, &args.revision, &options).await {
+        Ok(rolled) => {
+            let _ = writeln!(
+                out,
+                "Rolled back. State for {env} is now version {} (serial {}).",
+                rolled.version, rolled.state.serial
+            );
+            0
+        }
+        Err(RollbackError::AlreadyCurrent(_)) => {
+            let _ = writeln!(
+                out,
+                "Revision {} already matches the current state. Nothing to do.",
+                args.revision
+            );
+            0
+        }
+        Err(RollbackError::NoSuchRevision(_)) => {
+            let _ = writeln!(
+                err,
+                "error: there is no revision {} for {env}",
+                args.revision
+            );
+            1
+        }
+        Err(RollbackError::Store(StoreError::Locked { holder })) => {
+            let _ = writeln!(
+                err,
+                "error: another apply holds the lock on {env} (owner {}, expires {}). If that run is dead, run rollout state unlock --env {env}.",
+                holder.owner,
+                rfc3339_utc(holder.expires_at)
+            );
+            1
+        }
+        Err(RollbackError::Store(StoreError::Conflict { .. })) => {
+            let _ = writeln!(
+                err,
+                "error: the state changed while rolling back; nothing was written. Run rollout state history and try again."
+            );
+            1
+        }
+        Err(RollbackError::Store(other)) => {
+            let _ = writeln!(err, "error: {other}");
+            1
+        }
+    }
+}
+
+fn revision_summary(state: &State) -> String {
+    match (state.written_at.is_empty(), state.written_by.is_empty()) {
+        (false, false) => format!(
+            "serial {}, written {} by {}",
+            state.serial, state.written_at, state.written_by
+        ),
+        (false, true) => format!("serial {}, written {}", state.serial, state.written_at),
+        (true, false) => format!("serial {}, written by {}", state.serial, state.written_by),
+        (true, true) => format!("serial {}", state.serial),
+    }
+}
+
+fn state_diff(current: Option<&State>, target: &State) -> Vec<String> {
+    let mut addresses: BTreeSet<&str> = target.resources.keys().map(String::as_str).collect();
+    if let Some(current) = current {
+        addresses.extend(current.resources.keys().map(String::as_str));
+    }
+
+    let mut lines = Vec::new();
+    for address in addresses {
+        let rev = target.resources.get(address);
+        let cur = current.and_then(|state| state.resources.get(address));
+        match (rev, cur) {
+            (Some(rev), None) => {
+                lines.push(format!("  + {address}  ->  {}", rev.id));
+            }
+            (None, Some(cur)) => {
+                lines.push(format!("  - {address}  ->  {}", cur.id));
+            }
+            (Some(rev), Some(cur)) => {
+                if rev.id != cur.id {
+                    lines.push(format!("  ~ {address}  ->  {} (now {})", rev.id, cur.id));
+                } else if rev != cur {
+                    lines.push(format!("  ~ {address}  files differ"));
+                }
+            }
+            (None, None) => {}
+        }
+    }
+    lines
 }
