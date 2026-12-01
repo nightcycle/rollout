@@ -1,0 +1,2 @@
+# The pinned spec must stay byte-identical to upstream, so its checksum in spec/pin.json holds on every platform.
+spec/openapi.json -text linguist-generated=true

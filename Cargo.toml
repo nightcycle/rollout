@@ -1,0 +1,37 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.90"
+license = "Apache-2.0"
+repository = "https://github.com/nightcycle/rollout"
+
+[workspace.dependencies]
+# Internal crates.
+rollout-spec = { path = "crates/rollout-spec" }
+rollout-lenient = { path = "crates/rollout-lenient" }
+rollout-http = { path = "crates/rollout-http" }
+
+# External crates. Add new ones here, then reference them with `workspace = true`.
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+reqwest = { version = "0.12", default-features = false, features = ["rustls-tls", "gzip"] }
+percent-encoding = "2"
+
+# No `unwrap`, `expect` or `panic!` outside tests. See AGENTS.md rule 2.
+# The test exemptions are in clippy.toml.
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+todo = "deny"
+unimplemented = "deny"
+dbg_macro = "deny"
