@@ -389,7 +389,21 @@ All four were addressed in round 6 (`fa1163b`). The live validation it asked for
 | 6 | The plan names the properties sent along with a change, not their values, and `plan --json` leaves them out. |
 | 7 | A crash while the local store writes its lock record leaves an empty file that neither a new run nor `state unlock --force` gets past. |
 
-Its judgement, in short: **not yet fit for general unattended use**, even one job at a time, because findings 1 and 4 can affect a single job and 5 and 6 leave whole-item updates wrong or not reviewable; and that for the paths already run live, with the CI system serializing the whole plan-and-apply job, it has no further reproduced blocker, the earlier reservation about live validation being settled. Being fixed in round 7.
+Its judgement, in short: **not yet fit for general unattended use**, even one job at a time, because findings 1 and 4 can affect a single job and 5 and 6 leave whole-item updates wrong or not reviewable; and that for the paths already run live, with the CI system serializing the whole plan-and-apply job, it has no further reproduced blocker, the earlier reservation about live validation being settled. All seven were addressed in round 7 (`b32a5c5`).
+
+**The seventh reading** (17:47), of `b32a5c5`. Of the sixth reading's seven findings it judged four fixed (1, 3, 5 and 7) and three partly (2, 4 and 6); of the two older ones, one fixed and one partly. It removed each fix in turn to see whether its test then failed: all did but one, and one more test did not go through the real planner. What it left, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | `rollout state rollback` and `state push --from` show the difference and keep their copy before they take the lock, so a state another run saves in between is replaced without having been shown or kept. |
+| 2 | A plan made during another apply is still accepted in two cases: through the engine's own entry points, where the look at the lock had been added only to the binary; and when the other run's lease expires with a request already sent, which no check before dispatch can recall. |
+| 3 | A next-page cursor of the wrong type ends a list early and the list is still called complete, so it can confirm a removal or plan a create for an item on a later page. And the rule added in round 7 for a list whose last page has a cursor ends at the first empty page, which assumes Roblox never returns an empty page in the middle. |
+| 4 | `state push --from` accepts a file that is not a valid state. |
+| 5 | The plan labels a default the definition supplied as coming from Roblox, cuts long values in its text, and the engine's own JSON has no carried values. |
+
+Its judgement: **still not fit for general unattended use.** With state in a data store and the CI system running one job at a time, which it calls the strongest arrangement, what remains is finding 3 and the labelling in 5 (and 4 if recovery is automated); it found no reproduction left of the clock faults or of a whole-item update erasing what it could not read. With jobs that overlap, findings 1 and 2 as well. Being fixed in round 8, in which each test must be seen to fail before its fix is written.
+
+The cursors of Roblox's list of secrets were then followed by hand, read-only (17:48). With no secrets, every page is empty and carries the same cursor. So a list can be ended without assuming anything about Roblox: at an empty page whose cursor has already been used. Round 8 replaces round 7's rule with that one.
 
 ### First live writes on 2026-12-01
 

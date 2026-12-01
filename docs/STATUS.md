@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 17:29
+Last updated: 2026-12-01 17:50
 
 ## Progress
 
@@ -15,7 +15,7 @@ Each milestone's weight is its share of the estimated work, taken from the token
 | M2 Spec watcher | 5% | 88% | The diff, the report and pin commands, the hourly workflow, and classification by what rollout uses are committed and pushed. Pull request 1 brings the workflow to the default branch; the watcher runs once that is merged. |
 | M3 State | 5% | 99% | The format, storage trait, lock logic, two local backends, the data store backend, and every `rollout state` command. **State kept in a data store ran live on 2026-12-01**: more than a hundred saves; applies started at once, of which exactly one won each time; a dead run's lock refused, cleared and taken over; a rollback, undone from the file it keeps. The local store uses an operating-system lock and writes its lock record whole. Left: making the data store the default. |
 | M4 Read-only resources | 15% | 100% | Definitions, reader, `plan` and `import`, in the engine and the binary. Live on the sandbox: import, then a plan with no changes. |
-| M5 Writes for the core resources | 15% | 96% | **Proven live on 2026-12-01**, through the real binary against the sandbox: experience settings through the key and the cookie, place settings, a place published, and a pass, a product and a badge each created, changed and removed. 55 properties are marked `verified`. The sixth review's seven findings are fixed in round 7. Left: the seventh review's verdict, in progress. |
+| M5 Writes for the core resources | 15% | 95% | **Proven live on 2026-12-01**, through the real binary against the sandbox: experience settings through the key and the cookie, place settings, a place published, and a pass, a product and a badge each created, changed and removed. 55 properties are marked `verified`. Seven reviews; the seventh's five findings are in round 8. Left: round 8, and an eighth reading. |
 | M6 Cookie auth and legacy settings | 8% | 94% | Cookie auth, the cookie-only settings, `auth: key-only`, skips with a reason, `rollout doctor`. **The cookie-only writes ran live**: genre, an avatar setting and reserved slots, with the CSRF handshake. A read the key is refused for is now retried with the cookie, and says so; seen live. Left: where the cookie comes from (open question 4), and one setting the test account may not change. |
 | M7 Patching in projects | 5% | 100% | Overlays for the spec and for definitions, eight built-in ones, `rollout patch check` and `rollout patch new`, the worked example in the user guide, and the plan labelling anything that rests on a field or operation Roblox does not document. Pass-through `extra` fields are dropped by decision and rejected with a pointer to patches. |
 | M8 The rest of the coverage table | 28% | 73% | Nineteen kinds beyond the core five are built in. **Live on 2026-12-01**: notification strings, events, assets, configs, supported languages, translations, translators, secrets, and matchmaking attributes, server attributes and scoring configurations passed a round trip. Roblox refuses the source language's icon and thumbnails, as its document says; the owner decided against the undocumented calls that could do it, so those are read and import only. A dashboard needs a real document. Not run: plugins (needs an ID from the owner), translator groups and roles, analytics alerts and log rules (the sandbox is not enrolled). Left besides: the Creator Store listing, and the runtime-data rows the owner has not decided on. |
@@ -47,17 +47,17 @@ The live results are in `docs/09-verification.md`.
 
 ## In progress
 
-**The first live writes ran on 2026-12-01, with the owner's go-ahead**, and each step that failed was run again as its fix landed. Every step, and everything the live API contradicted, is in `docs/09-verification.md`, from "First live writes on 2026-12-01" onward. Round 7 of fixes to the engine was committed at 17:27 (`b32a5c5`) and pushed to pull request 1.
+**The first live writes ran on 2026-12-01, with the owner's go-ahead**, and each step that failed was run again as its fix landed. Every step, and everything the live API contradicted, is in `docs/09-verification.md`, from "First live writes on 2026-12-01" onward. Round 7 was committed at 17:27 (`b32a5c5`); the seventh review of it came back at 17:47.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| A seventh reading of the write engine, at `b32a5c5`: the sixth review's seven findings, and what round 7 changed | Codex | M5 | 17:28 |
-| CI on pull request 1, for `b32a5c5`. The run before it passed format and lint on all three systems and failed one test that depended on the repository it ran in, since fixed | GitHub | M9 | 17:27 |
+| Round 8: the seventh review's five findings (recovery commands tied to the version they showed; the look at the lock moved into the engine, and nothing dispatched that could outlive the lease; a list that could not be read whole is an error, and ends only where that can be proved; a restore file checked strictly; carried values labelled by where they come from), and two tests the reviewer showed to be too weak. Each test must be seen to fail first | Claude Sonnet | M5 | 17:49 |
+| CI on pull request 1. Linux and macOS passed every step on `b32a5c5`; Windows failed three tests because Git there checks files out with CRLF, fixed in `6b6883d` | GitHub | M9 | 17:47 |
 
 ## Next
 
-1. Act on the seventh review.
-2. See pull request 1's checks green, including the three steps after the tests, which CI has not yet reached.
+1. Round 8, then an eighth reading by Codex.
+2. See pull request 1's checks green on all three systems.
 3. Make the data store the default for state, and drop its warning.
 4. Step 21, when the owner names a plugin. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 5. The Creator Store listing of an asset, and the owner's decision on runtime data.
@@ -88,7 +88,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01.
 
 ## Known problems
 
-- **Unattended use waits for the seventh review.** The sixth (16:04) judged the engine not yet fit for it and found seven faults; all seven were fixed in round 7 (17:27), and the seventh reading is checking them. Until it reports: one job at a time, and read each plan.
+- **Still not fit for general unattended use, by the seventh review (17:47).** It judged most of round 7's fixes sound and left five findings; `docs/09-verification.md` lists them. With state in a data store and the CI system running one job at a time, what remains is narrow: a list cut short by a damaged page cursor is taken as complete, and the plan mislabels where some carried values come from. With jobs that overlap, also: a recovery command can replace a state it never showed, and a request already sent cannot be recalled when a lease expires. All five are in round 8. Until then: one job at a time, by the CI system's own concurrency control, and read each plan.
 - **The save of state is not timed inside the store.** Every write to Roblox carries the time by which it may still be sent; a save of state to a data store is checked against the lease before it starts, and may then retry inside the store's own client.
 - **The source language's icon and thumbnails are read and import only.** Roblox refuses the documented calls that would write them (seen live), and the owner decided against undocumented ones. The built-in definitions no longer offer those writes. One thumbnail uploaded during the live run is still on the sandbox; it can be deleted in Creator Hub.
 - **Antigravity cannot run commands in one-shot mode.** `agy -p` denies every shell command, and a `command(cargo)` allow rule passed with `--settings` did not change that. It still writes code and tests, so the director runs them and feeds back failures. Its last three pieces compiled first time; two had one wrong test each, which the director fixed. `--dangerously-skip-permissions` would lift the limit; it has not been used, and needs the project owner's say-so.
