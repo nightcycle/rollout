@@ -99,6 +99,8 @@ read:
 | `anonymous` | `true` sends no credential, whatever the spec says. Use only where a live check showed the endpoint is public. |
 | `optional` | `true` means a failure of this source (for example no cookie) makes its properties unknown, not the whole read. |
 
+*Specified, not built yet.* A source whose `params` do not use `$id` gives the same answer for every item of the kind. Within one plan, import or check it is called once and its response is shared. The read that confirms a write is still made afresh.
+
 Two source names are built in:
 
 - `item`: the item as it appeared in the `list` response. Use it when the list already returns everything, to avoid one call per item.
@@ -140,7 +142,7 @@ Rules:
 
 ## Selecting from an array
 
-A pointer segment written `[name=value]` picks, from an array, the first element whose member `name` equals `value`. The value is a constant or `$context.<name>`. Members are compared as text, exactly: `5` equals `"5"`, and case matters.
+A pointer segment written `[name=value]` picks, from an array, the first element whose member `name` equals `value`. The value is a constant, `$context.<name>` or `$id`. Members are compared as text, exactly: `5` equals `"5"`, and case matters.
 
 ```yaml
 properties:
@@ -152,6 +154,7 @@ properties:
 
 - A selection step may appear in a property's `read`, a `flags` member's read, a label rule, `list.items` and an `import` entry's `location`. It may not appear in a `write` or a `fixed` pointer, or in a context value's own read.
 - When no element matches, the field is missing, as any other missing field is; a selection on a non-null value that is not an array is unknown, with a warning naming that value's pointer and saying an array was expected. An icon that was never uploaded for a language has no element, which is why the example says `omitted-when-unset`.
+- *Specified, not built yet.* `$id` is the item's own ID. Use it to pick the item's row from what a source returns for the whole experience: the automatic translation settings of every language come in one list, and a language reads its own with `translation:/data/[languageCode=$id]/isAutomaticTranslationEnabled`. It is allowed in a property's `read`, a `flags` member's read and an `import` entry's `location`; not in `list.items` or a label rule, where the item has no ID yet, and not for a singleton.
 - A segment that begins with `[` is always a selection step. A member whose real name begins with `[` cannot be named.
 - Everything else about pointers is RFC 6901.
 
@@ -392,6 +395,7 @@ Body kinds:
 - A property whose value selects the call, such as activating an experience, uses `write-when`: a map from value to target name. `write-when: { true: activate, false: deactivate }`. The target must have `body: none`. A key is matched against the desired value by its text, because YAML does not keep the difference between `true` and `"true"` in a map key. A property has `write` or `write-when`, never both.
 - For a `multipart` target the pointer is a single segment: the form field's name.
 - **A value in a parameter.** Some updates take the new value in the query or the path, with no body: setting an experience's source language is `PATCH .../source-language/games/{gameId}?languageCode=fr`. Give the target `body: none` and use `$value` in its `params`; the one property that writes to it says `write: target:/`. The value is sent in its wire form, as text.
+- **A value as the body.** *Specified, not built yet.* Some updates take the new value as the whole body: turning on automatic translation for a language is a PATCH whose body is `true`. Give the target `body: json`; the one property that writes to it says `write: target:/`, and its value is sent in its wire form, as JSON. Such a target has no `fixed`, no `mask` and no `whole`, and no other property writes to it.
 - **Properties written together.** A mask names top-level fields, so on a target with a `mask`, properties whose pointers share a first segment are one field to Roblox: a social link's title and its address both sit under `/twitchSocialLink`. Whenever one of them changes, apply sends all of them, taking the unchanged ones from the project. If the project does not set a companion, or its live value could not be read, the change is skipped with a reason, because sending one alone could clear the other. Whether Roblox would in fact clear it is not yet tested; this is the safe reading. On a target marked `whole`, the same holds for every property written to it: change one, and all are sent, or the change is skipped when the project does not set them all.
 - Field names are matched as the spec spells them. The badge icon upload's field is `Files`, with a capital.
 
@@ -644,4 +648,6 @@ The rules behind all three:
 - a definition with no `read` has a `list`, and every read in it names `item`;
 - every `context` entry reads from a source that exists and is not `item`, whose `params` use neither `$context` nor, in a kind with a `list`, `$id`; every `$context.<name>` names an entry;
 - a selection step applies to an array in the response schema whose elements have that member;
+- a `json` target that a property writes with the pointer `/` is written by that property alone, has no `fixed`, `mask` or `whole`, and its request schema is a single value of the property's type, not an object;
+- `$id` in a selection step appears only where it is allowed, and not in a singleton;
 - a target whose `params` use `$value` has `body: none` and is written by exactly one property, with the pointer `/`; no `write-when` selects it. `$value` in the `params` of `create`, of `remove`, or of a target that sends a body is an unknown expression.
