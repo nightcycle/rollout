@@ -4,7 +4,10 @@
 //! pointers. Malformed operations are skipped with warnings; optional metadata
 //! is read leniently. Loading and patching never perform network requests.
 
+mod diff;
 mod index;
+
+pub use diff::{Change, OperationChange, OperationSummary, SpecDiff, diff};
 
 use std::{collections::HashSet, fmt, str::FromStr};
 
