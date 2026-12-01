@@ -422,6 +422,69 @@ Roblox has no call that changes a thumbnail's image: a new image is a new thumbn
 - A purchase guard on `create` applies to a replacement as it does to a creation.
 - `recreate: true` needs a `create`, and the property must be written to it.
 
+### Waiting for an operation
+
+*Specified, not built yet.*
+
+Some writes are not finished when the call returns. Uploading an asset returns an operation; the asset's ID exists only once the operation is done. A target says how to wait:
+
+```yaml
+create:
+  op: POST apis/assets/v1/assets
+  body: multipart
+  wait:
+    op: GET apis/assets/v1/operations/{operationId}
+    operation: /operationId
+    param: operationId
+    done: /done
+    failed: /error/message
+  id: /response/assetId
+```
+
+| Key | Meaning |
+|---|---|
+| `op` | The operation that reports progress. It must be a GET. |
+| `operation` | Pointer, in the write's own response, to the ID of the operation to wait for. |
+| `param` | The parameter of `op` that takes that ID. Other parameters are given in `params`, as for any call. |
+| `done` | Pointer that reads `true` when the operation has finished. |
+| `failed` | Optional. Pointer to the reason, present when the operation finished by failing. |
+
+- With `wait`, the target's `id` and `identity` pointers are read from the final progress response, not from the write's own.
+- If the write's own response already reads as done, no progress call is made.
+- rollout asks after 1 second, then 2, 4, 8, and every 15 from then on, for at most 5 minutes. If the operation has not finished by then, the resource is reported as failed, with the operation's ID in the message, and nothing is recorded in state for it: the item may yet appear on Roblox, and `rollout state bind` can adopt it.
+- A failed operation is a failed write, with the reason Roblox gave.
+- `wait` is allowed on `create` and on update targets.
+
+### A JSON document in a form field
+
+*Specified, not built yet.*
+
+Some forms carry their settings as one field holding a JSON document, beside the file: an asset upload has a `request` field and a `fileContent` field. In a `multipart` target, a write pointer with more than one segment means this: the first segment names the form field, and the rest is a pointer inside the JSON document sent as that field.
+
+```yaml
+properties:
+  name:
+    type: string
+    read: main:/displayName
+    write: [create:/request/displayName, main:/request/displayName]
+```
+
+- Every property and `fixed` entry whose pointer begins with the same segment goes into the same document. The document is sent as one text field.
+- A pointer with one segment is a plain form field, as before. One form field cannot be both.
+- A multipart target may now have a `mask`. It lists what was written inside the documents, each as the path after the form field's name, with dots between segments: `/request/displayName` contributes `displayName`.
+- A `json` property may be written into such a document.
+
+### Kinds rollout cannot list
+
+*Specified, not built yet.*
+
+Some resources cannot be enumerated for an experience: an asset belongs to its creator, and Roblox offers no dependable list of them. Such a kind has no `list`.
+
+- rollout manages only the items of that kind recorded in its state: the ones it created, and the ones adopted with `rollout state bind <address> <id>`.
+- `rollout import` cannot discover them and says so for the kind. It still reads the ones already in state.
+- `label` is not needed, since nothing is found that needs a name.
+- No property of such a kind may read from `item`.
+
 ### More contract rules
 
 - every write target's `op` and `params` exist in the spec;
@@ -435,6 +498,9 @@ Roblox has no call that changes a thumbnail's image: a new image is a new thumbn
 - an `order` target's `op`, `params` and `fixed` exist in the spec as for any target, its `ids` pointer is an array in the request schema, and its `type` agrees with what the schema says the array holds; a kind with `order` has a `list`;
 - every pointer in `list.where` is a field of an item in the list's response schema;
 - a property marked `recreate` is written to `create`, and its kind has one;
+- a `wait`'s `op` is a GET that exists, its `param` is one of its parameters, and its `done` and `failed` pointers are in its response schema; with `wait`, the target's `id` and `identity` are checked against that response;
+- in a `multipart` target no form field is written both as a plain field and as a document;
+- a kind with no `list` is not a singleton only by having `section`, has no read from `item`, and has no `order`;
 - nothing but `write-when` writes to a `body: none` target, apart from the one property of a target that takes `$value`;
 - a `remove` target's `op`, `params` and `fixed` pointers exist in the spec, as for any target;
 - a `fixed` value written with `type: integer` goes to a field the request schema types as an integer, and a plain ID goes to one it types as a string;
