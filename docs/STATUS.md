@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 11:43
+Last updated: 2026-12-01 11:53
 
 ## Progress
 
@@ -47,11 +47,13 @@ The live results are in `docs/09-verification.md`.
 
 ## In progress
 
-**No live write until the check below comes back clean.** A review of the write engine found twelve bugs where its rules meet; `docs/09-verification.md` lists them. All twelve, and two related faults, were fixed in two commits at 11:24 and 11:43, each first as a failing test.
+**No live write until the reviewer finds nothing.** A review of the write engine found twelve bugs where its rules meet; they were fixed at 11:24 and 11:43. The reviewer's check of the fixes, finished 11:51, judged seven fixed and five partly, and found nine more. `docs/09-verification.md` lists both sets.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The reviewer checks the fixes: its fourteen repros run against the new code, each fix read for whether it mends the cause, the changed code read for new bugs. Read-only. | Codex | M5 | 11:43 |
+| The nine findings of the second review: a write after the lock was lost; a duplicate create after an interrupted run (a durable list of pending creates); file bytes that differ from the plan's; an upload confirmed without evidence; an unreadable file sent as a companion; one failed context value discarding the rest; a removal that cannot see its own values; an order naming an item that does not exist; a change offered forever and never applied | Claude Sonnet | M5 | 11:53 |
+
+After it: the reviewer reads again.
 
 ## Next
 
@@ -84,7 +86,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01,
 
 ## Known problems
 
-- **The write engine's twelve reviewed bugs are fixed, and the fixes are being checked by the reviewer.** See "In progress". Until that check comes back clean, do not apply to a real experience.
+- **The write engine has nine known bugs from its second review, being fixed.** See "In progress". Until the reviewer finds nothing, do not apply to a real experience.
 - **Roblox's document says the writes of the source language's icon and thumbnails will be refused.** rollout sends them through the per-language calls, each of which lists the error "You can't update translations for source language". The reads are sound, and were seen live. The document has one other thumbnail upload, with no language and a cookie only, and nothing else for ordering, deleting or the icon; Mantle used calls that are not in the document. Nothing has been changed on that evidence alone: the writes are marked as in doubt, and one live upload settles it. `docs/09-verification.md` has the record, and `docs/15-first-live-writes.md` the steps.
 - **Antigravity cannot run commands in one-shot mode.** `agy -p` denies every shell command, and a `command(cargo)` allow rule passed with `--settings` did not change that. It still writes code and tests, so the director runs them and feeds back failures. Its last three pieces compiled first time; two had one wrong test each, which the director fixed. `--dangerously-skip-permissions` would lift the limit; it has not been used, and needs the project owner's say-so.
 - **Responses with no schema in the spec.** Asset delivery and the three thumbnail endpoints have no response schema, so the contract test cannot check the pointers the definitions use on them. Only a live call can.

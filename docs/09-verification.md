@@ -317,7 +317,23 @@ Offline, by Codex, changing nothing: a reading of the whole write engine (how a 
 | 11 | An ordered kind named by the project is never ordered without state. | No built-in kind is both |
 | 12 | A property that can only be set at creation, changed on an existing item, is shown as an update on every plan and never applied. | Yes |
 
-Being fixed in two rounds, each finding first brought into the repository as a failing test.
+All twelve were fixed in two commits the same morning, each finding first brought into the repository as a failing test.
+
+**The reviewer's check of the fixes.** Its fourteen repros no longer reproduce. Seven of the twelve it judged fixed, and five only partly: 2, 5, 6, 9 and 11. Reading the changed code, it found nine more, each again reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | The lease on the lock is counted from after the state read, so a read that stalls can be followed by a write under someone else's lock. |
+| 2 | A run cut off between a create and the save of its ID creates the item again on the next run. |
+| 3 | A file changed between the plan and the apply is published as it now is, not as it was planned. |
+| 4 | An upload is confirmed when the read-back differs from what state had stored, even though it equals what Roblox had before the upload. |
+| 5 | A file that must be sent with a change is sent although the plan skipped it as unreadable. |
+| 6 | One context value that fails discards the others the plan had read. |
+| 7 | A removal by setting values cannot see its own values when it looks for companions, and sends half of them. |
+| 8 | The order of a kind named by the project includes an item whose create was skipped. |
+| 9 | A change that needs an unreadable property the project does not set is offered on every plan and skipped on every apply. |
+
+Being fixed in a third round; the reviewer reads again after it.
 
 ## Tests
 
