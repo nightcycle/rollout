@@ -7,8 +7,9 @@ use std::sync::Arc;
 use clap::Args;
 use rollout_client::{Client, CookiePolicy, Credentials};
 use rollout_engine::doctor::{
-    Check, CookieProperty, CredentialReport, DoctorReport, check_credentials, cookie_properties,
-    operations_used, properties_set, scopes_needed,
+    Check, CookieProperty, CookieWrite, CredentialReport, DoctorReport, check_credentials,
+    cookie_properties, cookie_writes, operations_used, properties_set, scopes_needed,
+    write_operations_for, write_operations_used,
 };
 use rollout_engine::{AuthMode, current_branch, select_environment};
 use rollout_http::{
@@ -73,6 +74,9 @@ struct Report {
     universe: Option<String>,
     definitions: Vec<Definition>,
     overlays: Vec<Applied>,
+    /// Every scope applying needs, not only those beyond what reading needs.
+    write_scopes: Vec<String>,
+    cookie_writes: Vec<CookieWrite>,
     has_project: bool,
     has_cookie: bool,
     policy: CookiePolicy,
@@ -81,8 +85,9 @@ struct Report {
 impl Report {
     fn healthy(&self) -> bool {
         // Without a project, the cookie properties are a catalog, not requirements.
-        self.doctor
-            .healthy(!self.has_project || (self.has_cookie && self.policy == CookiePolicy::Allow))
+        let cookie_available =
+            !self.has_project || (self.has_cookie && self.policy == CookiePolicy::Allow);
+        self.doctor.healthy(cookie_available) && (cookie_available || self.cookie_writes.is_empty())
     }
 
     fn result(&self) -> String {
@@ -96,7 +101,9 @@ impl Report {
                 }
             }
         }
-        if self.has_project && !self.doctor.cookie_properties.is_empty() {
+        if self.has_project
+            && !(self.doctor.cookie_properties.is_empty() && self.cookie_writes.is_empty())
+        {
             if self.policy == CookiePolicy::KeyOnly {
                 return "this project needs a cookie, but auth: key-only disables cookie auth."
                     .to_owned();
@@ -168,6 +175,12 @@ async fn diagnose<T: Transport, C: Clock>(
         .as_ref()
         .map(|sections| properties_set(&definitions, sections));
     let cookie_properties = cookie_properties(&definitions, &loaded.spec, only.as_deref());
+    let cookie_writes = cookie_writes(&definitions, &loaded.spec, only.as_deref());
+    let write_operations = match &only {
+        Some(only) => write_operations_for(&definitions, &loaded.spec, only),
+        None => write_operations_used(&definitions, &loaded.spec),
+    };
+    let write_scopes = scopes_needed(&write_operations);
     let unknown_operations = operations
         .iter()
         .filter(|operation| !operation.known)
@@ -215,6 +228,8 @@ async fn diagnose<T: Transport, C: Clock>(
         universe,
         definitions,
         overlays: loaded.applied,
+        write_scopes,
+        cookie_writes,
         has_project: project.is_some(),
         has_cookie,
         policy,
@@ -268,6 +283,21 @@ fn print_json(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {
                     "name": entry.name,
                     "origin": entry.origin.to_string(),
                     "active": !entry.is_stale(),
+                })
+            })
+            .collect(),
+    );
+    value["writeScopes"] = json!(report.write_scopes);
+    value["cookieWrites"] = Value::Array(
+        report
+            .cookie_writes
+            .iter()
+            .map(|write| {
+                json!({
+                    "kind": write.kind,
+                    "property": write.property,
+                    "operation": write.operation,
+                    "target": write.target,
                 })
             })
             .collect(),
@@ -328,6 +358,8 @@ fn print_text(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {
         writeln!(out, "  {scope}")?;
     }
 
+    print_write_scopes(report, out)?;
+
     let properties = &report.doctor.cookie_properties;
     if report.has_project {
         if properties.is_empty() {
@@ -359,6 +391,8 @@ fn print_text(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {
         )?;
     }
 
+    print_cookie_writes(report, out)?;
+
     let built_in = report
         .overlays
         .iter()
@@ -382,6 +416,68 @@ fn print_text(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {
         )?;
     }
     writeln!(out, "\nResult: {}", report.result())
+}
+
+/// The scopes applying needs beyond those reading needs.
+fn print_write_scopes(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {
+    let extra: Vec<&String> = report
+        .write_scopes
+        .iter()
+        .filter(|scope| !report.doctor.scopes.contains(scope))
+        .collect();
+    if !extra.is_empty() {
+        writeln!(
+            out,
+            "
+Scopes the API key needs to apply ({})",
+            extra.len()
+        )?;
+        for scope in extra {
+            writeln!(out, "  {scope}")?;
+        }
+    }
+    Ok(())
+}
+
+/// The properties only a cookie can write.
+fn print_cookie_writes(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {
+    if !report.cookie_writes.is_empty() {
+        let mut distinct: Vec<(&str, &str)> = Vec::new();
+        for write in &report.cookie_writes {
+            let pair = (write.kind.as_str(), write.property.as_str());
+            if !distinct.contains(&pair) {
+                distinct.push(pair);
+            }
+        }
+        let noun = if distinct.len() == 1 {
+            "property"
+        } else {
+            "properties"
+        };
+        if report.has_project {
+            writeln!(
+                out,
+                "
+Needs a cookie to write ({} {noun} this project sets)",
+                distinct.len()
+            )?;
+        } else {
+            writeln!(
+                out,
+                "
+Needs a cookie to write ({} {noun})",
+                distinct.len()
+            )?;
+        }
+        for write in &report.cookie_writes {
+            writeln!(
+                out,
+                "  {}.{} - {}",
+                write.kind, write.property, write.operation
+            )?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

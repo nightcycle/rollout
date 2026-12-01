@@ -91,6 +91,12 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         print_text(&plan, &context.environment.name, &context.definitions, out);
     }
     print_warnings(&plan.warnings, err);
+    if !plan.warnings.is_empty() {
+        let _ = writeln!(
+            err,
+            "If Roblox renamed a field, rollout patch new writes a patch for it."
+        );
+    }
     if args.detailed_exitcode && plan.has_changes() {
         2
     } else {

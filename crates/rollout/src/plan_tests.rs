@@ -606,3 +606,29 @@ fn warnings_go_to_stderr_after_the_plan_and_are_grouped() {
         result.err
     );
 }
+
+const HINT: &str = "If Roblox renamed a field, rollout patch new writes a patch for it.";
+
+#[test]
+fn the_rename_hint_follows_the_warnings_and_only_when_there_are_some() {
+    let project = Project::with_yml(&project_text("passes:\n  a:\n    price: 1\n"));
+    project.write_state("production", &[("passes.a", "1")]);
+    let transport = FakeTransport::new();
+    transport.push_json(
+        200,
+        json!({"gamePassId": 1, "name": "X", "priceInformation": {"defaultPriceInRobux": "free"}}),
+    );
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let lines: Vec<&str> = result.err.lines().collect();
+    assert_eq!(lines.last(), Some(&HINT), "{}", result.err);
+    assert!(lines.iter().filter(|l| l.starts_with("warning: ")).count() >= 1);
+    assert!(!result.out.contains(HINT));
+
+    let clean = Project::with_yml(&project_text("experience:\n  visibility: private\n"));
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = clean.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(!result.err.contains(HINT), "{}", result.err);
+}

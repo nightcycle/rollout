@@ -510,7 +510,7 @@ fn json_is_only_the_engine_report_plus_environment_universe_overlays_and_health(
     assert_eq!(result.code, 0, "{}", result.err);
     assert!(result.err.is_empty());
     let value = result.json();
-    assert_eq!(value.as_object().unwrap().len(), 9);
+    assert_eq!(value.as_object().unwrap().len(), 11);
     assert_eq!(value["environment"], "production");
     assert_eq!(value["universe"], "100");
     assert_eq!(value["healthy"], true);
@@ -577,7 +577,7 @@ fn resource_patches_change_the_analysis_and_are_active_without_spec_changes() {
     let result = project.doctor(
         &["--env", "production", "--offline", "--json"],
         FakeTransport::new(),
-        &no_credentials,
+        &both_credentials,
     );
     assert_eq!(result.code, 0, "{}", result.err);
     let value = result.json();
@@ -734,6 +734,8 @@ fn empty_scope_and_cookie_lists_have_explicit_text() {
         universe: None,
         definitions: Vec::new(),
         overlays: Vec::new(),
+        write_scopes: Vec::new(),
+        cookie_writes: Vec::new(),
         has_project: false,
         has_cookie: false,
         policy: CookiePolicy::Allow,
@@ -765,4 +767,238 @@ fn credential_transport_rejects_non_get_without_forwarding() {
         .unwrap_err();
     assert!(error.to_string().contains("only permits GET"));
     assert!(transport.requests().is_empty());
+}
+
+const WRITE_SECTIONS: &str = "experience:\n  visibility: private\n  genre: adventure\n";
+const GENRE_WRITE: &str = "PATCH develop/v2/universes/{universeId}/configuration";
+
+fn offline_json(project: &Project, lookup: &dyn Fn(&str) -> Option<String>) -> Value {
+    project
+        .doctor(
+            &["--env", "production", "--offline", "--json"],
+            FakeTransport::new(),
+            lookup,
+        )
+        .json()
+}
+
+#[test]
+fn apply_sections_list_extra_scopes_and_cookie_only_writes_for_a_project() {
+    let project = Project::with_sections(WRITE_SECTIONS);
+    let value = offline_json(&project, &both_credentials);
+    let read_scopes: Vec<&str> = value["scopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|scope| scope.as_str().unwrap())
+        .collect();
+    let write_scopes: Vec<&str> = value["writeScopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|scope| scope.as_str().unwrap())
+        .collect();
+    assert!(write_scopes.contains(&"universe:write"), "{write_scopes:?}");
+    let extra: Vec<&str> = write_scopes
+        .iter()
+        .copied()
+        .filter(|scope| !read_scopes.contains(scope))
+        .collect();
+    assert!(!extra.is_empty());
+
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &both_credentials,
+    );
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    let heading = format!("\nScopes the API key needs to apply ({})\n", extra.len());
+    let start = result.out.find(&heading).expect(&result.out);
+    let section = &result.out[start + heading.len()..];
+    let section = &section[..section.find("\n\n").unwrap_or(section.len())];
+    let listed: Vec<&str> = section.lines().map(str::trim).collect();
+    assert_eq!(listed, extra);
+    // The section sits after the read scopes and before the cookie section.
+    assert!(result.out.find("Scopes the API key needs (").unwrap() < start);
+    assert!(start < result.out.find("Needs a cookie (").unwrap());
+
+    assert!(
+        result
+            .out
+            .contains("\nNeeds a cookie to write (1 property this project sets)\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result
+            .out
+            .contains(&format!("  experience.genre - {GENRE_WRITE}\n"))
+    );
+    assert!(!result.out.contains("experience.visibility -"));
+    assert!(
+        result.out.find("Needs a cookie to write").unwrap()
+            > result.out.find("Needs a cookie (").unwrap()
+    );
+}
+
+#[test]
+fn json_has_write_scopes_and_cookie_writes_and_keeps_the_existing_keys() {
+    let project = Project::with_sections(WRITE_SECTIONS);
+    let value = offline_json(&project, &both_credentials);
+    assert_eq!(value.as_object().unwrap().len(), 11);
+    for key in [
+        "operations",
+        "scopes",
+        "cookieProperties",
+        "unknownOperations",
+        "credentials",
+        "environment",
+        "universe",
+        "overlays",
+        "healthy",
+    ] {
+        assert!(value.get(key).is_some(), "{key}");
+    }
+    assert_eq!(
+        value["cookieWrites"],
+        json!([{
+            "kind": "experience",
+            "property": "genre",
+            "operation": GENRE_WRITE,
+            "target": "legacy",
+        }])
+    );
+    assert!(
+        value["writeScopes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("universe:write"))
+    );
+}
+
+#[test]
+fn without_a_project_both_apply_sections_cover_every_definition() {
+    let project = Project::new();
+    let result = project.doctor(&["--offline"], FakeTransport::new(), &no_credentials);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains("\nScopes the API key needs to apply ("),
+        "{}",
+        result.out
+    );
+    let heading = result
+        .out
+        .lines()
+        .find(|line| line.starts_with("Needs a cookie to write ("))
+        .expect(&result.out);
+    assert!(heading.ends_with(" properties)"), "{heading}");
+    assert!(!heading.contains("this project sets"));
+    let value = project.doctor(
+        &["--offline", "--json"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    let value = value.json();
+    let writes = value["cookieWrites"].as_array().unwrap();
+    assert!(writes.len() >= 2);
+    let kinds: Vec<&str> = writes
+        .iter()
+        .map(|write| write["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.len() > 1);
+    assert!(
+        writes
+            .iter()
+            .any(|write| write["property"] == "genre" && write["kind"] == "experience")
+    );
+    // The full set for writing, not only the extra scopes.
+    assert!(!value["writeScopes"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn empty_apply_sections_are_omitted() {
+    let project = Project::with_sections("places:\n  start:\n    maxPlayers: 20\n");
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &key_only,
+    );
+    assert_eq!(result.code, 0, "{}", result.out);
+    assert!(!result.out.contains("Needs a cookie to write"));
+    let value = offline_json(&project, &key_only);
+    assert_eq!(value["cookieWrites"], json!([]));
+
+    let mut report = Report {
+        doctor: DoctorReport {
+            operations: Vec::new(),
+            scopes: vec!["a:read".to_owned()],
+            cookie_properties: Vec::new(),
+            unknown_operations: Vec::new(),
+            credentials: None,
+        },
+        environment: None,
+        universe: None,
+        definitions: Vec::new(),
+        overlays: Vec::new(),
+        write_scopes: vec!["a:read".to_owned()],
+        cookie_writes: Vec::new(),
+        has_project: true,
+        has_cookie: false,
+        policy: CookiePolicy::Allow,
+    };
+    let mut out = Vec::new();
+    print_text(&report, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains("to apply"));
+    assert!(!text.contains("to write"));
+    report.write_scopes.push("b:write".to_owned());
+    let mut out = Vec::new();
+    print_text(&report, &mut out).unwrap();
+    assert!(
+        String::from_utf8(out)
+            .unwrap()
+            .contains("\nScopes the API key needs to apply (1)\n  b:write\n")
+    );
+}
+
+#[test]
+fn a_cookie_only_write_without_a_cookie_is_reported_like_a_cookie_only_read() {
+    // Reading genre from a public source leaves only the write needing a cookie.
+    let project = Project::with_sections("experience:\n  genre: adventure\n");
+    project.write("patches/resource.yml", "rollout-patch: {reason: Use a public source}\nresources:\n  experience:\n    properties:\n      genre:\n        read: public:/genre\n");
+    let value = offline_json(&project, &key_only);
+    assert_eq!(value["cookieProperties"], json!([]));
+    assert_eq!(value["cookieWrites"][0]["property"], "genre");
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &key_only,
+    );
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert!(
+        result
+            .out
+            .ends_with("Result: this project needs a cookie, and none is set.\n"),
+        "{}",
+        result.out
+    );
+    // The same wording and code as a cookie-only read, and a cookie makes it healthy.
+    let read_case = Project::with_sections("experience:\n  genre: adventure\n");
+    let read = read_case.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &key_only,
+    );
+    assert_eq!(read.code, result.code);
+    assert!(
+        read.out
+            .ends_with("Result: this project needs a cookie, and none is set.\n")
+    );
+    let with_cookie = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &both_credentials,
+    );
+    assert_eq!(with_cookie.code, 0);
+    assert_eq!(with_cookie.out.lines().last(), Some("Result: ok"));
 }

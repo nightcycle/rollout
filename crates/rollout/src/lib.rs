@@ -232,6 +232,9 @@ async fn run_with_input_and_patches<T: Transport, C: Clock>(
         Some(Command::State(args)) if !version => {
             return state::run(args, out, err).await;
         }
+        Some(Command::Patch(args)) if !version && args.is_new() => {
+            return patch::run_new(args, now, out, err);
+        }
         other => other,
     };
     let loaded = match rollout_overlay::load_spec(patches) {
