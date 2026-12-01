@@ -468,7 +468,7 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                         .to_owned();
                     revisions.push(Revision {
                         version: revision_id.to_owned(),
-                        serial: 0,
+                        serial: None,
                         written_at,
                         written_by: String::new(),
                     });

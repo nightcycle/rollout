@@ -1747,7 +1747,7 @@ fn carried(router: &Router, needle: &str) -> Vec<(bool, bool)> {
 }
 
 #[test]
-fn an_import_whose_key_lacks_the_localization_scope_reads_it_with_the_cookie() {
+fn localization_import_uses_the_cookie_without_trying_the_unavailable_key_scope() {
     let dir = Dir::new();
     let router = localization_scenario();
     let result = dir.import(
@@ -1779,11 +1779,14 @@ fn an_import_whose_key_lacks_the_localization_scope_reads_it_with_the_cookie() {
     let state = dir.state("production").unwrap();
     assert!(state.resource("languages.es").is_some());
     assert!(state.resource("translations.es").is_some());
-    // Each refused read was made with the key alone, then with the cookie alone.
+    // The scope patch chooses the cookie immediately for every affected read.
     for needle in LOCALIZATION_URLS {
         let carried = carried(&router, needle);
-        assert_eq!(carried.first(), Some(&(true, false)), "{needle}");
-        assert!(carried.contains(&(false, true)), "{needle}: {carried:?}");
+        assert!(!carried.is_empty(), "{needle}");
+        assert!(
+            carried.iter().all(|auth| *auth == (false, true)),
+            "{needle}: {carried:?}"
+        );
     }
     for request in router.requests() {
         let has = |name: &str| {
@@ -1798,21 +1801,15 @@ fn an_import_whose_key_lacks_the_localization_scope_reads_it_with_the_cookie() {
             request.url
         );
     }
-    // The user is told, once for each operation.
-    for operation in [
-        "GET gameinternationalization/v1/source-language/games/{gameId}",
-        "GET gameinternationalization/v1/name-description/games/{gameId}",
-        "GET gameinternationalization/v1/game-thumbnails/games/{gameId}/images",
-    ] {
-        let said = format!(
-            "the API key was refused for {operation} (Insufficient scope); read with the cookie instead"
-        );
-        assert_eq!(result.err.matches(&said).count(), 1, "{}", result.err);
-    }
+    assert!(
+        !result.err.contains("the API key was refused"),
+        "{}",
+        result.err
+    );
 }
 
 #[test]
-fn with_key_only_the_same_import_skips_those_reads_with_the_keys_reason() {
+fn with_key_only_localization_import_skips_cookie_reads_without_sending_them() {
     let dir = Dir::with_yml(&format!(
         "auth: key-only
 {BASE}"
@@ -1823,7 +1820,16 @@ fn with_key_only_the_same_import_skips_those_reads_with_the_keys_reason() {
     let project = project_of(&dir);
     assert!(project.sections.get("translations").is_none());
     assert!(project.sections.get("thumbnails").is_none());
-    assert!(result.out.contains("403"), "{}", result.out);
+    assert!(
+        result
+            .out
+            .contains("this operation only accepts a cookie, and the project is set to key-only"),
+        "{}",
+        result.out
+    );
+    for needle in LOCALIZATION_URLS {
+        assert!(carried(&router, needle).is_empty(), "{needle}");
+    }
     assert!(
         !result.err.contains("the API key was refused"),
         "{}",

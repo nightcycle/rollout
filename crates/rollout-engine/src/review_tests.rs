@@ -3216,3 +3216,202 @@ async fn a_create_that_ran_out_of_time_after_the_lease_ended_saves_nothing() {
             .any(|w| w.found.contains("the lock was lost"))
     );
 }
+
+// What the first live writes showed (2026-12-01).
+
+fn twitch(title: Value, uri: Value) -> Value {
+    json!({"experience":{"socialLinks":{"twitch":{"title":title,"uri":uri}}}})
+}
+
+#[tokio::test]
+async fn unsetting_both_parts_of_a_social_link_sends_the_link_as_null() {
+    let env = Env::new("unset-link");
+    env.once(
+        Method::Get,
+        "cloud/v2/universes/100",
+        200,
+        json!({"twitchSocialLink":{"title":"T","uri":"https://twitch.tv/roblox"}}),
+    );
+    env.route(
+        Method::Get,
+        "cloud/v2/universes/100",
+        200,
+        json!({"twitchSocialLink":null}),
+    );
+    env.route(Method::Patch, "cloud/v2/universes/100", 200, json!({}));
+    let report = env
+        .apply(
+            &[definition("experience")],
+            twitch(Value::Null, Value::Null),
+            &mut State::new(),
+        )
+        .await;
+    let writes = env.writes();
+    assert_eq!(writes.len(), 1, "{report:?}");
+    assert_eq!(body(&writes[0]), json!({"twitchSocialLink": null}));
+    assert!(
+        writes[0].url.contains("updateMask=twitchSocialLink"),
+        "{}",
+        writes[0].url
+    );
+    let result = &report.resources[0];
+    assert!(result.unconfirmed.is_empty(), "{:?}", result.unconfirmed);
+    assert_eq!(result.written.len(), 2, "{:?}", result.written);
+    env.assert_writes_are_among(&[(Method::Patch, "cloud/v2/universes/100")]);
+}
+
+#[tokio::test]
+async fn unsetting_one_part_of_a_social_link_still_sends_an_object() {
+    let env = Env::new("unset-half-link");
+    env.once(
+        Method::Get,
+        "cloud/v2/universes/100",
+        200,
+        json!({"twitchSocialLink":{"title":"T","uri":"https://twitch.tv/old"}}),
+    );
+    env.route(
+        Method::Get,
+        "cloud/v2/universes/100",
+        200,
+        json!({"twitchSocialLink":{"title":null,"uri":"https://twitch.tv/new"}}),
+    );
+    env.route(Method::Patch, "cloud/v2/universes/100", 200, json!({}));
+    let report = env
+        .apply(
+            &[definition("experience")],
+            twitch(Value::Null, json!("https://twitch.tv/new")),
+            &mut State::new(),
+        )
+        .await;
+    let writes = env.writes();
+    assert_eq!(writes.len(), 1, "{report:?}");
+    assert_eq!(
+        body(&writes[0]),
+        json!({"twitchSocialLink": {"title": null, "uri": "https://twitch.tv/new"}})
+    );
+    assert!(writes[0].url.contains("updateMask=twitchSocialLink"));
+    env.assert_writes_are_among(&[(Method::Patch, "cloud/v2/universes/100")]);
+}
+
+#[tokio::test]
+async fn a_value_roblox_stored_in_another_form_is_said_so() {
+    let env = Env::new("stored-differently");
+    env.once(
+        Method::Get,
+        "cloud/v2/universes/100",
+        200,
+        json!({"twitchSocialLink":{"title":"T","uri":"https://twitch.tv/old"}}),
+    );
+    env.route(
+        Method::Get,
+        "cloud/v2/universes/100",
+        200,
+        json!({"twitchSocialLink":{"title":"T","uri":"https://twitch.tv/roblox"}}),
+    );
+    env.route(Method::Patch, "cloud/v2/universes/100", 200, json!({}));
+    let report = env
+        .apply(
+            &[definition("experience")],
+            twitch(json!("T"), json!("https://www.twitch.tv/roblox")),
+            &mut State::new(),
+        )
+        .await;
+    let result = &report.resources[0];
+    assert_eq!(result.unconfirmed.len(), 1, "{:?}", result.unconfirmed);
+    assert_eq!(result.unconfirmed[0].name, "socialLinks.twitch.uri");
+    assert_eq!(
+        result.unconfirmed[0].reason,
+        "Roblox stored \"https://twitch.tv/roblox\", not what was written; put that in rollout.yml to settle it"
+    );
+    env.assert_writes_are_among(&[(Method::Patch, "cloud/v2/universes/100")]);
+}
+
+#[tokio::test]
+async fn a_value_that_did_not_change_keeps_the_old_wording() {
+    let env = Env::new("not-stored");
+    // Roblox answers the same before and after the write.
+    env.route(
+        Method::Get,
+        "cloud/v2/universes/100",
+        200,
+        json!({"twitchSocialLink":{"title":"T","uri":"https://twitch.tv/old"}}),
+    );
+    env.route(Method::Patch, "cloud/v2/universes/100", 200, json!({}));
+    let report = env
+        .apply(
+            &[definition("experience")],
+            twitch(json!("T"), json!("https://twitch.tv/roblox")),
+            &mut State::new(),
+        )
+        .await;
+    let result = &report.resources[0];
+    assert_eq!(result.unconfirmed.len(), 1, "{:?}", result.unconfirmed);
+    assert_eq!(
+        result.unconfirmed[0].reason,
+        "written, but the live value did not change"
+    );
+    env.assert_writes_are_among(&[(Method::Patch, "cloud/v2/universes/100")]);
+}
+
+fn event_project(start: &str, end: &str) -> Value {
+    json!({"events":{"launch":{"title":"Launch","startTime":start,"endTime":end}}})
+}
+
+#[tokio::test]
+async fn an_event_whose_times_read_back_in_another_form_plans_no_change() {
+    let env = Env::new("event-times");
+    env.route(
+        Method::Get,
+        "virtual-events/v3/game-events/evt1",
+        200,
+        json!({
+            "title": "Launch",
+            "startTime": "2026-12-20T18:00:00+00:00",
+            "endTime": "2026-12-20T13:30:00.000-05:00"
+        }),
+    );
+    let defs = [definition("event")];
+    let state = bound("events.launch", "evt1");
+    let project = event_project("2026-12-20T18:00:00Z", "2026-12-20T18:30:00Z");
+    let planned = env.plan(&defs, project, &state).await;
+    let resource = &planned.resources[0];
+    assert_eq!(resource.action, Action::None, "{resource:?}");
+    assert!(resource.changes.is_empty(), "{:?}", resource.changes);
+    // A different instant is still a change.
+    let project = event_project("2026-12-20T19:00:00Z", "2026-12-20T18:30:00Z");
+    let planned = env.plan(&defs, project, &state).await;
+    let names: Vec<&str> = planned.resources[0]
+        .changes
+        .iter()
+        .map(|c| c.name.as_str())
+        .collect();
+    assert_eq!(names, ["startTime"]);
+    assert!(env.writes().is_empty());
+}
+
+#[tokio::test]
+async fn an_event_time_that_is_not_a_time_is_refused_before_any_request() {
+    let env = Env::new("event-bad-time");
+    let defs = [definition("event")];
+    let project = event_project("next friday", "2026-12-20T18:30:00Z");
+    let sections = project.as_object().unwrap().clone();
+    let refused = plan(
+        &env.client,
+        &PlanInput {
+            definitions: &defs,
+            sections: &sections,
+            state: &State::new(),
+            universe: "100",
+            project_dir: &env.dir,
+        },
+    )
+    .await;
+    match refused {
+        Err(EngineError::Invalid { location, message }) => {
+            assert_eq!(location, "events.launch.startTime");
+            assert!(message.contains("RFC 3339"), "{message}");
+        }
+        other => panic!("expected the project to be refused, found {other:?}"),
+    }
+    assert!(env.transport.requests().is_empty());
+}

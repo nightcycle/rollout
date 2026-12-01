@@ -26,6 +26,8 @@ update:
     op: PATCH apis/matchmaking-api/v1/matchmaking/server-attribute/{attributeId}
     params: { attributeId: $id }
     body: json
+    # The player attribute call refused a changed-field-only update, seen live on 2026-12-01; this call is untried.
+    whole: true
     fixed: { /attributeId: $id }
 
 # The spec does not say a delete can be undone.
@@ -52,6 +54,7 @@ properties:
     type: enum
     read: item:/defaultValue/sourceCase
     write: [create:/defaultValue/sourceCase, main:/defaultValue/sourceCase]
+    doubt: "The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried."
     values:
       - { name: Invalid }
       - { name: Constant }
@@ -60,18 +63,22 @@ properties:
     type: boolean
     read: item:/defaultValue/constant/boolValue
     write: [create:/defaultValue/constant/boolValue, main:/defaultValue/constant/boolValue]
+    doubt: "The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried."
   defaultValue.constant.numericValue:
     type: number
     read: item:/defaultValue/constant/numericValue
     write: [create:/defaultValue/constant/numericValue, main:/defaultValue/constant/numericValue]
+    doubt: "The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried."
   defaultValue.constant.stringValue:
     type: string
     read: item:/defaultValue/constant/stringValue
     write: [create:/defaultValue/constant/stringValue, main:/defaultValue/constant/stringValue]
+    doubt: "The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried."
   defaultValue.constant.type:
     type: enum
     read: item:/defaultValue/constant/type
     write: [create:/defaultValue/constant/type, main:/defaultValue/constant/type]
+    doubt: "The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried."
     values:
       - { name: Invalid }
       - { name: Bool }
@@ -81,3 +88,4 @@ properties:
     type: string
     read: item:/defaultValue/playerAttributeReference/id
     write: [create:/defaultValue/playerAttributeReference/id, main:/defaultValue/playerAttributeReference/id]
+    doubt: "The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried."

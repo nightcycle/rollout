@@ -92,7 +92,7 @@ Both need a spike before they are relied on:
 
 ## History and recovery
 
-- `rollout state history` lists the entry's revisions.
+- `rollout state history` lists the entry's revisions. Roblox's list has no contents, so a revision's serial is not known until it is read, and Roblox keeps fewer revisions than there are saves: in a live check, one for each hour.
 - `rollout state show --revision <id>` prints one.
 - `rollout state rollback <id>` writes an old revision back as a new one.
 - `rollout import --rebind` rebuilds labels from the live experience without touching the project file.

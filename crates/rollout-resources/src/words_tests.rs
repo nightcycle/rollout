@@ -240,7 +240,7 @@ fn a_patch_can_add_and_remove_a_caution_on_a_property_and_a_remove_call() {
 }
 
 #[test]
-fn the_six_built_in_cautions_carry_their_sentences() {
+fn the_eight_built_in_cautions_carry_their_sentences() {
     let price = "Roblox's document says changing the price cancels all private server subscriptions, and unsetting it disables all active private servers.";
     let avatar = "Roblox's document lists, among this change's errors, a failure to shut down all instances of the game after changing the avatar type, which suggests the change shuts its servers down.";
     let language = "Roblox's document lists, among this change's errors, a failure to disable automatic translation status for languages, which suggests the change turns automatic translation off.";
@@ -254,6 +254,11 @@ fn the_six_built_in_cautions_carry_their_sentences() {
         ("experience", "voiceChat", voice),
         ("place", "name", place),
         ("place", "description", place),
+        (
+            "place",
+            "maxPlayers",
+            "In a live check, changing the maximum players changed the reserved slots too.",
+        ),
     ];
     for (kind_name, property, sentence) in expected {
         let found = kind(kind_name);
@@ -267,7 +272,7 @@ fn the_six_built_in_cautions_carry_their_sentences() {
         panic!("expected a remove call");
     };
     assert_eq!(target.caution.as_deref(), Some(secret));
-    // Only these seven.
+    // Only these eight.
     let count: usize = builtin()
         .unwrap()
         .iter()
@@ -279,7 +284,7 @@ fn the_six_built_in_cautions_carry_their_sentences() {
                 + usize::from(matches!(&d.remove, RemoveDef::Call(t) if t.caution.is_some()))
         })
         .sum();
-    assert_eq!(count, 7);
+    assert_eq!(count, 8);
 }
 
 // ------------------------------------------------------------------------------- part 2

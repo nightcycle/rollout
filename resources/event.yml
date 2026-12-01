@@ -40,14 +40,17 @@ remove:
 
 properties:
   title:
+    verified: verified
     type: string
     read: main:/title
     write: [create:/title, main:/title]
   subtitle:
+    verified: verified
     type: string
     read: main:/subtitle
     write: [create:/subtitle, main:/subtitle]
   description:
+    verified: verified
     type: string
     read: main:/description
     write: [create:/description, main:/description]
@@ -56,14 +59,17 @@ properties:
     read: main:/tagline
     write: [create:/tagline, main:/tagline]
   startTime:
-    type: string
+    verified: verified
+    type: time
     read: main:/startTime
     write: [create:/startTime, main:/startTime]
   endTime:
-    type: string
+    verified: verified
+    type: time
     read: main:/endTime
     write: [create:/endTime, main:/endTime]
   visibility:
+    verified: verified
     type: enum
     read: main:/visibility
     write: [create:/visibility, main:/visibility]

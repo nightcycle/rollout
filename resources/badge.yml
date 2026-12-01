@@ -47,19 +47,23 @@ remove: { set: { enabled: false } }
 
 properties:
   name:
+    verified: verified
     type: string
     read: main:/name
     write: [create:/name, main:/name]
   description:
+    verified: verified
     type: string
     read: main:/description
     write: [create:/description, main:/description]
     default: ""
   enabled:
+    verified: verified
     type: boolean
     read: main:/enabled
     write: [create:/isActive, main:/enabled]
   icon:
+    verified: verified
     type: file
     read: main:/iconImageId
     write: [create:/files, icon:/Files]

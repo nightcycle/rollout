@@ -29,6 +29,8 @@ update:
     op: PATCH apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}
     params: { scoringConfigurationId: $id }
     body: json
+    # A changed-field-only update refused the missing name, seen live on 2026-12-01.
+    whole: true
     fixed: { /scoringConfigurationId: $id }
 
 # The spec does not say a delete can be undone.
@@ -39,10 +41,12 @@ remove:
 
 properties:
   name:
+    verified: verified
     type: string
     read: scoring:/scoringConfiguration/name
     write: [create:/name, main:/name]
   weights.occupancy:
+    verified: verified
     type: number
     read: scoring:/scoringConfiguration/signalWeights/Occupancy/weight
     write: [create:/matchmakingSignalWeights/Occupancy, main:/matchmakingSignalWeights/Occupancy]
@@ -55,6 +59,7 @@ properties:
     read: scoring:/scoringConfiguration/signalWeights/Language/weight
     write: [create:/matchmakingSignalWeights/Language, main:/matchmakingSignalWeights/Language]
   weights.latency:
+    verified: verified
     type: number
     read: scoring:/scoringConfiguration/signalWeights/Latency/weight
     write: [create:/matchmakingSignalWeights/Latency, main:/matchmakingSignalWeights/Latency]

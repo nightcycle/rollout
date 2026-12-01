@@ -129,7 +129,9 @@ rollout state history --env production
 0000000005  serial 5  2026-11-29T09:15:00Z  rollout 0.1.0
 ```
 
-Newest first. Every `import` writes a revision, and so does an `apply` that changes something (an apply may write several). The first column is the version to give `show --revision` and `rollback`. `--json` prints the same as a JSON list. Data store versions are Roblox revision IDs, not the local numeric versions shown above. Its history currently reports serial 0 and no writer because the revision list contains only metadata; use `show --revision <version>` to read that revision's actual serial and writer.
+Newest first. Every `import` writes a revision, and so does an `apply` that changes something (an apply may write several). The first column is the version to give `show --revision` and `rollback`. `--json` prints the same as a JSON list. 
+
+With state in a data store the versions are Roblox's revision IDs, and the list comes from Roblox without each revision's contents, so the serial is shown as `?` and there is no writer; `rollout state show --revision <version>` reads one in full. Roblox also keeps fewer revisions than rollout makes saves. In a live check on 2026-12-01, forty saves in two different hours left two revisions, one for each hour, so history and rollback reach back by the hour, not by the save.
 
 ## `rollout state rollback`
 

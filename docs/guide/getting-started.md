@@ -281,7 +281,7 @@ Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed
 Each resource that changed gets a line with its outcome: `created` or `replaced` (with the new ID), `updated`, `removed`, `skipped` or `failed`. Under it:
 
 - `wrote:` lists the properties rollout sent.
-- `unconfirmed:` marks a property that was sent, but whose live value still differed or could not be read back. Run `rollout plan` to see what differs.
+- `unconfirmed:` marks a property that was sent, but whose live value still differed or could not be read back. Run `rollout plan` to see what differs. When it says `Roblox stored <value>, not what was written`, Roblox keeps the value in its own form: write that form in `rollout.yml` and the difference goes away.
 - `skipped:` marks something rollout chose not to do, with the reason.
 - `error:` gives the reason for a failure.
 

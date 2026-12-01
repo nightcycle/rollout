@@ -81,14 +81,14 @@ fn a_patch_can_add_a_doubt_and_a_null_removes_it() {
     );
 
     // A property that already has one loses it to a null.
-    let remove = json!({"properties": {"genre": {"doubt": null}}});
+    let remove = json!({"properties": {"icon": {"doubt": null}}});
     let definitions = builtin_with_patches(&[("experience", &remove)]).unwrap();
     let experience = definitions.iter().find(|d| d.kind == "experience").unwrap();
-    assert_eq!(experience.property("genre").unwrap().doubt, None);
+    assert_eq!(experience.property("icon").unwrap().doubt, None);
     // The patch changes nothing else.
     let original = builtin().unwrap();
     let original = original.iter().find(|d| d.kind == "experience").unwrap();
-    assert!(original.property("genre").unwrap().doubt.is_some());
+    assert!(original.property("icon").unwrap().doubt.is_some());
 
     // A patch that adds one where there is no write is refused.
     let bad = json!({"properties": {"startPlace": {"doubt": sentence}}});
@@ -96,19 +96,13 @@ fn a_patch_can_add_a_doubt_and_a_null_removes_it() {
 }
 
 #[test]
-fn the_nine_built_in_doubts_carry_their_sentences() {
+fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     let icon = "Roblox's document says this upload refuses the source language (error 26, You can't update translations for source language), and it has no other upload for the source language.";
-    let number = "Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns.";
     let image = "Roblox's document says the upload, the order and the delete of a thumbnail each refuse the source language (errors 26 and 23, You can't update translations for source language). Its upload for the source language is another call, which rollout does not use yet.";
     let alt = "Roblox's document says this call refuses the source language (error 26, You can't update translations for source language).";
     let file = "Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.";
     let expected = [
         ("experience", "icon", icon),
-        ("experience", "genre", number),
-        ("experience", "avatar.type", number),
-        ("experience", "avatar.animation", number),
-        ("experience", "avatar.collision", number),
-        ("experience", "avatar.jointPositioning", number),
         ("thumbnail", "image", image),
         ("thumbnail", "altText", alt),
         ("asset", "file", file),
@@ -118,12 +112,53 @@ fn the_nine_built_in_doubts_carry_their_sentences() {
         let found = definition.property(property).unwrap();
         assert_eq!(found.doubt.as_deref(), Some(sentence), "{kind}.{property}");
     }
-    // Only these nine.
+    for name in [
+        "genre",
+        "avatar.type",
+        "avatar.animation",
+        "avatar.collision",
+        "avatar.jointPositioning",
+    ] {
+        assert_eq!(
+            builtin_definition("experience")
+                .unwrap()
+                .unwrap()
+                .property(name)
+                .unwrap()
+                .doubt,
+            None
+        );
+    }
+    for (kind, count, sentence) in [
+        (
+            "playerAttribute",
+            9,
+            "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.",
+        ),
+        (
+            "serverAttribute",
+            6,
+            "The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.",
+        ),
+    ] {
+        let definition = builtin_definition(kind).unwrap().unwrap();
+        let mut updates = 0;
+        for (name, property) in &definition.properties {
+            if property.write.iter().any(|write| write.target == "main") {
+                updates += 1;
+                assert_eq!(property.doubt.as_deref(), Some(sentence), "{kind}.{name}");
+            } else {
+                assert_eq!(property.doubt, None, "{kind}.{name}");
+            }
+        }
+        assert_eq!(updates, count);
+    }
+    // Four unresolved original doubts and fifteen untried attribute updates.
     let count: usize = builtin()
         .unwrap()
         .iter()
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    assert_eq!(count, 9);
+    assert_eq!(count, 19);
 }

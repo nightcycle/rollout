@@ -65,25 +65,25 @@ async fn rollback_restores_first_of_three_saves_and_preserves_history() {
         vec![
             Revision {
                 version: rolled.version.clone(),
-                serial: 4,
+                serial: Some(4),
                 written_at: options.written_at.to_owned(),
                 written_by: options.written_by.to_owned(),
             },
             Revision {
                 version: v3.clone(),
-                serial: 3,
+                serial: Some(3),
                 written_at: "2026-12-01T10:10:00Z".to_owned(),
                 written_by: "rollout 0.1.1".to_owned(),
             },
             Revision {
                 version: v2.clone(),
-                serial: 2,
+                serial: Some(2),
                 written_at: "2026-12-01T10:05:00Z".to_owned(),
                 written_by: "rollout 0.1.0".to_owned(),
             },
             Revision {
                 version: v1.clone(),
-                serial: 1,
+                serial: Some(1),
                 written_at: "2026-12-01T10:00:00Z".to_owned(),
                 written_by: "rollout 0.1.0".to_owned(),
             },

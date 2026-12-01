@@ -35,7 +35,9 @@ impl fmt::Display for LockRecord {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Revision {
     pub version: String,
-    pub serial: u64,
+    /// The state's serial at this revision, when the store can tell without reading the revision.
+    /// A data store's list of revisions carries no contents, so there it is `None`.
+    pub serial: Option<u64>,
     pub written_at: String,
     pub written_by: String,
 }

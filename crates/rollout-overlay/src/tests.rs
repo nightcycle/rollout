@@ -616,6 +616,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
             "event-create-required",
             "legacy-settings-text",
             "localization-reads-cookie",
+            "localization-scope-not-offered",
             "log-rule-list-status",
             "place-list-items",
             "public-reads",
@@ -648,6 +649,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
     assert_eq!(changed("event-create-required"), Some(1));
     assert_eq!(changed("legacy-settings-text"), Some(0));
     assert_eq!(changed("localization-reads-cookie"), Some(3));
+    assert_eq!(changed("localization-scope-not-offered"), Some(26));
     assert_eq!(changed("log-rule-list-status"), Some(1));
     assert_eq!(changed("place-list-items"), Some(1));
     assert_eq!(changed("public-reads"), Some(6));
@@ -780,12 +782,18 @@ fn event_create_requirements_change_only_its_request_and_become_stale() {
 #[test]
 fn localization_reads_add_cookie_and_preserve_key_oauth_and_scopes() {
     let before = Spec::embedded().unwrap();
-    let loaded = load_spec(None).unwrap();
+    let overlay = builtin()
+        .unwrap()
+        .into_iter()
+        .find(|overlay| overlay.name == "localization-reads-cookie")
+        .unwrap();
+    let mut after = before.clone();
+    apply_to_spec(&mut after, &[overlay]).unwrap();
     for id in [
         "GET gameinternationalization/v1/name-description/games/{gameId}",
         "GET gameinternationalization/v1/source-language/games/{gameId}",
     ] {
-        let operation = loaded.spec.operation(id).unwrap();
+        let operation = after.operation(id).unwrap();
         assert_eq!(operation.transports.len(), 1, "{id}");
         for transport in &operation.transports {
             assert!(transport.auth.api_key, "{id}");
@@ -804,9 +812,108 @@ fn localization_reads_add_cookie_and_preserve_key_oauth_and_scopes() {
                 .as_array_mut()
                 .unwrap()
                 .push(json!({"roblox-legacy-cookie": []}));
-            assert_eq!(loaded.spec.pointer(&transport.pointer), Some(&expected));
+            assert_eq!(after.pointer(&transport.pointer), Some(&expected));
         }
     }
+}
+
+#[test]
+fn unavailable_localization_scope_removes_keys_preserves_other_auth_and_becomes_stale() {
+    let mut before = Spec::embedded().unwrap();
+    let overlays = builtin().unwrap();
+    let patch = overlays
+        .iter()
+        .find(|overlay| overlay.name == "localization-scope-not-offered")
+        .unwrap();
+    assert_eq!(patch.verified.as_deref(), Some("2026-12-01"));
+    assert!(patch.reason.contains("99 entries"));
+    assert!(patch.reason.contains("403 Scope not authorized"));
+    // The earlier live-read patch establishes cookie access for three of these reads.
+    let cookie = overlays
+        .iter()
+        .find(|overlay| overlay.name == "localization-reads-cookie")
+        .unwrap();
+    apply_to_spec(&mut before, std::slice::from_ref(cookie)).unwrap();
+    let candidates: Vec<_> = before
+        .operations()
+        .filter(|operation| {
+            operation.transports.iter().any(|transport| {
+                transport.auth.api_key
+                    && transport.scopes.iter().any(|scope| {
+                        matches!(
+                            scope.as_str(),
+                            "universe.localization:read" | "universe.localization:write"
+                        )
+                    })
+            })
+        })
+        .collect();
+    assert_eq!(candidates.len(), 28);
+    let expected: Vec<_> = candidates
+        .iter()
+        .filter(|operation| {
+            operation
+                .transports
+                .iter()
+                .all(|transport| transport.auth.cookie)
+        })
+        .map(|operation| operation.id.clone())
+        .collect();
+    assert_eq!(expected.len(), 26);
+    let excluded: Vec<_> = candidates
+        .iter()
+        .filter(|operation| !expected.contains(&operation.id))
+        .map(|operation| operation.id.as_str())
+        .collect();
+    assert_eq!(
+        excluded,
+        [
+            "GET gameinternationalization/v1/automatic-translation/languages/{languageCode}/target-languages",
+            "GET gameinternationalization/v1/source-language/games/{gameId}/language-with-locales",
+        ]
+    );
+    let mut after = before.clone();
+    let reports = apply_to_spec(&mut after, std::slice::from_ref(patch)).unwrap();
+    assert!(reports[0].changed && !reports[0].is_stale());
+    assert_eq!(reports[0].changed_operations, expected);
+    assert!(reports[0].added_operations.is_empty());
+    for id in [
+        "GET gameinternationalization/v1/source-language/games/{gameId}",
+        "GET gameinternationalization/v1/name-description/games/{gameId}",
+        "PATCH translationroles/v1/game-localization-roles/games/{gameId}",
+    ] {
+        assert!(expected.iter().any(|changed| changed == id), "{id}");
+    }
+    let mut restored = after.document().clone();
+    for id in &expected {
+        let operation = after.operation(id).unwrap();
+        for transport in &operation.transports {
+            assert!(transport.auth.cookie && !transport.auth.api_key, "{id}");
+            let original = before.pointer(&transport.pointer).unwrap();
+            let mut expected_object = original.clone();
+            expected_object["security"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|requirement| requirement.get("roblox-api-key").is_none());
+            assert_eq!(
+                after.pointer(&transport.pointer),
+                Some(&expected_object),
+                "{id}"
+            );
+            *restored.pointer_mut(&transport.pointer).unwrap() = original.clone();
+        }
+    }
+    assert_eq!(
+        &restored,
+        before.document(),
+        "only the selected security arrays change"
+    );
+    for id in excluded {
+        assert_eq!(after.operation(id), before.operation(id), "{id}");
+    }
+    let reports = apply_to_spec(&mut after, std::slice::from_ref(patch)).unwrap();
+    assert!(reports[0].is_stale() && !reports[0].changed);
+    assert!(reports[0].changed_operations.is_empty());
 }
 
 #[test]

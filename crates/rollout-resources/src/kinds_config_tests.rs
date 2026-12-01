@@ -273,7 +273,14 @@ fn properties_have_matching_read_and_write_bindings() {
         );
         assert!(!property.omitted_when_unset);
         assert!(!property.undocumented);
-        assert_eq!(property.verified, Verified::Documented);
+        assert_eq!(
+            property.verified,
+            if property.read_only {
+                Verified::Documented
+            } else {
+                Verified::Verified
+            }
+        );
     }
 }
 
@@ -523,11 +530,36 @@ fn nullable_and_missing_fields_remain_distinct_without_omission_assumptions() {
         "published",
         json!({"entries": null, "conditionalRules": null, "metadata": null}),
     );
-    assert!(
-        observed(&definition, &sources)
-            .iter()
-            .all(|(_, value)| *value == Observed::Absent)
+    assert_eq!(
+        observed(&definition, &sources),
+        [
+            ("entries".to_owned(), Observed::Absent),
+            (
+                "conditionalRules.rules".to_owned(),
+                Observed::Known(json!({}))
+            ),
+            (
+                "conditionalRules.rulesOrder".to_owned(),
+                Observed::Known(json!([]))
+            ),
+            ("configVersion".to_owned(), Observed::Absent),
+        ]
     );
+    for (name, empty) in [
+        ("conditionalRules.rules", json!({})),
+        ("conditionalRules.rulesOrder", json!([])),
+    ] {
+        let property = definition.property(name).unwrap();
+        assert_eq!(property.default, Some(empty.clone()));
+        assert_eq!(
+            compare(property, &empty, &Observed::Absent),
+            Difference::Same
+        );
+        assert_eq!(
+            compare(property, &json!(null), &Observed::Known(empty)),
+            Difference::Same
+        );
+    }
     sources.insert("published", json!({}));
     let mut warnings = Warnings::new();
     let values = observe(

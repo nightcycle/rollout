@@ -170,6 +170,92 @@ fn changed(
 }
 
 #[test]
+fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
+    let expected = [
+        (
+            "experience",
+            vec![
+                "devices",
+                "genre",
+                "avatar.collision",
+                "socialLinks.twitch.title",
+                "socialLinks.twitch.uri",
+            ],
+        ),
+        ("place", vec!["maxPlayers", "reservedSlots", "file"]),
+        (
+            "pass",
+            vec!["name", "description", "forSale", "price", "icon"],
+        ),
+        (
+            "product",
+            vec!["name", "description", "forSale", "price", "icon"],
+        ),
+        ("badge", vec!["name", "description", "enabled", "icon"]),
+        ("notification", vec!["name", "content"]),
+        (
+            "event",
+            vec![
+                "title",
+                "subtitle",
+                "description",
+                "visibility",
+                "startTime",
+                "endTime",
+            ],
+        ),
+        (
+            "scoringConfiguration",
+            vec!["name", "weights.occupancy", "weights.latency"],
+        ),
+        (
+            "playerAttribute",
+            vec![
+                "name",
+                "dataType",
+                "defaultValue.type",
+                "defaultValue.numericValue",
+                "valueLocation.locationCase",
+                "valueLocation.dataStoreName",
+                "valueLocation.scope",
+                "valueLocation.keyTemplate",
+                "valueLocation.valuePath",
+            ],
+        ),
+        ("asset", vec!["type", "name", "description", "state"]),
+        (
+            "config",
+            vec![
+                "entries",
+                "conditionalRules.rules",
+                "conditionalRules.rulesOrder",
+            ],
+        ),
+    ];
+    let expected: BTreeSet<_> = expected
+        .into_iter()
+        .flat_map(|(kind, properties)| {
+            properties
+                .into_iter()
+                .map(move |name| format!("{kind}.{name}"))
+        })
+        .collect();
+    let actual: BTreeSet<_> = builtin()
+        .unwrap()
+        .into_iter()
+        .flat_map(|definition| {
+            definition
+                .properties
+                .into_iter()
+                .filter(|(_, property)| property.verified == Verified::Verified)
+                .map(move |(name, _)| format!("{}.{name}", definition.kind))
+        })
+        .collect();
+    assert_eq!(expected.len(), 49);
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn builtin_lists_every_kind_in_order() {
     let all = builtin().unwrap();
     let found: Vec<&str> = all.iter().map(|d| d.kind.as_str()).collect();

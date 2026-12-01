@@ -887,13 +887,13 @@ async fn history_single_page() {
         vec![
             Revision {
                 version: "rev-2".to_owned(),
-                serial: 0,
+                serial: None,
                 written_at: "2026-12-01T10:05:00Z".to_owned(),
                 written_by: String::new(),
             },
             Revision {
                 version: "rev-1".to_owned(),
-                serial: 0,
+                serial: None,
                 written_at: "2026-12-01T10:00:00Z".to_owned(),
                 written_by: String::new(),
             },

@@ -7,6 +7,7 @@ use serde_json::Value;
 
 use crate::definition::{Definition, PropertyDef, PropertyKind, ReadRef};
 use crate::desired::{canonical_json, canonical_number};
+use crate::instant::parse_instant;
 use std::borrow::Cow;
 
 use crate::helpers::{ContextValues, resolve_pointer_for};
@@ -262,7 +263,20 @@ fn read_ref(kind: &PropertyKind, reference: &ReadRef, ctx: &mut Ctx<'_>) -> Look
                 }
             };
             let mut reader = Reader::new(root, ctx.context, ctx.warnings);
-            read_typed(kind, &mut reader, &pointer)
+            let lookup = read_typed(kind, &mut reader, &pointer);
+            if matches!(kind, PropertyKind::Time)
+                && let Lookup::Known(Value::String(text)) = &lookup
+                && parse_instant(text).is_none()
+            {
+                ctx.warnings.push(Warning {
+                    context: ctx.context.to_owned(),
+                    pointer: pointer.to_string(),
+                    expected: "an RFC 3339 date and time".to_owned(),
+                    found: format!("string \"{}\"", clip(text)),
+                });
+                return Lookup::Unknown;
+            }
+            lookup
         }
         None => {
             if let Some(reason) = ctx.sources.failure(&reference.source) {
@@ -307,7 +321,7 @@ fn warn_missing(reference: &ReadRef, ctx: &mut Ctx<'_>) {
 
 fn read_typed(kind: &PropertyKind, reader: &mut Reader<'_, '_>, pointer: &str) -> Lookup<Value> {
     match kind {
-        PropertyKind::String => reader.string(pointer).map(Value::String),
+        PropertyKind::String | PropertyKind::Time => reader.string(pointer).map(Value::String),
         PropertyKind::Json => reader.value(pointer).map(canonical_json),
         PropertyKind::File { .. } => reader.id(pointer).map(Value::String),
         PropertyKind::Integer => reader.integer(pointer).map(Value::from),
@@ -343,5 +357,15 @@ fn read_typed(kind: &PropertyKind, reader: &mut Reader<'_, '_>, pointer: &str) -
         }
         // Flags are read member by member, never through this function.
         PropertyKind::Flags { .. } => Lookup::Unknown,
+    }
+}
+
+/// The start of a long text, so a warning stays short.
+fn clip(text: &str) -> String {
+    let short: String = text.chars().take(60).collect();
+    if short.len() < text.len() {
+        format!("{short}...")
+    } else {
+        short
     }
 }

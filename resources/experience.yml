@@ -19,7 +19,8 @@ read:
     op: GET develop/v1/universes/{universeId}/teamcreate
     params: { universeId: $id }
     optional: true
-  # With an API key this needs the universe.localization:read scope.
+  # No API key can read this: Roblox's document asks for a scope that Roblox does not offer to a
+  # key (overlays/localization-scope-not-offered.yml). It is read with the cookie.
   language:
     op: GET gameinternationalization/v1/source-language/games/{gameId}
     params: { gameId: $id }
@@ -91,7 +92,7 @@ properties:
     write-when: { true: activate, false: deactivate }
   devices:
     type: flags
-    verified: probed
+    verified: verified
     members:
       desktop: { read: cloud:/desktopEnabled, write: cloud:/desktopEnabled }
       mobile: { read: cloud:/mobileEnabled, write: cloud:/mobileEnabled }
@@ -141,11 +142,13 @@ properties:
     omitted-when-unset: true
     write: cloud:/youtubeSocialLink/uri
   socialLinks.twitch.title:
+    verified: verified
     type: string
     read: cloud:/twitchSocialLink/title
     omitted-when-unset: true
     write: cloud:/twitchSocialLink/title
   socialLinks.twitch.uri:
+    verified: verified
     type: string
     read: cloud:/twitchSocialLink/uri
     omitted-when-unset: true
@@ -203,7 +206,7 @@ properties:
   # The spec documents these enumerations as integers; a live read on 2026-12-01 returned the names below.
   genre:
     type: enum
-    verified: probed
+    verified: verified
     read: legacy:/genre
     write: legacy:/genre
     values:
@@ -222,7 +225,6 @@ properties:
       - { name: sports, wire: Sports }
       - { name: townAndCity, wire: TownAndCity }
       - { name: western, wire: WildWest }
-    doubt: "Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns."
   avatar.type:
     type: enum
     verified: probed
@@ -232,7 +234,6 @@ properties:
       - { name: r6, wire: MorphToR6 }
       - { name: r15, wire: MorphToR15 }
       - { name: playerChoice, wire: PlayerChoice }
-    doubt: "Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns."
     caution: "Roblox's document lists, among this change's errors, a failure to shut down all instances of the game after changing the avatar type, which suggests the change shuts its servers down."
   avatar.animation:
     type: enum
@@ -242,16 +243,14 @@ properties:
     values:
       - { name: standard, wire: Standard }
       - { name: playerChoice, wire: PlayerChoice }
-    doubt: "Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns."
   avatar.collision:
     type: enum
-    verified: probed
+    verified: verified
     read: legacy:/universeCollisionType
     write: legacy:/universeCollisionType
     values:
       - { name: innerBox, wire: InnerBox }
       - { name: outerBox, wire: OuterBox }
-    doubt: "Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns."
   avatar.jointPositioning:
     type: enum
     verified: probed
@@ -260,7 +259,6 @@ properties:
     values:
       - { name: standard, wire: Standard }
       - { name: artistIntent, wire: ArtistIntent }
-    doubt: "Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns."
   friendsOnly:
     type: boolean
     verified: probed

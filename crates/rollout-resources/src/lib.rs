@@ -9,6 +9,7 @@ mod contract;
 mod definition;
 mod desired;
 mod helpers;
+mod instant;
 mod observe;
 mod plan;
 mod required;

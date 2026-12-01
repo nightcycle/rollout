@@ -582,7 +582,6 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
             "asset-create-required",
             "event-create-required",
             "legacy-settings-text",
-            "localization-reads-cookie",
             "log-rule-list-status",
             "place-list-items",
             "public-reads",
@@ -593,9 +592,24 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
     assert!(body.contains("- asset-create-required: can be deleted"));
     assert!(body.contains("- event-create-required: can be deleted"));
     assert!(body.contains("- legacy-settings-text: can be deleted"));
-    assert!(body.contains("- localization-reads-cookie: can be deleted"));
+    // The earlier cookie patch restores the old key option on three reads, then the new
+    // scope patch removes it again. Both remain active when the whole chain is reapplied.
+    assert!(!body.contains("- localization-reads-cookie: can be deleted"));
+    assert!(!body.contains("- localization-scope-not-offered: can be deleted"));
     assert!(body.contains("- place-list-items: can be deleted"));
     assert!(body.contains("- public-reads: can be deleted"));
+    let overlays: Vec<_> = rollout_overlay::builtin()
+        .unwrap()
+        .into_iter()
+        .filter(|overlay| overlay.name != "localization-reads-cookie")
+        .collect();
+    let checked = contract::check(new, &overlays).unwrap();
+    assert!(
+        checked
+            .stale_overlays
+            .iter()
+            .any(|name| name == "localization-scope-not-offered")
+    );
 }
 
 #[test]

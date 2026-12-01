@@ -242,6 +242,10 @@ const BUILTIN: &[(&str, &str)] = &[
         include_str!("../../../overlays/localization-reads-cookie.yml"),
     ),
     (
+        "localization-scope-not-offered.yml",
+        include_str!("../../../overlays/localization-scope-not-offered.yml"),
+    ),
+    (
         "log-rule-list-status.yml",
         include_str!("../../../overlays/log-rule-list-status.yml"),
     ),

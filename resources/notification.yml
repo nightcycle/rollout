@@ -39,10 +39,12 @@ remove:
 
 properties:
   name:
+    verified: verified
     type: string
     read: main:/name
     write: [create:/name, main:/name]
   content:
+    verified: verified
     type: string
     read: main:/content
     write: [create:/content, main:/content]

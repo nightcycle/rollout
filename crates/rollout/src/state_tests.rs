@@ -374,6 +374,8 @@ fn history_lists_three_versions_newest_first_with_exact_lines() {
 0000000005  serial 5  2026-11-29T09:15:00Z  rollout 0.1.0
 "
     );
+    // The note about revisions Roblox drops is for a store that lists them without contents.
+    assert!(!result.out.contains("Roblox keeps fewer revisions"));
     assert!(result.requests().is_empty());
     assert_eq!(directory_listing(&project.state_dir("production")), before);
 }

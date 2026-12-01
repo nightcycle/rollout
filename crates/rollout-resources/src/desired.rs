@@ -3,6 +3,7 @@
 use serde_json::{Number, Value};
 
 use crate::definition::{PropertyDef, PropertyKind};
+use crate::instant::parse_instant;
 use crate::observe::Observed;
 
 /// A number in canonical form: whole values become integers.
@@ -96,6 +97,17 @@ pub fn normalize_desired(
         PropertyKind::Boolean => match value {
             Value::Bool(_) => Ok(value.clone()),
             other => Err(format!("expected true or false; found {}", found(other))),
+        },
+        PropertyKind::Time => match value {
+            Value::String(text) if parse_instant(text).is_some() => Ok(value.clone()),
+            Value::String(_) => Err(format!(
+                "expected an RFC 3339 date and time, like 2026-12-20T18:00:00Z; found {}",
+                found(value)
+            )),
+            other => Err(format!(
+                "expected an RFC 3339 date and time, like 2026-12-20T18:00:00Z; found {}",
+                found(other)
+            )),
         },
         PropertyKind::Json => Ok(canonical_json(value)),
         PropertyKind::Enum { values } => {
@@ -214,7 +226,10 @@ pub fn compare(property: &PropertyDef, desired: &Value, observed: &Observed) -> 
     let same = if desired_unset || live_unset {
         desired_unset && live_unset
     } else {
-        live.is_some_and(|l| value_eq(l, desired))
+        live.is_some_and(|l| match property.kind {
+            PropertyKind::Time => times_eq(l, desired),
+            _ => value_eq(l, desired),
+        })
     };
     if same {
         Difference::Same
@@ -223,5 +238,16 @@ pub fn compare(property: &PropertyDef, desired: &Value, observed: &Observed) -> 
             from: live.cloned(),
             to: desired.clone(),
         }
+    }
+}
+
+/// Two times are equal when they are the same instant; text that is not a time is compared as text.
+fn times_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::String(x), Value::String(y)) => match (parse_instant(x), parse_instant(y)) {
+            (Some(p), Some(q)) => p == q,
+            _ => x == y,
+        },
+        _ => value_eq(a, b),
     }
 }

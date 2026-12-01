@@ -338,6 +338,32 @@ fn datastore_show_outputs_history_and_revision_use_only_the_remote_store() {
     assert_eq!(t.state(), Some(state));
 }
 
+/// Roblox's list of revisions has no contents, so the serial of a revision is not known from it.
+/// Seen live on 2026-12-01: every revision was printed as `serial 0`.
+#[test]
+fn datastore_history_does_not_claim_a_serial_it_did_not_read() {
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    t.seed(&sample(7));
+
+    t.expect(Method::Get, "/state:listRevisions");
+    let result = run(&project, &["state", "history"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "r1  serial ?  2026-12-01T10:00:00Z
+Roblox keeps fewer revisions than rollout makes saves: in a live check, one for each hour. A revision's serial is not known until it is read.
+"
+    );
+
+    t.expect(Method::Get, "/state:listRevisions");
+    let result = run(&project, &["state", "history", "--json"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(value[0]["version"], "r1");
+    assert!(value[0]["serial"].is_null(), "{value}");
+}
+
 #[test]
 fn datastore_plan_reads_bindings_and_never_treats_state_as_a_section() {
     let project = remote_project("passes:\n  vip:\n    forSale: true\n");
@@ -755,14 +781,9 @@ fn push_reports_conflicts_without_overwriting_the_concurrent_state_or_the_source
 #[test]
 fn datastore_import_writes_only_remote_state_and_preserves_the_setting() {
     let project = remote_project("");
+    // Key-only import skips calls requiring the unavailable localization scopes.
     let t = FakeDataStore::default();
     t.expect(Method::Get, "/state");
-    t.json(
-        Method::Get,
-        "https://gameinternationalization.roblox.com/v1/source-language/games/100",
-        200,
-        json!({"languageCode": "en"}),
-    );
     t.json(
         Method::Get,
         CLOUD,
@@ -837,53 +858,8 @@ fn datastore_import_writes_only_remote_state_and_preserves_the_setting() {
             json!({"universeRegexes": []}),
         ),
         (
-            "https://gameinternationalization.roblox.com/v1/source-language/games/100",
-            json!({"languageCode": "en"}),
-        ),
-        (
-            "https://gameinternationalization.roblox.com/v1/game-thumbnails/games/100/images",
-            json!({"data": [{"languageCode": "en", "mediaAssets": []}]}),
-        ),
-        (
-            "https://gameinternationalization.roblox.com/v1/source-language/games/100",
-            json!({"languageCode": "en"}),
-        ),
-        (
-            "https://gameinternationalization.roblox.com/v1/supported-languages/games/100",
-            json!({"data": []}),
-        ),
-        (
-            "https://gameinternationalization.roblox.com/v1/source-language/games/100",
-            json!({"languageCode": "en"}),
-        ),
-        (
-            "https://gameinternationalization.roblox.com/v1/name-description/games/100",
-            json!({"data": []}),
-        ),
-        // The list of translators, once for each of its three kinds.
-        (
-            "https://translationroles.roblox.com/v1/game-localization-roles/games/100/roles/translator/assignees",
-            json!({"data": []}),
-        ),
-        (
-            "https://translationroles.roblox.com/v1/game-localization-roles/games/100/roles/translator/assignees",
-            json!({"data": []}),
-        ),
-        (
-            "https://translationroles.roblox.com/v1/game-localization-roles/games/100/roles/translator/assignees",
-            json!({"data": []}),
-        ),
-        (
             "https://apis.roblox.com/analytics-custom-dashboards/v1/universes/100/custom-dashboards",
             json!({"dashboards": []}),
-        ),
-        (
-            "https://gameinternationalization.roblox.com/v1/source-language/games/100",
-            json!({"languageCode": "en"}),
-        ),
-        (
-            "https://apis.roblox.com/legacy-game-internationalization/v1/game-icon/games/100",
-            json!({"data": []}),
         ),
     ] {
         t.json(Method::Get, url, 200, body);

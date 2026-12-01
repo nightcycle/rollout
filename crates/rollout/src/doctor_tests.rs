@@ -526,6 +526,7 @@ fn json_is_only_the_engine_report_plus_environment_universe_overlays_and_health(
             {"name": "event-create-required", "origin": "built-in", "active": true},
             {"name": "legacy-settings-text", "origin": "built-in", "active": true},
             {"name": "localization-reads-cookie", "origin": "built-in", "active": true},
+            {"name": "localization-scope-not-offered", "origin": "built-in", "active": true},
             {"name": "log-rule-list-status", "origin": "built-in", "active": true},
             {"name": "place-list-items", "origin": "built-in", "active": true},
             {"name": "public-reads", "origin": "built-in", "active": true},

@@ -11,7 +11,8 @@ example-label: es
 # Roblox answers with a row for the source language too, holding the experience's own name and
 # description (seen live on 2026-12-01). It is left out here: those are experience.name and
 # experience.description.
-# With an API key the list and the language each need the universe.localization:read scope.
+# No API key can read these: Roblox's document asks for a scope that Roblox does not offer to a
+# key (overlays/localization-scope-not-offered.yml). They are read with the cookie.
 list:
   op: GET gameinternationalization/v1/name-description/games/{gameId}
   params: { gameId: $experience.id }

@@ -844,11 +844,11 @@ mod doubt_tests {
 
     use super::*;
 
-    const GENRE: &str = "Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns.";
+    const PLAYER: &str = "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.";
     const ALT: &str = "Roblox's document says this call refuses the source language (error 26, You can't update translations for source language).";
 
     fn definitions() -> Vec<Definition> {
-        ["experience", "thumbnail"]
+        ["experience", "thumbnail", "playerAttribute"]
             .iter()
             .map(|kind| builtin_definition(kind).unwrap().unwrap())
             .collect()
@@ -907,18 +907,18 @@ mod doubt_tests {
     #[test]
     fn an_update_that_writes_a_property_in_doubt_says_why_under_the_change() {
         let plan = plan_of(vec![resource(
-            "experience",
-            "experience",
+            "playerAttributes.skill",
+            "playerAttribute",
             Action::Update,
             vec![
-                change("genre", Some(json!("all")), json!("fps")),
+                change("defaultValue.numericValue", Some(json!(1000)), json!(1200)),
                 change("name", Some(json!("Old")), json!("New")),
             ],
         )]);
         assert_eq!(
             text(&plan),
             format!(
-                "rollout plan: production (universe 100)\n\n~ experience\n    genre: all \u{2192} fps\n        in doubt: {GENRE}\n    name: Old \u{2192} New\n\nPlan: 1 to update.\n{DOUBT_NOTE}\n"
+                "rollout plan: production (universe 100)\n\n~ playerAttributes.skill\n    defaultValue.numericValue: 1000 \u{2192} 1200\n        in doubt: {PLAYER}\n    name: Old \u{2192} New\n\nPlan: 1 to update.\n{DOUBT_NOTE}\n"
             )
         );
         assert_eq!(
@@ -976,18 +976,18 @@ mod doubt_tests {
     #[test]
     fn json_carries_the_doubt_on_the_change_that_has_one() {
         let plan = plan_of(vec![resource(
-            "experience",
-            "experience",
+            "playerAttributes.skill",
+            "playerAttribute",
             Action::Update,
             vec![
-                change("genre", Some(json!("all")), json!("fps")),
+                change("defaultValue.numericValue", Some(json!(1000)), json!(1200)),
                 change("name", Some(json!("Old")), json!("New")),
             ],
         )]);
         let mut value = plan_json(&plan, "production", &Undocumented::new());
         add_doubts(&mut value, &plan, &definitions());
         let changes = &value["resources"][0]["changes"];
-        assert_eq!(changes[0]["doubt"], json!(GENRE));
+        assert_eq!(changes[0]["doubt"], json!(PLAYER));
         assert!(changes[1].get("doubt").is_none());
     }
 }
@@ -999,7 +999,6 @@ mod caution_tests {
 
     use super::*;
 
-    const AVATAR_DOUBT: &str = "Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns.";
     const AVATAR: &str = "Roblox's document lists, among this change's errors, a failure to shut down all instances of the game after changing the avatar type, which suggests the change shuts its servers down.";
     const VOICE: &str =
         "Roblox's document says updating this value will not affect active servers.";
@@ -1076,7 +1075,7 @@ mod caution_tests {
     const HEAD: &str = "rollout plan: production (universe 100)\n\n";
 
     #[test]
-    fn an_update_says_the_caution_under_the_change_and_after_its_doubt() {
+    fn an_update_says_the_caution_without_the_settled_avatar_doubt() {
         let plan = plan_of(vec![resource(
             "experience",
             "experience",
@@ -1090,7 +1089,7 @@ mod caution_tests {
         assert_eq!(
             text(&plan),
             format!(
-                "{HEAD}~ experience\n    avatar.type: r6 \u{2192} r15\n        in doubt: {AVATAR_DOUBT}\n        caution: {AVATAR}\n    voiceChat: false \u{2192} true\n        caution: {VOICE}\n    name: Old \u{2192} New\n\nPlan: 1 to update.\n{DOUBT_NOTE}\n"
+                "{HEAD}~ experience\n    avatar.type: r6 \u{2192} r15\n        caution: {AVATAR}\n    voiceChat: false \u{2192} true\n        caution: {VOICE}\n    name: Old \u{2192} New\n\nPlan: 1 to update.\n"
             )
         );
     }
@@ -1154,7 +1153,7 @@ mod caution_tests {
             "places.main",
             "place",
             Action::Update,
-            vec![change("maxPlayers", Some(json!(1)), json!(2))],
+            vec![change("reservedSlots", Some(json!(1)), json!(2))],
         )]);
         let shown = text(&plan);
         assert!(!shown.contains("caution"), "{shown}");
@@ -1180,7 +1179,7 @@ mod caution_tests {
         let value = json_of(&plan);
         let changes = &value["resources"][0]["changes"];
         assert_eq!(changes[0]["caution"], json!(AVATAR));
-        assert_eq!(changes[0]["doubt"], json!(AVATAR_DOUBT));
+        assert!(changes[0].get("doubt").is_none());
         assert!(changes[1].get("caution").is_none());
         assert_eq!(value["resources"][1]["caution"], json!(SECRET));
     }

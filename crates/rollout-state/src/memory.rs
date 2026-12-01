@@ -104,7 +104,7 @@ impl StateStore for MemoryStore {
             .rev()
             .map(|(version, state)| Revision {
                 version: version.clone(),
-                serial: state.serial,
+                serial: Some(state.serial),
                 written_at: state.written_at.clone(),
                 written_by: state.written_by.clone(),
             })

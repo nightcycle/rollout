@@ -448,7 +448,7 @@ impl StateStore for FileStore {
             };
             revisions.push(Revision {
                 version: version.to_owned(),
-                serial: state.serial,
+                serial: Some(state.serial),
                 written_at: state.written_at,
                 written_by: state.written_by,
             });

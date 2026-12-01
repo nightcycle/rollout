@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-24 kinds, 178 properties: 148 documented, 30 probed, 0 verified, 9 in doubt.
+24 kinds, 178 properties: 105 documented, 24 probed, 49 verified, 19 in doubt.
 
 #### `experience`
 
@@ -55,7 +55,7 @@ Can be updated. rollout cannot list this kind. rollout cannot create one. Removi
 | `description` | string | ❌ | ✅ | ❌ | probed |
 | `visibility` | enum | ✅ | ✅ | ✅ | probed |
 | `active` | boolean | ✅ | ✅ | ✅ | probed |
-| `devices` | flags | ✅ | ✅ | ✅ | probed |
+| `devices` | flags | ✅ | ✅ | ✅ | verified |
 | `voiceChat` | boolean | ✅ | ✅ | ✅ | probed |
 | `privateServers.price` | integer | ✅ | ✅ | ✅ | documented |
 | `socialLinks.facebook.title` | string | ✅ | ✅ | ✅ | documented |
@@ -64,8 +64,8 @@ Can be updated. rollout cannot list this kind. rollout cannot create one. Removi
 | `socialLinks.twitter.uri` | string | ✅ | ✅ | ✅ | documented |
 | `socialLinks.youtube.title` | string | ✅ | ✅ | ✅ | documented |
 | `socialLinks.youtube.uri` | string | ✅ | ✅ | ✅ | documented |
-| `socialLinks.twitch.title` | string | ✅ | ✅ | ✅ | documented |
-| `socialLinks.twitch.uri` | string | ✅ | ✅ | ✅ | documented |
+| `socialLinks.twitch.title` | string | ✅ | ✅ | ✅ | verified |
+| `socialLinks.twitch.uri` | string | ✅ | ✅ | ✅ | verified |
 | `socialLinks.discord.title` | string | ✅ | ✅ | ✅ | documented |
 | `socialLinks.discord.uri` | string | ✅ | ✅ | ✅ | documented |
 | `socialLinks.robloxGroup.title` | string | ✅ | ✅ | ✅ | documented |
@@ -76,11 +76,11 @@ Can be updated. rollout cannot list this kind. rollout cannot create one. Removi
 | `owner.user` | string | ❌ | ✅ | ❌ | documented |
 | `owner.group` | string | ❌ | ✅ | ❌ | documented |
 | `startPlace` | string | ❌ | ✅ | ❌ | probed |
-| `genre` | enum | 🍪 | 🍪 | 🍪 | probed, in doubt |
-| `avatar.type` | enum | 🍪 | 🍪 | 🍪 | probed, in doubt |
-| `avatar.animation` | enum | 🍪 | 🍪 | 🍪 | probed, in doubt |
-| `avatar.collision` | enum | 🍪 | 🍪 | 🍪 | probed, in doubt |
-| `avatar.jointPositioning` | enum | 🍪 | 🍪 | 🍪 | probed, in doubt |
+| `genre` | enum | 🍪 | 🍪 | 🍪 | verified |
+| `avatar.type` | enum | 🍪 | 🍪 | 🍪 | probed |
+| `avatar.animation` | enum | 🍪 | 🍪 | 🍪 | probed |
+| `avatar.collision` | enum | 🍪 | 🍪 | 🍪 | verified |
+| `avatar.jointPositioning` | enum | 🍪 | 🍪 | 🍪 | probed |
 | `friendsOnly` | boolean | 🍪 | 🍪 | 🍪 | probed |
 | `paidAccess.enabled` | boolean | 🍪 | 🍪 | 🍪 | probed |
 | `paidAccess.price` | integer | 🍪 | 🍪 | 🍪 | probed |
@@ -91,7 +91,7 @@ Can be updated. rollout cannot list this kind. rollout cannot create one. Removi
 | `promotionalText` | string | 🍪 | 🍪 | 🍪 | probed |
 | `archived` | boolean | 🍪 | 🍪 | 🍪 | probed |
 | `teamCreate` | boolean | ✅ | ✅ | ✅ | probed |
-| `sourceLanguage` | string | ✅ | ✅ | ✅ | documented |
+| `sourceLanguage` | string | 🍪 | 🍪 | ✅ | documented |
 | `icon` | file | ✅ | ✅ | ✅ | documented, in doubt |
 
 #### `places`
@@ -102,11 +102,11 @@ Can be listed and updated. rollout cannot create one. Removing one only drops it
 |---|---|---|---|---|---|
 | `name` | string | ✅ | ✅ | ✅ | probed |
 | `description` | string | ✅ | ✅ | ✅ | probed |
-| `maxPlayers` | integer | ✅ | ✅ | ✅ | probed |
+| `maxPlayers` | integer | ✅ | ✅ | ✅ | verified |
 | `serverFill` | enum | 🍪 | 🍪 | 🍪 | probed |
-| `reservedSlots` | integer | 🍪 | 🍪 | 🍪 | probed |
+| `reservedSlots` | integer | 🍪 | 🍪 | 🍪 | verified |
 | `allowCopying` | boolean | 🍪 | 🍪 | 🍪 | probed |
-| `file` | file | ✅ | ✅ | ✅ | probed |
+| `file` | file | ✅ | ✅ | ✅ | verified |
 
 #### `passes`
 
@@ -114,13 +114,13 @@ Can be listed, created and updated. Removing one sets `forSale` to `false`.
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `name` | string | ✅ | ✅ | ✅ | documented |
-| `description` | string | ✅ | ✅ | ✅ | documented |
-| `forSale` | boolean | ✅ | ✅ | ✅ | documented |
-| `price` | integer | ✅ | ✅ | ✅ | documented |
+| `name` | string | ✅ | ✅ | ✅ | verified |
+| `description` | string | ✅ | ✅ | ✅ | verified |
+| `forSale` | boolean | ✅ | ✅ | ✅ | verified |
+| `price` | integer | ✅ | ✅ | ✅ | verified |
 | `regionalPricing` | boolean | ✅ | ✅ | ✅ | documented |
 | `trial` | boolean | ✅ | ✅ | ✅ | documented |
-| `icon` | file | ✅ | ✅ | ✅ | documented |
+| `icon` | file | ✅ | ✅ | ✅ | verified |
 
 #### `products`
 
@@ -128,12 +128,12 @@ Can be listed, created and updated. Removing one sets `forSale` to `false`.
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `name` | string | ✅ | ✅ | ✅ | documented |
-| `description` | string | ✅ | ✅ | ✅ | documented |
-| `forSale` | boolean | ✅ | ✅ | ✅ | documented |
-| `price` | integer | ✅ | ✅ | ✅ | documented |
+| `name` | string | ✅ | ✅ | ✅ | verified |
+| `description` | string | ✅ | ✅ | ✅ | verified |
+| `forSale` | boolean | ✅ | ✅ | ✅ | verified |
+| `price` | integer | ✅ | ✅ | ✅ | verified |
 | `regionalPricing` | boolean | ✅ | ✅ | ✅ | documented |
-| `icon` | file | ✅ | ✅ | ✅ | documented |
+| `icon` | file | ✅ | ✅ | ✅ | verified |
 
 #### `badges`
 
@@ -141,10 +141,10 @@ Can be listed, created and updated. Removing one sets `enabled` to `false`.
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `name` | string | ✅ | ✅ | ✅ | documented |
-| `description` | string | ✅ | ✅ | ✅ | documented |
-| `enabled` | boolean | ✅ | ✅ | ✅ | documented |
-| `icon` | file | ✅ | ✅ | ✅ | documented |
+| `name` | string | ✅ | ✅ | ✅ | verified |
+| `description` | string | ✅ | ✅ | ✅ | verified |
+| `enabled` | boolean | ✅ | ✅ | ✅ | verified |
+| `icon` | file | ✅ | ✅ | ✅ | verified |
 
 #### `secrets`
 
@@ -160,8 +160,8 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `name` | string | ✅ | ✅ | ✅ | documented |
-| `content` | string | ✅ | ✅ | ✅ | documented |
+| `name` | string | ✅ | ✅ | ✅ | verified |
+| `content` | string | ✅ | ✅ | ✅ | verified |
 
 #### `events`
 
@@ -169,13 +169,13 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `title` | string | ✅ | ✅ | ✅ | documented |
-| `subtitle` | string | ✅ | ✅ | ✅ | documented |
-| `description` | string | ✅ | ✅ | ✅ | documented |
+| `title` | string | ✅ | ✅ | ✅ | verified |
+| `subtitle` | string | ✅ | ✅ | ✅ | verified |
+| `description` | string | ✅ | ✅ | ✅ | verified |
 | `tagline` | string | ✅ | ✅ | ✅ | documented |
-| `startTime` | string | ✅ | ✅ | ✅ | documented |
-| `endTime` | string | ✅ | ✅ | ✅ | documented |
-| `visibility` | enum | ✅ | ✅ | ✅ | documented |
+| `startTime` | time | ✅ | ✅ | ✅ | verified |
+| `endTime` | time | ✅ | ✅ | ✅ | verified |
+| `visibility` | enum | ✅ | ✅ | ✅ | verified |
 | `featuringStatus` | enum | ✅ | ✅ | ✅ | documented |
 | `placeId` | integer | ✅ | ✅ | ✅ | documented |
 | `categories` | json | ✅ | ✅ | ✅ | documented |
@@ -191,17 +191,17 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `name` | string | ✅ | ✅ | ✅ (at creation) | documented |
-| `dataType` | enum | ✅ | ✅ | ✅ (at creation) | documented |
-| `defaultValue.boolValue` | boolean | ✅ | ✅ | ✅ | documented |
-| `defaultValue.numericValue` | number | ✅ | ✅ | ✅ | documented |
-| `defaultValue.stringValue` | string | ✅ | ✅ | ✅ | documented |
-| `defaultValue.type` | enum | ✅ | ✅ | ✅ | documented |
-| `valueLocation.locationCase` | enum | ✅ | ✅ | ✅ | documented |
-| `valueLocation.dataStoreName` | string | ✅ | ✅ | ✅ | documented |
-| `valueLocation.scope` | string | ✅ | ✅ | ✅ | documented |
-| `valueLocation.keyTemplate` | string | ✅ | ✅ | ✅ | documented |
-| `valueLocation.valuePath` | string | ✅ | ✅ | ✅ | documented |
+| `name` | string | ✅ | ✅ | ✅ (at creation) | verified |
+| `dataType` | enum | ✅ | ✅ | ✅ (at creation) | verified |
+| `defaultValue.boolValue` | boolean | ✅ | ✅ | ✅ | documented, in doubt |
+| `defaultValue.numericValue` | number | ✅ | ✅ | ✅ | verified, in doubt |
+| `defaultValue.stringValue` | string | ✅ | ✅ | ✅ | documented, in doubt |
+| `defaultValue.type` | enum | ✅ | ✅ | ✅ | verified, in doubt |
+| `valueLocation.locationCase` | enum | ✅ | ✅ | ✅ | verified, in doubt |
+| `valueLocation.dataStoreName` | string | ✅ | ✅ | ✅ | verified, in doubt |
+| `valueLocation.scope` | string | ✅ | ✅ | ✅ | verified, in doubt |
+| `valueLocation.keyTemplate` | string | ✅ | ✅ | ✅ | verified, in doubt |
+| `valueLocation.valuePath` | string | ✅ | ✅ | ✅ | verified, in doubt |
 
 #### `serverAttributes`
 
@@ -211,12 +211,12 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 |---|---|---|---|---|---|
 | `name` | string | ✅ | ✅ | ✅ (at creation) | documented |
 | `dataType` | enum | ✅ | ✅ | ✅ (at creation) | documented |
-| `defaultValue.sourceCase` | enum | ✅ | ✅ | ✅ | documented |
-| `defaultValue.constant.boolValue` | boolean | ✅ | ✅ | ✅ | documented |
-| `defaultValue.constant.numericValue` | number | ✅ | ✅ | ✅ | documented |
-| `defaultValue.constant.stringValue` | string | ✅ | ✅ | ✅ | documented |
-| `defaultValue.constant.type` | enum | ✅ | ✅ | ✅ | documented |
-| `defaultValue.playerAttributeReference` | string | ✅ | ✅ | ✅ | documented |
+| `defaultValue.sourceCase` | enum | ✅ | ✅ | ✅ | documented, in doubt |
+| `defaultValue.constant.boolValue` | boolean | ✅ | ✅ | ✅ | documented, in doubt |
+| `defaultValue.constant.numericValue` | number | ✅ | ✅ | ✅ | documented, in doubt |
+| `defaultValue.constant.stringValue` | string | ✅ | ✅ | ✅ | documented, in doubt |
+| `defaultValue.constant.type` | enum | ✅ | ✅ | ✅ | documented, in doubt |
+| `defaultValue.playerAttributeReference` | string | ✅ | ✅ | ✅ | documented, in doubt |
 
 #### `scoringConfigurations`
 
@@ -224,11 +224,11 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `name` | string | ✅ | ✅ | ✅ | documented |
-| `weights.occupancy` | number | ✅ | ✅ | ✅ | documented |
+| `name` | string | ✅ | ✅ | ✅ | verified |
+| `weights.occupancy` | number | ✅ | ✅ | ✅ | verified |
 | `weights.age` | number | ✅ | ✅ | ✅ | documented |
 | `weights.language` | number | ✅ | ✅ | ✅ | documented |
-| `weights.latency` | number | ✅ | ✅ | ✅ | documented |
+| `weights.latency` | number | ✅ | ✅ | ✅ | verified |
 | `weights.preferredPlayers` | number | ✅ | ✅ | ✅ | documented |
 | `weights.voiceChat` | number | ✅ | ✅ | ✅ | documented |
 | `weights.deviceType` | number | ✅ | ✅ | ✅ | documented |
@@ -284,9 +284,9 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `image` | file | ✅ | ✅ | ✅ (at creation) | documented, in doubt |
-| `altText` | string | ✅ | ✅ | ✅ | documented, in doubt |
-| `state` | enum | ❌ | ✅ | ❌ | documented |
+| `image` | file | ✅ | 🍪 | ✅ (at creation) | documented, in doubt |
+| `altText` | string | 🍪 | 🍪 | ✅ | documented, in doubt |
+| `state` | enum | ❌ | 🍪 | ❌ | documented |
 
 #### `assets`
 
@@ -294,13 +294,13 @@ Can be created and updated. rollout cannot list this kind. Removing one only dro
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `type` | enum | ✅ | ✅ | ✅ (at creation) | documented |
-| `name` | string | ✅ | ✅ | ✅ | documented |
-| `description` | string | ✅ | ✅ | ✅ | documented |
+| `type` | enum | ✅ | ✅ | ✅ (at creation) | verified |
+| `name` | string | ✅ | ✅ | ✅ | verified |
+| `description` | string | ✅ | ✅ | ✅ | verified |
 | `creator.user` | string | ✅ | ✅ | ✅ (at creation) | documented |
 | `creator.group` | string | ✅ | ✅ | ✅ (at creation) | documented |
 | `file` | file | ✅ | ✅ | ✅ | documented, in doubt |
-| `state` | enum | ✅ | ✅ | ✅ | documented |
+| `state` | enum | ✅ | ✅ | ✅ | verified |
 | `moderation` | enum | ❌ | ✅ | ❌ | documented |
 
 #### `configs`
@@ -309,9 +309,9 @@ Can be created and updated. rollout cannot list this kind. Removing one only dro
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `entries` | json | ✅ | ✅ | ✅ | documented |
-| `conditionalRules.rules` | json | ✅ | ✅ | ✅ | documented |
-| `conditionalRules.rulesOrder` | json | ✅ | ✅ | ✅ | documented |
+| `entries` | json | ✅ | ✅ | ✅ | verified |
+| `conditionalRules.rules` | json | ✅ | ✅ | ✅ | verified |
+| `conditionalRules.rulesOrder` | json | ✅ | ✅ | ✅ | verified |
 | `configVersion` | integer | ❌ | ✅ | ❌ | documented |
 
 #### `languages`
@@ -320,7 +320,7 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `name` | string | ❌ | ✅ | ❌ | documented |
+| `name` | string | ❌ | 🍪 | ❌ | documented |
 | `automaticTranslation` | boolean | ✅ | ✅ | ✅ | documented |
 | `imageTranslation` | boolean | ✅ | ✅ | ✅ | documented |
 | `nameTranslation` | boolean | ✅ | ✅ | ✅ | documented |
@@ -331,8 +331,8 @@ Can be listed, created and updated. Removing one sets `name` to `""`, `descripti
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `name` | string | ✅ | ✅ | ✅ | documented |
-| `description` | string | ✅ | ✅ | ✅ | documented |
+| `name` | string | 🍪 | 🍪 | ✅ | documented |
+| `description` | string | 🍪 | 🍪 | ✅ | documented |
 
 #### `translators`
 
@@ -340,7 +340,7 @@ Can be listed and created. rollout cannot update one. Removing one calls Roblox,
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `name` | string | ❌ | ✅ | ❌ | documented |
+| `name` | string | ❌ | 🍪 | ❌ | documented |
 
 #### `translatorGroups`
 
@@ -348,7 +348,7 @@ Can be listed and created. rollout cannot update one. Removing one calls Roblox,
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `name` | string | ❌ | ✅ | ❌ | documented |
+| `name` | string | ❌ | 🍪 | ❌ | documented |
 
 #### `translatorGroupRoles`
 
@@ -356,7 +356,7 @@ Can be listed and created. rollout cannot update one. Removing one calls Roblox,
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `name` | string | ❌ | ✅ | ❌ | documented |
+| `name` | string | ❌ | 🍪 | ❌ | documented |
 
 #### `plugins`
 
@@ -393,12 +393,22 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 
 **In doubt.**
 
-- `experience.genre`: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns.
-- `experience.avatar.type`: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns.
-- `experience.avatar.animation`: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns.
-- `experience.avatar.collision`: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns.
-- `experience.avatar.jointPositioning`: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns.
 - `experience.icon`: Roblox's document says this upload refuses the source language (error 26, You can't update translations for source language), and it has no other upload for the source language.
+- `playerAttributes.defaultValue.boolValue`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
+- `playerAttributes.defaultValue.numericValue`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
+- `playerAttributes.defaultValue.stringValue`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
+- `playerAttributes.defaultValue.type`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
+- `playerAttributes.valueLocation.locationCase`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
+- `playerAttributes.valueLocation.dataStoreName`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
+- `playerAttributes.valueLocation.scope`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
+- `playerAttributes.valueLocation.keyTemplate`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
+- `playerAttributes.valueLocation.valuePath`: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried.
+- `serverAttributes.defaultValue.sourceCase`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
+- `serverAttributes.defaultValue.constant.boolValue`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
+- `serverAttributes.defaultValue.constant.numericValue`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
+- `serverAttributes.defaultValue.constant.stringValue`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
+- `serverAttributes.defaultValue.constant.type`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
+- `serverAttributes.defaultValue.playerAttributeReference`: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried.
 - `thumbnails.image`: Roblox's document says the upload, the order and the delete of a thumbnail each refuse the source language (errors 26 and 23, You can't update translations for source language). Its upload for the source language is another call, which rollout does not use yet.
 - `thumbnails.altText`: Roblox's document says this call refuses the source language (error 26, You can't update translations for source language).
 - `assets.file`: Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.

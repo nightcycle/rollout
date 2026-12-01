@@ -540,6 +540,21 @@ struct Work {
     blocked: bool,
     /// State changed since the last save.
     unsaved: bool,
+    /// What the plan read for each changed property before anything was written; `None` when the
+    /// property was not set on Roblox.
+    before: Vec<(String, Option<Value>)>,
+}
+
+impl Work {
+    /// What the property was before the writes: `Some(None)` when it was not set, and `None` when
+    /// nothing says.
+    fn before_write(&self, name: &str) -> Option<Option<Value>> {
+        match self.before.iter().find(|(n, _)| n == name) {
+            Some((_, from)) => Some(from.clone()),
+            None if self.created => Some(None),
+            None => None,
+        }
+    }
 }
 
 struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
@@ -939,6 +954,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let mut result = unchanged(rp);
         let mut work = Work {
             desired: rp.desired.clone(),
+            before: rp
+                .changes
+                .iter()
+                .map(|c| (c.name.clone(), c.from.clone()))
+                .collect(),
             ..Work::default()
         };
         let input = self.input;
@@ -2296,8 +2316,25 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             );
             match compare(property, desired, &observed) {
                 Difference::Same => {}
-                Difference::Changed { .. } => {
-                    unconfirmed(result, name, UNCONFIRMED_REASON.to_owned());
+                Difference::Changed { from, .. } => {
+                    let reason = match (from, work.before_write(name)) {
+                        // Roblox kept something other than what was written, and other than
+                        // what it had: it stored the value in its own form.
+                        (Some(stored), Some(before))
+                            if compare(
+                                property,
+                                before.as_ref().unwrap_or(&Value::Null),
+                                &observed,
+                            ) != Difference::Same =>
+                        {
+                            format!(
+                                "Roblox stored {}, not what was written; put that in rollout.yml to settle it",
+                                show_value(&stored)
+                            )
+                        }
+                        _ => UNCONFIRMED_REASON.to_owned(),
+                    };
+                    unconfirmed(result, name, reason);
                 }
                 Difference::Unknown => {
                     unconfirmed(result, name, unknown_reason(definition, name, &sources));
@@ -2454,3 +2491,23 @@ fn sha256_hex(data: &[u8]) -> String {
 
 #[cfg(test)]
 mod tests;
+
+/// A value as the plan prints it: a plain word bare, a list as its items, anything else as JSON.
+fn show_value(value: &Value) -> String {
+    fn is_path(text: &str) -> bool {
+        !text.is_empty()
+            && text
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
+    }
+    match value {
+        Value::String(text) if is_path(text) && serde_json::from_str::<Value>(text).is_err() => {
+            text.clone()
+        }
+        Value::Array(items) => format!(
+            "[{}]",
+            items.iter().map(show_value).collect::<Vec<_>>().join(", ")
+        ),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}

@@ -684,8 +684,48 @@ fn build_call(
                 root.set_path(pointer, &shape.remap(path), value, true)
                     .map_err(|e| format!("target `{name}`: {e}"))?;
             }
+            // When every property written under one top-level field of a masked body is being
+            // unset, the field itself is sent as null: Roblox refuses an object of nulls.
+            let nulled: Vec<String> = if target.mask.is_some() {
+                let mut fields: Vec<String> = Vec::new();
+                for path in &entry_paths {
+                    let Some(first) = path.first() else { continue };
+                    if path.len() > 1 && !is_position(first) && !fields.contains(first) {
+                        fields.push(first.clone());
+                    }
+                }
+                fields.retain(|field| {
+                    let own = entries
+                        .iter()
+                        .zip(&entry_paths)
+                        .filter(|(_, path)| path.first() == Some(field));
+                    own.clone().all(|(entry, path)| {
+                        entry.value.is_null()
+                            && path.len() > 1
+                            && !path.iter().any(|s| is_position(s))
+                    }) && !fixed_paths.iter().any(|path| path.first() == Some(field))
+                });
+                fields
+            } else {
+                Vec::new()
+            };
+            for field in &nulled {
+                root.set_path(
+                    &format!("/{field}"),
+                    std::slice::from_ref(field),
+                    Value::Null,
+                    true,
+                )
+                .map_err(|e| format!("target `{name}`: {e}"))?;
+            }
             let mut mask: Vec<String> = Vec::new();
             for (entry, path) in entries.iter().zip(&entry_paths) {
+                if path.first().is_some_and(|first| nulled.contains(first)) && path.len() > 1 {
+                    if !mask.contains(&path[0]) {
+                        mask.push(path[0].clone());
+                    }
+                    continue;
+                }
                 root.set_path(entry.pointer, &shape.remap(path), entry.value.clone(), true)
                     .map_err(|e| format!("target `{name}`: {e}"))?;
                 if let Some(first) = segments(entry.pointer).into_iter().next()

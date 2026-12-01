@@ -163,7 +163,7 @@ fn list_auth_filters_add_up() {
         n
     };
     let (key, cookie, public) = (count("key"), count("cookie"), count("public"));
-    assert_eq!((key, cookie, public), (467, 412, 79));
+    assert_eq!((key, cookie, public), (441, 438, 79));
     assert!(key > 0 && cookie > 0 && public > 0);
     assert_eq!(key + cookie + public, 958);
 }
@@ -748,6 +748,7 @@ fn patch_check_lists_builtin_origin_reason_and_active_status() {
         "event-create-required",
         "legacy-settings-text",
         "localization-reads-cookie",
+        "localization-scope-not-offered",
     ] {
         assert!(
             result
@@ -755,7 +756,7 @@ fn patch_check_lists_builtin_origin_reason_and_active_status() {
                 .contains(&format!("{name} (built-in): active - "))
         );
     }
-    assert_eq!(result.out().lines().count(), 8);
+    assert_eq!(result.out().lines().count(), 9);
     // Built-in overlays are listed in file-name order.
     let first = rollout_overlay::builtin().unwrap()[0].name.clone();
     assert!(
@@ -782,7 +783,7 @@ public-reads (built-in): active - "
 }
 
 #[test]
-fn localization_reads_accept_cookie_only_and_prefer_key_when_both_are_set() {
+fn localization_reads_use_cookie_even_when_a_key_is_available() {
     for id in [
         "GET gameinternationalization/v1/name-description/games/{gameId}",
         "GET gameinternationalization/v1/source-language/games/{gameId}",
@@ -803,14 +804,11 @@ fn localization_reads_accept_cookie_only_and_prefer_key_when_both_are_set() {
             assert_eq!(result.code, 0, "{id}: {}", result.err);
             let requests = result.requests();
             assert_eq!(requests.len(), 1);
-            assert_eq!(
-                header(&requests[0], "x-api-key"),
-                key_available.then_some(KEY)
-            );
+            assert_eq!(header(&requests[0], "x-api-key"), None);
             let expected_cookie = format!(".ROBLOSECURITY={COOKIE}");
             assert_eq!(
                 header(&requests[0], "cookie"),
-                (!key_available).then_some(expected_cookie.as_str())
+                Some(expected_cookie.as_str())
             );
         }
     }

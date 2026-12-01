@@ -66,6 +66,7 @@ properties:
   # of its enum, less `Unspecified`: the spec does not say which types an upload accepts, it only
   # links to a guide, so some of these will be refused by Roblox.
   type:
+    verified: verified
     type: enum
     read: main:/assetType
     write: create:/request/assetType
@@ -161,10 +162,12 @@ properties:
       - { name: computeFunction, wire: ComputeFunction }
       - { name: voice, wire: Voice }
   name:
+    verified: verified
     type: string
     read: main:/displayName
     write: [create:/request/displayName, main:/request/displayName]
   description:
+    verified: verified
     type: string
     read: main:/description
     write: [create:/request/description, main:/request/description]
@@ -194,6 +197,7 @@ properties:
         location: /location
     doubt: "Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way."
   state:
+    verified: verified
     type: enum
     read: main:/state
     write-when: { archived: archive, active: restore }

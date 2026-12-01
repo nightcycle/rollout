@@ -8,7 +8,8 @@ example-label: 156
 
 # The label is the role's ID, such as 156.
 # Assignee IDs can collide across types; see translators and translatorGroups.
-# With an API key the list needs the universe.localization:read scope.
+# No API key can read the list: Roblox's document asks for a scope that Roblox does not offer to a
+# key (overlays/localization-scope-not-offered.yml). It is read with the cookie.
 list:
   op: GET translationroles/v1/game-localization-roles/games/{gameId}/roles/{role}/assignees
   params: { gameId: $experience.id, role: translator }

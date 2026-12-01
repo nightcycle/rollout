@@ -26,6 +26,8 @@ update:
     op: PATCH apis/matchmaking-api/v1/matchmaking/player-attribute/{attributeId}
     params: { attributeId: $id }
     body: json
+    # A changed-field-only update answered 500, seen live on 2026-12-01.
+    whole: true
     fixed: { /attributeId: $id }
 
 # The spec does not say a delete can be undone.
@@ -36,10 +38,12 @@ remove:
 
 properties:
   name:
+    verified: verified
     type: string
     read: item:/name
     write: create:/name
   dataType:
+    verified: verified
     type: enum
     read: item:/dataType
     write: create:/dataType
@@ -52,43 +56,59 @@ properties:
     type: boolean
     read: item:/defaultValue/boolValue
     write: [create:/defaultValue/boolValue, main:/defaultValue/boolValue]
+    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
   defaultValue.numericValue:
+    verified: verified
     type: number
     read: item:/defaultValue/numericValue
     write: [create:/defaultValue/numericValue, main:/defaultValue/numericValue]
+    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
   defaultValue.stringValue:
     type: string
     read: item:/defaultValue/stringValue
     write: [create:/defaultValue/stringValue, main:/defaultValue/stringValue]
+    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
   defaultValue.type:
+    verified: verified
     type: enum
     read: item:/defaultValue/type
     write: [create:/defaultValue/type, main:/defaultValue/type]
+    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
     values:
       - { name: Invalid }
       - { name: Bool }
       - { name: Number }
       - { name: String }
   valueLocation.locationCase:
+    verified: verified
     type: enum
     read: item:/attributeValueLocation/locationCase
     write: [create:/attributeValueLocation/locationCase, main:/attributeValueLocation/locationCase]
+    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
     values:
       - { name: Invalid }
       - { name: DataStoreLocation }
   valueLocation.dataStoreName:
+    verified: verified
     type: string
     read: item:/attributeValueLocation/dataStoreLocation/dataStoreName
     write: [create:/attributeValueLocation/dataStoreLocation/dataStoreName, main:/attributeValueLocation/dataStoreLocation/dataStoreName]
+    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
   valueLocation.scope:
+    verified: verified
     type: string
     read: item:/attributeValueLocation/dataStoreLocation/scope
     write: [create:/attributeValueLocation/dataStoreLocation/scope, main:/attributeValueLocation/dataStoreLocation/scope]
+    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
   valueLocation.keyTemplate:
+    verified: verified
     type: string
     read: item:/attributeValueLocation/dataStoreLocation/keyTemplate
     write: [create:/attributeValueLocation/dataStoreLocation/keyTemplate, main:/attributeValueLocation/dataStoreLocation/keyTemplate]
+    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."
   valueLocation.valuePath:
+    verified: verified
     type: string
     read: item:/attributeValueLocation/dataStoreLocation/valuePath
     write: [create:/attributeValueLocation/dataStoreLocation/valuePath, main:/attributeValueLocation/dataStoreLocation/valuePath]
+    doubt: "A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried."

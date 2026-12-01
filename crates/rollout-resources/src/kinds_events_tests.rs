@@ -820,6 +820,112 @@ fn scoring_calls() {
 }
 
 #[test]
+fn matchmaking_updates_require_and_can_send_every_writable_field_together() {
+    let examples = [
+        (
+            player(),
+            desired(&[
+                ("defaultValue.boolValue", json!(false)),
+                ("defaultValue.numericValue", json!(1200)),
+                ("defaultValue.stringValue", json!("")),
+                ("defaultValue.type", json!("Number")),
+                ("valueLocation.locationCase", json!("DataStoreLocation")),
+                ("valueLocation.dataStoreName", json!("Ratings")),
+                ("valueLocation.scope", json!("global")),
+                ("valueLocation.keyTemplate", json!("{userId}")),
+                ("valueLocation.valuePath", json!("elo")),
+            ]),
+        ),
+        (
+            server(),
+            desired(&[
+                ("defaultValue.sourceCase", json!("Constant")),
+                ("defaultValue.constant.boolValue", json!(false)),
+                ("defaultValue.constant.numericValue", json!(0)),
+                ("defaultValue.constant.stringValue", json!("us")),
+                ("defaultValue.constant.type", json!("String")),
+                ("defaultValue.playerAttributeReference", json!("p1")),
+            ]),
+        ),
+        (
+            scoring(),
+            desired(&[
+                ("name", json!("Casual Play")),
+                ("weights.occupancy", json!(2)),
+                ("weights.age", json!(0)),
+                ("weights.language", json!(0)),
+                ("weights.latency", json!(1.5)),
+                ("weights.preferredPlayers", json!(3)),
+                ("weights.voiceChat", json!(0)),
+                ("weights.deviceType", json!(0)),
+                ("weights.playHistory", json!(0)),
+                ("weights.textChat", json!(0)),
+            ]),
+        ),
+    ];
+    let spec = Spec::embedded().unwrap();
+    for (definition, values) in examples {
+        let target = &definition.update[0].1;
+        assert!(target.whole && target.mask.is_none(), "{}", definition.kind);
+        assert!(validate(&definition, &spec).is_empty());
+        let names: Vec<_> = values.iter().map(|(name, _)| name.as_str()).collect();
+        let writers: Vec<_> = definition
+            .properties
+            .iter()
+            .filter(|(_, property)| property.write.iter().any(|write| write.target == "main"))
+            .map(|(name, property)| {
+                assert!(!property.read.is_empty(), "{}.{name}", definition.kind);
+                name.as_str()
+            })
+            .collect();
+        assert_eq!(writers, names);
+        for name in &names {
+            let companions: Vec<_> = names
+                .iter()
+                .copied()
+                .filter(|other| other != name)
+                .collect();
+            assert_eq!(
+                written_together(&definition, name),
+                companions,
+                "{}.{name}",
+                definition.kind
+            );
+        }
+        let (calls, left) = plan_update(&definition, &values, &context()).unwrap();
+        assert!(left.is_empty());
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].properties, names);
+        for (name, value) in &values {
+            let write = definition
+                .property(name)
+                .unwrap()
+                .write
+                .iter()
+                .find(|write| write.target == "main")
+                .unwrap();
+            assert_eq!(
+                json_body(&calls[0].body).pointer(&write.pointer),
+                Some(value),
+                "{}.{name}",
+                definition.kind
+            );
+        }
+        if definition.kind == "scoringConfiguration" {
+            let name = definition.property("name").unwrap();
+            assert_eq!(
+                name.write
+                    .iter()
+                    .map(|write| write.target.as_str())
+                    .collect::<Vec<_>>(),
+                ["create", "main"]
+            );
+            assert_eq!(json_body(&calls[0].body)["name"], "Casual Play");
+        }
+    }
+}
+
+#[test]
 fn template_is_write_only() {
     let d = scoring();
     let p = &d

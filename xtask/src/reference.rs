@@ -438,6 +438,7 @@ fn sample(property: &PropertyDef) -> Result<Value, String> {
         PropertyKind::Integer => json!(1),
         PropertyKind::Number => json!(1.5),
         PropertyKind::Boolean => json!(true),
+        PropertyKind::Time => json!("2026-01-01T00:00:00Z"),
         PropertyKind::Enum { values } => json!(values.first().ok_or("An enum has no values")?.name),
         PropertyKind::Flags { members } => {
             json!([members.first().ok_or("A flags property has no members")?.0])

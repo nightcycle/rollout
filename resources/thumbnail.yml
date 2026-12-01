@@ -8,7 +8,8 @@ label:
   from: item:/mediaAssetAltText
 
 # Roblox keeps thumbnails per language. rollout manages the ones for the source language.
-# With an API key the list and the language each need the universe.localization:read scope.
+# No API key can read these: Roblox's document asks for a scope that Roblox does not offer to a
+# key (overlays/localization-scope-not-offered.yml). They are read with the cookie.
 list:
   op: GET gameinternationalization/v1/game-thumbnails/games/{gameId}/images
   params: { gameId: $experience.id }

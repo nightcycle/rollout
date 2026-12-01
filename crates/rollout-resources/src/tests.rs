@@ -1595,3 +1595,70 @@ fn contract_flag_member_must_be_boolean() {
         ]
     );
 }
+
+// ------------------------------------------------------------ times
+
+const TIME_PROPERTY: &str = "  p: { type: time, read: main:/p }\n";
+
+#[test]
+fn time_compares_as_instants() {
+    let property = single_property(TIME_PROPERTY);
+    let same = |desired: &str, live: &str| {
+        compare(&property, &json!(desired), &Observed::Known(json!(live))) == Difference::Same
+    };
+    assert!(same("2026-12-20T18:00:00Z", "2026-12-20T18:00:00+00:00"));
+    assert!(same("2026-12-20T13:00:00-05:00", "2026-12-20T18:00:00Z"));
+    assert!(same("2026-12-20T18:00:00Z", "2026-12-20T18:00:00.000Z"));
+    assert!(!same("2026-12-20T18:00:00Z", "2026-12-20T18:00:00.5Z"));
+    assert!(!same("2026-12-20T18:00:00Z", "2026-12-20T19:00:00Z"));
+    assert_eq!(
+        compare(
+            &property,
+            &json!("2026-12-20T18:00:00Z"),
+            &Observed::Known(json!("2026-12-20T19:00:00+00:00"))
+        ),
+        Difference::Changed {
+            from: Some(json!("2026-12-20T19:00:00+00:00")),
+            to: json!("2026-12-20T18:00:00Z")
+        }
+    );
+    assert_eq!(
+        compare(&property, &Value::Null, &Observed::Absent),
+        Difference::Same
+    );
+}
+
+#[test]
+fn time_project_value_must_be_a_time() {
+    let property = single_property(TIME_PROPERTY);
+    assert_eq!(
+        normalize_desired("p", &property, &json!("2026-12-20T18:00:00Z")),
+        Ok(json!("2026-12-20T18:00:00Z"))
+    );
+    assert_eq!(
+        normalize_desired("p", &property, &json!("2026-12-20T13:00:00-05:00")),
+        Ok(json!("2026-12-20T13:00:00-05:00"))
+    );
+    assert_eq!(
+        normalize_desired("p", &property, &Value::Null),
+        Ok(Value::Null)
+    );
+    for bad in [json!("next friday"), json!("2026-12-20"), json!(5)] {
+        let message = normalize_desired("p", &property, &bad).unwrap_err();
+        assert!(message.contains("RFC 3339"), "{message}");
+    }
+}
+
+#[test]
+fn time_live_value_that_is_not_a_time_is_unknown_with_a_warning() {
+    let (observed, warnings) = observe_one(TIME_PROPERTY, json!({"p": "soon"}));
+    assert_eq!(observed, Observed::Unknown);
+    assert_eq!(warnings.len(), 1);
+    let (observed, warnings) =
+        observe_one(TIME_PROPERTY, json!({"p": "2026-12-20T18:00:00+00:00"}));
+    assert_eq!(
+        observed,
+        Observed::Known(json!("2026-12-20T18:00:00+00:00"))
+    );
+    assert!(warnings.is_empty());
+}

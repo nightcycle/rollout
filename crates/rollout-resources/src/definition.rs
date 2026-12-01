@@ -179,6 +179,8 @@ pub enum PropertyKind {
     Integer,
     Number,
     Boolean,
+    /// An RFC 3339 date and time, written as the project wrote it and compared as an instant.
+    Time,
     /// A whole JSON value, with no schema for its contents.
     Json,
     Enum {
@@ -1161,6 +1163,7 @@ fn parse_property(
         "integer" => PropertyKind::Integer,
         "number" => PropertyKind::Number,
         "boolean" => PropertyKind::Boolean,
+        "time" => PropertyKind::Time,
         "json" => PropertyKind::Json,
         "enum" => {
             let values_loc = o.at("values");
@@ -1193,7 +1196,7 @@ fn parse_property(
             return invalid(
                 type_loc,
                 format!(
-                    "unknown type \"{other}\"; expected string, integer, number, boolean, enum, flags, file or json"
+                    "unknown type \"{other}\"; expected string, integer, number, boolean, time, enum, flags, file or json"
                 ),
             );
         }

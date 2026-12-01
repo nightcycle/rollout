@@ -443,7 +443,10 @@ async fn run_history(
         return Ok(());
     }
     for revision in &revisions {
-        let mut line = format!("{}  serial {}", revision.version, revision.serial);
+        let serial = revision
+            .serial
+            .map_or_else(|| "?".to_owned(), |serial| serial.to_string());
+        let mut line = format!("{}  serial {serial}", revision.version);
         if !revision.written_at.is_empty() {
             line.push_str("  ");
             line.push_str(&revision.written_at);
@@ -453,6 +456,13 @@ async fn run_history(
             line.push_str(&revision.written_by);
         }
         let _ = writeln!(out, "{line}");
+    }
+    // Only a data store lists a revision without its contents.
+    if revisions.iter().any(|revision| revision.serial.is_none()) {
+        let _ = writeln!(
+            out,
+            "Roblox keeps fewer revisions than rollout makes saves: in a live check, one for each hour. A revision's serial is not known until it is read."
+        );
     }
     Ok(())
 }

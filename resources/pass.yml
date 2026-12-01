@@ -36,19 +36,23 @@ remove: { set: { forSale: false } }
 
 properties:
   name:
+    verified: verified
     type: string
     read: main:/name
     write: [create:/name, main:/name]
   description:
+    verified: verified
     type: string
     read: main:/description
     write: [create:/description, main:/description]
     default: ""
   forSale:
+    verified: verified
     type: boolean
     read: main:/isForSale
     write: [create:/isForSale, main:/isForSale]
   price:
+    verified: verified
     type: integer
     read: main:/priceInformation/defaultPriceInRobux
     write: [create:/price, main:/price]
@@ -61,6 +65,7 @@ properties:
     read: main:/isTrialEnabled
     write: [create:/isTrialEnabled, main:/isTrialEnabled]
   icon:
+    verified: verified
     type: file
     read: main:/iconAssetId
     write: [create:/imageFile, main:/imageFile]

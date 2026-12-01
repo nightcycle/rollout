@@ -12,7 +12,7 @@ read:
     params: { universeId: $experience.id, repository: $id }
 
 # A repository with nothing published answers 404 to every read (seen live on 2026-12-01). Its
-# first publish is the same two calls as any other; whether Roblox accepts them is untested.
+# first publish uses the same two calls as any other and was accepted live on 2026-12-01.
 create:
   op: PUT apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft:overwrite
   params: { universeId: $experience.id, repository: $id }
@@ -50,14 +50,21 @@ remove: none
 # The published values read has bare entries; full and draft reads wrap values in metadata.
 properties:
   entries:
+    verified: verified
     type: json
     read: published:/entries
     write: [create:/entries, overwrite:/entries]
   conditionalRules.rules:
+    # With no rules, conditionalRules reads back as null, seen live on 2026-12-01.
+    default: {}
+    verified: verified
     type: json
     read: published:/conditionalRules/rules
     write: [create:/conditionalRules/rules, overwrite:/conditionalRules/rules]
   conditionalRules.rulesOrder:
+    # With no rules, conditionalRules reads back as null, seen live on 2026-12-01.
+    default: []
+    verified: verified
     type: json
     read: published:/conditionalRules/rulesOrder
     write: [create:/conditionalRules/rulesOrder, overwrite:/conditionalRules/rulesOrder]

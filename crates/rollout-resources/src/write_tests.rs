@@ -871,12 +871,13 @@ fn plan_update_writes_enums_as_wire_values_and_nulls_as_unset() {
     let changed = desired(&[("visibility", json!("public")), ("twitch", Value::Null)]);
     let (calls, _) = plan_update(&def, &changed, &ctx()).unwrap();
     // Nested pointers build nested objects; null is written and masked by its first segment.
+    // A field whose every written property is null is sent as null itself.
     assert_eq!(
         json_body(&calls[0]),
         &json!({
             "displayName": "fixed",
             "visibility": "PUBLIC",
-            "twitchSocialLink": { "title": null }
+            "twitchSocialLink": null
         })
     );
     assert_eq!(
@@ -1855,4 +1856,57 @@ fn whole_is_refused_with_a_mask_and_outside_update() {
         .unwrap_err()
         .to_string();
     assert!(error.contains("create.whole"), "{error}");
+}
+
+#[test]
+fn unsetting_every_property_of_a_masked_field_sends_the_field_as_null() {
+    let definition = Definition::from_yaml_str(LINKS).unwrap();
+    let both = desired(&[
+        ("twitchTitle", Value::Null),
+        ("twitchUri", Value::Null),
+        ("visibility", json!("v")),
+    ]);
+    let (calls, _) = plan_update(&definition, &both, &ctx()).unwrap();
+    assert_eq!(
+        json_body(&calls[0]),
+        &json!({ "twitchSocialLink": null, "visibility": "v" })
+    );
+    assert_eq!(
+        calls[0].params.get("updateMask"),
+        Some(&json!("visibility,twitchSocialLink"))
+    );
+    let only = desired(&[("twitchTitle", Value::Null), ("twitchUri", Value::Null)]);
+    let (calls, _) = plan_update(&definition, &only, &ctx()).unwrap();
+    assert_eq!(json_body(&calls[0]), &json!({ "twitchSocialLink": null }));
+    assert_eq!(
+        calls[0].params.get("updateMask"),
+        Some(&json!("twitchSocialLink"))
+    );
+}
+
+#[test]
+fn unsetting_one_of_two_properties_of_a_masked_field_sends_an_object() {
+    let definition = Definition::from_yaml_str(LINKS).unwrap();
+    let mixed = desired(&[("twitchTitle", Value::Null), ("twitchUri", json!("u"))]);
+    let (calls, _) = plan_update(&definition, &mixed, &ctx()).unwrap();
+    assert_eq!(
+        json_body(&calls[0]),
+        &json!({ "twitchSocialLink": { "title": null, "uri": "u" } })
+    );
+    assert_eq!(
+        calls[0].params.get("updateMask"),
+        Some(&json!("twitchSocialLink"))
+    );
+}
+
+#[test]
+fn a_target_without_a_mask_keeps_nested_nulls() {
+    let text = "kind: thing\nsingleton: true\nread:\n  m: { op: GET x/ID }\nupdate:\n  main: { op: PATCH x/ID, params: { id: $id }, body: json }\nproperties:\n  a: { type: string, write: 'main:/f/a' }\n  b: { type: string, write: 'main:/f/b' }\n";
+    let definition = Definition::from_yaml_str(text).unwrap();
+    let both = desired(&[("a", Value::Null), ("b", Value::Null)]);
+    let (calls, _) = plan_update(&definition, &both, &ctx()).unwrap();
+    assert_eq!(
+        json_body(&calls[0]),
+        &json!({ "f": { "a": null, "b": null } })
+    );
 }

@@ -18,7 +18,7 @@ This is a singleton: it has no label, and its properties go directly under the s
 rollout cannot create one.
 Leaving this singleton out of the project removes nothing.
 rollout does not manage the order of items.
-It needs the experience's source language; with an API key this needs the `universe.localization:read` scope.
+It needs the experience's source language.
 
 ```yaml
 experience:
@@ -98,11 +98,11 @@ experience:
 | `owner.user` | string |  |  | read-only; Roblox leaves it out while unset |
 | `owner.group` | string |  |  | read-only; Roblox leaves it out while unset |
 | `startPlace` | string |  |  | read-only |
-| `genre` | enum | `all`, `adventure`, `building`, `comedy`, `fighting`, `fps`, `horror`, `medieval`, `military`, `naval`, `rpg`, `sciFi`, `sports`, `townAndCity`, `western` |  | needs a cookie to read; needs a cookie to write; in doubt: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns. |
-| `avatar.type` | enum | `r6`, `r15`, `playerChoice` |  | needs a cookie to read; needs a cookie to write; in doubt: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns.; caution: Roblox's document lists, among this change's errors, a failure to shut down all instances of the game after changing the avatar type, which suggests the change shuts its servers down. |
-| `avatar.animation` | enum | `standard`, `playerChoice` |  | needs a cookie to read; needs a cookie to write; in doubt: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns. |
-| `avatar.collision` | enum | `innerBox`, `outerBox` |  | needs a cookie to read; needs a cookie to write; in doubt: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns. |
-| `avatar.jointPositioning` | enum | `standard`, `artistIntent` |  | needs a cookie to read; needs a cookie to write; in doubt: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns. |
+| `genre` | enum | `all`, `adventure`, `building`, `comedy`, `fighting`, `fps`, `horror`, `medieval`, `military`, `naval`, `rpg`, `sciFi`, `sports`, `townAndCity`, `western` |  | needs a cookie to read; needs a cookie to write |
+| `avatar.type` | enum | `r6`, `r15`, `playerChoice` |  | needs a cookie to read; needs a cookie to write; caution: Roblox's document lists, among this change's errors, a failure to shut down all instances of the game after changing the avatar type, which suggests the change shuts its servers down. |
+| `avatar.animation` | enum | `standard`, `playerChoice` |  | needs a cookie to read; needs a cookie to write |
+| `avatar.collision` | enum | `innerBox`, `outerBox` |  | needs a cookie to read; needs a cookie to write |
+| `avatar.jointPositioning` | enum | `standard`, `artistIntent` |  | needs a cookie to read; needs a cookie to write |
 | `friendsOnly` | boolean |  |  | needs a cookie to read; needs a cookie to write |
 | `paidAccess.enabled` | boolean |  |  | needs a cookie to read; needs a cookie to write |
 | `paidAccess.price` | integer |  |  | needs a cookie to read; needs a cookie to write |
@@ -113,7 +113,7 @@ experience:
 | `promotionalText` | string |  | `""` | needs a cookie to read; needs a cookie to write |
 | `archived` | boolean |  |  | needs a cookie to read; needs a cookie to write |
 | `teamCreate` | boolean |  |  |  |
-| `sourceLanguage` | string |  |  | caution: Roblox's document lists, among this change's errors, a failure to disable automatic translation status for languages, which suggests the change turns automatic translation off. |
+| `sourceLanguage` | string |  |  | needs a cookie to read; caution: Roblox's document lists, among this change's errors, a failure to disable automatic translation status for languages, which suggests the change turns automatic translation off. |
 | `icon` | file | `png` |  | Roblox leaves it out while unset; in doubt: Roblox's document says this upload refuses the source language (error 26, You can't update translations for source language), and it has no other upload for the source language. |
 
 ## `places`
@@ -143,7 +143,7 @@ places:
 |---|---|---|---|---|
 | `name` | string |  |  | caution: Roblox's document says the experience's name and description can be updated by updating the root place's, so changing these on the root place changes the experience's. |
 | `description` | string |  | `""` | caution: Roblox's document says the experience's name and description can be updated by updating the root place's, so changing these on the root place changes the experience's. |
-| `maxPlayers` | integer |  |  |  |
+| `maxPlayers` | integer |  |  | caution: In a live check, changing the maximum players changed the reserved slots too. |
 | `serverFill` | enum | `robloxOptimized`, `maximum`, `reservedSlots` |  | needs a cookie to read; needs a cookie to write |
 | `reservedSlots` | integer |  |  | needs a cookie to read; needs a cookie to write |
 | `allowCopying` | boolean |  |  | needs a cookie to read; needs a cookie to write |
@@ -302,8 +302,8 @@ events:
     subtitle: "..."
     description: "..."
     tagline: "..."
-    startTime: "..."
-    endTime: "..."
+    startTime: "2026-01-01T00:00:00Z"
+    endTime: "2026-01-01T00:00:00Z"
     visibility: private
     featuringStatus: enabled
     placeId: 1
@@ -317,8 +317,8 @@ events:
 | `subtitle` | string |  |  |  |
 | `description` | string |  |  |  |
 | `tagline` | string |  |  |  |
-| `startTime` | string |  |  |  |
-| `endTime` | string |  |  |  |
+| `startTime` | time |  |  |  |
+| `endTime` | time |  |  |  |
 | `visibility` | enum | `private`, `public`, `moderated` (read-only) |  |  |
 | `featuringStatus` | enum | `enabled`, `disabled` |  |  |
 | `placeId` | integer |  |  |  |
@@ -362,15 +362,15 @@ playerAttributes:
 |---|---|---|---|---|
 | `name` | string |  |  | set at creation only |
 | `dataType` | enum | `Invalid`, `Bool`, `Number`, `String` |  | set at creation only |
-| `defaultValue.boolValue` | boolean |  |  |  |
-| `defaultValue.numericValue` | number |  |  |  |
-| `defaultValue.stringValue` | string |  |  |  |
-| `defaultValue.type` | enum | `Invalid`, `Bool`, `Number`, `String` |  |  |
-| `valueLocation.locationCase` | enum | `Invalid`, `DataStoreLocation` |  |  |
-| `valueLocation.dataStoreName` | string |  |  |  |
-| `valueLocation.scope` | string |  |  |  |
-| `valueLocation.keyTemplate` | string |  |  |  |
-| `valueLocation.valuePath` | string |  |  |  |
+| `defaultValue.boolValue` | boolean |  |  | written together with `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath`; in doubt: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried. |
+| `defaultValue.numericValue` | number |  |  | written together with `defaultValue.boolValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath`; in doubt: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried. |
+| `defaultValue.stringValue` | string |  |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath`; in doubt: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried. |
+| `defaultValue.type` | enum | `Invalid`, `Bool`, `Number`, `String` |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath`; in doubt: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried. |
+| `valueLocation.locationCase` | enum | `Invalid`, `DataStoreLocation` |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath`; in doubt: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried. |
+| `valueLocation.dataStoreName` | string |  |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.scope`, `valueLocation.keyTemplate`, `valueLocation.valuePath`; in doubt: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried. |
+| `valueLocation.scope` | string |  |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.keyTemplate`, `valueLocation.valuePath`; in doubt: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried. |
+| `valueLocation.keyTemplate` | string |  |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.valuePath`; in doubt: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried. |
+| `valueLocation.valuePath` | string |  |  | written together with `defaultValue.boolValue`, `defaultValue.numericValue`, `defaultValue.stringValue`, `defaultValue.type`, `valueLocation.locationCase`, `valueLocation.dataStoreName`, `valueLocation.scope`, `valueLocation.keyTemplate`; in doubt: A live update that sent only the changed field answered 500. rollout now sends every field; that has not been tried. |
 
 ## `serverAttributes`
 
@@ -402,12 +402,12 @@ serverAttributes:
 |---|---|---|---|---|
 | `name` | string |  |  | set at creation only |
 | `dataType` | enum | `Invalid`, `Bool`, `Number`, `String` |  | set at creation only |
-| `defaultValue.sourceCase` | enum | `Invalid`, `Constant`, `PlayerAttributeReference` |  |  |
-| `defaultValue.constant.boolValue` | boolean |  |  |  |
-| `defaultValue.constant.numericValue` | number |  |  |  |
-| `defaultValue.constant.stringValue` | string |  |  |  |
-| `defaultValue.constant.type` | enum | `Invalid`, `Bool`, `Number`, `String` |  |  |
-| `defaultValue.playerAttributeReference` | string |  |  |  |
+| `defaultValue.sourceCase` | enum | `Invalid`, `Constant`, `PlayerAttributeReference` |  | written together with `defaultValue.constant.boolValue`, `defaultValue.constant.numericValue`, `defaultValue.constant.stringValue`, `defaultValue.constant.type`, `defaultValue.playerAttributeReference`; in doubt: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried. |
+| `defaultValue.constant.boolValue` | boolean |  |  | written together with `defaultValue.sourceCase`, `defaultValue.constant.numericValue`, `defaultValue.constant.stringValue`, `defaultValue.constant.type`, `defaultValue.playerAttributeReference`; in doubt: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried. |
+| `defaultValue.constant.numericValue` | number |  |  | written together with `defaultValue.sourceCase`, `defaultValue.constant.boolValue`, `defaultValue.constant.stringValue`, `defaultValue.constant.type`, `defaultValue.playerAttributeReference`; in doubt: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried. |
+| `defaultValue.constant.stringValue` | string |  |  | written together with `defaultValue.sourceCase`, `defaultValue.constant.boolValue`, `defaultValue.constant.numericValue`, `defaultValue.constant.type`, `defaultValue.playerAttributeReference`; in doubt: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried. |
+| `defaultValue.constant.type` | enum | `Invalid`, `Bool`, `Number`, `String` |  | written together with `defaultValue.sourceCase`, `defaultValue.constant.boolValue`, `defaultValue.constant.numericValue`, `defaultValue.constant.stringValue`, `defaultValue.playerAttributeReference`; in doubt: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried. |
+| `defaultValue.playerAttributeReference` | string |  |  | written together with `defaultValue.sourceCase`, `defaultValue.constant.boolValue`, `defaultValue.constant.numericValue`, `defaultValue.constant.stringValue`, `defaultValue.constant.type`; in doubt: The same call for a player attribute refused an update that sent only the changed field. rollout sends every field; this has not been tried. |
 
 ## `scoringConfigurations`
 
@@ -439,16 +439,16 @@ scoringConfigurations:
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
-| `name` | string |  |  |  |
-| `weights.occupancy` | number |  |  |  |
-| `weights.age` | number |  |  |  |
-| `weights.language` | number |  |  |  |
-| `weights.latency` | number |  |  |  |
-| `weights.preferredPlayers` | number |  |  |  |
-| `weights.voiceChat` | number |  |  |  |
-| `weights.deviceType` | number |  |  |  |
-| `weights.playHistory` | number |  |  |  |
-| `weights.textChat` | number |  |  |  |
+| `name` | string |  |  | written together with `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat` |
+| `weights.occupancy` | number |  |  | written together with `name`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat` |
+| `weights.age` | number |  |  | written together with `name`, `weights.occupancy`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat` |
+| `weights.language` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat` |
+| `weights.latency` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat` |
+| `weights.preferredPlayers` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat` |
+| `weights.voiceChat` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.deviceType`, `weights.playHistory`, `weights.textChat` |
+| `weights.deviceType` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.playHistory`, `weights.textChat` |
+| `weights.playHistory` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.textChat` |
+| `weights.textChat` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory` |
 | `template` | enum | `NotApplicable`, `UseDefault` |  | set at creation only |
 
 ## `analyticsAlerts`
@@ -546,7 +546,7 @@ The label is your choice. `rollout import` derives a label from `item` at `/medi
 rollout can create one.
 Removing one from the project calls Roblox to remove it (`DELETE gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/images/{imageId}`), then drops it from state.
 The order of items matters: rollout writes them in project order.
-It needs the experience's source language; with an API key this needs the `universe.localization:read` scope.
+It needs the experience's source language.
 
 ```yaml
 thumbnails:
@@ -557,9 +557,9 @@ thumbnails:
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
-| `image` | file | `png` |  | set at creation only; changing it replaces the item; in doubt: Roblox's document says the upload, the order and the delete of a thumbnail each refuse the source language (errors 26 and 23, You can't update translations for source language). Its upload for the source language is another call, which rollout does not use yet. |
-| `altText` | string |  | `""` | in doubt: Roblox's document says this call refuses the source language (error 26, You can't update translations for source language). |
-| `state` | enum | `approved`, `pendingReview`, `unavailable`, `rejected`, `error` |  | read-only |
+| `image` | file | `png` |  | needs a cookie to read; set at creation only; changing it replaces the item; in doubt: Roblox's document says the upload, the order and the delete of a thumbnail each refuse the source language (errors 26 and 23, You can't update translations for source language). Its upload for the source language is another call, which rollout does not use yet. |
+| `altText` | string |  | `""` | needs a cookie to read; in doubt: Roblox's document says this call refuses the source language (error 26, You can't update translations for source language). |
+| `state` | enum | `approved`, `pendingReview`, `unavailable`, `rejected`, `error` |  | read-only; needs a cookie to read |
 
 ## `assets`
 
@@ -613,14 +613,14 @@ configs:
     entries: {}
     conditionalRules:
       rules: {}
-      rulesOrder: {}
+      rulesOrder: []
 ```
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
 | `entries` | json |  |  | written together with `conditionalRules.rules`, `conditionalRules.rulesOrder`; a whole value: lists and maps are compared and written as one piece |
-| `conditionalRules.rules` | json |  |  | written together with `entries`, `conditionalRules.rulesOrder`; a whole value: lists and maps are compared and written as one piece |
-| `conditionalRules.rulesOrder` | json |  |  | written together with `entries`, `conditionalRules.rules`; a whole value: lists and maps are compared and written as one piece |
+| `conditionalRules.rules` | json |  | `{}` | written together with `entries`, `conditionalRules.rulesOrder`; a whole value: lists and maps are compared and written as one piece |
+| `conditionalRules.rulesOrder` | json |  | `[]` | written together with `entries`, `conditionalRules.rules`; a whole value: lists and maps are compared and written as one piece |
 | `configVersion` | integer |  |  | read-only |
 
 ## `languages`
@@ -633,7 +633,7 @@ The label **is** the item's name or ID on Roblox, exactly as written in the proj
 rollout can create one.
 Removing one from the project calls Roblox to remove it (`PATCH gameinternationalization/v1/supported-languages/games/{gameId}`), then drops it from state.
 rollout does not manage the order of items.
-It needs the experience's source language; with an API key this needs the `universe.localization:read` scope.
+It needs the experience's source language.
 
 ```yaml
 languages:
@@ -645,7 +645,7 @@ languages:
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
-| `name` | string |  |  | read-only |
+| `name` | string |  |  | read-only; needs a cookie to read |
 | `automaticTranslation` | boolean |  |  |  |
 | `imageTranslation` | boolean |  |  |  |
 | `nameTranslation` | boolean |  |  |  |
@@ -660,7 +660,7 @@ The label **is** the item's name or ID on Roblox, exactly as written in the proj
 rollout can create one.
 Removing one from the project sets `name` to `""`, `description` to `""`, then drops it from state.
 rollout does not manage the order of items.
-It needs the experience's source language; with an API key this needs the `universe.localization:read` scope.
+It needs the experience's source language.
 
 ```yaml
 translations:
@@ -671,8 +671,8 @@ translations:
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
-| `name` | string |  | `""` |  |
-| `description` | string |  | `""` |  |
+| `name` | string |  | `""` | needs a cookie to read |
+| `description` | string |  | `""` | needs a cookie to read |
 
 ## `translators`
 
@@ -692,7 +692,7 @@ translators:
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
-| `name` | string |  |  | read-only |
+| `name` | string |  |  | read-only; needs a cookie to read |
 
 ## `translatorGroups`
 
@@ -712,7 +712,7 @@ translatorGroups:
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
-| `name` | string |  |  | read-only |
+| `name` | string |  |  | read-only; needs a cookie to read |
 
 ## `translatorGroupRoles`
 
@@ -732,7 +732,7 @@ translatorGroupRoles:
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
-| `name` | string |  |  | read-only |
+| `name` | string |  |  | read-only; needs a cookie to read |
 
 ## `plugins`
 

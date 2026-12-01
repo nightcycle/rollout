@@ -357,7 +357,7 @@ fn config_uses_its_first_listed_name_in_both_example_and_sentence() {
     let yaml = example(&definition, &comments).unwrap();
     assert_eq!(
         yaml,
-        "configs:\n  InExperienceConfig:\n    entries: {}\n    conditionalRules:\n      rules: {}\n      rulesOrder: {}\n"
+        "configs:\n  InExperienceConfig:\n    entries: {}\n    conditionalRules:\n      rules: {}\n      rulesOrder: []\n"
     );
     assert_example(&definition, &yaml);
     assert_eq!(

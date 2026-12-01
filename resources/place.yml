@@ -62,8 +62,9 @@ properties:
     default: ""
     caution: "Roblox's document says the experience's name and description can be updated by updating the root place's, so changing these on the root place changes the experience's."
   maxPlayers:
+    caution: "In a live check, changing the maximum players changed the reserved slots too."
     type: integer
-    verified: probed
+    verified: verified
     read: main:/serverSize
     write: main:/serverSize
   serverFill:
@@ -77,7 +78,7 @@ properties:
       - { name: reservedSlots, wire: Custom }
   reservedSlots:
     type: integer
-    verified: probed
+    verified: verified
     read: legacy:/customSocialSlotsCount
     write: legacy:/customSocialSlotsCount
   allowCopying:
@@ -87,7 +88,7 @@ properties:
     write: legacy:/allowCopying
   file:
     type: file
-    verified: probed
+    verified: verified
     read: history:/placeVersions/0/version
     write: publish:/
     extension: rbxl

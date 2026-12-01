@@ -1064,7 +1064,7 @@ impl Checker<'_> {
         };
         let wanted = match property.kind {
             PropertyKind::Boolean => "boolean",
-            PropertyKind::String | PropertyKind::Enum { .. } => "string",
+            PropertyKind::String | PropertyKind::Time | PropertyKind::Enum { .. } => "string",
             PropertyKind::Integer => "integer",
             PropertyKind::Number => "number",
             // A whole value is whatever the field holds.

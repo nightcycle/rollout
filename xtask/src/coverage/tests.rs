@@ -467,9 +467,9 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 }
 
 #[test]
-fn the_built_in_readme_block_lists_the_nine_doubts_in_table_order() {
+fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
-    assert!(block.contains("0 verified, 9 in doubt."));
+    assert!(block.contains("105 documented, 24 probed, 49 verified, 19 in doubt."));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
         .lines()
@@ -479,16 +479,26 @@ fn the_built_in_readme_block_lists_the_nine_doubts_in_table_order() {
     assert_eq!(
         names,
         [
-            "experience.genre",
-            "experience.avatar.type",
-            "experience.avatar.animation",
-            "experience.avatar.collision",
-            "experience.avatar.jointPositioning",
             "experience.icon",
+            "playerAttributes.defaultValue.boolValue",
+            "playerAttributes.defaultValue.numericValue",
+            "playerAttributes.defaultValue.stringValue",
+            "playerAttributes.defaultValue.type",
+            "playerAttributes.valueLocation.locationCase",
+            "playerAttributes.valueLocation.dataStoreName",
+            "playerAttributes.valueLocation.scope",
+            "playerAttributes.valueLocation.keyTemplate",
+            "playerAttributes.valueLocation.valuePath",
+            "serverAttributes.defaultValue.sourceCase",
+            "serverAttributes.defaultValue.constant.boolValue",
+            "serverAttributes.defaultValue.constant.numericValue",
+            "serverAttributes.defaultValue.constant.stringValue",
+            "serverAttributes.defaultValue.constant.type",
+            "serverAttributes.defaultValue.playerAttributeReference",
             "thumbnails.image",
             "thumbnails.altText",
             "assets.file"
         ]
     );
-    assert_eq!(block.matches(", in doubt |").count(), 9);
+    assert_eq!(block.matches(", in doubt |").count(), 19);
 }
