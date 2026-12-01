@@ -1,10 +1,10 @@
 # Status
 
-Last updated: 2026-12-01 03:37
+Last updated: 2026-12-01 04:09
 
 ## Progress
 
-**Overall: about 58%.**
+**Overall: about 62%.**
 
 Each milestone's weight is its share of the estimated work, taken from the token estimate in `docs/12-build-agents.md`. That estimate has not been tested against a finished milestone, so treat the overall figure as rough. Overall is the sum of weight × done.
 
@@ -13,17 +13,17 @@ Each milestone's weight is its share of the estimated work, taken from the token
 | M0 Scaffold | 1% | 100% | Workspace, lints, pinned spec, CI file, `.env.example`. |
 | M1 Spec and generic client | 9% | 100% | Five crates built and reviewed. The live check passed through the real binary. The forgiveness suite covers three response shapes. |
 | M2 Spec watcher | 5% | 85% | The diff, the report and pin commands, the hourly workflow, and classification by what rollout uses are committed. The workflow has never run: it needs the repository pushed, with the workflow on the default branch. |
-| M3 State | 5% | 80% | The format, storage trait, lock logic, two local backends, the data store backend, rollback, and `rollout state show`, `history` and `unlock` are committed. The data store backend is written from the documentation and is not used yet. Left: the live check of conditional writes, switching the binary to it, and the `state rollback` command. |
+| M3 State | 5% | 85% | The format, storage trait, lock logic, two local backends, the data store backend, rollback, and `rollout state show`, `history`, `rollback` and `unlock` are committed. The data store backend is written from the documentation and is not used yet. Left: the live check of conditional writes, and switching the binary to it. |
 | M4 Read-only resources | 15% | 100% | Definitions, reader, `plan` and `import`, in the engine and the binary. Live on the sandbox: import, then a plan with no changes. |
 | M5 Writes for the core resources | 15% | 65% | Everything is built and passes offline: the write model, multipart bodies, write keys for the five core definitions, `apply` in the engine, and `rollout apply` and `rollout outputs`. Every write test runs over a fake transport, and the contract check finds every written field in the pinned spec. **No write has been made against Roblox.** Left: the sandbox round trips this milestone's definition of done rests on, and whatever they contradict. |
 | M6 Cookie auth and legacy settings | 8% | 80% | Cookie auth, the cookie-only settings as reads, `auth: key-only`, skipping with a reason, and `rollout doctor` are done and checked live. `doctor` also lists the key scopes and the cookie-only properties of writes. The cookie-only settings have write keys, checked against the spec only. Left: the live check of those writes. |
-| M7 Patching in projects | 5% | 85% | Overlays for the spec and for definitions, two built-in ones, `rollout patch check`, and `rollout patch new`, which a test takes through a renamed field: plan, patch, plan clean, with no rebuild. Left: pass-through fields, and the worked example in the user docs. |
-| M8 The rest of the coverage table | 28% | 16% | Eight kinds beyond the core five are built in: secrets, notification strings, events, matchmaking player attributes, server attributes and scoring configurations, analytics alerts, and log attribute rules. Each defines what the format can express and validates against the pinned spec; each list call has run live, read-only, and nothing else of theirs has. `docs/14-remaining-resources.md` surveys the rest and ranks the format extensions they need. |
-| M9 Hardening and release | 9% | 0% | |
+| M7 Patching in projects | 5% | 95% | Overlays for the spec and for definitions, three built-in ones, `rollout patch check` and `rollout patch new`, and the worked example in the user guide. Pass-through `extra` fields are dropped by decision: a patch adds the property properly. Left: `patch check` cannot yet tell when a definition patch is no longer needed, and takes no `--project`. |
+| M8 The rest of the coverage table | 28% | 18% | Eight kinds beyond the core five are built in, and the experience has its source language and icon. Each validates against the pinned spec; each list call has run live, read-only, and nothing else of theirs has. Three format extensions for values Roblox addresses indirectly are in. The README table of what is implemented is generated from the definitions and checked in CI: 13 kinds, 137 properties, 30 of them probed live, none verified by a write. `docs/14-remaining-resources.md` surveys the rest. |
+| M9 Hardening and release | 9% | 30% | A user guide of six pages, written from the code. A release workflow for five targets, never run. CI runs the contract check and the coverage check. Left: the nightly live job, pages on continuous deployment and on moving from Mantle, a first real release, and the fixes the guide's author listed (below). |
 
 Work in progress counts as zero until the director has reviewed and committed it.
 
-How the figure has moved, by the time of the commit that changed it: 6% at 00:41, 25% at 01:15, 40% at 01:33, 50% at 02:09, 54% at 02:33, 56% at 03:20, 58% at 03:37. The pace fell after 02:30 for three reasons. About 8 points wait on the owner's go-ahead to write to the sandbox. M8 is 28 points spread over some 32 resources, most of which need a format extension first, and those extensions pass through one crate. And hardening found by review and by live reads (a missing field read as unset; import stopping at one failed list) moves no milestone.
+How the figure has moved, by the time of the commit that changed it: 6% at 00:41, 25% at 01:15, 40% at 01:33, 50% at 02:09, 54% at 02:33, 56% at 03:20, 58% at 03:37, 62% at 04:09. The pace fell after 02:30 for three reasons. About 8 points wait on the owner's go-ahead to write to the sandbox. M8 is 28 points spread over some 32 resources, most of which need a format extension first, and those extensions pass through one crate. And hardening found by review and by live reads (a missing field read as unset; import stopping at one failed list) moves no milestone.
 
 ## Done
 
@@ -49,16 +49,15 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Context values, selecting from an array, and a value in a parameter, in the reader, the definitions crate and the engine. The specification is in `docs/13`, uncommitted until the code lands. | Claude Sonnet | M8 | 03:37 |
+| `rollout init` and `rollout spec status` in the binary. Written and passing in the working tree; waiting for the worker's report. | Codex | M9 | 03:57 |
 
 ## Next
 
 1. With the owner's go-ahead, the sandbox round trips, in this order: conditional writes to the state data store; one experience setting through the key and one through the cookie; a place setting; then a pass, a product, a badge and a notification string, each created, updated and removed. Record each in `docs/09-verification.md`, and fix what the live API contradicts. Then probe which fields the pass, product and badge reads leave out when unset.
-2. Once the extension in progress lands: the experience's source language and icon in `resources/experience.yml`. Reading the source language needs the `universe.localization:read` scope, which the key lacks, so the live check waits on the owner.
+2. Fixes from writing the guide, none of which needs the owner: a write that needs a cookie when none is set should be skipped with the reason, not failed; `extra` in a project file should be an error that points at patches (today it is silently ignored); `rollout patch check` should take `--project` and report a definition patch that no longer changes anything; `rollout patch new` should not stamp a patch as verified by itself; choosing an environment with no `--env` outside a git branch should fail plainly instead of printing "nothing to do"; and a `rollout state mv` to rename a label without removing and recreating the resource.
 3. Thumbnails as a kind: the order of a kind's items as something a definition can state, and replacing a file by creating the new item and removing the old.
 4. Then, from the survey: lists and maps as property values (event categories, alert filters, custom signals), and polling an operation until it is done (assets).
-5. The `rollout state rollback` command; switch the binary's state to the data store.
-6. Pass-through fields (M7).
+5. Switch the binary's state to the data store, once step 1 has checked it.
 
 ## Waiting on the project owner
 
@@ -66,7 +65,7 @@ The live results are in `docs/09-verification.md`.
 |---|---|---|
 | May the director write to the sandbox experience? | The live check of state, then every write check in M5 | `AGENTS.md` says to ask first |
 | Push `dev`, or merge it to `main`? | CI has never run, and the watcher cannot run until its workflow is on the default branch | |
-| Add the `universe.localization:read` scope to the API key | Checking the localization reads | "Live check through the binary" in `docs/09-verification.md` |
+| Add the `universe.localization:read` scope to the API key | Checking the localization reads, and now the experience's source language and icon, which are skipped with that reason until then | "Live check through the binary" in `docs/09-verification.md` |
 | May Antigravity run with `--dangerously-skip-permissions`? | Nothing; it only affects how much the director re-runs | "Known problems" below |
 | Does an identity-only read count as seamless? | M5. Built to the recommendation meanwhile: icons upload in `apply`; a place file is published only with `--publish`. | `docs/11-decisions.md`, open question 1 |
 | What happens to a removed pass, product or badge? | M5. Built to the recommendation meanwhile: a pass or product is taken off sale, a badge is disabled, and each is dropped from state. One line per definition changes it. | open question 5 |
@@ -90,6 +89,8 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01,
 - **How a field mask treats nested fields is untested.** The spec says only that `updateMask` lists the fields to update. Apply therefore sends a social link's title and address together whenever either changes, and skips the change when the project sets only one. The first live write should settle whether Roblox would have cleared the other.
 - **Confirming a write reads straight after it.** If Roblox serves a stale value for a moment, a good write is reported as unconfirmed. Not yet seen; the live checks will show whether a short wait is needed.
 - **`doctor`'s request bound counts calls, not hops.** The real transport follows same-host redirects, so "at most two requests" is not enforced on the wire. It needs a no-redirect option in `rollout-http`.
+- **State is a local folder for now.** `.rollout/state/<env>/` holds which Roblox ID each label stands for. It is not shared between machines or CI runs until state moves to the data store, and deleting it loses the bindings (import again to rebuild them).
+- **Renaming a label is a remove and a create.** For a pass that takes the old one off sale and makes a second. There is no rename command yet.
 - **A secret's value cannot be written.** Roblox wants it encrypted with the experience's public key, and rollout has no encryption yet. The definition leaves the value out, so rollout cannot create a secret, only change the domain of one that exists and delete one. Adding the encryption means a new dependency, which is the owner's call.
 - **A failed write may be sent up to four times.** The client treats PATCH, PUT and DELETE as safe to repeat and retries them on a 5xx. That is right for the writes defined so far, which set values rather than add to them. A POST is never retried.
 - **Matchmaking updates have no field mask.** The spec does not say whether a PATCH that omits nested defaults or weights keeps them or clears them. rollout sends only what changed. Check live before relying on it.
@@ -101,6 +102,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-01 04:09 | Claude (director) | Context values, array selection and a value in a parameter; the experience's source language and icon; the generated README table; `state rollback`; the user guide; the release workflow. | The guide's author listed fourteen places where behaviour surprised them; the ones worth fixing are item 2 under Next. A context value is read only when a read, list, import or write uses it: keep it that way, or every plan pays for it. Antigravity's headless mode sometimes refuses a file read and exits with no output; rerun it, and check the log's size before trusting a zero exit. |
 | 2026-12-01 03:37 | Claude (director) | Six more kinds registered (thirteen in all), each list run live read-only. A third built-in overlay, for the log-rule list's required `status`. | Adding a built-in overlay or kind no longer breaks counting tests: they take counts from `builtin()`. In a Python edit script, do not match text containing a backslash through a shell heredoc; build it with `chr(92)`. The owner wants timestamps on every report, taken from `date` or `git log`. |
 | 2026-12-01 | Claude (director) | `patch new`, `doctor` for writes, state rollback, and the missing-field rule committed. The survey of the remaining resources is `docs/14`. | A fake response body in a test must now contain every field the test reads, as a value or as null; a field left out reads as unknown. Routes in `RoutedTransport` match by substring, so a short URL can answer a longer one: put the longer route first. Workers found the last two real design holes (import stopping at one failed list; a renamed field reading as unset), so read their "deviations" closely. |
 | 2026-12-01 | Claude (director) | `rollout apply` and `outputs` committed. Seven built-in kinds. Three format extensions. Import and the pager fixed after a read-only live run. | Registering a kind changes what `import` lists, so run the whole workspace afterwards; tests now take the kind count from `builtin()`. The binary reads `.env` at startup, so a worker must not run it from the repository root. The secrets list returns the cursor `"n"` forever when empty. |
