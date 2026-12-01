@@ -8,6 +8,7 @@ use clap::Args;
 use rollout_client::Credentials;
 use rollout_engine::{
     ApplyInput, ApplyOptions, ApplyReport, EngineError, OrderOutcome, Outcome, PlanInput,
+    STALE_PLAN_MESSAGE,
 };
 use rollout_http::{Clock, Transport};
 use serde_json::{Value, json};
@@ -220,25 +221,28 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             i32::from(!report.succeeded())
         }
         Err(error) => {
-            match error {
+            match &error {
                 EngineError::Locked { holder, expires_at } => {
                     let _ = writeln!(
                         err,
                         "error: another apply holds the lock on {environment} (owner {holder}, expires {}). If that run is dead, run rollout state unlock --env {environment}.",
-                        rfc3339_utc(expires_at)
+                        rfc3339_utc(*expires_at)
                     );
                 }
                 EngineError::State { message } => {
                     let _ = writeln!(err, "error: {message}");
                 }
                 other => {
-                    let _ = writeln!(err, "error: {}", engine_message(&other));
+                    let _ = writeln!(err, "error: {}", engine_message(other));
                 }
             }
-            let _ = writeln!(
-                err,
-                "Some changes may have been made before this error. Run rollout plan to see where things stand."
-            );
+            // A stale plan is refused before anything is sent, so this line would be untrue.
+            if !matches!(&error, EngineError::State { message } if message == STALE_PLAN_MESSAGE) {
+                let _ = writeln!(
+                    err,
+                    "Some changes may have been made before this error. Run rollout plan to see where things stand."
+                );
+            }
             if args.json {
                 print_json(plan_value, None, out);
             }

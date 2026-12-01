@@ -47,6 +47,8 @@ const WAIT_EVERY: u64 = 15;
 const WAIT_LIMIT: u64 = 5 * 60;
 /// The `name` of a skip that concerns the whole run.
 const RUN_LOCK: &str = "(apply)";
+/// What apply says when the stored state is not the one the plan was made from.
+pub const STALE_PLAN_MESSAGE: &str = "state changed after this plan was made (someone else applied). Nothing was sent. Run rollout apply again.";
 const LOCK_LOST: &str =
     "the state lock was lost, so another run may be writing; apply stopped before its next write";
 
@@ -363,6 +365,14 @@ pub async fn apply_plan_timed<T: Transport, C: Clock, S: StateStore>(
         }
     }
 
+    // The plan was made from the state as it was read before the lock. Someone may have applied
+    // and saved since, and this plan would then create what they already created. Nothing has
+    // been sent yet, so this is the last moment it costs nothing.
+    if let Err(error) = check_state_unmoved(store, version.as_deref()).await {
+        let _ = release_lock(store, options.lock_owner).await;
+        return Err(error);
+    }
+
     let mut applier = Applier {
         client,
         input,
@@ -378,6 +388,7 @@ pub async fn apply_plan_timed<T: Transport, C: Clock, S: StateStore>(
         locked_at: time(),
         lock_expires_at: options.now.saturating_add(options.lock_seconds),
         lock_lost: false,
+        unsaved_creates: Vec::new(),
     };
     let result = applier.run(planned).await;
     let Applier {
@@ -409,6 +420,28 @@ pub async fn apply_plan_timed<T: Transport, C: Clock, S: StateStore>(
         warnings,
         state_saves: saves,
     })
+}
+
+/// Fails when the stored state is not the version the plan's state was read at.
+async fn check_state_unmoved<S: StateStore>(
+    store: &S,
+    expected: Option<&str>,
+) -> Result<(), EngineError> {
+    match store.read().await {
+        Ok(stored) => {
+            let found = stored.as_ref().map(|v| v.version.as_str());
+            if found == expected {
+                Ok(())
+            } else {
+                Err(EngineError::State {
+                    message: STALE_PLAN_MESSAGE.to_owned(),
+                })
+            }
+        }
+        Err(error) => Err(EngineError::State {
+            message: format!("could not read the state to check it before writing: {error}"),
+        }),
+    }
 }
 
 fn lock_warning(found: &str) -> Warning {
@@ -480,6 +513,8 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     lock_expires_at: u64,
     /// A renewal found the lock gone or someone else's.
     lock_lost: bool,
+    /// The address and ID of each item created in this run whose binding no save has stored yet.
+    unsaved_creates: Vec<(String, String)>,
 }
 
 impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
@@ -604,7 +639,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 continue;
             }
             written[index] = true;
-            if let Some(result) = self.write_order(order).await {
+            if let Some(result) = self.write_order(planned, order).await {
                 orders.push(result);
             }
         }
@@ -621,16 +656,38 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             Ok(new_version) => {
                 *self.version = Some(new_version);
                 self.saves += 1;
+                self.unsaved_creates.clear();
                 Ok(())
             }
             Err(StoreError::Conflict { .. }) => Err(EngineError::State {
-                message: "the state changed while apply was running; someone else saved it"
-                    .to_owned(),
+                message: format!(
+                    "the state changed while apply was running; someone else saved it{}",
+                    self.orphans()
+                ),
             }),
             Err(other) => Err(EngineError::State {
-                message: format!("could not save the state: {other}"),
+                message: format!("could not save the state: {other}{}", self.orphans()),
             }),
         }
+    }
+
+    /// What to add to a save error: each item this run created that no saved state names, with
+    /// the command that adopts it.
+    fn orphans(&self) -> String {
+        if self.unsaved_creates.is_empty() {
+            return String::new();
+        }
+        let items: Vec<String> = self
+            .unsaved_creates
+            .iter()
+            .map(|(address, id)| {
+                format!("{address} is ID {id} (rollout state bind {address} {id})")
+            })
+            .collect();
+        format!(
+            ". These items were created in this run and are not in the saved state: {}. Adopt each with rollout state bind <address> <id>, or it will be created again",
+            items.join("; ")
+        )
     }
 
     async fn resource(&mut self, rp: &ResourcePlan) -> Result<ResourceResult, EngineError> {
@@ -690,15 +747,19 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 match rp.id.as_deref() {
                     Some(_) if work.values.is_empty() => {}
                     Some(id) => {
-                        // An item named by the project is bound the first time it is written, so
-                        // that taking it out of the project is noticed later.
-                        if definition.id_is_label() && self.state.resource(&rp.address).is_none() {
-                            self.state.bind(&rp.address, id);
-                            work.unsaved = true;
-                        }
                         let values = work.values.clone();
                         self.update_calls(definition, id, ctx, &values, &mut result, &mut work)
                             .await;
+                        // An item named by the project is bound once a write for it has
+                        // succeeded, so that taking it out of the project is noticed later. One
+                        // that no call reached is not rollout's yet.
+                        if definition.id_is_label()
+                            && work.made > 0
+                            && self.state.resource(&rp.address).is_none()
+                        {
+                            self.state.bind(&rp.address, id);
+                            work.unsaved = true;
+                        }
                     }
                     None => fail(&mut result, &mut work, "the plan has no ID".to_owned()),
                 }
@@ -723,7 +784,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .await;
         }
 
-        if rp.action == Action::Remove && !work.failed && !work.blocked {
+        // A removal by setting values is evidenced by reading them back: while they are not as
+        // set, or could not be read, the item stays in state and the next plan offers the removal
+        // again. A removal by a call has its response for evidence.
+        let removal_unconfirmed =
+            matches!(definition.remove, RemoveDef::Set(_)) && !result.unconfirmed.is_empty();
+        if rp.action == Action::Remove && !work.failed && !work.blocked && !removal_unconfirmed {
             self.state.unbind(&rp.address);
             work.unbound = true;
             work.unsaved = true;
@@ -823,15 +889,22 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 fail(result, work, message);
                 return Ok(());
             };
-            self.state.bind(&rp.address, &new_id);
-            self.changed.insert(definition.kind.clone());
-            result.id = Some(new_id.clone());
-            work.created = true;
-            work.made += 1;
-            self.save().await?;
+            // The item is recorded only once a call for it has succeeded: nothing here creates
+            // it, so the update calls that stand in for the create are the evidence.
+            let before = result.id.replace(new_id.clone());
             if !desired.is_empty() {
                 self.update_calls(definition, &new_id, ctx, &desired, result, work)
                     .await;
+            }
+            if work.made > 0 {
+                self.state.bind(&rp.address, &new_id);
+                self.unsaved_creates
+                    .push((rp.address.clone(), new_id.clone()));
+                self.changed.insert(definition.kind.clone());
+                work.created = true;
+                self.save().await?;
+            } else {
+                result.id = before;
             }
             return Ok(());
         }
@@ -884,6 +957,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
         // Bind and save before anything else can fail, so the new resource is never orphaned.
         self.state.bind(&rp.address, &new_id);
+        self.unsaved_creates
+            .push((rp.address.clone(), new_id.clone()));
         self.changed.insert(definition.kind.clone());
         result.id = Some(new_id.clone());
         work.created = true;
@@ -939,6 +1014,23 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             result.error = Some(format!(
                 "the new item (ID {new_id}) is recorded, but writing it failed, so the old item {old_id} was not removed: {reason}"
             ));
+            return Ok(());
+        }
+        if work.blocked {
+            // A write that was not made protects the old item exactly as one that failed does.
+            let unwritten: Vec<String> = result
+                .skipped
+                .iter()
+                .map(|s| format!("{} ({})", s.name, s.reason))
+                .collect();
+            fail(
+                result,
+                work,
+                format!(
+                    "the replacement is incomplete: the new item (ID {new_id}) is recorded, but not everything was written to it, so the old item {old_id} was not removed. Not written: {}",
+                    unwritten.join("; ")
+                ),
+            );
             return Ok(());
         }
         // The removal reports into its own record, so its failure can say which item it was.
@@ -1192,11 +1284,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     ///
     /// `None` when nothing needed writing after all: the items already stood in the project's
     /// order, and no item of the kind was created, replaced or removed.
-    async fn write_order(&mut self, order: &OrderPlan) -> Option<OrderResult> {
+    async fn write_order(&mut self, planned: &Plan, order: &OrderPlan) -> Option<OrderResult> {
         if order.from == order.to && !self.changed.contains(&order.kind) {
             return None;
         }
-        let outcome = self.write_order_outcome(order).await;
+        let outcome = self.write_order_outcome(planned, order).await;
         Some(OrderResult {
             section: order.section.clone(),
             kind: order.kind.clone(),
@@ -1204,7 +1296,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         })
     }
 
-    async fn write_order_outcome(&mut self, order: &OrderPlan) -> OrderOutcome {
+    async fn write_order_outcome(&mut self, planned: &Plan, order: &OrderPlan) -> OrderOutcome {
         let input = self.input;
         let Some(definition) = input.definitions.iter().find(|d| d.kind == order.kind) else {
             return OrderOutcome::Failed(format!("no definition for the kind `{}`", order.kind));
@@ -1212,9 +1304,20 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let mut managed: Vec<String> = Vec::with_capacity(order.to.len());
         for label in &order.to {
             let address = format!("{}.{label}", order.section);
+            // An item named by the project has its label for an ID, whatever state holds. It is
+            // on Roblox when the plan found it there or this run created it; an item whose
+            // creation did not happen is not sent.
+            if definition.id_is_label() {
+                let found = planned
+                    .resources
+                    .iter()
+                    .any(|r| r.address == address && r.id.is_some() && r.action != Action::Create);
+                if found || self.state.resource(&address).is_some() {
+                    managed.push(label.clone());
+                    continue;
+                }
+            }
             match self.state.resource(&address) {
-                // An item named by the project has its label for an ID, whatever state holds.
-                Some(_) if definition.id_is_label() => managed.push(label.clone()),
                 Some(bound) => managed.push(bound.id.clone()),
                 None => {
                     return OrderOutcome::Skipped(format!(

@@ -517,6 +517,35 @@ async fn plan_existing<T: Transport, C: Clock>(
     let replacing = changes
         .iter()
         .any(|c| definition.property(&c.name).is_some_and(|p| p.recreate));
+    if !replacing {
+        // A changed property that no update target writes, in an item that is not being
+        // replaced, can only be set when the item is created: say so here instead of offering a
+        // change that apply cannot make.
+        let changed: Vec<(String, Value)> = changes
+            .iter()
+            .map(|c| (c.name.clone(), c.to.clone()))
+            .collect();
+        if let Ok((_, create_only)) = rollout_resources::update_targets(definition, &changed) {
+            changes.retain(|change| {
+                // Only a property that has a create binding is "create-only". One with no write
+                // at all is left as it was: apply skips it with its own reason.
+                let is_create_only = create_only.contains(&change.name)
+                    && definition.property(&change.name).is_some_and(|p| {
+                        p.write
+                            .iter()
+                            .chain(p.flag_writes.iter().map(|(_, r)| r))
+                            .any(|r| r.target == "create")
+                    });
+                if is_create_only {
+                    skipped.push(Skipped {
+                        name: change.name.clone(),
+                        reason: format!("{} can only be set when the item is created", change.name),
+                    });
+                }
+                !is_create_only
+            });
+        }
+    }
     note_missing_credentials(client, definition, &mut changes, replacing);
     let action = if changes.is_empty() {
         Action::None
@@ -1230,9 +1259,13 @@ fn plan_order_entry<T: Transport, C: Clock>(
     };
     entry.live = live.iter().map(|i| i.id.clone()).collect();
     // The label of each managed item, by ID, then the live items in live order.
+    // An item named by the project has its label for an ID, whatever state holds.
     let bound: Vec<(&str, &str)> = labels
         .iter()
         .filter_map(|label| {
+            if definition.id_is_label() {
+                return Some((*label, *label));
+            }
             input
                 .state
                 .resource(&format!("{section_key}.{label}"))

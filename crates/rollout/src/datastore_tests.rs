@@ -355,6 +355,9 @@ fn datastore_apply_saves_a_removed_binding_under_the_lock() {
     t.seed(&sample(7));
     t.expect(Method::Get, "/state");
     t.acquire();
+    // Apply reads the state again once it holds the lock, to see that it is still the one the
+    // plan was made from.
+    t.expect(Method::Get, "/state");
     t.json(
         Method::Patch,
         "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/555",

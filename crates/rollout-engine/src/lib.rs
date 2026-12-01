@@ -32,6 +32,8 @@ mod people_plugin_tests;
 #[cfg(test)]
 mod required_tests;
 #[cfg(test)]
+mod review_tests;
+#[cfg(test)]
 mod shared_source_tests;
 #[cfg(test)]
 mod testing;
@@ -42,7 +44,7 @@ mod words_tests;
 
 pub use apply::{
     ApplyInput, ApplyOptions, ApplyReport, OrderOutcome, OrderResult, Outcome, ResourceResult,
-    apply, apply_plan, apply_plan_timed, apply_timed,
+    STALE_PLAN_MESSAGE, apply, apply_plan, apply_plan_timed, apply_timed,
 };
 pub use doctor::{
     AuthNeed, Check, CookieProperty, CookieWrite, CredentialReport, DoctorReport, OperationUse,
