@@ -955,7 +955,7 @@ fn a_body_none_target_without_value_is_still_written_only_by_write_when() {
 }
 
 #[test]
-fn only_the_experience_uses_context_among_the_builtin_definitions() {
+fn only_the_experience_and_thumbnails_use_context_among_the_builtin_definitions() {
     // `builtin_tests` validates each of them against the spec with its overlay.
     for definition in builtin().unwrap() {
         let names: Vec<&str> = definition
@@ -963,9 +963,9 @@ fn only_the_experience_uses_context_among_the_builtin_definitions() {
             .iter()
             .map(|(name, _)| name.as_str())
             .collect();
-        if definition.kind == "experience" {
-            // The icon is stored per language, so the source language is read first.
-            assert_eq!(names, ["language"]);
+        if definition.kind == "experience" || definition.kind == "thumbnail" {
+            // Icons and thumbnails are stored per language, so the source language is read first.
+            assert_eq!(names, ["language"], "{}", definition.kind);
             assert_eq!(context_sources(&definition), ["language"]);
         } else {
             assert!(names.is_empty(), "{}", definition.kind);

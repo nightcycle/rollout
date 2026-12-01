@@ -103,6 +103,7 @@ fn operations_used_on_builtin_definitions() {
             "pass.icon (import)",
             "place.file (import)",
             "product.icon (import)",
+            "thumbnail.image (import)",
         ]
     );
 

@@ -1,4 +1,4 @@
-# A scheduled event of an experience, shown to players. Categories and thumbnails are not defined: see the survey.
+# A scheduled event of an experience, shown to players.
 # The format is documented in docs/13-resource-definitions.md.
 kind: event
 section: events
@@ -82,6 +82,16 @@ properties:
     type: integer
     read: main:/placeId
     write: [create:/placeId, main:/placeId]
+  categories:
+    # PATCH leaves null/omitted values unchanged; the spec does not say whether [] clears the list.
+    type: json
+    read: main:/categories
+    write: [create:/categories, main:/categories]
+  thumbnails:
+    # PATCH leaves null/omitted values unchanged; the spec does not say whether [] clears the list.
+    type: json
+    read: main:/thumbnails
+    write: [create:/thumbnails, main:/thumbnails]
   displayTitle:
     type: string
     read: main:/displayTitle

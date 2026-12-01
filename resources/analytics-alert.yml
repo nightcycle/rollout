@@ -12,7 +12,6 @@ list:
   items: ""
   id: /alertId
 
-# Filter, breakdown and webhook receiver collections need property types the format does not have.
 create:
   op: POST apis/analytics-alert-control-plane/v1/resource/{resourceType}/id/{resourceId}/alerts
   params: { resourceType: Universe, resourceId: $experience.id }
@@ -81,6 +80,19 @@ properties:
     values: [{ name: Enabled }, { name: Disabled }, { name: PausedByRoblox }, { name: Syncing }, { name: Error }]
     read: item:/configState
     write: main:/configState
+  filter:
+    type: json
+    read: item:/filter
+    write: [create:/filter, main:/filter]
+  breakdown:
+    type: json
+    read: item:/breakdown
+    write: [create:/breakdown, main:/breakdown]
+  webhookReceiverConfig:
+    # The spec's null-to-disable value is unsupported: json desired values must be non-null.
+    type: json
+    read: item:/webhookReceiverConfig
+    write: [create:/webhookReceiverConfig, main:/webhookReceiverConfig]
   firingStatus:
     type: enum
     values: [{ name: OK }, { name: Firing }]

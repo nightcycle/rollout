@@ -253,6 +253,20 @@ fn alert_label_and_every_observed_property() {
             ("condition.evaluationMode", json!("PeriodOverPeriod")),
             ("condition.periodOffsetMultiplier", json!(7)),
             ("configState", json!("Enabled")),
+            (
+                "filter",
+                json!([{"dimension": "platform", "values": ["Mobile"]}])
+            ),
+            (
+                "breakdown",
+                json!([{"dimensions": ["platform", "age_bracket"]}])
+            ),
+            (
+                "webhookReceiverConfig",
+                json!({
+                    "receivers": [{"webhookConfigurationId": "b2129520-6e90-4e1d-8834-d9b0bb9b945b"}]
+                })
+            ),
             ("firingStatus", json!("Firing")),
             ("lastFiredAt", json!("2026-11-30T12:00:00Z")),
             ("createdAt", json!("2026-11-28T12:00:00Z")),
@@ -305,6 +319,9 @@ fn nullable_fields_are_absent_but_missing_fields_stay_unknown() {
                 "/condition/periodOffsetMultiplier",
                 "/lastFiredAt",
                 "/lastModifiedBy",
+                "/filter",
+                "/breakdown",
+                "/webhookReceiverConfig",
             ],
         ),
         (
@@ -346,6 +363,119 @@ fn nullable_fields_are_absent_but_missing_fields_stay_unknown() {
             assert!(!warnings.is_empty());
         }
     }
+}
+
+#[test]
+fn alert_whole_values_have_matching_read_and_write_shapes() {
+    let spec = Spec::embedded().unwrap();
+    let definition = alert();
+    let read = spec
+        .operation(&definition.list.as_ref().unwrap().op)
+        .unwrap();
+    for (name, kind) in [
+        ("filter", "array"),
+        ("breakdown", "array"),
+        ("webhookReceiverConfig", "object"),
+    ] {
+        let pointer = format!("/{name}");
+        let subtree = |fields: std::collections::BTreeMap<String, String>, prefix: &str| {
+            fields
+                .into_iter()
+                .filter_map(|(path, kind)| {
+                    path.strip_prefix(prefix)
+                        .map(|path| (path.to_owned(), kind))
+                })
+                .filter(|(path, _)| path == &pointer || path.starts_with(&format!("{pointer}/")))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let expected = subtree(
+            rollout_spec::response_fields(&spec, &read.transports[0]),
+            "/[]",
+        );
+        assert_eq!(expected.get(&pointer).map(String::as_str), Some(kind));
+        for transport in &read.transports {
+            assert_eq!(
+                subtree(rollout_spec::response_fields(&spec, transport), "/[]"),
+                expected
+            );
+        }
+        for target in [definition.create.as_ref().unwrap(), &definition.update[0].1] {
+            for transport in &spec.operation(&target.op).unwrap().transports {
+                assert_eq!(
+                    subtree(rollout_spec::request_fields(&spec, transport), ""),
+                    expected
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn alert_whole_values_compare_and_write_alongside_a_scalar() {
+    let definition = alert();
+    let body = alert_body();
+    let live = observed(&definition, &item_sources(&definition, &body));
+    for (name, reordered, empty) in [
+        (
+            "filter",
+            json!([{"values": ["Mobile"], "dimension": "platform"}]),
+            json!([]),
+        ),
+        // These schemas have just one key per object, so no key permutation is possible.
+        ("breakdown", body[0]["breakdown"].clone(), json!([])),
+        (
+            "webhookReceiverConfig",
+            body[0]["webhookReceiverConfig"].clone(),
+            json!({"receivers": []}),
+        ),
+    ] {
+        let property = definition.property(name).unwrap();
+        assert_eq!(property.kind, PropertyKind::Json);
+        assert!(!property.read_only);
+        assert!(!property.omitted_when_unset);
+        assert!(property.default.is_none());
+        assert_eq!(property.read.len(), 1);
+        assert_eq!(property.read[0].source, "item");
+        assert_eq!(property.read[0].pointer, format!("/{name}"));
+        let observed = &live.iter().find(|(key, _)| key == name).unwrap().1;
+        assert_eq!(compare(property, &reordered, observed), Difference::Same);
+
+        // Check literal serialization of an empty list without claiming live clearing behavior.
+        for value in [body[0][name].clone(), empty] {
+            let value = normalize_desired(name, property, &value).unwrap();
+            let values = desired(&[
+                (name, value.clone()),
+                ("name", json!("Daily Active Users Drop")),
+            ]);
+            let (create, left) = plan_create(&definition, &values, &context()).unwrap();
+            assert!(left.is_empty());
+            let (updates, left) = plan_update(&definition, &values, &context()).unwrap();
+            assert!(left.is_empty());
+            assert_eq!(updates.len(), 1);
+            assert_eq!(create.target, "create");
+            assert_eq!(updates[0].target, "main");
+            for call in [&create, &updates[0]] {
+                assert_eq!(
+                    call.body,
+                    WriteBody::Json(json!({name: value, "name": "Daily Active Users Drop"}))
+                );
+                assert_eq!(call.properties, ["name", name]);
+            }
+        }
+    }
+}
+
+#[test]
+fn alert_webhook_null_disable_is_not_expressible_as_desired_json() {
+    let definition = alert();
+    assert_eq!(
+        normalize_desired(
+            "webhookReceiverConfig",
+            definition.property("webhookReceiverConfig").unwrap(),
+            &Value::Null
+        ),
+        Err("expected a non-null JSON value; found null".to_owned())
+    );
 }
 
 #[test]
@@ -392,6 +522,12 @@ fn alert_create_carries_every_creatable_property_and_defers_config_state() {
         ("condition.threshold", json!(12.5)),
         ("condition.evaluationMode", json!("PeriodOverPeriod")),
         ("condition.periodOffsetMultiplier", json!(7)),
+        ("filter", alert_body()[0]["filter"].clone()),
+        ("breakdown", alert_body()[0]["breakdown"].clone()),
+        (
+            "webhookReceiverConfig",
+            alert_body()[0]["webhookReceiverConfig"].clone(),
+        ),
         ("configState", json!("Disabled")),
     ]);
     let create_context = ParamContext {
@@ -423,7 +559,10 @@ fn alert_create_carries_every_creatable_property_and_defers_config_state() {
             "condition.operator",
             "condition.threshold",
             "condition.evaluationMode",
-            "condition.periodOffsetMultiplier"
+            "condition.periodOffsetMultiplier",
+            "filter",
+            "breakdown",
+            "webhookReceiverConfig"
         ]
     );
     assert_eq!(
@@ -431,7 +570,12 @@ fn alert_create_carries_every_creatable_property_and_defers_config_state() {
         WriteBody::Json(json!({
             "name": "Daily Active Users Drop", "metric": "dau", "description": "Watch the daily audience",
             "severity": "SEV_1", "interval": "OneDay", "consecutiveOccurrences": 2,
-            "condition": {"operator": "Lt", "threshold": 12.5, "evaluationMode": "PeriodOverPeriod", "periodOffsetMultiplier": 7}
+            "condition": {"operator": "Lt", "threshold": 12.5, "evaluationMode": "PeriodOverPeriod", "periodOffsetMultiplier": 7},
+            "filter": [{"dimension": "platform", "values": ["Mobile"]}],
+            "breakdown": [{"dimensions": ["platform", "age_bracket"]}],
+            "webhookReceiverConfig": {
+                "receivers": [{"webhookConfigurationId": "b2129520-6e90-4e1d-8834-d9b0bb9b945b"}]
+            }
         }))
     );
     let (calls, left) = plan_update(

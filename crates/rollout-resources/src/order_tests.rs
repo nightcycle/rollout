@@ -125,7 +125,13 @@ fn the_thumbnail_definition_parses_with_every_new_key() {
 
 #[test]
 fn a_definition_without_the_new_keys_has_none_of_them() {
+    // Thumbnails are the one built-in kind that is ordered and replaced.
     for definition in builtin().unwrap() {
+        if definition.kind == "thumbnail" {
+            assert!(definition.order.is_some());
+            assert!(definition.properties.iter().any(|(_, p)| p.recreate));
+            continue;
+        }
         assert!(definition.order.is_none(), "{}", definition.kind);
         assert!(
             definition

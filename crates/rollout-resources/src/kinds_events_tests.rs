@@ -197,6 +197,8 @@ fn property_lists() {
             "visibility",
             "featuringStatus",
             "placeId",
+            "categories",
+            "thumbnails",
             "displayTitle",
             "displaySubtitle",
             "displayDescription",
@@ -214,10 +216,8 @@ fn property_lists() {
     assert!(!weights.contains(&"weights.invalid"));
 }
 
-#[test]
-fn event_label_and_observe() {
-    let d = event();
-    let item = json!({
+fn event_body() -> Value {
+    json!({
         "id": "77",
         "title": "Summer Festival",
         "displayTitle": "Summer Festival",
@@ -238,8 +238,13 @@ fn event_label_and_observe() {
         "allThumbnailsCreated": true,
         "createTime": "2027-01-01T00:00:00Z",
         "updateTime": "2027-01-02T00:00:00Z"
-    });
-    let s = sources("main", item);
+    })
+}
+
+#[test]
+fn event_label_and_observe() {
+    let d = event();
+    let s = sources("main", event_body());
     assert_eq!(suggest_label(&d, &s, &BTreeSet::new()), "summerFestival");
     let k = |n: &str, v: Value| (n.to_owned(), Observed::Known(v));
     assert_eq!(
@@ -254,12 +259,114 @@ fn event_label_and_observe() {
             k("visibility", json!("public")),
             k("featuringStatus", json!("enabled")),
             k("placeId", json!(1234)),
+            k("categories", json!([{"category": "festival", "rank": 0}])),
+            k("thumbnails", json!([{"mediaId": 3, "rank": 0}])),
             k("displayTitle", json!("Summer Festival")),
             k("displaySubtitle", json!("Join us")),
             k("displayDescription", json!("A long event")),
             k("allThumbnailsCreated", json!(true)),
         ]
     );
+}
+
+#[test]
+fn event_whole_values_have_matching_read_and_write_shapes() {
+    let spec = Spec::embedded().unwrap();
+    let definition = event();
+    let read = spec.operation(&definition.read[0].1.op).unwrap();
+    for name in ["categories", "thumbnails"] {
+        let pointer = format!("/{name}");
+        let subtree = |fields: std::collections::BTreeMap<String, String>| {
+            fields
+                .into_iter()
+                .filter(|(path, _)| path == &pointer || path.starts_with(&format!("{pointer}/")))
+                .collect::<std::collections::BTreeMap<_, _>>()
+        };
+        let expected = subtree(rollout_spec::response_fields(&spec, &read.transports[0]));
+        assert_eq!(expected.get(&pointer).map(String::as_str), Some("array"));
+        for transport in &read.transports {
+            assert_eq!(
+                subtree(rollout_spec::response_fields(&spec, transport)),
+                expected
+            );
+        }
+        for target in [definition.create.as_ref().unwrap(), &definition.update[0].1] {
+            for transport in &spec.operation(&target.op).unwrap().transports {
+                assert_eq!(
+                    subtree(rollout_spec::request_fields(&spec, transport)),
+                    expected
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn event_whole_values_compare_and_write_alongside_a_scalar() {
+    let definition = event();
+    let body = event_body();
+    let live = observed(&definition, &sources("main", body.clone()));
+    for (name, reordered) in [
+        ("categories", json!([{"rank": 0, "category": "festival"}])),
+        ("thumbnails", json!([{"rank": 0, "mediaId": 3}])),
+    ] {
+        let property = definition.property(name).unwrap();
+        assert_eq!(property.kind, PropertyKind::Json);
+        assert!(!property.read_only);
+        assert!(!property.omitted_when_unset);
+        assert!(property.default.is_none());
+        assert_eq!(property.read.len(), 1);
+        assert_eq!(property.read[0].source, "main");
+        assert_eq!(property.read[0].pointer, format!("/{name}"));
+        let observed = &live.iter().find(|(key, _)| key == name).unwrap().1;
+        assert_eq!(compare(property, &reordered, observed), Difference::Same);
+
+        // Empty arrays remain explicit values; this does not assert how Roblox applies them.
+        for value in [body[name].clone(), json!([])] {
+            let value = normalize_desired(name, property, &value).unwrap();
+            let values = desired(&[(name, value.clone()), ("title", json!("Summer Festival"))]);
+            let (create, left) = plan_create(&definition, &values, &context()).unwrap();
+            assert!(left.is_empty());
+            let (updates, left) = plan_update(&definition, &values, &context()).unwrap();
+            assert!(left.is_empty());
+            assert_eq!(updates.len(), 1);
+            assert_eq!(create.target, "create");
+            assert_eq!(updates[0].target, "main");
+            for call in [&create, &updates[0]] {
+                assert_eq!(
+                    call.body,
+                    WriteBody::Json(json!({name: value, "title": "Summer Festival"}))
+                );
+                assert_eq!(call.properties, ["title", name]);
+            }
+        }
+    }
+}
+
+#[test]
+fn event_whole_values_distinguish_empty_null_and_missing() {
+    let definition = event();
+    for name in ["categories", "thumbnails"] {
+        let property = definition.property(name).unwrap();
+        for (body, expected, warns) in [
+            (json!({name: []}), Observed::Known(json!([])), false),
+            (json!({name: null}), Observed::Absent, false),
+            (json!({}), Observed::Unknown, true),
+        ] {
+            let mut warnings = Warnings::new();
+            assert_eq!(
+                observe_property(
+                    name,
+                    property,
+                    &sources("main", body),
+                    "test",
+                    &mut warnings
+                ),
+                expected
+            );
+            assert_eq!(!warnings.is_empty(), warns);
+        }
+    }
 }
 
 #[test]

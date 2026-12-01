@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run.
 
-13 kinds, 137 properties: 107 documented, 30 probed, 0 verified.
+14 kinds, 145 properties: 115 documented, 30 probed, 0 verified.
 
 #### `experience`
 
@@ -178,6 +178,8 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 | `visibility` | enum | ✅ | ✅ | ✅ | documented |
 | `featuringStatus` | enum | ✅ | ✅ | ✅ | documented |
 | `placeId` | integer | ✅ | ✅ | ✅ | documented |
+| `categories` | json | ✅ | ✅ | ✅ | documented |
+| `thumbnails` | json | ✅ | ✅ | ✅ | documented |
 | `displayTitle` | string | ❌ | ✅ | ❌ | documented |
 | `displaySubtitle` | string | ❌ | ✅ | ❌ | documented |
 | `displayDescription` | string | ❌ | ✅ | ❌ | documented |
@@ -251,6 +253,9 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 | `condition.evaluationMode` | enum | ✅ | ✅ | ✅ | documented |
 | `condition.periodOffsetMultiplier` | integer | ✅ | ✅ | ✅ | documented |
 | `configState` | enum | ✅ | ✅ | ✅ | documented |
+| `filter` | json | ✅ | ✅ | ✅ | documented |
+| `breakdown` | json | ✅ | ✅ | ✅ | documented |
+| `webhookReceiverConfig` | json | ✅ | ✅ | ✅ | documented |
 | `firingStatus` | enum | ❌ | ✅ | ❌ | documented |
 | `lastFiredAt` | string | ❌ | ✅ | ❌ | documented |
 | `createdAt` | string | ❌ | ✅ | ❌ | documented |
@@ -272,6 +277,16 @@ Can be listed and updated. rollout cannot create one. Removing one calls Roblox,
 | `sampleMessage` | string | ❌ | ✅ | ❌ | documented |
 | `createdTime` | string | ❌ | ✅ | ❌ | documented |
 | `updatedTime` | string | ❌ | ✅ | ❌ | documented |
+
+#### `thumbnails`
+
+Can be listed, created and updated. Removing one calls Roblox, then drops it from state.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `image` | file | ✅ | ✅ | ✅ (at creation) | documented |
+| `altText` | string | ✅ | ✅ | ✅ | documented |
+| `state` | enum | ❌ | ✅ | ❌ | documented |
 
 <!-- coverage:end -->
 
