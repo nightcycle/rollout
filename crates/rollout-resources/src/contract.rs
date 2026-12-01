@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rollout_spec::{Spec, request_fields, response_fields};
 
 use crate::definition::{Definition, ParamValue, PropertyKind, ReadRef};
-use crate::writes::{BodyKind, TargetDef, WriteRef};
+use crate::writes::{BodyKind, FixedValue, RemoveDef, TargetDef, WriteRef};
 
 /// One thing wrong between a definition and the spec.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -98,6 +98,9 @@ pub fn validate(definition: &Definition, spec: &Spec) -> Vec<ContractProblem> {
     ops.extend(definition.read.iter().map(|(_, s)| s.op.as_str()));
     ops.extend(definition.create.iter().map(|t| t.op.as_str()));
     ops.extend(definition.update.iter().map(|(_, t)| t.op.as_str()));
+    if let RemoveDef::Call(target) = &definition.remove {
+        ops.push(&target.op);
+    }
     for (_, property) in &definition.properties {
         if let PropertyKind::File { import, .. } = &property.kind {
             ops.extend(import.iter().map(|i| i.op.as_str()));
@@ -224,6 +227,9 @@ impl Checker<'_> {
                 .iter()
                 .map(|(n, t)| (format!("update.{n}"), t)),
         );
+        if let RemoveDef::Call(target) = &definition.remove {
+            targets.push(("remove".to_owned(), target));
+        }
         for (loc, target) in targets {
             self.check_op(&target.op, &loc);
             self.check_params(&target.op, &target.params, &loc, false);
@@ -235,9 +241,12 @@ impl Checker<'_> {
                     self.check_pointer(&target.op, "", pointer, &format!("{loc}.{key}"), false);
                 }
             }
-            for (pointer, _) in &target.fixed {
+            for (pointer, fixed) in &target.fixed {
                 let here = format!("{loc}.fixed.{pointer}");
                 self.check_request_pointer(&target.op, target.body, pointer, &here, false);
+                if target.body == BodyKind::Json {
+                    self.check_fixed_type(&target.op, pointer, fixed, &here);
+                }
             }
             if target.body == BodyKind::Raw {
                 let name = loc.strip_prefix("update.").unwrap_or(&loc);
@@ -270,6 +279,37 @@ impl Checker<'_> {
                 );
             }
         }
+    }
+
+    /// A fixed ID goes to an integer field as a number, and to any other field as text.
+    fn check_fixed_type(&mut self, op: &str, pointer: &str, fixed: &FixedValue, location: &str) {
+        let Some(kind) = self
+            .info(op)
+            .and_then(|info| info.request.get(&normalize_pointer(pointer)))
+        else {
+            return;
+        };
+        // A field the spec gives no type, even in one of its descriptions, is not checked.
+        if kind.is_empty() || kind.split(" | ").any(|k| k == "unknown") {
+            return;
+        }
+        let integer = kind.split(" | ").all(|k| k.starts_with("integer"));
+        let is_id = matches!(
+            fixed.value,
+            ParamValue::Id | ParamValue::ExperienceId | ParamValue::ParentId
+        );
+        let message = if fixed.integer && !integer {
+            format!(
+                "`type: integer` needs a field the spec types as an integer, but `{pointer}` is {kind}"
+            )
+        } else if !fixed.integer && is_id && integer {
+            format!(
+                "`{pointer}` is {kind} in the spec, so an ID needs `type: integer` to be sent as a number"
+            )
+        } else {
+            return;
+        };
+        self.problem("bad-write", location, message);
     }
 
     fn check_property_writes(&mut self, name: &str, property: &crate::definition::PropertyDef) {
@@ -591,5 +631,6 @@ fn remove_names(definition: &Definition) -> Vec<(String, ())> {
         crate::writes::RemoveDef::Set(items) => {
             items.iter().map(|(n, _)| (n.clone(), ())).collect()
         }
+        crate::writes::RemoveDef::Call(_) => Vec::new(),
     }
 }

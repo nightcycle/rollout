@@ -4,7 +4,7 @@ use serde_json::{Map, Value};
 
 use crate::definition::{Definition, PropertyDef, PropertyKind};
 use crate::helpers::{ParamContext, resolve_params};
-use crate::writes::{BodyKind, TargetDef, WriteRef};
+use crate::writes::{BodyKind, FixedValue, RemoveDef, TargetDef, WriteRef};
 
 /// One call an apply would make.
 #[derive(Debug, Clone, PartialEq)]
@@ -191,6 +191,30 @@ fn entries_for<'a>(
     out
 }
 
+/// A fixed value as it goes in a body. `text_only` is for a form, where everything is text.
+fn resolve_fixed(
+    pointer: &str,
+    fixed: &FixedValue,
+    context: &ParamContext<'_>,
+    text_only: bool,
+) -> Result<Value, String> {
+    let mut resolved = resolve_params(&[(pointer.to_owned(), fixed.value.clone())], context)
+        .map_err(|e| format!("fixed `{pointer}`: {e}"))?;
+    let value = resolved.remove(pointer).unwrap_or(Value::Null);
+    if !fixed.integer || text_only {
+        return Ok(value);
+    }
+    match &value {
+        Value::String(text) if !text.is_empty() && text.bytes().all(|b| b.is_ascii_digit()) => text
+            .parse::<u64>()
+            .map(Value::from)
+            .map_err(|_| format!("fixed `{pointer}`: `{text}` is too large for a number")),
+        other => Err(format!(
+            "fixed `{pointer}`: expected an ID of digits to send as a number, found {other}"
+        )),
+    }
+}
+
 fn build_call(
     name: &str,
     target: &TargetDef,
@@ -209,8 +233,10 @@ fn build_call(
         BodyKind::None => WriteBody::None,
         BodyKind::Json => {
             let mut root = Value::Object(Map::new());
-            for (pointer, value) in &target.fixed {
-                set_at(&mut root, pointer, value.clone());
+            for (pointer, fixed) in &target.fixed {
+                let value = resolve_fixed(pointer, fixed, context, false)
+                    .map_err(|e| format!("target `{name}`: {e}"))?;
+                set_at(&mut root, pointer, value);
             }
             let mut mask: Vec<String> = Vec::new();
             for entry in entries {
@@ -228,12 +254,14 @@ fn build_call(
         }
         BodyKind::Multipart => {
             let field_of = |pointer: &str| segments(pointer).into_iter().next().unwrap_or_default();
-            let mut fields: Vec<(String, String)> = target
-                .fixed
-                .iter()
-                .filter(|(_, v)| !v.is_null())
-                .map(|(p, v)| (field_of(p), scalar_text(v)))
-                .collect();
+            let mut fields: Vec<(String, String)> = Vec::new();
+            for (pointer, fixed) in &target.fixed {
+                let value = resolve_fixed(pointer, fixed, context, true)
+                    .map_err(|e| format!("target `{name}`: {e}"))?;
+                if !value.is_null() {
+                    fields.push((field_of(pointer), scalar_text(&value)));
+                }
+            }
             let mut files = Vec::new();
             for entry in entries {
                 if entry.value.is_null() {
@@ -317,6 +345,20 @@ pub fn plan_create(
         .map(|(name, _)| name.clone())
         .collect();
     Ok((call, left))
+}
+
+/// The call that removes a resource, when its definition removes by calling an operation.
+///
+/// `Ok(None)` for `RemoveDef::None` and `RemoveDef::Set`. The call's `target` is `"remove"`,
+/// and its `properties` are empty.
+pub fn plan_remove(
+    definition: &Definition,
+    context: &ParamContext<'_>,
+) -> Result<Option<WriteCall>, String> {
+    match &definition.remove {
+        RemoveDef::Call(target) => build_call("remove", target, &[], context).map(Some),
+        RemoveDef::None | RemoveDef::Set(_) => Ok(None),
+    }
 }
 
 fn matches_key(key: &Value, desired: &Value) -> bool {

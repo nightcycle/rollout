@@ -208,7 +208,13 @@ fn parses_the_docs_example_completely() {
     assert!(create.costs_robux);
     assert_eq!(
         create.fixed,
-        vec![("/paymentSourceType".to_owned(), json!("1"))]
+        vec![(
+            "/paymentSourceType".to_owned(),
+            FixedValue {
+                value: ParamValue::Literal(json!("1")),
+                integer: false,
+            }
+        )]
     );
     let names: Vec<&str> = def.update.iter().map(|(n, _)| n.as_str()).collect();
     assert_eq!(names, ["main", "icon"]);
@@ -1159,4 +1165,565 @@ fn every_builtin_social_link_title_goes_with_its_address() {
     assert!(written_together(&experience, "visibility").is_empty());
     assert!(written_together(&experience, "devices").is_empty());
     assert!(written_together(&experience, "genre").is_empty());
+}
+
+// ------------------------------------------------------------ fixed values from context
+
+/// A singleton with one update target `main` whose body kind and `fixed` are given.
+fn fixed_def(body: &str, fixed: &str) -> String {
+    format!(
+        "kind: thing\nsingleton: true\nread:\n  main: {{ op: GET x/ID }}\nupdate:\n  main:\n    op: PATCH x/ID\n    body: {body}\n    mask: updateMask\n    fixed: {fixed}\nproperties:\n  a: {{ type: string, read: main:/a, write: main:/a }}\n"
+    )
+}
+
+fn fixed_def_unmasked(body: &str, fixed: &str) -> String {
+    fixed_def(body, fixed).replace("    mask: updateMask\n", "")
+}
+
+fn plan_fixed(body: &str, fixed: &str, context: &ParamContext<'_>) -> Result<WriteCall, String> {
+    let def = Definition::from_yaml_str(&fixed_def_unmasked(body, fixed)).unwrap();
+    let (mut calls, _) = plan_update(&def, &desired(&[("a", json!("v"))]), context)?;
+    Ok(calls.remove(0))
+}
+
+fn full_ctx<'a>(id: &'a str) -> ParamContext<'a> {
+    ParamContext {
+        id: Some(id),
+        experience_id: Some("5"),
+        parent_id: Some("9"),
+        value: None,
+    }
+}
+
+#[test]
+fn fixed_parses_constants_references_and_the_integer_form() {
+    let def = Definition::from_yaml_str(&fixed_def_unmasked(
+        "json",
+        "{ /c: k, /n: 3, /i: $id, /e: $experience.id, /p: $parent.id, /t: { value: $id, type: integer } }",
+    ))
+    .unwrap();
+    let fixed = &def.update[0].1.fixed;
+    let plain = |value: ParamValue| FixedValue {
+        value,
+        integer: false,
+    };
+    assert_eq!(
+        fixed,
+        &vec![
+            ("/c".to_owned(), plain(ParamValue::Literal(json!("k")))),
+            ("/n".to_owned(), plain(ParamValue::Literal(json!(3)))),
+            ("/i".to_owned(), plain(ParamValue::Id)),
+            ("/e".to_owned(), plain(ParamValue::ExperienceId)),
+            ("/p".to_owned(), plain(ParamValue::ParentId)),
+            (
+                "/t".to_owned(),
+                FixedValue {
+                    value: ParamValue::Id,
+                    integer: true
+                }
+            ),
+        ]
+    );
+}
+
+#[test]
+fn fixed_sends_constants_and_ids_as_text() {
+    let call = plan_fixed(
+        "json",
+        "{ /c: k, /e: $experience.id, /i: $id, /p: $parent.id }",
+        &full_ctx("77"),
+    )
+    .unwrap();
+    assert_eq!(
+        json_body(&call),
+        &json!({ "c": "k", "e": "5", "i": "77", "p": "9", "a": "v" })
+    );
+}
+
+#[test]
+fn fixed_integer_sends_an_id_as_a_number() {
+    let call = plan_fixed(
+        "json",
+        "{ /i: { value: $id, type: integer }, /e: { value: $experience.id, type: integer } }",
+        &full_ctx("77"),
+    )
+    .unwrap();
+    assert_eq!(json_body(&call), &json!({ "i": 77, "e": 5, "a": "v" }));
+    assert!(json_body(&call)["i"].is_u64());
+}
+
+#[test]
+fn fixed_integer_keeps_a_nineteen_digit_id_exactly() {
+    let call = plan_fixed(
+        "json",
+        "{ /i: { value: $id, type: integer } }",
+        &full_ctx("9007199254740993123"),
+    )
+    .unwrap();
+    assert_eq!(
+        json_body(&call)["i"].as_u64(),
+        Some(9_007_199_254_740_993_123)
+    );
+    assert_eq!(json_body(&call)["i"].to_string(), "9007199254740993123");
+}
+
+#[test]
+fn fixed_integer_needs_digits_and_names_the_pointer() {
+    for bad in ["abc", "12x", "-5", "", "99999999999999999999999"] {
+        let err = plan_fixed(
+            "json",
+            "{ /theId: { value: $id, type: integer } }",
+            &full_ctx(bad),
+        )
+        .unwrap_err();
+        assert!(err.contains("/theId"), "{bad}: {err}");
+    }
+    // A constant that is already a number is not an ID of digits either.
+    let err = plan_fixed(
+        "json",
+        "{ /n: { value: 5, type: integer } }",
+        &full_ctx("1"),
+    )
+    .unwrap_err();
+    assert!(err.contains("/n"), "{err}");
+}
+
+#[test]
+fn fixed_reference_that_cannot_be_resolved_is_an_error() {
+    let err = plan_fixed("json", "{ /p: $parent.id }", &ctx()).unwrap_err();
+    assert!(err.contains("$parent.id") && err.contains("/p"), "{err}");
+    let err = plan_fixed(
+        "json",
+        "{ /p: { value: $parent.id, type: integer } }",
+        &ctx(),
+    )
+    .unwrap_err();
+    assert!(err.contains("$parent.id"), "{err}");
+}
+
+#[test]
+fn fixed_parse_errors_have_locations() {
+    let at = |fixed: &str| parse_err(&fixed_def_unmasked("json", fixed)).0;
+    assert_eq!(at("{ /a: $value }"), "update.main.fixed./a");
+    assert_eq!(
+        at("{ /a: { value: $value, type: integer } }"),
+        "update.main.fixed./a.value"
+    );
+    assert_eq!(
+        at("{ /a: { value: $id, type: integer, extra: 1 } }"),
+        "update.main.fixed./a.extra"
+    );
+    assert_eq!(
+        at("{ /a: { value: $id, type: string } }"),
+        "update.main.fixed./a.type"
+    );
+    assert_eq!(
+        at("{ /a: { value: $id, type: 5 } }"),
+        "update.main.fixed./a.type"
+    );
+    assert_eq!(at("{ /a: { value: $id } }"), "update.main.fixed./a.type");
+    assert_eq!(
+        at("{ /a: { type: integer } }"),
+        "update.main.fixed./a.value"
+    );
+    assert_eq!(
+        at("{ /a: { value: { x: 1 }, type: integer } }"),
+        "update.main.fixed./a.value"
+    );
+    assert_eq!(at("{ /a: $nope }"), "update.main.fixed./a");
+}
+
+#[test]
+fn fixed_in_a_multipart_body_is_a_text_field() {
+    let def = Definition::from_yaml_str(&fixed_def_unmasked(
+        "multipart",
+        "{ /f: { value: $experience.id, type: integer }, /g: $id, /h: k }",
+    ))
+    .unwrap();
+    let (calls, _) = plan_update(&def, &desired(&[("a", json!("v"))]), &full_ctx("77")).unwrap();
+    assert_eq!(
+        calls[0].body,
+        WriteBody::Multipart {
+            fields: vec![
+                ("f".to_owned(), "5".to_owned()),
+                ("g".to_owned(), "77".to_owned()),
+                ("h".to_owned(), "k".to_owned()),
+                ("a".to_owned(), "v".to_owned()),
+            ],
+            files: vec![],
+        }
+    );
+    // The integer flag does not reject text that is not digits in a form.
+    let (calls, _) = plan_update(&def, &desired(&[("a", json!("v"))]), &full_ctx("abc")).unwrap();
+    assert!(
+        matches!(&calls[0].body, WriteBody::Multipart { fields, .. } if fields.contains(&("g".to_owned(), "abc".to_owned())))
+    );
+}
+
+#[test]
+fn fixed_context_values_stay_out_of_the_mask() {
+    let def = Definition::from_yaml_str(&fixed_def(
+        "json",
+        "{ /i: { value: $id, type: integer }, /e: $experience.id }",
+    ))
+    .unwrap();
+    let (calls, _) = plan_update(&def, &desired(&[("a", json!("v"))]), &full_ctx("77")).unwrap();
+    assert_eq!(calls[0].params.get("updateMask"), Some(&json!("a")));
+    assert_eq!(
+        json_body(&calls[0]),
+        &json!({ "i": 77, "e": "5", "a": "v" })
+    );
+}
+
+fn notification_text() -> String {
+    include_str!("../../../resources/notification.yml").to_owned()
+}
+
+fn problems_of(text: &str) -> Vec<(String, String)> {
+    contract(text)
+}
+
+#[test]
+fn contract_checks_fixed_types_in_both_directions() {
+    let base = notification_text();
+    assert_eq!(problems_of(&base), []);
+    // The create body types `universeId` as an integer: a plain ID is wrong.
+    let plain = base.replacen(
+        "{ value: $experience.id, type: integer }",
+        "$experience.id",
+        1,
+    );
+    assert_eq!(
+        problems_of(&plain),
+        [pair("bad-write", "create.fixed./universeId")]
+    );
+    // The update body types `id` as a string: `type: integer` is wrong.
+    let typed = base.replacen(
+        "fixed: { /id: $id }",
+        "fixed: { /id: { value: $id, type: integer } }",
+        1,
+    );
+    assert_eq!(
+        problems_of(&typed),
+        [pair("bad-write", "update.main.fixed./id")]
+    );
+    // The same rule applies to the removal call.
+    let typed = base.replacen(
+        "  body: json\n  fixed: { /id: $id }",
+        "  body: json\n  fixed: { /id: { value: $id, type: integer } }",
+        1,
+    );
+    assert_ne!(typed, base);
+    assert_eq!(problems_of(&typed), [pair("bad-write", "remove.fixed./id")]);
+}
+
+#[test]
+fn contract_is_silent_about_fixed_types_when_the_schema_gives_none() {
+    // `video` is described only by a reference wrapped in `allOf`, so the spec gives it no type.
+    let text = "kind: thing\nsingleton: true\nread:\n  main:
+    op: GET apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }\nupdate:\n  main:\n    op: POST apis/ads-management/v1/campaigns\n    body: json\n    fixed: { FIXED }\nproperties:\n  a: { type: string, read: main:/path }\n";
+    let spec = spec();
+    let fields = {
+        let op = spec
+            .operation("POST apis/ads-management/v1/campaigns")
+            .unwrap();
+        rollout_spec::request_fields(&spec, &op.transports[0])
+    };
+    assert!(
+        fields
+            .get("/video")
+            .is_some_and(|k| k.split(" | ").any(|k| k == "unknown"))
+    );
+    for fixed in ["/video: { value: $id, type: integer }", "/video: $id"] {
+        let found = contract(&text.replace("FIXED", fixed));
+        assert!(
+            found.iter().all(|(kind, _)| kind != "bad-write"),
+            "{fixed}: {found:?}"
+        );
+    }
+}
+
+// ------------------------------------------------------------ remove by calling an operation
+
+fn remove_def(remove: &str) -> String {
+    props(&format!(
+        "  a: {{ type: string, read: main:/a }}\nremove: {remove}\n"
+    ))
+    // `remove` is a top-level key, so it must come before `properties`.
+    .replace("properties:\n", "")
+    .replace("  a: { type: string, read: main:/a }\n", "")
+        + "properties:\n  a: { type: string, read: main:/a }\n"
+}
+
+#[test]
+fn remove_call_parses_every_key() {
+    let def = Definition::from_yaml_str(&remove_def(
+        "\n  op: POST x/archive\n  params: { Id: $id, u: $experience.id }\n  body: json\n  fixed: { /id: { value: $id, type: integer }, /k: v }",
+    ))
+    .unwrap();
+    let RemoveDef::Call(target) = &def.remove else {
+        panic!("expected a call, got {:?}", def.remove);
+    };
+    assert_eq!(target.op, "POST x/archive");
+    assert_eq!(
+        target.params,
+        vec![
+            ("Id".to_owned(), ParamValue::Id),
+            ("u".to_owned(), ParamValue::ExperienceId)
+        ]
+    );
+    assert_eq!(target.body, BodyKind::Json);
+    assert_eq!(target.mask, None);
+    assert_eq!(target.id, None);
+    assert_eq!(target.identity, None);
+    assert!(!target.costs_robux);
+    assert_eq!(target.fixed.len(), 2);
+    assert!(target.fixed[0].1.integer);
+    let def = Definition::from_yaml_str(&remove_def("\n  op: DELETE x/ID\n  body: none")).unwrap();
+    assert!(
+        matches!(&def.remove, RemoveDef::Call(t) if t.body == BodyKind::None && t.params.is_empty() && t.fixed.is_empty())
+    );
+}
+
+#[test]
+fn remove_call_parse_errors_have_locations() {
+    let at = |extra: &str| {
+        parse_err(&remove_def(&format!(
+            "\n  op: POST x/ID\n  body: none{extra}"
+        )))
+        .0
+    };
+    assert_eq!(at("\n  mask: updateMask"), "remove.mask");
+    assert_eq!(at("\n  id: /id"), "remove.id");
+    assert_eq!(at("\n  identity: /id"), "remove.identity");
+    assert_eq!(at("\n  costs-robux: true"), "remove.costs-robux");
+    assert_eq!(at("\n  other: 1"), "remove.other");
+    assert_eq!(at("\n  fixed: { /a: $value }"), "remove.fixed./a");
+    assert_eq!(at("\n  set: { a: x }"), "remove.set");
+    let body = |kind: &str| parse_err(&remove_def(&format!("\n  op: POST x/ID\n  body: {kind}"))).0;
+    assert_eq!(body("multipart"), "remove.body");
+    assert_eq!(body("raw"), "remove.body");
+    assert_eq!(body("sometimes"), "remove.body");
+    assert_eq!(parse_err(&remove_def("\n  op: POST x/ID")).0, "remove.body");
+    assert_eq!(parse_err(&remove_def("\n  params: {}")).0, "remove.params");
+}
+
+#[test]
+fn remove_is_a_reserved_name() {
+    let (location, message) = parse_err(&with_targets("").replacen(
+        "  form:",
+        "  remove: { op: POST x/ID, body: json }\n  form:",
+        1,
+    ));
+    assert_eq!(location, "update.remove");
+    assert!(message.contains("reserved"), "{message}");
+    assert_eq!(
+        parse_err(&props("  a: { type: string, write: remove:/a }\n")).0,
+        "properties.a.write"
+    );
+    assert_eq!(
+        parse_err(&props(
+            "  a: { type: string, write: [main:/a, remove:/b] }\n"
+        ))
+        .0,
+        "properties.a.write[1]"
+    );
+    assert_eq!(
+        parse_err(&props(
+            "  a: { type: boolean, write-when: { true: remove } }\n"
+        ))
+        .0,
+        "properties.a.write-when.true"
+    );
+    assert_eq!(
+        parse_err(&props(
+            "  f: { type: flags, members: { x: { read: main:/x, write: remove:/x } } }\n"
+        ))
+        .0,
+        "properties.f.members.x.write"
+    );
+}
+
+#[test]
+fn plan_remove_builds_the_call() {
+    let def = Definition::from_yaml_str(&remove_def(
+        "\n  op: DELETE x/ID/{id}\n  params: { id: $id }\n  body: none",
+    ))
+    .unwrap();
+    let call = plan_remove(&def, &full_ctx("77")).unwrap().unwrap();
+    assert_eq!(call.target, "remove");
+    assert_eq!(call.op, "DELETE x/ID/{id}");
+    assert_eq!(call.params.get("id"), Some(&json!("77")));
+    assert_eq!(call.body, WriteBody::None);
+    assert!(call.properties.is_empty());
+    assert!(!call.costs_robux);
+    assert_eq!(call.id_pointer, None);
+
+    let def = Definition::from_yaml_str(&remove_def(
+        "\n  op: POST x/archive\n  body: json\n  fixed: { /id: { value: $id, type: integer }, /u: $experience.id, /k: v }",
+    ))
+    .unwrap();
+    let call = plan_remove(&def, &full_ctx("77")).unwrap().unwrap();
+    assert!(call.params.is_empty());
+    assert_eq!(json_body(&call), &json!({ "id": 77, "u": "5", "k": "v" }));
+    assert!(call.properties.is_empty());
+
+    let def =
+        Definition::from_yaml_str(&remove_def("\n  op: POST x/archive\n  body: json")).unwrap();
+    let call = plan_remove(&def, &full_ctx("77")).unwrap().unwrap();
+    assert_eq!(json_body(&call), &json!({}));
+
+    // An ID that cannot be resolved is an error.
+    let def = Definition::from_yaml_str(&remove_def(
+        "\n  op: POST x/archive\n  body: json\n  fixed: { /p: $parent.id }",
+    ))
+    .unwrap();
+    assert!(plan_remove(&def, &ctx()).unwrap_err().contains("remove"));
+}
+
+#[test]
+fn plan_remove_is_none_without_a_call() {
+    assert_eq!(plan_remove(&universe(), &ctx()), Ok(None));
+    assert_eq!(plan_remove(&badge(), &ctx()), Ok(None));
+    assert!(matches!(badge().remove, RemoveDef::Set(_)));
+}
+
+#[test]
+fn contract_checks_the_remove_call() {
+    let notification = notification_text();
+    let bad_op = notification.replacen(
+        "POST apis/notifications/v1/developer-configuration/archive-notification",
+        "POST apis/notifications/v1/developer-configuration/nope",
+        1,
+    );
+    assert_eq!(
+        problems_of(&bad_op),
+        [pair("unknown-operation", "remove.op")]
+    );
+    let bad_param = notification.replacen(
+        "  body: json\n  fixed: { /id: $id }",
+        "  params: { bogus: 1 }\n  body: json\n  fixed: { /id: $id }",
+        1,
+    );
+    assert_ne!(bad_param, notification);
+    assert_eq!(
+        problems_of(&bad_param),
+        [pair("unknown-parameter", "remove.params.bogus")]
+    );
+    let bad_pointer = notification.replacen(
+        "  body: json\n  fixed: { /id: $id }",
+        "  body: json\n  fixed: { /nope: $id }",
+        1,
+    );
+    assert_eq!(
+        problems_of(&bad_pointer),
+        [pair("unknown-write-pointer", "remove.fixed./nope")]
+    );
+    let secret = include_str!("../../../resources/secret.yml");
+    let bad_param = secret.replacen(
+        "secretId: $id }\n  body: none",
+        "secretId: $id, bogus: 1 }\n  body: none",
+        1,
+    );
+    assert_ne!(bad_param, secret);
+    assert_eq!(
+        problems_of(&bad_param),
+        [pair("unknown-parameter", "remove.params.bogus")]
+    );
+}
+
+// ------------------------------------------------------------ a definition with no `read`
+
+const LISTED_ONLY: &str = r#"
+kind: secret
+section: secrets
+parent: experience
+label:
+  from: item:/id
+list:
+  op: GET apis/cloud/v2/universes/{universeId}/secrets
+  params: { universeId: $experience.id }
+  items: /secrets
+  id: /id
+  page: { param: cursor, next: /nextPageCursor }
+properties:
+  domain:
+    type: string
+    read: item:/domain
+"#;
+
+#[test]
+fn a_definition_with_a_list_and_no_read_is_valid() {
+    let def = Definition::from_yaml_str(LISTED_ONLY).unwrap();
+    assert!(def.read.is_empty());
+    assert_eq!(validate(&def, &spec()), []);
+    assert!(sources_needed(&def, None).is_empty());
+    assert!(sources_needed(&def, Some(&["domain"])).is_empty());
+    // An empty `read` mapping means the same.
+    let with_empty = LISTED_ONLY.replacen("properties:", "read: {}\nproperties:", 1);
+    assert_eq!(Definition::from_yaml_str(&with_empty).unwrap(), def);
+
+    let mut sources = Sources::new();
+    sources.insert("item", json!({ "id": "k", "domain": "example.com" }));
+    let mut warnings = rollout_lenient::Warnings::new();
+    let out = observe(&def, &sources, "test", &mut warnings);
+    assert!(warnings.is_empty());
+    assert_eq!(
+        out,
+        [("domain".to_owned(), Observed::Known(json!("example.com")))]
+    );
+}
+
+#[test]
+fn a_definition_with_neither_read_nor_list_is_rejected() {
+    let singleton = "kind: thing\nsingleton: true\nproperties:\n  a: { type: string }\n";
+    assert_eq!(parse_err(singleton).0, "read");
+    let empty = "kind: thing\nsingleton: true\nread: {}\nproperties:\n  a: { type: string }\n";
+    let (location, message) = parse_err(empty);
+    assert_eq!(location, "read");
+    assert!(message.contains("at least one source"), "{message}");
+    // A kind that is not a singleton has to give `list` first.
+    let listless = LISTED_ONLY.replacen("list:", "nolist:", 1);
+    assert!(Definition::from_yaml_str(&listless).is_err());
+}
+
+#[test]
+fn a_named_source_in_a_definition_with_no_read_is_an_unknown_source() {
+    let text = LISTED_ONLY.replacen("read: item:/domain", "read: main:/domain", 1);
+    let def = Definition::from_yaml_str(&text).unwrap();
+    assert_eq!(
+        pairs(validate(&def, &spec())),
+        [pair("unknown-source", "properties.domain.read")]
+    );
+    let text = LISTED_ONLY.replacen("from: item:/id", "from: main:/id", 1);
+    let def = Definition::from_yaml_str(&text).unwrap();
+    assert_eq!(
+        pairs(validate(&def, &spec())),
+        [pair("unknown-source", "label.from")]
+    );
+}
+
+#[test]
+fn reads_item_tells_whether_the_list_item_is_needed() {
+    let listed = Definition::from_yaml_str(LISTED_ONLY).unwrap();
+    assert!(reads_item(&listed, None));
+    assert!(reads_item(&listed, Some(&["domain"])));
+    assert!(!reads_item(&listed, Some(&["other"])));
+    assert!(!reads_item(&listed, Some(&[])));
+    // A definition whose reads all use named sources never needs the item.
+    assert!(!reads_item(&badge(), None));
+    assert!(!reads_item(&universe(), None));
+    // A mix: only the properties named count.
+    let mixed = LISTED_ONLY.replacen(
+        "properties:\n",
+        "read:\n  main:
+    op: GET apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }\nproperties:\n  other: { type: string, read: main:/path }\n",
+        1,
+    );
+    let mixed = Definition::from_yaml_str(&mixed).unwrap();
+    assert!(reads_item(&mixed, None));
+    assert!(reads_item(&mixed, Some(&["other", "domain"])));
+    assert!(!reads_item(&mixed, Some(&["other"])));
 }

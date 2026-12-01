@@ -69,7 +69,7 @@ properties:
 | `parent` | no | The kind this one belongs to. Gives params access to `$parent.id`. |
 | `label` | unless `singleton` | How import names an existing item. See "Labels". |
 | `list` | unless `singleton` | How to find every existing item. |
-| `read` | yes | One or more named sources of live values. |
+| `read` | unless every property reads from `item` | One or more named sources of live values. A kind Roblox can only list, with no call that reads one item, leaves `read` out and reads every property from `item`. |
 | `properties` | yes | The properties, in the order they are written to `rollout.yml`. |
 | `create`, `update`, `remove` | no | How the resource is written. See "Writes". |
 
@@ -272,7 +272,7 @@ properties:
 | `id` | `create` only. Pointer to the new resource's ID in the response. |
 | `identity` | Optional. Pointer in the response to the new identity of the file this target uploaded, such as a version number. |
 | `costs-robux` | `true` when the call can spend Robux. It is skipped unless `--allow-purchases` is given. |
-| `fixed` | Optional. Body fields sent on every call to this target, as pointer to value. |
+| `fixed` | Optional. Body fields sent on every call to this target, as pointer to value. A value is a constant, or `$id`, `$experience.id` or `$parent.id` as in `params`. An ID is sent as text; written as `{ value: $experience.id, type: integer }` it is sent as a JSON number, for a field the spec types as an integer. |
 
 Body kinds:
 
@@ -301,7 +301,7 @@ Body kinds:
 - **Update.** Group the changed properties by target and make one call per target, in the order the targets are written. With `mask`, list only the fields being written.
 - **Confirm.** After writing, read the resource again and compare. A property that still differs is reported as "written, but the live value did not change".
 - **Files.** After an upload, the identity read back is stored in state beside the local file's hash.
-- **Remove.** `remove: none` means the resource is only dropped from state. `remove: { set: {...} }` writes those property values first, through the update targets. Each property named there must be one an update target writes.
+- **Remove.** `remove: none` means the resource is only dropped from state. `remove: { set: {...} }` writes those property values first, through the update targets. Each property named there must be one an update target writes. `remove: { op: ..., params: ..., body: ..., fixed: ... }` is a target like `create`, for a resource Roblox can delete or archive: apply calls it, and drops the resource from state when the call succeeds. Its body is `none` or `json`, no property writes to it, and it takes `fixed` but not `mask`, `id` or `identity`. `remove` joins `create` and `item` as a reserved name.
 
 ### More contract rules
 
@@ -312,4 +312,7 @@ Body kinds:
 - `mask` names a parameter the operation accepts;
 - a `read-only` property has no `write`;
 - a `file` property is not written into a `json` body, and a property that is not a file is not written to a form field the spec types as binary;
-- nothing but `write-when` writes to a `body: none` target.
+- nothing but `write-when` writes to a `body: none` target;
+- a `remove` target's `op`, `params` and `fixed` pointers exist in the spec, as for any target;
+- a `fixed` value written with `type: integer` goes to a field the request schema types as an integer, and a plain ID goes to one it types as a string;
+- a definition with no `read` has a `list`, and every read in it names `item`.

@@ -20,12 +20,15 @@ pub use definition::{
     PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, SourceDef, Verified,
 };
 pub use desired::{Difference, compare, normalize_desired};
-pub use helpers::{ParamContext, resolve_params, sources_needed, suggest_label, to_label};
+pub use helpers::{
+    ParamContext, reads_item, resolve_params, sources_needed, suggest_label, to_label,
+};
 pub use observe::{Observed, Sources, observe, observe_property};
 pub use plan::{
-    FilePart, WriteBody, WriteCall, plan_create, plan_update, wire_value, written_together,
+    FilePart, WriteBody, WriteCall, plan_create, plan_remove, plan_update, wire_value,
+    written_together,
 };
-pub use writes::{BodyKind, RemoveDef, TargetDef, WriteRef};
+pub use writes::{BodyKind, FixedValue, RemoveDef, TargetDef, WriteRef};
 
 #[cfg(test)]
 mod builtin_tests;
@@ -34,3 +37,6 @@ mod tests;
 
 #[cfg(test)]
 mod write_tests;
+
+#[cfg(test)]
+mod new_kinds_tests;

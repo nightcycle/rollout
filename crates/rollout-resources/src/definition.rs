@@ -18,7 +18,8 @@ pub struct Definition {
     pub parent: Option<String>,
     pub label: Option<LabelRule>,
     pub list: Option<ListDef>,
-    /// Named sources, in file order.
+    /// Named sources, in file order. Empty for a kind that is only listed and has every
+    /// property read from `item`.
     pub read: Vec<(String, SourceDef)>,
     /// Properties, in file order.
     pub properties: Vec<(String, PropertyDef)>,
@@ -380,27 +381,30 @@ pub(crate) fn parse_params(value: Option<&Value>, loc: &str) -> Parsed<Vec<(Stri
     };
     let mut out = Vec::new();
     for (name, value) in map {
-        let here = join(loc, name);
-        let param = match value {
-            Value::String(s) if s.starts_with('$') => match s.as_str() {
-                "$id" => ParamValue::Id,
-                "$experience.id" => ParamValue::ExperienceId,
-                "$parent.id" => ParamValue::ParentId,
-                "$value" => ParamValue::Value,
-                other => {
-                    return invalid(
-                        here,
-                        format!(
-                            "unknown expression `{other}`; expected $id, $experience.id, $parent.id or $value"
-                        ),
-                    );
-                }
-            },
-            other => ParamValue::Literal(other.clone()),
-        };
-        out.push((name.clone(), param));
+        out.push((name.clone(), parse_param_value(value, &join(loc, name))?));
     }
     Ok(out)
+}
+
+/// One parameter value: `$id` and the other expressions, or a constant.
+pub(crate) fn parse_param_value(value: &Value, loc: &str) -> Parsed<ParamValue> {
+    Ok(match value {
+        Value::String(s) if s.starts_with('$') => match s.as_str() {
+            "$id" => ParamValue::Id,
+            "$experience.id" => ParamValue::ExperienceId,
+            "$parent.id" => ParamValue::ParentId,
+            "$value" => ParamValue::Value,
+            other => {
+                return invalid(
+                    loc,
+                    format!(
+                        "unknown expression `{other}`; expected $id, $experience.id, $parent.id or $value"
+                    ),
+                );
+            }
+        },
+        other => ParamValue::Literal(other.clone()),
+    })
 }
 
 fn parse_definition(value: &Value) -> Parsed<Definition> {
@@ -444,9 +448,15 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let list = list_value.map(parse_list).transpose()?;
 
     let read = match read_value {
-        None => return invalid("read", "required key is missing"),
         Some(v) => parse_sources(v)?,
+        None => Vec::new(),
     };
+    if read.is_empty() && list.is_none() {
+        return invalid(
+            "read",
+            "needs at least one source, or a `list` to read from",
+        );
+    }
     let create = create_value.map(parse_create).transpose()?;
     let update = update_value
         .map(parse_update)
@@ -562,9 +572,6 @@ fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {
             format!("expected a mapping, found {}", describe(value)),
         );
     };
-    if map.is_empty() {
-        return invalid("read", "needs at least one source");
-    }
     let mut out = Vec::new();
     for (name, source) in map {
         let loc = join("read", name);

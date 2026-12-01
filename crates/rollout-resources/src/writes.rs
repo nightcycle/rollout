@@ -3,8 +3,8 @@
 use serde_json::Value;
 
 use crate::definition::{
-    Obj, ParamValue, Parsed, PropertyDef, describe, invalid, join, parse_params, parse_read_ref,
-    valid_pointer,
+    Obj, ParamValue, Parsed, PropertyDef, describe, invalid, join, parse_param_value, parse_params,
+    parse_read_ref, valid_pointer,
 };
 use crate::desired::normalize_desired;
 
@@ -31,7 +31,15 @@ pub struct TargetDef {
     pub identity: Option<String>,
     pub costs_robux: bool,
     /// Body fields sent on every call: pointer to value, in file order.
-    pub fixed: Vec<(String, Value)>,
+    pub fixed: Vec<(String, FixedValue)>,
+}
+
+/// A body field sent on every call: a constant, or an ID taken from the context.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FixedValue {
+    pub value: ParamValue,
+    /// Send an ID as a JSON number instead of text.
+    pub integer: bool,
 }
 
 /// `main:/name` as a write: when target `main` runs, put the value at `/name` in its body.
@@ -49,6 +57,8 @@ pub enum RemoveDef {
     None,
     /// Write these property values first, through the update targets, then drop it from state.
     Set(Vec<(String, Value)>),
+    /// Call this operation, then drop the resource from state.
+    Call(TargetDef),
 }
 
 /// The write targets of a definition, as far as the parser of a property needs them.
@@ -105,7 +115,55 @@ fn check_write_pointer(pointer: &str, body: BodyKind, loc: &str) -> Parsed<()> {
     }
 }
 
-fn parse_target(value: &Value, loc: &str, is_create: bool) -> Parsed<TargetDef> {
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetRole {
+    Create,
+    Update,
+    Remove,
+}
+
+/// One entry of `fixed`: a value as a parameter is, or `{ value: ..., type: integer }`.
+fn parse_fixed_value(value: &Value, loc: &str) -> Parsed<FixedValue> {
+    let (inner, integer): (&Value, Option<String>) = if matches!(value, Value::Object(_)) {
+        let mut o = Obj::new(value, loc)?;
+        let value_loc = o.at("value");
+        let type_loc = o.at("type");
+        let inner = o.raw("value");
+        let kind = o.raw("type");
+        o.finish()?;
+        let Some(inner) = inner else {
+            return invalid(value_loc, "required key is missing");
+        };
+        match kind {
+            Some(Value::String(s)) if s == "integer" => {}
+            Some(other) => {
+                return invalid(
+                    type_loc,
+                    format!("expected `integer`, found {}", describe(other)),
+                );
+            }
+            None => return invalid(type_loc, "required key is missing"),
+        }
+        if matches!(inner, Value::Object(_)) {
+            return invalid(value_loc, "expected a constant or an expression");
+        }
+        (inner, Some(value_loc))
+    } else {
+        (value, None)
+    };
+    let here = integer.clone().unwrap_or_else(|| loc.to_owned());
+    let parsed = parse_param_value(inner, &here)?;
+    if parsed == ParamValue::Value {
+        return invalid(here, "`$value` is only allowed in a file `import`");
+    }
+    Ok(FixedValue {
+        value: parsed,
+        integer: integer.is_some(),
+    })
+}
+
+fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef> {
+    let is_create = role == TargetRole::Create;
     let mut o = Obj::new(value, loc)?;
     let op = o.required_string("op")?;
     let params = parse_params(o.raw("params"), &o.at("params"))?;
@@ -115,6 +173,16 @@ fn parse_target(value: &Value, loc: &str, is_create: bool) -> Parsed<TargetDef> 
     }
     let body_loc = o.at("body");
     let body = body_kind(o.raw("body"), &body_loc)?;
+    if role == TargetRole::Remove && !matches!(body, BodyKind::Json | BodyKind::None) {
+        return invalid(body_loc, "a `remove` call has `body: none` or `body: json`");
+    }
+    if role == TargetRole::Remove {
+        for key in ["mask", "id", "identity", "costs-robux"] {
+            if o.raw(key).is_some() {
+                return invalid(o.at(key), format!("`{key}` is not allowed on `remove`"));
+            }
+        }
+    }
     let mask_loc = o.at("mask");
     let mask = o.string("mask")?;
     if mask.is_some() && body != BodyKind::Json {
@@ -147,7 +215,7 @@ fn parse_target(value: &Value, loc: &str, is_create: bool) -> Parsed<TargetDef> 
                 );
             }
             check_write_pointer(pointer, body, &here)?;
-            fixed.push((pointer.clone(), value.clone()));
+            fixed.push((pointer.clone(), parse_fixed_value(value, &here)?));
         }
     }
     Ok(TargetDef {
@@ -163,7 +231,7 @@ fn parse_target(value: &Value, loc: &str, is_create: bool) -> Parsed<TargetDef> 
 }
 
 pub(crate) fn parse_create(value: &Value) -> Parsed<TargetDef> {
-    parse_target(value, "create", true)
+    parse_target(value, "create", TargetRole::Create)
 }
 
 pub(crate) fn parse_update(value: &Value) -> Parsed<Vec<(String, TargetDef)>> {
@@ -179,13 +247,16 @@ pub(crate) fn parse_update(value: &Value) -> Parsed<Vec<(String, TargetDef)>> {
     let mut out = Vec::new();
     for (name, target) in map {
         let loc = join("update", name);
-        if name == "create" || name == "item" {
+        if name == "create" || name == "item" || name == "remove" {
             return invalid(
                 loc,
                 format!("`{name}` is reserved and cannot name a target"),
             );
         }
-        out.push((name.clone(), parse_target(target, &loc, false)?));
+        out.push((
+            name.clone(),
+            parse_target(target, &loc, TargetRole::Update)?,
+        ));
     }
     Ok(out)
 }
@@ -200,16 +271,33 @@ pub(crate) fn parse_remove(
         } else {
             invalid(
                 "remove",
-                format!("expected `none` or a mapping with `set`, found \"{s}\""),
+                format!(
+                    "expected `none`, a mapping with `set`, or a mapping with `op`, found \"{s}\""
+                ),
             )
         };
+    }
+    if let Value::Object(map) = value
+        && map.contains_key("op")
+    {
+        if map.contains_key("set") {
+            return invalid("remove.set", "`set` and `op` cannot be used together");
+        }
+        return Ok(RemoveDef::Call(parse_target(
+            value,
+            "remove",
+            TargetRole::Remove,
+        )?));
     }
     let mut o = Obj::new(value, "remove")?;
     let set_loc = o.at("set");
     let set = o.raw("set");
     o.finish()?;
     let Some(set) = set else {
-        return invalid("remove", "expected `none` or a mapping with `set`");
+        return invalid(
+            "remove",
+            "expected `none`, a mapping with `set`, or a mapping with `op`",
+        );
     };
     let Value::Object(map) = set else {
         return invalid(
@@ -243,6 +331,9 @@ pub(crate) fn parse_write_ref(value: &Value, loc: &str, targets: &Targets<'_>) -
         );
     };
     let reference = parse_read_ref(text, loc)?;
+    if reference.source == "remove" {
+        return invalid(loc, "`remove` is reserved and cannot be written to");
+    }
     if let Some(body) = targets.body(&reference.source) {
         check_write_pointer(&reference.pointer, body, loc)?;
     }
@@ -305,6 +396,9 @@ pub(crate) fn parse_write_when(value: &Value, loc: &str) -> Parsed<Vec<(Value, S
     for (key, target) in map {
         let here = join(loc, key);
         match target {
+            Value::String(name) if name == "remove" => {
+                return invalid(here, "`remove` is reserved and cannot be selected");
+            }
             Value::String(name) if !name.is_empty() => {
                 out.push((when_key(key), name.clone()));
             }

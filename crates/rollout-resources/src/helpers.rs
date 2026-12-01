@@ -67,6 +67,16 @@ pub fn sources_needed(definition: &Definition, names: Option<&[&str]>) -> Vec<St
         .collect()
 }
 
+/// True when reading any of these properties (all properties when `names` is `None`) needs
+/// the list item: at least one of them has a read on `item`.
+pub fn reads_item(definition: &Definition, names: Option<&[&str]>) -> bool {
+    definition
+        .properties
+        .iter()
+        .filter(|(name, _)| names.is_none_or(|n| n.contains(&name.as_str())))
+        .any(|(_, property)| property.read_refs().any(|r| r.source == "item"))
+}
+
 /// Lower camel case, letters and digits only, starting with a letter.
 ///
 /// `"First Capture!"` becomes `"firstCapture"`. Returns an empty string when nothing is left.
