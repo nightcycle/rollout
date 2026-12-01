@@ -232,6 +232,8 @@ Not settled: whether a supported language with nothing translated has a row. The
 
 A second read the same day, of the two lists of automatic translation settings, again read-only with the cookie: each answered 200 with one row, for the source language, holding the booleans the spec describes (`isAutomaticTranslationEnabled` and `isImageTranslationEnabled` in one, `isUniverseDisplayInfoAutomaticTranslationEnabled` in the other).
 
+A third, of the list of translators, the same way: 200, with an empty list. The sandbox has no translators, so the shape of an entry is known from the spec only.
+
 ### Audit of every write against the pinned spec on 2026-12-01
 
 Offline, by Codex, changing nothing: each of the 54 write targets in the sixteen definitions of the time, checked against the request and response schemas of its operation for required fields and parameters, types, encodings, masks, response pointers, credentials and a read that can confirm the write. It is not a live check; it finds what a simulated Roblox cannot.
