@@ -1,0 +1,220 @@
+# Builds release archives for supported targets and publishes a draft GitHub
+# release with SHA256SUMS for a tagged version.
+# Note: this workflow has not been run yet.
+
+name: Release
+
+on:
+  push:
+    tags:
+      - "v*.*.*"
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing git tag to build and release (for example, v0.1.0)"
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ inputs.tag || github.ref_name }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    name: Verify
+    runs-on: ubuntu-latest
+    outputs:
+      tag: ${{ steps.version.outputs.tag }}
+      version: ${{ steps.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ inputs.tag || github.ref_name }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - name: Verify tag matches workspace version
+        id: version
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          if [[ "$RELEASE_TAG" != v* ]]; then
+            echo "Error: release tag '${RELEASE_TAG}' must start with 'v' (for example, v0.1.0)." >&2
+            exit 1
+          fi
+          tag_version="${RELEASE_TAG#v}"
+          workspace_version="$(cargo metadata --no-deps --format-version 1 | python3 -c '
+          import json, sys
+          meta = json.load(sys.stdin)
+          pkgs = [p for p in meta["packages"] if p["name"] == "rollout"]
+          if len(pkgs) != 1:
+              sys.exit(f"expected 1 rollout package in cargo metadata, found {len(pkgs)}")
+          print(pkgs[0]["version"])
+          ')"
+          if [[ "$tag_version" != "$workspace_version" ]]; then
+            echo "Error: tag '${RELEASE_TAG}' (version '${tag_version}') does not match Cargo workspace version '${workspace_version}'." >&2
+            exit 1
+          fi
+          echo "tag=${RELEASE_TAG}" >> "$GITHUB_OUTPUT"
+          echo "version=${workspace_version}" >> "$GITHUB_OUTPUT"
+          echo "Verified release tag ${RELEASE_TAG} matches workspace version ${workspace_version}."
+      - name: Format
+        shell: bash
+        run: cargo fmt --all --check
+      - name: Lint
+        shell: bash
+        run: cargo clippy --workspace --all-targets -- -D warnings
+      - name: Test
+        shell: bash
+        run: cargo test --workspace
+      - name: Definitions match the pinned spec
+        shell: bash
+        run: cargo xtask contract
+      - name: README coverage table is up to date
+        shell: bash
+        run: cargo xtask coverage --check
+
+  build:
+    name: Build (${{ matrix.target }})
+    needs: verify
+    runs-on: ${{ matrix.runner }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - target: x86_64-pc-windows-msvc
+            runner: windows-latest
+            os: windows
+            arch: x86_64
+          - target: x86_64-apple-darwin
+            runner: macos-13
+            os: macos
+            arch: x86_64
+          - target: aarch64-apple-darwin
+            runner: macos-latest
+            os: macos
+            arch: aarch64
+          - target: x86_64-unknown-linux-gnu
+            runner: ubuntu-latest
+            os: linux
+            arch: x86_64
+          - target: aarch64-unknown-linux-gnu
+            runner: ubuntu-24.04-arm
+            os: linux
+            arch: aarch64
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: refs/tags/${{ needs.verify.outputs.tag }}
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: Build binary
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: cargo build --release --locked -p rollout --target "$TARGET"
+      - name: Package archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          TARGET: ${{ matrix.target }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          ASSET_OS: ${{ matrix.os }}
+          ASSET_ARCH: ${{ matrix.arch }}
+        run: |
+          $ErrorActionPreference = "Stop"
+          New-Item -ItemType Directory -Force -Path dist | Out-Null
+          $binary = "target/${env:TARGET}/release/rollout.exe"
+          $archive = "dist/rollout-${env:RELEASE_VERSION}-${env:ASSET_OS}-${env:ASSET_ARCH}.zip"
+          if (-not (Test-Path -Path $binary -PathType Leaf)) {
+            throw "Expected binary not found at $binary"
+          }
+          Compress-Archive -Path $binary -DestinationPath $archive -Force
+      - name: Package archive (Unix)
+        if: runner.os != 'Windows'
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+          ASSET_OS: ${{ matrix.os }}
+          ASSET_ARCH: ${{ matrix.arch }}
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          binary="target/${TARGET}/release/rollout"
+          archive="dist/rollout-${RELEASE_VERSION}-${ASSET_OS}-${ASSET_ARCH}.zip"
+          if [ ! -f "$binary" ]; then
+            echo "Expected binary not found at ${binary}" >&2
+            exit 1
+          fi
+          chmod +x "$binary"
+          zip -j "$archive" "$binary"
+      - name: Upload archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: rollout-${{ needs.verify.outputs.version }}-${{ matrix.os }}-${{ matrix.arch }}
+          path: dist/rollout-${{ needs.verify.outputs.version }}-${{ matrix.os }}-${{ matrix.arch }}.zip
+          if-no-files-found: error
+
+  publish:
+    name: Publish draft release
+    needs: [verify, build]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download archives
+        uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Generate SHA256SUMS
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd dist
+          shopt -s nullglob
+          raw_zips=(*.zip)
+          if [ "${#raw_zips[@]}" -eq 0 ]; then
+            echo "No zip archives found in dist/" >&2
+            exit 1
+          fi
+          mapfile -t zips < <(printf '%s\n' "${raw_zips[@]}" | LC_ALL=C sort)
+          sha256sum "${zips[@]}" > SHA256SUMS
+          cat SHA256SUMS
+      - name: Create or update draft release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.verify.outputs.tag }}
+          RELEASE_VERSION: ${{ needs.verify.outputs.version }}
+        run: |
+          set -euo pipefail
+          cd dist
+          shopt -s nullglob
+          zips=(*.zip)
+          if [ "${#zips[@]}" -eq 0 ] || [ ! -f SHA256SUMS ]; then
+            echo "Expected zip archives and SHA256SUMS in dist/" >&2
+            exit 1
+          fi
+          assets=("${zips[@]}" SHA256SUMS)
+          if gh release view "$RELEASE_TAG" >/dev/null 2>&1; then
+            gh release upload "$RELEASE_TAG" --clobber "${assets[@]}"
+          else
+            gh release create "$RELEASE_TAG" \
+              --draft \
+              --title "rollout ${RELEASE_VERSION}" \
+              --generate-notes \
+              "${assets[@]}"
+          fi
