@@ -346,7 +346,7 @@ All nine were fixed in a third commit.
 | E | Two runs that read the same expired lock can both take it: the takeover deletes whatever lock is there. Older than this review. |
 | | A property that must be written with another under a mask, when the other is neither set nor readable, is offered by every plan and skipped by every apply. |
 
-Its judgement: not yet fit for a first supervised write, because of A, E and B. Being fixed in a fourth round; the reviewer reads again after it.
+Its judgement: not yet fit for a first supervised write, because of A, E and B. All six were fixed in a fourth commit, and the reviewer reads again.
 
 ## Tests
 
