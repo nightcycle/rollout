@@ -1,5 +1,9 @@
 //! Developer tasks for rollout. Run with `cargo xtask <task>`.
 
+mod pin;
+mod report;
+mod validation;
+
 use std::{
     fs,
     io::{self, Write},
@@ -8,7 +12,7 @@ use std::{
 
 use rollout_spec::{Spec, diff};
 
-const USAGE: &str = "Usage: cargo xtask <task>\n\nTasks:\n  spec-diff <old.json> <new.json> [--format markdown|json]\n\nThe default format is markdown. Differences do not cause a failure exit code.";
+const USAGE: &str = "Usage: cargo xtask <task>\n\nTasks:\n  spec-diff <old.json> <new.json> [--format markdown|json]\n  spec-report <old.json> <new.json> --old-commit <sha> --new-commit <sha> [--format json]\n  spec-pin <new-openapi.json> --commit <sha> --committed-at <RFC3339> --fetched-at <YYYY-MM-DD> [--spec-dir <dir>]\n\nspec-diff defaults to markdown; spec-report always prints JSON. Differences do not cause a failure exit code.";
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -31,7 +35,12 @@ fn run(args: &[String]) -> Result<String, String> {
     match args.first().map(String::as_str) {
         None => Ok(USAGE.to_owned()),
         Some("--help" | "-h") if args.len() == 1 => Ok(USAGE.to_owned()),
+        Some("spec-report" | "spec-pin") if matches!(&args[1..], [help] if help == "--help" || help == "-h") => {
+            Ok(USAGE.to_owned())
+        }
         Some("spec-diff") => spec_diff(&args[1..]),
+        Some("spec-report") => report::run(&args[1..]),
+        Some("spec-pin") => pin::run(&args[1..]),
         Some(task) => Err(format!(
             "Unknown task or invalid arguments: {task}\n\n{USAGE}"
         )),

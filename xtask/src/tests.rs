@@ -7,12 +7,12 @@ use serde_json::{Value, json};
 
 use super::*;
 
-struct Fixtures {
-    directory: PathBuf,
+pub(crate) struct Fixtures {
+    pub(crate) directory: PathBuf,
 }
 
 impl Fixtures {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         static NEXT: AtomicU64 = AtomicU64::new(0);
         let root = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../target/w-spec/test-fixtures");
         fs::create_dir_all(&root).unwrap();
@@ -30,7 +30,7 @@ impl Fixtures {
         }
     }
 
-    fn write(&self, name: &str, content: &[u8]) -> String {
+    pub(crate) fn write(&self, name: &str, content: &[u8]) -> String {
         let path = self.directory.join(name);
         fs::write(&path, content).unwrap();
         path.to_str().unwrap().to_owned()
@@ -43,7 +43,7 @@ impl Drop for Fixtures {
     }
 }
 
-fn args(values: &[&str]) -> Vec<String> {
+pub(crate) fn args(values: &[&str]) -> Vec<String> {
     values.iter().map(|value| (*value).to_owned()).collect()
 }
 
@@ -55,8 +55,15 @@ fn usage_with_no_args_and_help() {
         args(&["-h"]),
         args(&["spec-diff", "--help"]),
         args(&["spec-diff", "-h"]),
+        args(&["spec-report", "--help"]),
+        args(&["spec-report", "-h"]),
+        args(&["spec-pin", "--help"]),
+        args(&["spec-pin", "-h"]),
     ] {
         assert_eq!(run(&arguments).unwrap(), USAGE);
+    }
+    for command in ["spec-diff", "spec-report", "spec-pin"] {
+        assert!(USAGE.contains(command));
     }
 }
 
