@@ -8,13 +8,13 @@ Everything in this file is **Proposed**. The file format in particular is **Open
 my-game/
 ├── rollout.yml          the project file
 ├── patches/             overlays for the spec or resource definitions (optional)
-├── .rollout/            state for each environment, until state moves to a Roblox data store; do not delete
+├── .rollout/            local state for each environment, when selected; do not delete
 └── .env                 credentials; never committed
 ```
 
 ## `rollout.yml`
 
-This example is illustrative. Property names follow the coverage table in the root README.
+This example is illustrative. The [resource reference](guide/reference.md) gives the properties and accepted values for all eighteen built-in kinds; the root README tracks coverage.
 
 ```yaml
 environments:
@@ -29,6 +29,7 @@ environments:
         visibility: public
 
 auth: key-only            # or: allow-cookie
+state: local              # or: datastore (untested against Roblox)
 
 experience:
   visibility: private
@@ -41,9 +42,11 @@ experience:
       title: Join the Discord
       uri: https://discord.gg/example
   icon: marketing/icon.png
-  thumbnails:
-    - file: marketing/thumbnail-1.png
-      altText: Two ships exchanging cannon fire
+
+thumbnails:
+  battle:
+    image: marketing/thumbnail-1.png
+    altText: Two ships exchanging cannon fire
 
 places:
   start:
@@ -77,11 +80,13 @@ badges:
 Points to note:
 
 - **Environments name an experience by ID.** rollout does not create experiences.
-- **The branch picks the environment** when `--env` is not given, as in Mantle. If no environment matches, rollout exits successfully without doing anything.
+- **The branch picks the environment for `plan` and `apply`** when `--env` is not given, as in Mantle. If a known branch matches no environment, rollout exits successfully without doing anything. Outside a git repository or on a detached HEAD, it exits 1 and asks for `--env`.
 - **`overrides` is a deep merge** onto the base project for that environment.
 - **Labels such as `start` and `shipOfTheLine` are the project's names.** State maps each one to a Roblox ID per environment.
+- **Config repositories, languages and translations use their Roblox names as labels.** `configs.InExperienceConfig` names that repository; `languages.es` and `translations.es` name the language code. The source language is `experience.sourceLanguage`, not an item under `languages` or `translations`.
 - **Unknown keys are an error**, to catch typos. An unknown top-level key is taken for a section and rejected when the project is planned. Inside a resource, a property rollout does not know is rejected too; a field Roblox added yesterday is added as a property in a project patch, see [05-resources.md](05-resources.md).
-- **`auth: key-only`** turns any property that needs a cookie into a plan-time error.
+- **`auth: key-only`** disables cookie requests. A cookie-only read is skipped with a reason; a change needing a cookie only to write stays in the plan with an `apply will skip this` note. Doctor exits 1 when the project needs a disabled cookie.
+- **`state` selects the backend for every environment.** Local is the default; `datastore` keeps state in the environment's experience and needs the API key. The data store backend is untested against Roblox. `state push` and `pull` move an existing snapshot; changing the setting does not.
 
 ## Commands
 
@@ -90,36 +95,40 @@ Points to note:
 | `rollout init` | Writes a starter `rollout.yml`. |
 | `rollout import --universe <id> --env <name>` | Builds a project from a live experience: values into the file, files onto disk, bindings into state. |
 | `rollout plan` | Reads live values, compares them with the project, and prints the changes. Writes nothing. |
-| `rollout apply` | Runs the plan and executes it. |
-| `rollout publish [place]` | Publishes place files. Whether `apply` also does this is open. |
-| `rollout outputs` | Prints the Roblox IDs for each label, as JSON, YAML or a Luau module. |
+| `rollout apply` | Prints a plan, asks for lower-case `yes` at a terminal, and applies that same plan. Use `--yes` without a terminal. No write has been checked against Roblox. |
+| `rollout apply --publish` | Includes changed place files. There is no separate `publish` command. |
+| `rollout outputs --env <name>` | Prints the Roblox IDs for each label, as JSON, YAML or a Luau module, from the selected state backend. |
 | `rollout api call <operation>` | Calls any operation in the spec. `rollout api list` and `rollout api describe` browse them. Built. |
-| `rollout spec status`, `pull`, `diff` | Shows, updates or compares the pinned spec. |
-| `rollout patch new`, `check` | Scaffolds an overlay from a warning, or lists overlays that no longer change anything. |
-| `rollout state show`, `history`, `rollback`, `unlock` | Inspects and repairs state. |
+| `rollout spec status` | Shows the pinned spec and overlay counts. `pull` and `diff` are not CLI subcommands. |
+| `rollout patch new`, `check` | Writes a property patch from `--read`, `--write` or `--omitted-when-unset`, or lists every loaded patch as active or stale. Five patch files are built in. |
+| `rollout state show`, `history`, `rollback`, `mv`, `bind`, `unbind`, `unlock`, `push`, `pull` | Inspects, repairs or copies state; all require `--env <name>`. `bind` adopts a known ID, and `unbind` forgets it without changing the managed resource. |
 | `rollout doctor` | Checks that the credentials work, lists the key scopes the project needs for reading and for applying (Roblox offers no way to ask which scopes a key has), lists what needs a cookie, and reports stale patches. |
+| `rollout check --project <dir> --env <name>` | Reads definitions with GET requests only, without comparing desired values or writing anything. Includes unlistable kinds from state and project-named kinds without a list from the resolved project. Kinds with a list use it. |
 
-Flags shared by `plan` and `apply`:
+Flags for `plan` and `apply`:
 
-| Flag | Meaning |
-|---|---|
-| `--env <name>` | Chooses the environment. |
-| `--json` | Machine-readable output on stdout. Human output goes to stderr. |
-| `--strict` | Turns schema warnings into errors. Not built yet. |
-| `--allow-purchases` | Permits creates that cost Robux. |
-| `--detailed-exitcode` | Exits 2 when the plan has changes. Exit 2 means nothing else: a command used wrongly (an unknown flag, a missing value, a bad argument) exits 64 for every command. |
+| Flag | Command | Meaning |
+|---|---|---|
+| `--env <name>` | Both | Chooses the environment. |
+| `--project <dir>` | Both | Chooses the project folder. |
+| `--json` | Both | Machine-readable output on stdout. Apply also prints readable output on stderr and requires `--yes`. |
+| `--yes` | Apply | Applies without asking; required without a terminal. |
+| `--publish` | Apply | Includes changed place files as live versions. |
+| `--universe <id>` | Apply | Refuses a selected environment with a different universe ID. |
+| `--allow-purchases` | Apply | Permits creates marked as potentially costing Robux: badges and assets. Both definitions request a cost of zero. |
+| `--detailed-exitcode` | Plan | Exits 2 when the plan has changes. Exit 2 means nothing else: a command used wrongly (an unknown flag, a missing value, a bad argument) exits 64 for every command. |
+
+`--strict` is not built and is rejected as an unknown flag.
 
 ## What the plan prints
 
-For each resource, one of: create, update, no change, remove, or skipped. For each changed property, the old and new value. Then three summaries:
+For each resource with a change or skip: create, replace, update or remove, with each changed property's old and new value and each skip's reason. Unchanged resources with no skips are left out. An ordered kind also has an order entry. The final line counts actions and skipped properties; warnings go to standard error. Missing write credentials appear as notes on changes, not a separate cookie summary. The plan does not quote purchase prices.
 
-- properties skipped because their live value was unknown, with the warning that caused it;
-- properties that need a cookie;
-- creates that will cost Robux, with the price.
+A create that lacks a required request field is skipped with a reason such as `Roblox requires name: set passes.vip.name`. Apply checks the built body again and does not send a call that lacks required fields (`not sent: Roblox requires ...`). A write that answers HTTP 200 but reports a failure at the definition's `failed` pointer is failed too. All writes are untested against Roblox.
 
 ## Outputs for game code
 
-Game scripts need the IDs of passes, products and badges. `rollout outputs --format luau` writes a module mapping each label to its ID for the chosen environment. Mantle users asked for a better outputs format (issue #132) and for generated code (issue #178).
+Game scripts need the IDs of passes, products and badges. `rollout outputs --env <name> --format luau` prints a module mapping each label to its ID for the chosen environment. Mantle users asked for a better outputs format (issue #132) and for generated code (issue #178).
 
 ## Differences from Mantle's commands
 
@@ -129,4 +138,4 @@ Game scripts need the IDs of passes, products and badges. `rollout outputs --for
 | `diff` | `plan`. It compares against live values, not against a state file. |
 | `destroy` | Not planned. Roblox cannot delete most resources, and rollout does not create the experience. |
 | `import` | `import`, which also writes the project file. Mantle's wrote only state. |
-| `state download`, `upload` | `state show` and `rollback`. There is no remote file to move. |
+| `state download`, `upload` | `state pull` and `push` copy rollout snapshots between the local folder and the Roblox data store. They do not convert Mantle state. |

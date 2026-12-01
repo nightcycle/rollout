@@ -179,7 +179,7 @@ rollout apply --env staging --yes --json
 
 After a plan has been produced, this writes one JSON object with `plan` and `apply` on standard output, with readable output on standard error. `apply` is null when no apply report was produced, including when there were no changes. An earlier setup or planning error can leave standard output empty.
 
-Leave `--publish` and `--allow-purchases` out of a default job. The first includes changed place files and publishes them as live versions; without it they are skipped with `file - needs --publish`. The second permits creates marked as potentially costing Robux, currently badge creation; without it they are skipped with `creating this can cost Robux; pass --allow-purchases`. Add either flag only when that action is intended.
+Leave `--publish` and `--allow-purchases` out of a default job. The first includes changed place files and publishes them as live versions; without it they are skipped with `file - needs --publish`. The second permits creates marked as potentially costing Robux, currently badges and assets; both definitions request a cost of zero. Without the flag they are skipped with `creating this can cost Robux; pass --allow-purchases`. Add either flag only when that action is intended.
 
 ### Locks and interrupted runs
 

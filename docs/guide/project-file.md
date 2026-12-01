@@ -107,7 +107,7 @@ Removing a label with `null` has the same effect as deleting it from the file: i
 auth: key-only
 ```
 
-`allow-cookie` is the default. `key-only` stops rollout from ever sending a cookie, even if one is set. A property that needs a cookie is then noted in `plan` as one apply will skip, skipped in `apply` with the reason, and makes `rollout doctor` report that the project needs a cookie. See [Authentication](authentication.md).
+`allow-cookie` is the default. `key-only` stops rollout from ever sending a cookie, even if one is set. A property that needs a cookie to read is skipped in `plan`; a change that needs one only to write stays in the plan with an `apply will skip this` note. Apply skips that call with the reason, and `rollout doctor` reports that the project needs a cookie. See [Authentication](authentication.md).
 
 ## `state`
 
@@ -123,7 +123,7 @@ Changing the setting does not move existing state. Run `rollout state push --env
 
 ## Sections and properties
 
-Each section holds one kind of resource. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`, so it is always what this build does. The [README coverage table](../../README.md#what-rollout-implements-today) shows what has been proven live.
+Each section holds one kind of resource. There are eighteen built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) shows what has been proven live; no write has been checked against Roblox.
 
 There are two shapes of section.
 
@@ -154,9 +154,9 @@ passes:
 Rules that apply everywhere:
 
 - **What you do not write is not managed.** A property missing from the file is left as it is on Roblox. Plan does not compare it and apply does not change it.
-- **Unknown properties are errors**, with a suggestion where one is close: `error: passes.vip.pric: unknown property; did you mean `price`?`. This is checked before any call to Roblox.
+- **Unknown properties are errors**, with a suggestion where one is close: `error: passes.vip.pric: unknown property; did you mean `price`?`. This is checked before reading the managed resources; data store state may already have been read.
 - **Properties with ❌ in the Write column cannot be set.** The experience's `name` and `description` are examples. Writing one is an error: `this property is read-only and cannot be set`.
-- **Values have types.** `price: abc` is an error, with its location, before any call. Enums take the names in the definition (`visibility: public`), not Roblox's raw values. A `flags` property, such as `devices`, takes a list of the members that are on, and a member the list leaves out is off.
+- **Values have types.** `price: abc` is an error, with its location, before reading the managed resources. Enums take the names in the definition (`visibility: public`), not Roblox's raw values. A `flags` property, such as `devices`, takes a list of the members that are on, and a member the list leaves out is off. A `json` property takes a whole, non-null YAML value, such as an event's categories or a config's entries; nested nulls are allowed. A change sends the whole value, and its field names are Roblox's own. See the [resource reference](reference.md) for what each property accepts.
 - **There are no pass-through fields.** A key named `extra` under a resource is an error, like any unknown property: `passes.vip.extra: rollout has no pass-through fields. To use a field rollout does not know, add it as a property in a patch file under patches/ (see docs/guide/when-roblox-changes.md).` See [When Roblox changes](when-roblox-changes.md).
 - **A property with a 🍪** needs the cookie. See [Authentication](authentication.md).
 
@@ -189,11 +189,30 @@ When the project already describes another environment, `rollout import` keeps e
 
 A **label** is the key under a section: `vip` in `passes.vip`. The plan and the apply report call the resource `passes.vip`, and `rollout outputs` gives your game scripts the Roblox ID under that name.
 
-Rollout does not find a resource by its name on Roblox. It finds it by state, which records the ID each label stands for. That has consequences:
+For most kinds, rollout finds a resource by state, which records the ID each label stands for, rather than by its name on Roblox. That has consequences:
 
-- **A label in your file that state does not know is a create.** Even if a pass with that name already exists on Roblox, plan shows `+ passes.vip (create)`. To adopt an existing resource, run `rollout import`, which writes both the file and the state.
+- **A label in your file that state does not know is planned as a create**, unless required fields are missing (see below). Even if a pass with that name already exists on Roblox, rollout does not adopt it by name. To adopt an existing resource, run `rollout import`, which writes both the file and the state, or `rollout state bind passes.vip <id> --env <name>` for a known ID. Assets cannot be listed: bind an existing asset explicitly.
 - **Renaming a label is a remove plus a create.** If you change `vip` to `vipPass`, plan shows `- passes.vip (remove)` and `+ passes.vipPass (create)`. Apply would take the old pass off sale and make a second one. To rename a label without that, run `rollout state mv passes.vip passes.vipPass --env <name>` and rename it in the file too; see [State](state.md).
 - **Choose labels that are valid names in Luau**, such as `vip` or `fiftyCoins`. Import makes labels in lower camel case from the Roblox name. A label with other characters works, but is awkward in the module that `rollout outputs --format luau` writes.
+
+Three kinds use the label itself as the Roblox ID (`id: label` in their definitions): a config repository under `configs`, a language under `languages`, and a translation under `translations`. Use the repository's exact name, such as `InExperienceConfig`, or the language code, such as `es`. These are Roblox names, not labels you can freely rename. The plan can find them without a state binding: a language or translation is looked up in its filtered list; a config not yet in state is read by repository name, with a 404 planning its first publish.
+
+```yaml
+languages:
+  es: {}
+translations:
+  es:
+    name: Carrera del Puerto
+    description: Corre por el puerto.
+```
+
+The translation's code must be a language the experience supports. The source language belongs to the experience itself: set `experience.sourceLanguage`, and use the start place's `name` and `description` for its text. Do not put the source language under `languages` or `translations`. Both lists exclude it, so naming it there would plan a create on every run. Import preserves language codes exactly. State still records these items when imported, created or first updated, so removing a recorded item from the file is noticed.
+
+## Configs and thumbnails
+
+A config change overwrites a draft and then publishes it immediately. For an update, set all three writable values: `entries`, `conditionalRules.rules` and `conditionalRules.rulesOrder`. They are written together even when only one changes. If a companion is missing from the project or unreadable, apply skips the change so the overwrite cannot clear an unmanaged value. These writes are untested against Roblox.
+
+The order of labels under `thumbnails` is the wanted order. Apply writes that order after the thumbnail changes, with unmanaged live thumbnails appended in their existing order. Changing `image` creates a replacement with a new ID before removing the old thumbnail; `altText` updates in place. Thumbnails are managed for the experience's source language. Whether Roblox's list order is the display order remains untested.
 
 ## Removing a resource
 
@@ -216,14 +235,21 @@ What removal does depends on the kind. This is taken from the `remove` key of ea
 | `scoringConfigurations` | Calls Roblox to delete the configuration, then drops it from state. |
 | `analyticsAlerts` | Calls Roblox to delete the alert, then drops it from state. |
 | `logAttributeRules` | Calls Roblox to delete the rule, then drops it from state. |
+| `thumbnails` | Calls Roblox to delete the thumbnail, then drops it from state. |
+| `assets` | Drops the label from state. The asset stays on Roblox; set its `state: archived` to archive it explicitly. |
+| `configs` | Drops the label from state. The published config and its draft stay on Roblox. |
+| `languages` | Calls Roblox to remove the supported language, then drops it from state. Whether this also deletes translations is untested. |
+| `translations` | Sets `name` and `description` to empty strings, then drops it from state. Whether Roblox accepts an empty translated name is untested. |
 
 Where it says delete, the item is gone from Roblox. Read the plan's `-` lines before you answer `yes`.
 
-Once an item is dropped from state, a label with the same name in your file would be a create again.
+Once an item is dropped from state, a label with the same name in your file would be a create again for a kind whose ID comes from state. Configs, languages and translations are looked up by their Roblox names instead.
 
 ## Which sections can create
 
-Not every kind can be created through the API. `experience`, `places`, `secrets` and `logAttributeRules` cannot: create them on Roblox, then run `rollout import`. A label of these kinds that state does not know is planned as a create, but apply skips it with `rollout cannot create a <kind>; create it on Roblox, then run rollout import`.
+rollout cannot create an experience, place, secret or log attribute rule. Create them on Roblox, then run `rollout import`. The experience is always selected by the environment's universe ID. An unbound label under `places`, `secrets` or `logAttributeRules` is planned as a create, but apply skips it with `rollout cannot create a <kind>; create it on Roblox, then run rollout import`.
+
+For a kind rollout can create, the plan checks the proposed body against the required fields in the patched spec. If one is missing, it skips the create with a reason such as `Roblox requires name: set passes.vip.name`. Apply checks every built body again, including required fields inside `json` values, and fails a call without sending it if one is missing: `not sent: Roblox requires ...`.
 
 ## Patches
 

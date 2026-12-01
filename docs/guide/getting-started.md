@@ -70,6 +70,11 @@ serverAttributes: none
 scoringConfigurations: none
 analyticsAlerts: none
 logAttributeRules: none
+thumbnails: none
+assets: none in state (Roblox cannot list these; adopt one with rollout state bind)
+configs: none in state (Roblox cannot list these; adopt one with rollout state bind)
+languages: none
+translations: none
 
 Files: 2 downloaded
   places.start.file -> assets/places/start/file.rbxl
@@ -79,6 +84,8 @@ Wrote rollout.yml (14 values added) and state for production.
 ```
 
 Each line is a kind of resource and what was found. `skipped` in place of `none` means rollout could not list that kind, usually because the key lacks a scope; a `Skipped:` block after the files says why. The rest of the import still goes ahead.
+
+`none in state` means Roblox has no list for that kind and rollout has no bindings to read. Import reads assets and config repositories already bound in state; it cannot discover them.
 
 On standard error, rollout also prints a line such as `state: local (./.rollout/state/production)`. That is where state is kept.
 
@@ -115,7 +122,7 @@ products:
     price: 25
 ```
 
-Import names each resource itself: `vip` and `fiftyCoins` come from the names on Roblox, and the experience's root place is always `start`. You can keep these labels. Import leaves out properties that sit at their default value. The file's every key is explained in [The project file](project-file.md).
+On a first import, `vip` and `fiftyCoins` come from the names on Roblox, and the experience's root place is labelled `start`. Later imports preserve labels still bound in state; languages and translations always use their exact language codes. You can keep these labels. Import leaves out properties that sit at their default value. The file's every key is explained in [The project file](project-file.md).
 
 **`assets/`**, the files import downloaded: the place file and any icons. A line ending `(thumbnail copy)` means Roblox would only give a re-rendered, size-capped image, not the file that was uploaded.
 
@@ -191,10 +198,12 @@ Plan: 1 to update.
 
 | Mark | Meaning |
 |---|---|
-| `+ passes.x (create)` | The label is in your file and has no entry in state, so rollout would create it on Roblox. |
+| `+ passes.x (create)` | The label is in your file and has no entry in state, so rollout plans a create. Kinds whose labels are Roblox names are checked live first; see [Labels](project-file.md#labels). |
 | `~ passes.x` | The resource exists. The lines under it are the properties that differ, as `live → wanted`. |
+| `-/+ thumbnails.hero (replace)` | The image changed. Apply creates a new thumbnail, records its ID, then removes the old one. |
+| `~ thumbnails (order)` | The order of the thumbnail labels changed, or a create, replacement or removal needs the order written again. |
 | `- passes.x (remove)` | The label is in state but no longer in your file. What removal does depends on the kind; see [The project file](project-file.md#removing-a-resource). |
-| `? price: skipped (reason)` | rollout could not read the live value, so it did not compare it. Nothing will be written for that property. |
+| `? price: skipped (reason)` | rollout could not read the live value, so it did not compare it. Nothing will be written for that property, unless the item is replaced: a replacement is a new item, and gets everything your file sets. |
 
 A new file shows a note, such as `icon: passes/ship.png  (not uploaded by rollout yet)`. The other notes are `the local file changed` and `changed on Roblox since the last apply`.
 
@@ -207,11 +216,15 @@ A property is skipped when:
 
 Skips do not fail the plan, and everything else is still compared. The last line counts them: `Plan: no changes. 1 property skipped.`
 
+A create is also skipped when it would lack a field Roblox requires. The reason names the property to set when rollout knows it, for example `Roblox requires name: set passes.vip.name`. The missing fields come from the pinned spec with patches applied.
+
 Warnings print on standard error after the plan, one per line, starting `warning: `. They name the resource, the field and what was found. When there are warnings, the plan ends with a hint to run `rollout patch new`.
 
 Useful flags: `--env <name>` chooses the environment, `--json` prints the plan as JSON on standard output, and `--detailed-exitcode` makes the exit code 2 when the plan has changes (the default is 0). `--project <dir>` points at a project folder other than the current one.
 
-A mistake in your file, such as a misspelled property, stops the plan before it reads anything from Roblox:
+Exit 2 means only that `plan --detailed-exitcode` found changes. A command used wrongly, such as an unknown flag or a missing argument, exits 64. A command that runs and fails exits 1.
+
+A mistake in your file, such as a misspelled property, stops the plan before it reads the managed resources. With `state: datastore`, state may already have been read from Roblox:
 
 ```
 error: passes.vip.pric: unknown property; did you mean `price`?
@@ -246,19 +259,21 @@ After the changes, it prints a report:
 ```
 passes.vip: updated
     wrote: price
-Apply complete: 0 created, 1 updated, 0 removed, 0 skipped, 0 failed.
+Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.
 ```
 
 ### Reading the report
 
-Each resource that changed gets a line with its outcome: `created` (with the new ID), `updated`, `removed`, `skipped` or `failed`. Under it:
+Each resource that changed gets a line with its outcome: `created` or `replaced` (with the new ID), `updated`, `removed`, `skipped` or `failed`. Under it:
 
 - `wrote:` lists the properties rollout sent.
-- `unconfirmed:` marks a property that was sent, but whose live value did not change when rollout read it back. Run `rollout plan` to see what differs.
+- `unconfirmed:` marks a property that was sent, but whose live value still differed or could not be read back. Run `rollout plan` to see what differs.
 - `skipped:` marks something rollout chose not to do, with the reason.
 - `error:` gives the reason for a failure.
 
-The exit code is 1 if any resource failed and 0 otherwise. Skipped items do not make it 1.
+An order write gets its own line, such as `thumbnails: order written` or `thumbnails: order failed`. The completed apply exits 1 if any resource or order write failed and 0 otherwise. Skipped and unconfirmed items do not make it 1.
+
+Before sending each write, apply checks the built body for required fields, including fields inside a JSON value. A call that lacks one is not sent and the resource fails, for example `not sent: Roblox requires filter/1/values`. A response with HTTP 200 can also be a failed write: when the definition names a failure field, rollout checks it. Translations use `failedOperations` for this.
 
 ### Flags
 
@@ -266,7 +281,7 @@ The exit code is 1 if any resource failed and 0 otherwise. Skipped items do not 
 |---|---|
 | `--yes` | Skip the question. Needed in scripts and CI, where there is no terminal to ask. |
 | `--publish` | Include changed place files. Without it, a changed place file is skipped with `file - needs --publish`. A published place file becomes the live version of that place. |
-| `--allow-purchases` | Allow creates that can cost Robux. Today that is creating a badge. Without it, the create is skipped with `creating this can cost Robux; pass --allow-purchases`. |
+| `--allow-purchases` | Allow creates marked as potentially costing Robux: badges and assets. Both built-in definitions request a cost of zero; the flag does not enable a paid upload. Without it, the create is skipped with `creating this can cost Robux; pass --allow-purchases`. |
 | `--json` | Print one JSON object on standard output, and the readable report on standard error. Needs `--yes`. |
 | `--universe <id>` | Stop with an error if the chosen environment's universe is not this one. A guard against applying to the wrong experience. |
 | `--env`, `--project` | As for `plan`. |

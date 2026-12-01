@@ -9,7 +9,7 @@ When a response from Roblox is missing a field rollout expects, or the field has
 1. **That one property is skipped.** The plan lists it with a `?` and the reason. Nothing is compared for it.
 2. **Nothing is written for it.** The plan holds no change for a property it could not read, and `apply` sends only what the plan shows. A changed API cannot cause a blind overwrite.
 3. **A warning is printed** on standard error, naming the resource, the field it looked for, and what it found.
-4. **Everything else carries on.** Other properties, other resources and the rest of the plan are unaffected, and `plan` still exits 0.
+4. **Everything else carries on.** Other properties, other resources and the rest of the plan are still compared. Skips do not fail the plan: it exits 0, or 2 with `--detailed-exitcode` when other changes remain.
 
 When there are warnings, the plan ends with a hint: `If Roblox renamed a field, rollout patch new writes a patch for it.`
 
@@ -71,7 +71,7 @@ rollout patch new price-renamed --property pass.price --read main:/priceInformat
 ```
 
 - `price-renamed` is the patch's name, and becomes `patches/price-renamed.yml`. Use 1 to 64 letters, digits, `-` and `_`.
-- `--property` is `<kind>.<property>`. The kind is the resource's own name, `pass`, not the section name `passes`. The kinds are the file names in `resources/` and are listed in the error if you get one wrong.
+- `--property` is `<kind>.<property>`. The kind is the resource's own name, `pass`, not the section name `passes`. Use the `kind:` value in its definition under `resources/`, such as `playerAttribute` in `player-attribute.yml`. The error lists the kinds if you get one wrong.
 - `--read` is `<source>:<pointer>`. The source is the name of the call in the definition: `main` for a pass (see `read:` in `resources/pass.yml`), or `item` for a value taken from a list. The pointer is the path to the field in the JSON response. If the source name is wrong, the error lists the valid ones.
 
 Output:
@@ -95,7 +95,7 @@ resources:
         undocumented: true
 ```
 
-Replace the default `reason` with one that tells the next reader what changed; use `--reason "<text>"` when you run the command. The file has no `verified` line, because rollout checks nothing when it writes it. Once `rollout plan` comes back clean with the patch in place, run the same command again with `--verified --force` and rollout adds `verified: <today>`, the date you saw it work.
+Replace the default `reason` with one that tells the next reader what changed; use `--reason "<text>"` when you run the command. The file has no `verified` line: rollout checks the patched definition against the spec, but makes no request to Roblox. Once `rollout plan` comes back clean with the patch in place, run the same command again with `--verified --force` and rollout adds `verified: <today>`, the date you saw the read work. This records your check; it does not verify a write.
 
 A `--read` replaces the property's whole list of read locations. Give `--read` more than once to keep alternatives, tried in order, until one is present:
 
@@ -103,9 +103,16 @@ A `--read` replaces the property's whole list of read locations. Give `--read` m
 rollout patch new price-renamed --force --property pass.price --read main:/priceInformation/defaultPrice --read main:/priceInformation/defaultPriceInRobux
 ```
 
-That is useful while Roblox rolls a change out and some responses still have the old field. `--force` replaces an existing patch file of the same name.
+That is useful while Roblox rolls a change out and some responses still have the old field. `--force` replaces the whole existing patch file of the same name; repeat every option you want to keep.
 
-If the request field was renamed too, add `--write <target>:<pointer>` in the same way. The targets are the names under `create:` and `update:` in the definition.
+If the request field was renamed too, add `--write <target>:<pointer>` in the same way. The targets are `create` and the names under `update:` in the definition. Like `--read`, **`--write` replaces the property's whole list of bindings**. Repeat it for every target you want to keep; omitting `--write` leaves the existing writes alone. For example, if both the pass create and update now accept `defaultPrice` instead of `price`:
+
+```
+rollout patch new price-renamed --force --property pass.price --read main:/priceInformation/defaultPrice --read main:/priceInformation/defaultPriceInRobux --write create:/defaultPrice --write main:/defaultPrice
+rollout patch check
+```
+
+This keeps both create and update writes. The new pointers are marked undocumented, as in the read-only example. If a rename leaves a required request field without any writer, `patch new` refuses it with `nothing was written`; fix the spec's `required` list in a spec patch as well. Marking a property undocumented does not waive required fields.
 
 ### The plan is clean
 
@@ -125,7 +132,7 @@ No skip, no warning and no hint. `plan`, `apply`, `import` and `doctor` all read
 
 Some Roblox responses leave a field out when it has no value. rollout cannot tell that from a removed field, so it skips the property and warns, with exactly the output above, even though nothing changed on Roblox's side.
 
-If the property is genuinely unset on Roblox, tell rollout that a missing field means "not set":
+If the property is genuinely unset on Roblox, tell rollout that a missing field means "not set". This is a separate example, using the original price read without the `price-renamed` patch:
 
 ```
 rollout patch new price-unset --property pass.price --omitted-when-unset
@@ -133,7 +140,7 @@ rollout patch new price-unset --property pass.price --omitted-when-unset
 
 ```
 Wrote patches/price-unset.yml
-Run rollout plan to check it.
+Run rollout plan to check it. Once it comes back clean, run this command again with --verified --force to record the date.
 ```
 
 Afterwards, a missing field reads as "no value". The plan then compares it with your file, and shows a change from nothing if you have set a value:
@@ -153,7 +160,7 @@ You can combine `--omitted-when-unset` with `--read` and `--write` in one patch.
 rollout patch check
 ```
 
-It lists every patch rollout has loaded, built-in and yours, with whether it still does anything:
+It lists every patch rollout has loaded, built-in and yours, with whether it still does anything. There are five built-in patch files: `legacy-settings-text`, `localization-reads-cookie`, `log-rule-list-status`, `place-list-items` and `public-reads`. They correct read schemas, authentication and a required list parameter; none verifies a write. For the first read-only example, an excerpt of the report:
 
 ```
 public-reads (built-in): active - On 2026-12-01 these six operations, which the document labels cookie-only, answered 200 to requests with no credentials.

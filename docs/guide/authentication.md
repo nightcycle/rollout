@@ -27,7 +27,7 @@ Create the API key by following [Roblox's guide](https://create.roblox.com/docs/
 - Add `.env` to `.gitignore` before you create it.
 - Do not paste a key or cookie into an issue, a log, a test or a commit message.
 - Commit a `.env.example` with empty values, so other people know the variable names.
-- In continuous integration, set the variables as secrets. There is no guide for that yet.
+- In continuous integration, set the variables as secrets. See [Continuous deployment](continuous-deployment.md) for a worked example.
 
 rollout's own repository follows the same pattern: `.env` is ignored and `.env.example` is committed.
 
@@ -76,7 +76,7 @@ Use it to make a project that cannot depend on a cookie by accident, for example
 - Credentials are never printed: not in plans, reports, warnings or error messages. Where a credential would appear, rollout writes `[redacted]`.
 - `rollout doctor` checks a credential from the response status alone. It discards the response body, so it never shows the account name or ID the cookie belongs to, even in an error.
 - `rollout doctor` sends only GET requests.
-- `rollout state` and `rollout outputs` need no credentials and make no requests while state is kept in the local folder. With `state: datastore` they read and write the data store, and need the API key.
+- `rollout state` and `rollout outputs` need no credentials and make no requests while state is kept in the local folder, except for `state push` and `state pull`, which always need the API key. With `state: datastore` they use the data store and need the API key; inspection and outputs only read it.
 - State holds Roblox IDs, file hashes and timestamps. It holds no credential.
 
 What rollout does print is your project's IDs, labels and values, and Roblox's error messages. Read a plan before you paste it into a public issue.

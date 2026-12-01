@@ -11,7 +11,7 @@ rollout is inspired by [Mantle](https://github.com/blake-mealey/mantle), which i
 - **The API layer is data, not code.** rollout reads Roblox's published OpenAPI document at run time, so a new or changed endpoint does not need a new release.
 - **It is forgiving.** A renamed field or an unexpected value produces a warning, not a crash.
 - **Projects can patch it.** A project can ship its own fixes for an endpoint without waiting for an upstream release.
-- **State lives in Roblox.** rollout is built to store its state in a data store inside the experience, with no S3 bucket. That part is written and not yet switched on: until it has been checked against Roblox, state is a folder in the project.
+- **State can live in Roblox.** `state: datastore` selects a data store inside each environment's experience, with no S3 bucket. The backend is untested against Roblox and prints a warning. Local state in the project folder is still the default; `rollout state push` and `pull` copy snapshots between the two.
 - **It reads before it writes.** rollout only manages a property automatically when it can read the live value back.
 - **It watches the docs.** A scheduled job compares Roblox's API document with the copy rollout was built against and opens an issue when they differ.
 
@@ -336,7 +336,7 @@ Can be listed, created and updated. Removing one sets `name` to `""`, `descripti
 
 <!-- coverage:end -->
 
-The sections below describe what Roblox's API allows, property by property, whether or not rollout implements it yet.
+The [resource reference](docs/guide/reference.md) gives accepted values and examples for the implemented properties. The sections below describe what Roblox's API allows, property by property, whether or not rollout implements it yet.
 
 ### Where these marks come from
 
@@ -409,7 +409,7 @@ Icon reads and writes use `legacy-game-internationalization/v1/game-icon/...`; t
 | Property | API field | Import | Read | Write | Notes |
 |---|---|---|---|---|---|
 | Icon | `Files` (write), `imageId`, `imageUrl` (read) | ✅ | ✅ | ✅ | ID-only read per language; rendered import defaults to 512×512. Upload returns no image ID; re-list. Icon listing uses `legacy-universe:manage`. |
-| Thumbnail images | `Files` (write), `mediaAssetId`, `mediaAssetUrl` (read) | ✅ | ✅ | ✅ | ID-only read per language; rendered import defaults to 768×432. Upload returns an ID; replacement needs upload and delete. Key reads need `universe.localization:read`. |
+| Thumbnail images | `Files` (write), `mediaAssetId`, `mediaAssetUrl` (read) | ✅ | ✅ | ✅ | ID-only read per language; rendered import defaults to 768×432. Upload returns an ID; replacement needs upload and delete. Key reads need `universe.localization:read`. rollout implements source-language images under `thumbnails`, with order and alt text; writes are untested. |
 | Thumbnail order | `mediaAssetIds` (write) | ✅ | ✅ | ✅ | Read as the order in which the thumbnail list returns the images. The document does not say that this is the display order, or what an order write does with IDs it leaves out; both are untested. rollout sends every ID. |
 | Thumbnail alt text | `mediaAssetAltText` (localized read), `altText` (write and public media read) | ✅ | ✅ | ✅ | Localized reads need `universe.localization:read`; writes use `thumbnailId` and language. The document does not say which language the public media list represents. |
 | Video thumbnails | `videoHash`, `videoTitle`, `videoId` | ✅ | ✅ | ❌ | Metadata only from `games/v2/games/{id}/media`; no video attachment, update or removal operation. The document does not say how to download the video. Asked for in Mantle #217. |
@@ -514,7 +514,7 @@ Legacy: `GET` and `PATCH develop/v2/places/{placeId}` (EXPERIMENTAL, cookie).
 
 | Operation | | Notes |
 |---|---|---|
-| Upload a new asset | ✅ | Asynchronous. The result is polled from `GET /assets/v1/operations/{id}`. |
+| Upload a new asset | ✅ | Asynchronous. The result is polled from `GET /assets/v1/operations/{id}`. rollout implements uploads under `assets`, with `--allow-purchases` and an expected price of zero. Adopt an existing asset with `state bind`; rollout cannot list assets. |
 | Upload a new version | ✅ | Content updates are documented for Models and Places. Poll the returned operation; Place publication uses `published=true`. |
 | Download | ✅ | `GET /asset-delivery-api/v1/assetId/{assetId}` (EXPERIMENTAL, `legacy-asset:manage`). Documented for all asset types; only a place file was downloaded live. |
 | List versions and roll back | ✅ | `.../versions` lists version resource paths; `.../versions:rollback` takes one as `assetVersion`. The document does not say whether rollback republishes a Place revision. |
@@ -543,9 +543,9 @@ Reads use `gameinternationalization/v1/...`; writes and table operations also us
 
 | Property | API field | Import | Read | Write | Notes |
 |---|---|---|---|---|---|
-| Source language | `languageCode` | ✅ | ✅ | ✅ | Key reads need `universe.localization:read`; the sandbox key returned 403 without it, while anonymous reads succeeded. Write `languageCode` in the query. |
-| Supported languages | `languageCode`, `languageCodeType` | ✅ | ✅ | ✅ | Key reads need `universe.localization:read` (403 without it live). PATCH adds/removes language-and-type pairs in a root array; returns no IDs. |
-| Translated experience name and description | `name`, `description` per `languageCode` | ✅ | ✅ | ✅ | Key reads need `universe.localization:read` (403 without it live). PATCH returns per-language successes/failures; the document does not say how to reset a translation. |
+| Source language | `languageCode` | ✅ | ✅ | ✅ | Key reads need `universe.localization:read`; the sandbox key returned 403 without it, while anonymous reads succeeded. Write `languageCode` in the query. Implemented as `experience.sourceLanguage`; it is excluded from rollout's `languages` and `translations` lists. |
+| Supported languages | `languageCode`, `languageCodeType` | ✅ | ✅ | ✅ | Key reads need `universe.localization:read` (403 without it live). PATCH adds/removes language-and-type pairs in a root array; returns no IDs. rollout implements `Language` entries under `languages`, with the exact language code as the label. Writes are untested. |
+| Translated experience name and description | `name`, `description` per `languageCode` | ✅ | ✅ | ✅ | Key reads need `universe.localization:read` (403 without it live). PATCH returns per-language successes/failures; the document does not say how to reset a translation. rollout implements `translations`, labelled by language code, and treats `failedOperations` as a failed write. Removal sends empty name and description; acceptance is untested. |
 | Automatic translation settings | `isAutomaticTranslationEnabled`, `isImageTranslationEnabled`, `isUniverseDisplayInfoAutomaticTranslationEnabled` per language | ✅ | ✅ | ✅ | Per-language writes are JSON booleans. Table settings come from a POST; the document does not say whether it has side effects. |
 | Localization table entries | not yet broken down by field | ✅ | ✅ (list only) | ✅ (text entries) | Entries/translations use composite identifiers and per-entry failure results. Creating a table does not attach it; ordinary association needs a cookie, automatic-table selection accepts a key. |
 | Image localization source fields | `sourceAssetId`, `sourceAssetVersion`, `assetType`, `assetClass`, `assetProp` | ✅ | ✅ (list only) | ❌ | The asset-entry list exposes these fields; no matching mutation schema is documented. |
@@ -560,7 +560,7 @@ These are not yet broken down by field. Each resource stays in one row; exceptio
 | Secret name and domain | ✅ (list only) | ✅ (list only) | ✅ (partial) | `/cloud/v2/universes/{id}/secrets` (BETA). Name is `id`, set only at creation; domain can be updated. No single-secret GET; list needs `universe.secret:read`. |
 | Secret value | ❌ | ❌ | ✅ | Write-only. Fetch the universe public key, encrypt with a LibSodium sealed box, base64-encode and send `secret` plus `key_id`. List prose excludes content despite the shared schema. |
 | Notification strings | ✅ | ✅ | ✅ | `notifications/v1/developer-configuration` (EXPERIMENTAL). List requires `Count` 1–100, confirmed live; removal is an archive. |
-| Configs | ✅ | ✅ | ✅ (partial) | `creator-configs-public-api/v1/configs` (BETA). Stage then publish using `draftHash`; null deletes, overwrite removes omissions. Entry descriptions are readable but have no documented writer. |
+| Configs | ✅ | ✅ | ✅ (partial) | `creator-configs-public-api/v1/configs` (BETA). Stage then publish using `draftHash`; null deletes, overwrite removes omissions. Entry descriptions are readable but have no documented writer. rollout implements `configs`, labelled by repository name, with draft overwrite followed by immediate publish. Updates require entries, rules and rule order together; writes are untested. |
 | Experiments | ✅ | ✅ | ✅ (partial) | `creator-configs-public-api/v1/experimentation` (EXPERIMENTAL). Poll mutations; PATCH replaces mutable fields. Start/schedule/complete are transitions; completion rolls out a variant, deletion retains a Deleted record. |
 | Data store entries | ✅ | ✅ | ✅ | `/cloud/v2/.../data-stores` (STABLE). Lists return keys only; GET returns values. PATCH requires the value and clears omitted users/attributes; use the live etag for conditional writes. |
 | Ordered data store entries | ✅ | ✅ | ✅ | Cloud v2 (STABLE) lists/reads/writes numeric entries within a supplied store and scope. This family has no store/scope enumeration. |
@@ -580,7 +580,7 @@ These are not yet broken down by field. Each resource stays in one row; exceptio
 
 ### Not tracked here
 
-Roblox's document also covers accounts, avatars, trades, friends, inventory, groups and more: 958 distinct operations in all. rollout will be able to call every one of them directly, but they are not experience infrastructure, so they are not listed as properties.
+Roblox's document also covers accounts, avatars, trades, friends, inventory, groups and more: 958 distinct operations in all. `rollout api call` can call operations directly from the spec, subject to the credentials each needs, but they are not experience infrastructure, so they are not listed as properties.
 
 ## Documentation
 

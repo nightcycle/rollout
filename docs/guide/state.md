@@ -2,7 +2,7 @@
 
 **State** is rollout's record of what it manages. It holds two things for each environment:
 
-- **Which Roblox ID each label stands for.** Your file says `passes.vip`. Roblox knows that pass as `3001002003`. State is the link between them, and it is how rollout finds a resource on later runs. It does not look resources up by name.
+- **Which Roblox ID each label stands for.** Your file says `passes.vip`. Roblox knows that pass as `3001002003`. State is the link between them, and it is how rollout finds most resources on later runs. Config repositories, languages and translations use the label itself as their Roblox name and can be found without a binding; see [Labels](project-file.md#labels).
 - **Which upload each local file matches.** For each file property, such as a pass icon, state keeps a hash of the local file and the ID Roblox gave the upload. That is how a plan can tell that you changed `passes/vip.png`, or that someone replaced the icon on Roblox.
 
 State also records a serial number, when it was last written and by which version of rollout. It holds no credentials.
@@ -170,11 +170,11 @@ Rolled back. State for production is now version 0000000008 (serial 8).
 
 If the revision already matches the current state it says so and does nothing.
 
-Rollback changes state only. It does not undo anything on Roblox, so use it with care. A label that rollback removes from state looks like a new resource to the next plan, which shows `+ ... (create)`. Applying that would make a second copy on Roblox. Run `rollout plan` after a rollback and read it before you apply.
+Rollback changes state only. It does not undo changes to the managed resources, so use it with care. For kinds whose IDs come from state, a label that rollback removes from state is planned as a create on the next run, unless required fields are missing. Applying that can make a second copy on Roblox. Configs, languages and translations are looked up by their Roblox names instead. Run `rollout plan` after a rollback and read it before you apply.
 
 ## `rollout state mv`
 
-Renaming a label in `rollout.yml` is, to rollout, a removal of the old label and a creation of the new one. For a pass, that takes the old one off sale and makes a second. To say that a label was only renamed, move its binding in state:
+For a kind whose IDs come from state, renaming a label in `rollout.yml` is, to rollout, a removal of the old label and a creation of the new one. For a pass, that takes the old one off sale and makes a second. To say that a label was only renamed, move its binding in state:
 
 ```
 rollout state mv passes.vip passes.founder --env production
@@ -191,6 +191,8 @@ The binding keeps its Roblox ID and its file bindings. The move is saved as a ne
 - The old address must be bound in state, and the new one must not be. Each of these is an error that names the address, and nothing is written.
 - `--project <dir>` and `--env <name>` work as for the other `state` commands. `--env` is required.
 - If someone else holds the lock, the command stops, as `rollback` does.
+
+This is not a way to rename a config repository or a language code. Their labels are Roblox names; moving a binding does not rename anything on Roblox.
 
 ## `rollout state bind` and `rollout state unbind`
 
@@ -218,12 +220,12 @@ Forgot assets.logo (was 123456) in state for production. Nothing on Roblox was c
 
 - The address needs a section and a label, such as `assets.logo`. `experience` and the other single resources cannot be bound or unbound by hand.
 - `bind` refuses an address that is already bound, and says what it is bound to. Run `unbind` first if the label should stand for something else. It also refuses an empty ID.
-- `unbind` refuses an address that is not bound. If the label is still in `rollout.yml`, the next plan offers to create it again.
+- `unbind` refuses an address that is not bound. If the label is still in `rollout.yml`, the next run plans a create for a kind whose ID comes from state, unless required fields are missing. Configs, languages and translations are looked up by their Roblox names instead.
 - Both are saved as a new revision under the state lock, and neither changes the managed resources. With local state they make no network requests; with data store state they read and write the state and lock entries. `--project <dir>` and `--env <name>` work as for the other `state` commands. If someone else holds the lock, the command stops, as `rollback` does.
 
 ## `rollout state unlock`
 
-While an apply runs, it holds a lock for that environment, so two applies cannot write state at once. The lock expires after ten minutes, and the apply renews it while it runs. If an apply was killed, the lock can stay behind, and the next apply stops with:
+While an apply runs, it holds a lock for that environment, so two applies cannot write state at once. The lock expires after ten minutes, and the apply renews it while it runs. A renewal replaces the lock in one step, without leaving a gap for another run to take it. If an apply was killed, the lock can stay behind, and the next apply stops with:
 
 ```
 error: another apply holds the lock on production (owner rollout-4242-1796119200, expires 2026-12-01T10:10:00Z). If that run is dead, run rollout state unlock --env production.
@@ -332,11 +334,11 @@ To recover, import again:
 rollout import --env production
 ```
 
-Import rebuilds the bindings from what is live on Roblox. It fills in what your file is missing and never overwrites values you have written, so your file is not lost. Then run `rollout plan` and check that it is clean.
+Import rebuilds bindings for kinds Roblox can list. Assets and config repositories cannot be discovered that way: restore their bindings from a saved revision or use `state bind` with their known IDs; a config's ID is its repository name. In a project with one environment, import fills in missing values without replacing existing ones. When the project describes another environment too, it writes live differences into the selected environment's overrides and can replace values there; see [Importing a second environment](project-file.md#importing-a-second-environment). Then run `rollout plan` and review what still differs.
 
 Two things to know:
 
-- **Labels are made again from Roblox's names.** rollout does not read the labels in your `rollout.yml` when it rebuilds state. If you had renamed a label, such as `vip` to `vipPass`, import binds the live pass to `vip` and adds a `vip` entry to your file, next to your `vipPass`. Keep the label import chose: copy any values you want from `vipPass` into `vip`, then delete `vipPass`. If you keep `vipPass` instead, the plan shows `- passes.vip (remove)` and `+ passes.vipPass (create)`, which takes the live pass off sale and makes a second one.
+- **Labels for ordinary listed kinds are made again from Roblox's names.** rollout does not read those labels in your `rollout.yml` when it rebuilds state; languages and translations keep their exact language codes. If you had renamed a label, such as `vip` to `vipPass`, import binds the live pass to `vip` and adds a `vip` entry to your file, next to your `vipPass`. Keep the label import chose: copy any values you want from `vipPass` into `vip`, then delete `vipPass`. To keep `vipPass` instead, move the binding with `rollout state mv passes.vip passes.vipPass --env production` and remove the extra `vip` entry. Keeping `vipPass` without moving the binding would plan a removal and a create.
 - **Files.** Import does not replace a file that already exists on disk unless you pass `--overwrite-files`. A file it skips has no hash recorded in state, so the next plan reports `not uploaded by rollout yet` for it. Passing `--overwrite-files` records it, but replaces the local file with the copy from Roblox. Commit or back up your files first. This follows from the code and has not been run against Roblox.
 
 If you only lost recent changes, `rollout state history` may still have a revision to roll back to.

@@ -101,7 +101,7 @@ rollout doctor --env production
 rollout plan --env production
 ```
 
-Right after an import, `rollout plan` for that environment reports no changes, and the plan for every other environment is what it was. Importing an environment again compares with the overrides too: a value in its overrides that no longer matches Roblox is replaced with the live one, and counted in the summary.
+Right after an additional import, `rollout plan` for that environment agrees with the values imported, and the plan for every other environment is what it was. Labels inherited from the shared sections but absent from that experience can still be planned as creates. Importing an environment again compares with the overrides too: a value in its overrides that no longer matches Roblox is replaced with the live one, and counted in the summary.
 
 The first environment's values sit in the shared sections, so the others inherit them. If you would rather keep every environment's differences in its own overrides, move the first environment's values there yourself. Labels need to agree across environments: if production's state labels a resource differently from the shared file, align them using the state moves below, because a label in the shared file that one environment's state lacks is a create there.
 
@@ -139,7 +139,7 @@ In the next table, `configuration` means `target.experience.configuration` in Ma
 | Mantle key | rollout equivalent | What changes |
 |---|---|---|
 | `target` | no equivalent | Remove this wrapper. rollout's sections go at the top level or inside an environment's `overrides`. |
-| `target.experience` | `experience`, `places`, `products`, `passes`, `badges`, `notifications` (sections) | Its children are split among sections. rollout cannot create an experience; supply its universe ID. |
+| `target.experience` | `experience`, `places`, `products`, `passes`, `badges`, `notifications`, `thumbnails`, `assets` (sections) | Its children are split among sections. rollout cannot create an experience; supply its universe ID. |
 | `configuration` | `experience` (section) | Its supported properties go directly in this section. |
 | `configuration.genre` | `experience.genre` | Same enum names, including `building`, `naval`, `sciFi` and `townAndCity`. |
 | `configuration.playableDevices` | `experience.devices` | `computer` becomes `desktop`; `phone` becomes `mobile`; `tablet`, `console` and `vr` keep their names. Still a list. |
@@ -188,7 +188,7 @@ Here and in the remaining resource tables, Mantle paths start under `target.expe
 
 | Mantle key | rollout equivalent | What changes |
 |---|---|---|
-| `places` | `places` (section) | Still a map of labels. Import labels the root place `start`. rollout cannot create additional places: create them on Roblox and import them. |
+| `places` | `places` (section) | Still a map of labels. A first import labels the root place `start`; later imports preserve bound labels. rollout cannot create additional places: create them on Roblox and import them. |
 | `places.<label>.file` | `places.<label>.file` | A file path relative to the project folder. Publishing needs the `--publish` flag. |
 | `places.<label>.configuration` | `places.<label>` (property map) | Remove the `configuration` wrapper. |
 | `places.<label>.configuration.name` | `places.<label>.name` | Same string. Use `places.start.name` for the experience's name; `experience.name` is read-only. |
@@ -203,7 +203,7 @@ Here and in the remaining resource tables, Mantle paths start under `target.expe
 | Mantle key | rollout equivalent | What changes |
 |---|---|---|
 | `icon` | `experience.icon` | A file path. rollout manages the icon for the experience's source language. |
-| `thumbnails` | not yet | Mantle's ordered list of image paths has no resource definition in rollout. |
+| `thumbnails` | `thumbnails` (section) | Replace the ordered list with a map of labels in the wanted order, each with `image: <path>` and optional `altText`. rollout manages source-language thumbnails; changing an image replaces that thumbnail. Writes and the interpretation of the list's order are untested against Roblox. |
 
 ### Social links
 
@@ -249,8 +249,8 @@ Here and in the remaining resource tables, Mantle paths start under `target.expe
 
 | Mantle key | rollout equivalent | What changes |
 |---|---|---|
-| `assets` | not yet | No general asset section. Mantle accepts image and audio paths or globs, and creates `rbxgameasset` names. rollout's downloaded `assets/` folder is not that feature. |
-| `assets[].file` | not yet | Mantle's object form takes one path, not a glob. |
+| `assets` | `assets` (section) | Use a map of labels, with `type`, `name`, `description`, `file` and a creator ID for a new upload; see the [resource reference](reference.md). No file globs or `rbxgameasset` aliases. Bind an existing asset with `rollout state bind`; Roblox cannot list these. Asset creation needs `--allow-purchases` and requests a cost of zero. Uploads are untested against Roblox, and the type enum does not establish which uploads Roblox accepts. |
+| `assets[].file` | `assets.<label>.file` | One path per label. Content updates are documented for Models and Places only. |
 | `assets[].name` | not yet | No counterpart for the `rbxgameasset` alias. |
 
 ### Spatial voice
@@ -274,9 +274,9 @@ Here and in the remaining resource tables, Mantle paths start under `target.expe
 
 | Mantle key | rollout equivalent | What changes |
 |---|---|---|
-| `state` | no equivalent | No state backend setting in `rollout.yml`. The CLI uses `.rollout/state/<env>/`. |
+| `state` | `state` (project key) | `local` (the default) uses `.rollout/state/<env>/`; `datastore` uses a Roblox data store in each environment's experience. The data store backend is untested against Roblox. |
 | `state.localKey` | no equivalent | No configurable prefix for the local state filename. |
-| `state.remote` | no equivalent | No selectable remote backend in the CLI today. |
+| `state.remote` | `state: datastore` | Uses Roblox, not Mantle's S3 storage. Existing Mantle state is not converted. |
 | `state.remote.region` | no equivalent | No S3 region setting. |
 | `state.remote.region.custom` | no equivalent | No custom S3-compatible endpoint setting. |
 | `state.remote.region.custom.name` | no equivalent | No custom region name setting. |
@@ -288,19 +288,18 @@ Here and in the remaining resource tables, Mantle paths start under `target.expe
 
 These resource gaps are planned coverage. Check [What rollout implements today](../../README.md#what-rollout-implements-today) to see what has landed; the lower README tables describe API possibilities, not implemented support.
 
-- Experience thumbnails, including their order.
-- General image and audio assets, file globs and `rbxgameasset` aliases.
+- Asset file globs and `rbxgameasset` aliases.
 - Third-party sales and third-party teleports.
 - Avatar scale constraints, including every minimum and maximum.
 - Avatar asset overrides for the face, body parts and clothing.
 
-There are also workflow differences in the table: no automatic commit tags or name prefixes, no payment-source choice, and no remote-state setting. Do those steps separately if you need them. Create new experiences and places on Roblox before importing them; paid badge creation is not supported today.
+There are also workflow differences in the table: no automatic commit tags or name prefixes, no payment-source choice, and no S3 state backend. Do those steps separately if you need them. Create new experiences and places on Roblox before importing them; paid badge creation is not supported today.
 
 ## What works differently
 
 ### State is rebuilt by import
 
-Mantle keeps deployment state in `.mantle-state.yml`, a custom `<key>.mantle-state.yml`, or remote storage. Its documentation covers S3 and Cloudflare R2. rollout does not read those files: import builds its own label-to-ID and file-hash records from Roblox. Keep `.rollout/state/<env>/` with the project and arrange to share it if you use more than one machine. The CLI uses local state today, even though a data store backend exists in the code. See [State](state.md) for recovery and revisions.
+Mantle keeps deployment state in `.mantle-state.yml`, a custom `<key>.mantle-state.yml`, or remote storage. Its documentation covers S3 and Cloudflare R2. rollout does not read those files: import builds its own label-to-ID and file-hash records from Roblox. With the default local state, keep `.rollout/state/<env>/` with the project and arrange to share it if you use more than one machine. Alternatively, `state: datastore` selects the Roblox backend, which is untested against Roblox. Use `state push` before switching an existing local project to it. See [State](state.md) for recovery and revisions.
 
 ### Choose the environment explicitly while migrating
 
@@ -342,7 +341,7 @@ Mantle outputs contain its resource identities and output objects, including IDs
 rollout outputs --env staging --format luau > src/shared/Ids.luau
 ```
 
-The command reads local state and makes no requests. See [Outputs](state.md#rollout-outputs) for an example of using the module.
+The command reads the selected state backend. With local state it makes no requests; with data store state it needs the API key and reads the state entry. See [Outputs](state.md#rollout-outputs) for an example of using the module.
 
 ### Review skips when an API changes
 
@@ -359,8 +358,8 @@ These are subcommand names; environment flags change from `--environment` to `--
 | `import` | `import` | Writes a project and downloads files as well as recording state. Use `--universe` in place of `--target-id`. |
 | `outputs` | `outputs` | Different output shape; Luau is available as well as JSON and YAML. |
 | `destroy` | none | Remove individual labels and review the resulting plan. |
-| `state download` | none | rollout's CLI state is local. |
-| `state upload` | none | rollout's CLI state is local. |
+| `state download` | `state pull` | Copies rollout's current data store snapshot to local state. It does not read Mantle state. |
+| `state upload` | `state push` | Copies rollout's current local snapshot to its data store. It does not convert Mantle state. |
 
 For example, the comparison commands are:
 
