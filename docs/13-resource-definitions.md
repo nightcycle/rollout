@@ -163,7 +163,8 @@ properties:
 | `items` | Pointer to the array of items in the response. A missing array means no items. |
 | `id` | Pointer, within one item, to its Roblox ID. |
 | `page` | Optional. `param` is the request parameter that carries the cursor; `next` is the pointer to the next cursor in the response. Listing stops when `next` is absent or empty. |
-| `where` | Optional. A map from pointer to value. Only items whose field at each pointer equals the value, compared as text, are items of this kind. Use it when one list mixes kinds, as the experience's media list mixes images and videos. A missing field does not match. |
+| `where` | Optional. A map from pointer to value. Only items whose field at each pointer equals the value, compared as text, are items of this kind. Use it when one list mixes kinds, as the experience's media list mixes images and videos. A missing field does not match. A value may be `$context.<name>`. |
+| `except` | Optional. *Specified, not built yet.* A map from pointer to value, written as `where` is. An item whose field at any of these pointers equals the value, compared as text, is not an item of this kind. A missing or null field does not match, so the item stays. A value may be `$context.<name>`: Roblox lists an experience's source language among its translations, and `except: { /languageCode: $context.language }` leaves it out. |
 
 ## Parameter values
 
@@ -554,22 +555,29 @@ Some bodies are lists, or hold one: adding a supported language sends a list of 
 
 ```yaml
 update:
-  name:
+  main:
     op: PATCH gameinternationalization/v1/name-description/games/{gameId}
     params: { gameId: $experience.id }
     body: json
     fixed:
       /data/0/languageCode: $id
       /data/0/updateType: Name
+      /data/1/languageCode: $id
+      /data/1/updateType: Description
 properties:
   name:
     type: string
     read: item:/name
-    write: name:/data/0/name
+    write: main:/data/0/name
+  description:
+    type: string
+    read: item:/description
+    write: main:/data/1/description
 ```
 
 - `/data/0/name` puts `name` in the first element of the list `data`, creating the list and the element as needed. Positions below the highest one written, and not written themselves, are an error when the call is built: a body never has a hole in a list.
 - When every pointer of a body begins with a number, the body itself is a list. A body that has a position and a name at the same place is an error, reported when the definition is loaded where it can be seen there.
+- *Specified, not built yet.* **An element that properties write into is a change, and a change with no value is not sent.** Such an element is part of the body only when this call writes at least one of those properties. Otherwise it is left out together with its `fixed` entries, and the elements after it move up. In the example, a change to the description alone sends one element: the second, with its language and its `updateType`. An element that only `fixed` entries write into is always sent. If every element of a list is left out, the list is sent empty. The rule is decided from the positions as written in the definition, before any element moves.
 - A position is a segment of digits with no sign and no leading zero. At most 10,000 positions are allowed in one list.
 - A mask is unaffected: it still names the first segment, and a body that is a list has none.
 - Read pointers already accept a position; this is the same meaning on the write side.
@@ -601,7 +609,7 @@ update:
 - a `file` property is not written into a `json` body, and a property that is not a file is not written to a form field the spec types as binary;
 - a `json` property is written only into a `json` body, and is not a `flags` member, a label source or a `write-when` selector;
 - an `order` target's `op`, `params` and `fixed` exist in the spec as for any target, its `ids` pointer is an array in the request schema, and its `type` agrees with what the schema says the array holds; a kind with `order` has a `list`;
-- every pointer in `list.where` is a field of an item in the list's response schema;
+- every pointer in `list.where` and `list.except` is a field of an item in the list's response schema, and a `$context` value there names a context value of the kind;
 - a property marked `recreate` is written to `create`, and its kind has one;
 - a `wait`'s `op` is a GET that exists, its `param` is one of its parameters, and its `done` and `failed` pointers are in its response schema; with `wait`, the target's `id` and `identity` are checked against that response;
 - in a `multipart` target no form field is written both as a plain field and as a document;
