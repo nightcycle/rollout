@@ -1,0 +1,15 @@
+[package]
+name = "rollout-spec"
+description = "Loads Roblox's OpenAPI document, indexes its operations and applies patches."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true
