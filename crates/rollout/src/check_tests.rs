@@ -979,3 +979,21 @@ fn project_without_a_git_branch_needs_an_environment_unless_universe_is_explicit
     assert_eq!(result.code, 0);
     assert_eq!(result.json()["environment"], Value::Null);
 }
+
+#[test]
+fn a_kind_roblox_cannot_list_is_reported_as_such_and_makes_no_request() {
+    // The built-in asset kind has no list: nothing can be read for it without state.
+    let project = Project::new();
+    let transport = RoutedTransport::new();
+    let result = project.run(&["--universe", "100", "--kind", "asset"], transport.clone());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains(
+            "assets: unavailable - Roblox cannot list these, so there is nothing to read without rollout's state"
+        ),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("no list call"), "{}", result.out);
+    assert!(transport.requests().is_empty());
+}

@@ -561,6 +561,16 @@ async fn check_kind<T: Transport, C: Clock>(
         report.add(classify(definition, &sources, &ctx.values));
         return report;
     }
+    if definition.list.is_none() {
+        // Roblox cannot list this kind, and this command reads no state, so there is nothing
+        // it could read. That is not a failure of the definition.
+        report.status = "unavailable";
+        report.reason = Some(
+            "Roblox cannot list these, so there is nothing to read without rollout's state"
+                .to_owned(),
+        );
+        return report;
+    }
     let items = match list_items(client, definition, &context, &ctx, &mut warnings).await {
         Ok(items) => items,
         Err(error) => {
