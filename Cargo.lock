@@ -899,6 +899,7 @@ dependencies = [
  "rollout-spec",
  "rollout-state",
  "serde_json",
+ "serde_yaml_ng",
  "thiserror",
  "tokio",
 ]

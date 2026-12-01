@@ -84,9 +84,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     };
 
     if args.json {
-        let mut value = plan.to_json();
-        value["environment"] = json!(context.environment.name);
-        value["summary"] = summary_json(&Summary::of(&plan));
+        let value = plan_json(&plan, &context.environment.name);
         let text = serde_json::to_string_pretty(&value).unwrap_or_default();
         let _ = writeln!(out, "{text}");
     } else {
@@ -100,7 +98,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     }
 }
 
-fn engine_message(error: &EngineError) -> String {
+pub(crate) fn engine_message(error: &EngineError) -> String {
     // `Invalid` displays as `location: message`.
     error.to_string()
 }
@@ -162,7 +160,19 @@ fn summary_json(summary: &Summary) -> Value {
     })
 }
 
-fn print_text(plan: &Plan, environment: &str, definitions: &[Definition], out: &mut dyn Write) {
+pub(crate) fn plan_json(plan: &Plan, environment: &str) -> Value {
+    let mut value = plan.to_json();
+    value["environment"] = json!(environment);
+    value["summary"] = summary_json(&Summary::of(plan));
+    value
+}
+
+pub(crate) fn print_text(
+    plan: &Plan,
+    environment: &str,
+    definitions: &[Definition],
+    out: &mut dyn Write,
+) {
     let _ = writeln!(
         out,
         "rollout plan: {environment} (universe {})",

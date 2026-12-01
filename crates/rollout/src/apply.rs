@@ -1,0 +1,308 @@
+//! `rollout apply`: show one plan, confirm it, then execute that same plan.
+
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use clap::Args;
+use rollout_client::Credentials;
+use rollout_engine::{ApplyInput, ApplyOptions, ApplyReport, EngineError, Outcome, PlanInput};
+use rollout_http::{Clock, Transport};
+use serde_json::{Value, json};
+
+use crate::api::print_warnings;
+use crate::context::{Loaded, load_context};
+use crate::import::rfc3339_utc;
+use crate::plan::{engine_message, plan_json, print_text};
+
+#[derive(Debug, Args)]
+pub struct ApplyArgs {
+    /// The project directory, which holds rollout.yml.
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    project: PathBuf,
+    /// The environment to apply. Defaults to the one matching the git branch.
+    #[arg(long, value_name = "NAME")]
+    env: Option<String>,
+    /// Assert the selected environment's universe ID, as with import.
+    #[arg(long, value_name = "ID")]
+    universe: Option<String>,
+    /// Apply without asking for confirmation.
+    #[arg(long)]
+    yes: bool,
+    /// Include changed place files.
+    #[arg(long)]
+    publish: bool,
+    /// Permit creates marked as potentially costing Robux.
+    #[arg(long)]
+    allow_purchases: bool,
+    /// Print one JSON object on stdout. Requires --yes.
+    #[arg(long)]
+    json: bool,
+}
+
+pub(crate) fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run<T: Transport, C: Clock>(
+    args: ApplyArgs,
+    credentials: Credentials,
+    transport: T,
+    clock: C,
+    reader: &mut dyn BufRead,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    now: &dyn Fn() -> u64,
+) -> i32 {
+    if args.json && !args.yes {
+        let _ = writeln!(err, "error: --json needs --yes");
+        return 2;
+    }
+    if let Some(universe) = &args.universe
+        && (universe.is_empty() || !universe.chars().all(|c| c.is_ascii_digit()))
+    {
+        let _ = writeln!(
+            err,
+            "error: --universe must be a string of digits, got `{universe}`"
+        );
+        return 1;
+    }
+    let mut context = match load_context(
+        &args.project,
+        args.env.as_deref(),
+        credentials,
+        transport,
+        clock,
+        err,
+    )
+    .await
+    {
+        Ok(Loaded::Ready(context)) => context,
+        Ok(Loaded::NoEnvironment { branch }) => {
+            let human: &mut dyn Write = if args.json { err } else { out };
+            let _ = match branch {
+                Some(branch) => writeln!(
+                    human,
+                    "no environment matches the branch `{branch}`; nothing to do"
+                ),
+                None => writeln!(
+                    human,
+                    "no environment matches (the git branch is unknown); nothing to do"
+                ),
+            };
+            if args.json {
+                print_json(Value::Null, None, out);
+            }
+            return 0;
+        }
+        Err(message) => {
+            let _ = writeln!(err, "error: {message}");
+            return 1;
+        }
+    };
+
+    if let Some(universe) = &args.universe
+        && *universe != context.environment.universe
+    {
+        let _ = writeln!(
+            err,
+            "error: --universe {universe} does not match universe {} of environment `{}` in rollout.yml",
+            context.environment.universe, context.environment.name
+        );
+        return 1;
+    }
+
+    let planned = match rollout_engine::plan(
+        &context.client,
+        &PlanInput {
+            definitions: &context.definitions,
+            sections: &context.sections,
+            state: &context.state,
+            universe: &context.environment.universe,
+            project_dir: &context.dir,
+        },
+    )
+    .await
+    {
+        Ok(planned) => planned,
+        Err(error) => {
+            let _ = writeln!(err, "error: {}", engine_message(&error));
+            return 1;
+        }
+    };
+    let environment = &context.environment.name;
+    let plan_value = plan_json(&planned, environment);
+    print_text(
+        &planned,
+        environment,
+        &context.definitions,
+        if args.json { err } else { out },
+    );
+    print_warnings(&planned.warnings, err);
+    if !planned.has_changes() {
+        if args.json {
+            print_json(plan_value, None, out);
+        }
+        return 0;
+    }
+
+    if !args.yes {
+        if write!(
+            out,
+            "Apply these changes to {environment} (universe {})? Type \"yes\" to continue: ",
+            context.environment.universe
+        )
+        .and_then(|()| out.flush())
+        .is_err()
+        {
+            let _ = writeln!(err, "error: could not print the confirmation prompt");
+            return 1;
+        }
+        let mut answer = String::new();
+        if let Err(error) = reader.read_line(&mut answer) {
+            let _ = writeln!(err, "error: could not read confirmation: {error}");
+            return 1;
+        }
+        if answer.trim() != "yes" {
+            let _ = writeln!(out, "Cancelled. Nothing was changed.");
+            return 1;
+        }
+    }
+
+    // Wall time starts after confirmation, so waiting at the prompt does not age the lock.
+    let now = now();
+    let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
+    let written_at = rfc3339_utc(now);
+    let lock_owner = format!("rollout-{}-{now}", std::process::id());
+    let input = ApplyInput {
+        definitions: &context.definitions,
+        sections: &context.sections,
+        universe: &context.environment.universe,
+        project_dir: &context.dir,
+        options: ApplyOptions {
+            allow_purchases: args.allow_purchases,
+            publish: args.publish,
+            written_by: &written_by,
+            written_at: &written_at,
+            lock_owner: &lock_owner,
+            now,
+            lock_seconds: 600,
+        },
+    };
+    let result = rollout_engine::apply_plan(
+        &context.client,
+        &input,
+        &planned,
+        &mut context.state,
+        &mut context.state_version,
+        &context.store,
+    )
+    .await;
+    match result {
+        Ok(report) => {
+            if args.json {
+                print_report(&report, err);
+                print_warnings(&report.warnings, err);
+                print_summary(&report, err);
+                print_json(plan_value, Some(&report), out);
+            } else {
+                print_report(&report, out);
+                print_warnings(&report.warnings, err);
+                print_summary(&report, out);
+            }
+            i32::from(!report.succeeded())
+        }
+        Err(error) => {
+            match error {
+                EngineError::Locked { holder, expires_at } => {
+                    let _ = writeln!(
+                        err,
+                        "error: another apply holds the lock on {environment} (owner {holder}, expires {}). If that run is dead, run rollout state unlock --env {environment}.",
+                        rfc3339_utc(expires_at)
+                    );
+                }
+                EngineError::State { message } => {
+                    let _ = writeln!(err, "error: {message}");
+                }
+                other => {
+                    let _ = writeln!(err, "error: {}", engine_message(&other));
+                }
+            }
+            let _ = writeln!(
+                err,
+                "Some changes may have been made before this error. Run rollout plan to see where things stand."
+            );
+            if args.json {
+                print_json(plan_value, None, out);
+            }
+            1
+        }
+    }
+}
+
+fn print_json(plan: Value, report: Option<&ApplyReport>, out: &mut dyn Write) {
+    let value = json!({"plan": plan, "apply": report.map(ApplyReport::to_json)});
+    let _ = writeln!(out, "{value}");
+}
+
+pub(crate) fn print_report(report: &ApplyReport, out: &mut dyn Write) {
+    for resource in &report.resources {
+        let outcome = match resource.outcome {
+            Outcome::Unchanged => continue,
+            Outcome::Created => "created",
+            Outcome::Updated => "updated",
+            Outcome::Removed => "removed",
+            Outcome::Skipped => "skipped",
+            Outcome::Failed => "failed",
+        };
+        let id = match (resource.outcome, &resource.id) {
+            (Outcome::Created, Some(id)) => format!(" (id {id})"),
+            _ => String::new(),
+        };
+        let _ = writeln!(out, "{}: {outcome}{id}", resource.address);
+        if !resource.written.is_empty() {
+            let _ = writeln!(out, "    wrote: {}", resource.written.join(", "));
+        }
+        for property in &resource.unconfirmed {
+            let _ = writeln!(
+                out,
+                "    unconfirmed: {} - {}",
+                property.name, property.reason
+            );
+        }
+        for property in &resource.skipped {
+            let _ = writeln!(out, "    skipped: {} - {}", property.name, property.reason);
+        }
+        if let Some(error) = &resource.error {
+            let _ = writeln!(out, "    error: {error}");
+        }
+    }
+}
+
+pub(crate) fn print_summary(report: &ApplyReport, out: &mut dyn Write) {
+    let count = |outcome| {
+        report
+            .resources
+            .iter()
+            .filter(|r| r.outcome == outcome)
+            .count()
+    };
+    let _ = writeln!(
+        out,
+        "Apply complete: {} created, {} updated, {} removed, {} skipped, {} failed.",
+        count(Outcome::Created),
+        count(Outcome::Updated),
+        count(Outcome::Removed),
+        count(Outcome::Skipped),
+        count(Outcome::Failed)
+    );
+    if report.resources.iter().any(|r| !r.unconfirmed.is_empty()) {
+        let _ = writeln!(
+            out,
+            "Some values could not be confirmed. Run rollout plan to see what differs."
+        );
+    }
+}

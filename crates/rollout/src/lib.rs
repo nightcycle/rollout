@@ -6,14 +6,16 @@
 //! generic.
 
 mod api;
+mod apply;
 mod context;
 mod doctor;
 mod import;
+mod outputs;
 mod patch;
 mod plan;
 mod state;
 
-use std::io::Write;
+use std::io::{BufRead, Write};
 
 use clap::{CommandFactory, Parser, Subcommand};
 use rollout_client::Credentials;
@@ -47,6 +49,10 @@ enum Command {
     Import(import::ImportArgs),
     /// Compare the project with the live experience and print the changes. Writes nothing.
     Plan(plan::PlanArgs),
+    /// Show a plan, ask for confirmation, and apply its changes.
+    Apply(apply::ApplyArgs),
+    /// Print the environment's stored Roblox IDs. Needs no credentials.
+    Outputs(outputs::OutputsArgs),
     /// Check what the project needs and whether its credentials work. Writes nothing.
     Doctor(doctor::DoctorArgs),
     /// Inspect or unlock the stored state for an environment.
@@ -107,6 +113,58 @@ async fn run_with_patches<T: Transport, C: Clock>(
     err: &mut dyn Write,
     patches: Option<&std::path::Path>,
 ) -> i32 {
+    run_with_input_and_patches(
+        args,
+        env,
+        transport,
+        clock,
+        &mut std::io::empty(),
+        out,
+        err,
+        patches,
+        &apply::now_unix_secs,
+    )
+    .await
+}
+
+/// Runs the command line with an input reader for interactive confirmation.
+/// The original [`run`] uses end of input, so it never implicitly confirms a write.
+pub async fn run_with_input<T: Transport, C: Clock>(
+    args: impl IntoIterator<Item = String>,
+    env: &dyn Fn(&str) -> Option<String>,
+    transport: T,
+    clock: C,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+) -> i32 {
+    run_with_input_and_patches(
+        args,
+        env,
+        transport,
+        clock,
+        input,
+        out,
+        err,
+        Some(std::path::Path::new("patches")),
+        &apply::now_unix_secs,
+    )
+    .await
+}
+
+// Inject project-independent patches and wall time without changing global state.
+#[allow(clippy::too_many_arguments)]
+async fn run_with_input_and_patches<T: Transport, C: Clock>(
+    args: impl IntoIterator<Item = String>,
+    env: &dyn Fn(&str) -> Option<String>,
+    transport: T,
+    clock: C,
+    input: &mut dyn BufRead,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    patches: Option<&std::path::Path>,
+    now: &dyn Fn() -> u64,
+) -> i32 {
     let cli = match Cli::try_parse_from(args) {
         Ok(cli) => cli,
         Err(error) => {
@@ -122,6 +180,22 @@ async fn run_with_patches<T: Transport, C: Clock>(
     let (version, command) = (cli.version, cli.command);
     // Project commands load overlays from their own project directory.
     let command = match command {
+        Some(Command::Apply(args)) if !version => {
+            return apply::run(
+                args,
+                Credentials::from_lookup(env),
+                transport,
+                clock,
+                input,
+                out,
+                err,
+                now,
+            )
+            .await;
+        }
+        Some(Command::Outputs(args)) if !version => {
+            return outputs::run(args, out, err).await;
+        }
         Some(Command::Doctor(args)) if !version => {
             return doctor::run(
                 args,
@@ -185,7 +259,14 @@ async fn run_with_patches<T: Transport, C: Clock>(
             .await
         }
         Some(Command::Patch(args)) => patch::run(args, &loaded, out),
-        Some(Command::Plan(_) | Command::Import(_) | Command::Doctor(_) | Command::State(_)) => 2,
+        Some(
+            Command::Plan(_)
+            | Command::Import(_)
+            | Command::Doctor(_)
+            | Command::State(_)
+            | Command::Apply(_)
+            | Command::Outputs(_),
+        ) => 2,
         None => {
             let _ = write!(err, "{}", Cli::command().render_help());
             2
@@ -201,3 +282,9 @@ mod plan_tests;
 
 #[cfg(test)]
 mod state_tests;
+
+#[cfg(test)]
+mod apply_tests;
+
+#[cfg(test)]
+mod outputs_tests;

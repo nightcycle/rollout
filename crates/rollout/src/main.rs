@@ -19,11 +19,13 @@ async fn main() -> ExitCode {
         }
     };
 
-    let code = rollout::run(
+    let stdin = std::io::stdin();
+    let code = rollout::run_with_input(
         std::env::args(),
         &|name| std::env::var(name).ok(),
         transport,
         SystemClock::new(),
+        &mut stdin.lock(),
         &mut std::io::stdout(),
         &mut std::io::stderr(),
     )
