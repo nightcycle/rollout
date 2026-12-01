@@ -30,12 +30,13 @@ Permission to write to **one experience**: the sandbox named by `ROLLOUT_TEST_UN
 | 14 | A config: one entry written to the in-experience repository and published, then removed | One published config revision, then another without the entry | The second publish | The draft, the follow-up publish and its hash |
 | 15 | `rollout check`, with one of each kind now present | Nothing: it only reads | | Which fields each kind's read leaves out when unset, so they can be marked |
 
-Steps 16 and 17 need the `universe.localization:read` scope on the key, which it lacks today:
+Steps 16 to 18 need the `universe.localization:read` scope on the key, which it lacks today:
 
 | # | What is run | What it changes in the sandbox | How it is undone | What it proves |
 |---|---|---|---|---|
 | 16 | The experience's icon uploaded | The sandbox's icon | Not undone | Reading a value first and using it to address a write |
 | 17 | Two thumbnails uploaded, reordered, one replaced, both removed | Thumbnails, then none | The removal | Order, replacement, and whether a thumbnail's ID is an asset ID |
+| 18 | A supported language added; the experience's name and description translated into it, changed, then blanked; the language removed | One language and its translation, then neither | The removal | A request body that is a list, a failure reported inside a success, whether a language with nothing translated has a row, whether Roblox accepts an empty name, and whether removing a language deletes its translations |
 
 ## What is left behind
 
