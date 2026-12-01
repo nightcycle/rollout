@@ -17,6 +17,8 @@ mod config_tests;
 #[cfg(test)]
 mod context_tests;
 #[cfg(test)]
+mod cookie_fallback_tests;
+#[cfg(test)]
 mod dashboard_tests;
 #[cfg(test)]
 mod icon_tests;

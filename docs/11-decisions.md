@@ -34,7 +34,7 @@ Choices made while writing this plan. None has been confirmed. Each is small eno
 | The spec is loaded as data at run time, with no generated Rust types | [03](03-spec-and-overlays.md) | It is the only approach that satisfies forgiveness, patching and full coverage together. |
 | Overlays use JSON Merge Patch written as YAML | [03](03-spec-and-overlays.md) | No JSONPath engine, and a patch reads like its target. |
 | Operation IDs are synthesized from method, service and path | [03](03-spec-and-overlays.md) | Only 270 of 1,029 operations have an `operationId`. |
-| Prefer the API key; send the cookie only to cookie-only operations | [04](04-api-client.md) | Limits how far the more dangerous credential travels. |
+| Prefer the API key. Send the cookie to a cookie-only operation, and to a read the key was refused for (a 401 or a 403) when the operation accepts the cookie and the project is not `key-only`; never to a write that way. See "Changed" below | [04](04-api-client.md) | Limits how far the more dangerous credential travels, and still reads what the key has no scope for. |
 | Three read grades: full, identity, none | [05](05-resources.md) | Files return an ID, not content. Two grades would force them into the wrong one. |
 | State holds only labels and file bindings | [06](06-state.md) | Live values come from Roblox, so state can be rebuilt by import. |
 | One state entry per experience, in a data store named `rollout` | [06](06-state.md) | Each environment is its own experience. |
@@ -48,6 +48,12 @@ Choices made while writing this plan. None has been confirmed. Each is small eno
 | An order that would name an item with no evidence that it exists is skipped whole | [13](13-resource-definitions.md) | Sending the rest would write an order the project did not ask for. |
 | State records the creates an apply has started, before it makes them | [06](06-state.md) | A run cut off between a create and the save of its ID would otherwise create the item again, and most of Roblox's items cannot be deleted. The price is one more save in each apply that creates something. |
 | A field missing from a response is unknown, not unset, unless its definition says Roblox omits it when unset | [13](13-resource-definitions.md) | Decision 7 again. A renamed field would otherwise read as "not set", and rollout would write the property on every apply without ever being able to confirm it. The cost is one line in a definition for each field Roblox really does omit. |
+
+### Changed
+
+| Rule | Was | Now | Why |
+|---|---|---|---|
+| Which credential a call carries | Prefer the API key; send the cookie only to an operation that accepts nothing else. When Roblox refused the key for a missing scope, the call stopped there. | The key is still preferred, and the cookie is still never sent where the key works. A GET made with automatic credentials that the key is refused for (401 or 403) is made once more with no credential if a transport of the operation is public, then once more with the cookie if a transport accepts one, a cookie is set and the project allows cookies (`auth: allow-cookie`). If neither answers, the error is the key's, with a note of what else was tried. A write is never made again with another credential. An explicit override, and `auth: key-only` for the cookie, are unchanged. Each operation's change of credential is reported once in a run. | Twelve localization reads need the `universe.localization:read` scope, which the project owner cannot find in the Creator Hub and which may not be offered for keys at all. The same reads answered 200 to the cookie on 2026-12-01, so a user with a cookie lost the source language, the thumbnails, the languages and the translations for no reason. A write is excluded because a retry with a more powerful credential must not change something the key was not allowed to change. `rollout doctor` does not retry, so its key check still shows the key's own answer. |
 
 ## Open
 

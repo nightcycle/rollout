@@ -113,3 +113,106 @@ pub fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {
         .find(|(k, _)| k.eq_ignore_ascii_case(name))
         .map(|(_, v)| v.as_str())
 }
+
+/// The embedded spec with the built-in `localization-reads-cookie` patch's effect: the three
+/// reads it names accept the cookie too. (The engine cannot load the overlay crate; the binary's
+/// tests run the real patch.)
+fn spec_with_cookie_reads() -> Arc<Spec> {
+    let mut document: serde_json::Value =
+        serde_json::from_str(include_str!("../../../spec/openapi.json")).expect("spec JSON");
+    for path in [
+        "/v1/source-language/games/{gameId}",
+        "/v1/name-description/games/{gameId}",
+        "/v1/game-thumbnails/games/{gameId}/images",
+    ] {
+        let security = document["paths"][path]["get"]["security"]
+            .as_array_mut()
+            .expect("security list");
+        security.push(serde_json::json!({"roblox-legacy-cookie": []}));
+    }
+    Arc::new(Spec::from_value(document).expect("patched spec"))
+}
+
+/// A client over `transport` with a key and a cookie, and `policy` for the cookie, over the spec
+/// with the localization reads open to the cookie.
+pub fn client_over<T: rollout_http::Transport>(
+    transport: T,
+    policy: CookiePolicy,
+) -> Client<T, FakeClock> {
+    let sender = Sender::new(
+        transport,
+        FakeClock::new(),
+        RetryPolicy {
+            max_attempts: 1,
+            base_delay: Duration::ZERO,
+            max_delay: Duration::ZERO,
+            max_retry_after: Duration::ZERO,
+        },
+    );
+    Client::new(spec_with_cookie_reads(), sender, both_credentials()).with_cookie_policy(policy)
+}
+
+/// A [`RoutedTransport`] for a key that lacks a scope: a GET that carries the API key and whose
+/// URL contains one of the fragments is answered 403 with a Roblox-style message, without
+/// reaching the routes. Every request is recorded, those too.
+#[derive(Debug, Clone)]
+pub struct KeyRefusingTransport {
+    pub routes: RoutedTransport,
+    refused: Arc<Vec<String>>,
+    seen: Arc<std::sync::Mutex<Vec<HttpRequest>>>,
+}
+
+impl KeyRefusingTransport {
+    pub fn new(fragments: &[&str]) -> Self {
+        Self {
+            routes: RoutedTransport::new(),
+            refused: Arc::new(fragments.iter().map(|f| (*f).to_owned()).collect()),
+            seen: Arc::default(),
+        }
+    }
+
+    /// Every request, in order.
+    pub fn requests(&self) -> Vec<HttpRequest> {
+        self.seen.lock().unwrap_or_else(|e| e.into_inner()).clone()
+    }
+
+    /// The GETs whose URL contains `fragment`, each as (carried the key, carried the cookie).
+    pub fn credentials_at(&self, fragment: &str) -> Vec<(bool, bool)> {
+        self.requests()
+            .iter()
+            .filter(|r| r.url.contains(fragment))
+            .map(|r| {
+                (
+                    header(r, "x-api-key").is_some(),
+                    header(r, "cookie").is_some(),
+                )
+            })
+            .collect()
+    }
+}
+
+impl rollout_http::Transport for KeyRefusingTransport {
+    async fn send(
+        &self,
+        request: &HttpRequest,
+    ) -> Result<rollout_http::HttpResponse, rollout_http::TransportError> {
+        self.seen
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(request.clone());
+        let refuse = request.method == rollout_http::Method::Get
+            && header(request, "x-api-key").is_some()
+            && self
+                .refused
+                .iter()
+                .any(|f| request.url.contains(f.as_str()));
+        if refuse {
+            return Ok(rollout_http::HttpResponse {
+                status: 403,
+                headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+                body: br#"{"errors":[{"code":0,"message":"Insufficient scope"}]}"#.to_vec(),
+            });
+        }
+        self.routes.send(request).await
+    }
+}

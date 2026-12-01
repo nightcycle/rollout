@@ -389,6 +389,8 @@ async fn root_place_is_start() {
 async fn a_failing_source_skips_its_properties_and_import_continues() {
     let (client, transport) = client();
     transport.push_json(200, pass_list(&[1, 2]));
+    // The key is refused, and so is the cookie it is tried with next.
+    transport.push_json(403, json!({"message": "forbidden"}));
     transport.push_json(403, json!({"message": "forbidden"}));
     transport.push_json(200, pass_body("VIP", 5, false));
     let result = run(

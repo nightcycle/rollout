@@ -642,7 +642,10 @@ async fn check_api_key<T: Transport, C: Clock>(
             API_KEY_CHECK_OP,
             &params,
             CallBody::None,
-            &CallOptions::default(),
+            &CallOptions {
+                no_fallback: true,
+                ..CallOptions::default()
+            },
         )
         .await
     {
@@ -677,7 +680,10 @@ async fn check_cookie<T: Transport, C: Clock>(
             COOKIE_CHECK_OP,
             &params,
             CallBody::None,
-            &CallOptions::default(),
+            &CallOptions {
+                no_fallback: true,
+                ..CallOptions::default()
+            },
         )
         .await
     {

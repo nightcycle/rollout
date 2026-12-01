@@ -628,6 +628,336 @@ fn call_network_failure() {
     ));
 }
 
+// ---------- a refused key, then another way in ----------
+
+fn fallback_spec() -> Spec {
+    Spec::from_json_str(
+        r#"{"servers":[{"url":"https://svc.roblox.com"}],"paths":{
+        "/v1/both/{x}":{"get":{"security":[{"roblox-api-key":[]},{"roblox-legacy-cookie":[]}]}},
+        "/v1/keyonly/{x}":{"get":{"security":[{"roblox-api-key":[]}]}},
+        "/legacy-svc/v1/pubs/{x}":{"get":{"servers":[{"url":"https://apis.roblox.com"}],
+            "security":[{"roblox-api-key":[]}]}},
+        "/v1/pubs/{x}":{"get":{}},
+        "/legacy-svc/v1/pubc/{x}":{"get":{"servers":[{"url":"https://apis.roblox.com"}],
+            "security":[{"roblox-api-key":[]}]}},
+        "/v1/pubc/{x}":{"get":{"security":[{"roblox-legacy-cookie":[]}]}},
+        "/v1/w/{x}":{
+            "post":{"security":[{"roblox-api-key":[]},{"roblox-legacy-cookie":[]}]},
+            "patch":{"security":[{"roblox-api-key":[]},{"roblox-legacy-cookie":[]}]},
+            "put":{"security":[{"roblox-api-key":[]},{"roblox-legacy-cookie":[]}]},
+            "delete":{"security":[{"roblox-api-key":[]},{"roblox-legacy-cookie":[]}]}}
+        }}"#,
+    )
+    .unwrap()
+}
+
+const F_BOTH: &str = "GET svc/v1/both/{x}";
+const F_KEY: &str = "GET svc/v1/keyonly/{x}";
+const F_PUBLIC: &str = "GET svc/v1/pubs/{x}";
+const F_PUB_COOKIE: &str = "GET svc/v1/pubc/{x}";
+
+fn fb_call(
+    client: &TestClient,
+    op: &str,
+    options: &CallOptions,
+) -> Result<CallOutcome, ClientError> {
+    run(client.call(op, &params(json!({"x": 1})), CallBody::None, options))
+}
+
+/// What each request carried: (api key, cookie).
+fn carried(transport: &FakeTransport) -> Vec<(bool, bool)> {
+    transport
+        .requests()
+        .iter()
+        .map(|request| {
+            let has = |name: &str| {
+                request
+                    .headers
+                    .iter()
+                    .any(|(k, _)| k.eq_ignore_ascii_case(name))
+            };
+            (has("x-api-key"), has("cookie"))
+        })
+        .collect()
+}
+
+fn assert_no_secret_in(text: &str) {
+    assert!(!text.contains(KEY), "{text}");
+    assert!(!text.contains(COOKIE), "{text}");
+}
+
+#[test]
+fn a_get_the_key_is_refused_for_is_made_again_with_the_cookie() {
+    for status in [403, 401] {
+        let (client, transport, _) = client_for(fallback_spec(), creds(true, true));
+        transport.push_json(status, json!({"message": "Insufficient scope"}));
+        transport.push_json(200, json!({"ok": true}));
+        let out = fb_call(&client, F_BOTH, &CallOptions::default()).unwrap();
+        assert_eq!(out.status, 200);
+        assert_eq!(out.auth, AuthUsed::Cookie);
+        assert_eq!(out.refused, Some(AuthUsed::ApiKey));
+        assert_eq!(out.json, Some(json!({"ok": true})));
+        // Two requests: the key alone, then the cookie alone. None carried both.
+        assert_eq!(carried(&transport), vec![(true, false), (false, true)]);
+        let found = &out.warnings.iter().next().unwrap().found;
+        assert_eq!(
+            found,
+            &format!(
+                "the API key was refused for {F_BOTH} (Insufficient scope); read with the cookie instead"
+            )
+        );
+        assert_no_secret_in(found);
+    }
+}
+
+#[test]
+fn a_refused_key_is_replaced_by_no_credential_when_a_transport_is_public() {
+    let (client, transport, _) = client_for(fallback_spec(), creds(true, true));
+    transport.push_json(403, json!({"message": "no scope"}));
+    transport.push_json(200, json!({"ok": true}));
+    let out = fb_call(&client, F_PUBLIC, &CallOptions::default()).unwrap();
+    assert_eq!(out.auth, AuthUsed::None);
+    assert_eq!(out.refused, Some(AuthUsed::ApiKey));
+    assert_eq!(carried(&transport), vec![(true, false), (false, false)]);
+    let requests = transport.requests();
+    assert_eq!(
+        requests[0].url,
+        "https://apis.roblox.com/legacy-svc/v1/pubs/1"
+    );
+    assert_eq!(requests[1].url, "https://svc.roblox.com/v1/pubs/1");
+    assert!(
+        out.warnings
+            .iter()
+            .next()
+            .unwrap()
+            .found
+            .ends_with("read with no credential instead")
+    );
+}
+
+#[test]
+fn the_public_way_in_is_tried_before_the_cookie() {
+    // A key transport, a public transport and (by the key's own) a cookie: the public one is
+    // tried first, and the cookie is not sent when it answers.
+    let spec = Spec::from_json_str(
+        r#"{"servers":[{"url":"https://svc.roblox.com"}],"paths":{
+        "/legacy-svc/v1/all/{x}":{"get":{"servers":[{"url":"https://apis.roblox.com"}],
+            "security":[{"roblox-api-key":[]},{"roblox-legacy-cookie":[]}]}},
+        "/v1/all/{x}":{"get":{}}
+        }}"#,
+    )
+    .unwrap();
+    let (client, transport, _) = client_for(spec, creds(true, true));
+    transport.push_json(403, json!({"message": "a"}));
+    transport.push_json(200, json!({}));
+    let out = fb_call(&client, "GET svc/v1/all/{x}", &CallOptions::default()).unwrap();
+    assert_eq!(out.auth, AuthUsed::None);
+    assert_eq!(carried(&transport), vec![(true, false), (false, false)]);
+}
+
+#[test]
+fn when_the_second_way_fails_too_the_error_is_the_keys_and_names_the_attempt() {
+    let (client, transport, _) = client_for(fallback_spec(), creds(true, true));
+    transport.push_json(403, json!({"message": "Insufficient scope"}));
+    transport.push_json(401, json!({"message": "Cookie rejected"}));
+    let error = fb_call(&client, F_BOTH, &CallOptions::default()).unwrap_err();
+    match &error {
+        ClientError::Http {
+            status, message, ..
+        } => {
+            assert_eq!(*status, 403);
+            assert!(message.starts_with("Insufficient scope"), "{message}");
+            assert!(
+                message.contains("also tried with the cookie: HTTP 401: Cookie rejected"),
+                "{message}"
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_no_secret_in(&error.to_string());
+    assert_eq!(carried(&transport), vec![(true, false), (false, true)]);
+}
+
+#[test]
+fn every_other_way_is_tried_once_in_order_when_each_fails() {
+    // Key, then no credential, then the cookie.
+    let spec = Spec::from_json_str(
+        r#"{"servers":[{"url":"https://svc.roblox.com"}],"paths":{
+        "/legacy-svc/v1/all/{x}":{"get":{"servers":[{"url":"https://apis.roblox.com"}],
+            "security":[{"roblox-api-key":[]},{"roblox-legacy-cookie":[]}]}},
+        "/v1/all/{x}":{"get":{}}
+        }}"#,
+    )
+    .unwrap();
+    let (client, transport, _) = client_for(spec, creds(true, true));
+    transport.push_json(403, json!({"message": "first"}));
+    transport.push_json(403, json!({"message": "second"}));
+    transport.push_json(403, json!({"message": "third"}));
+    let error = fb_call(&client, "GET svc/v1/all/{x}", &CallOptions::default()).unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains("first"), "{text}");
+    assert!(
+        text.contains("with no credential: HTTP 403: second"),
+        "{text}"
+    );
+    assert!(text.contains("with the cookie: HTTP 403: third"), "{text}");
+    assert_eq!(
+        carried(&transport),
+        vec![(true, false), (false, false), (false, true)]
+    );
+}
+
+#[test]
+fn a_get_the_key_succeeds_for_is_one_request() {
+    let (client, transport, _) = client_for(fallback_spec(), creds(true, true));
+    transport.push_json(200, json!({"ok": true}));
+    let out = fb_call(&client, F_BOTH, &CallOptions::default()).unwrap();
+    assert_eq!(out.auth, AuthUsed::ApiKey);
+    assert_eq!(out.refused, None);
+    assert!(out.warnings.is_empty());
+    assert_eq!(carried(&transport), vec![(true, false)]);
+}
+
+#[test]
+fn a_get_the_key_gets_404_or_500_for_is_not_made_again() {
+    for status in [404, 500, 429] {
+        let (client, transport, _) = client_for(fallback_spec(), creds(true, true));
+        transport.push_json(status, json!({"message": "nope"}));
+        let error = fb_call(&client, F_BOTH, &CallOptions::default()).unwrap_err();
+        assert!(
+            matches!(&error, ClientError::Http { status: s, message, .. } if *s == status && message == "nope"),
+            "{error:?}"
+        );
+        assert_eq!(carried(&transport), vec![(true, false)], "{status}");
+    }
+}
+
+#[test]
+fn a_write_the_key_is_refused_for_stays_refused() {
+    for op in [
+        "POST svc/v1/w/{x}",
+        "PATCH svc/v1/w/{x}",
+        "PUT svc/v1/w/{x}",
+        "DELETE svc/v1/w/{x}",
+    ] {
+        let (client, transport, _) = client_for(fallback_spec(), creds(true, true));
+        transport.push_json(403, json!({"message": "Insufficient scope"}));
+        transport.push_json(200, json!({}));
+        let error = fb_call(&client, op, &CallOptions::default()).unwrap_err();
+        match &error {
+            ClientError::Http {
+                status, message, ..
+            } => {
+                assert_eq!(*status, 403, "{op}");
+                assert_eq!(message, "Insufficient scope", "{op}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert_eq!(carried(&transport), vec![(true, false)], "{op}");
+        assert_eq!(transport.remaining(), 1, "{op}");
+    }
+}
+
+#[test]
+fn key_only_never_sends_the_cookie() {
+    let (client, transport, _) = client_for(fallback_spec(), creds(true, true));
+    let client = client.with_cookie_policy(CookiePolicy::KeyOnly);
+    transport.push_json(403, json!({"message": "Insufficient scope"}));
+    let error = fb_call(&client, F_BOTH, &CallOptions::default()).unwrap_err();
+    assert!(
+        matches!(&error, ClientError::Http { status: 403, message, .. } if message == "Insufficient scope"),
+        "{error:?}"
+    );
+    assert_eq!(carried(&transport), vec![(true, false)]);
+}
+
+#[test]
+fn key_only_still_tries_a_public_transport() {
+    let (client, transport, _) = client_for(fallback_spec(), creds(true, true));
+    let client = client.with_cookie_policy(CookiePolicy::KeyOnly);
+    transport.push_json(403, json!({"message": "x"}));
+    transport.push_json(200, json!({}));
+    let out = fb_call(&client, F_PUBLIC, &CallOptions::default()).unwrap();
+    assert_eq!(out.auth, AuthUsed::None);
+    assert_eq!(carried(&transport), vec![(true, false), (false, false)]);
+}
+
+#[test]
+fn no_cookie_set_means_no_second_attempt() {
+    let (client, transport, _) = client_for(fallback_spec(), creds(true, false));
+    transport.push_json(403, json!({"message": "Insufficient scope"}));
+    let error = fb_call(&client, F_BOTH, &CallOptions::default()).unwrap_err();
+    assert!(
+        matches!(&error, ClientError::Http { status: 403, message, .. } if message == "Insufficient scope"),
+        "{error:?}"
+    );
+    assert_eq!(carried(&transport), vec![(true, false)]);
+}
+
+#[test]
+fn an_operation_with_no_other_way_in_is_not_made_again() {
+    let (client, transport, _) = client_for(fallback_spec(), creds(true, true));
+    transport.push_json(403, json!({"message": "Insufficient scope"}));
+    let error = fb_call(&client, F_KEY, &CallOptions::default()).unwrap_err();
+    assert!(matches!(error, ClientError::Http { status: 403, .. }));
+    assert_eq!(carried(&transport), vec![(true, false)]);
+}
+
+#[test]
+fn an_explicit_override_is_unchanged() {
+    let (client, transport, _) = client_for(fallback_spec(), creds(true, true));
+    transport.push_json(403, json!({"message": "anon"}));
+    let options = CallOptions {
+        auth: AuthOverride::Anonymous,
+        ..CallOptions::default()
+    };
+    let error = fb_call(&client, F_BOTH, &options).unwrap_err();
+    assert!(matches!(error, ClientError::Http { status: 403, .. }));
+    assert_eq!(carried(&transport), vec![(false, false)]);
+
+    // `no_fallback` keeps the first answer too.
+    let (client, transport, _) = client_for(fallback_spec(), creds(true, true));
+    transport.push_json(403, json!({"message": "key"}));
+    let options = CallOptions {
+        no_fallback: true,
+        ..CallOptions::default()
+    };
+    let error = fb_call(&client, F_BOTH, &options).unwrap_err();
+    assert!(matches!(error, ClientError::Http { status: 403, .. }));
+    assert_eq!(carried(&transport), vec![(true, false)]);
+}
+
+#[test]
+fn a_call_that_started_with_the_cookie_is_not_made_again() {
+    let (client, transport, _) = client_for(fallback_spec(), creds(false, true));
+    transport.push_json(403, json!({"message": "no"}));
+    let error = fb_call(&client, F_PUB_COOKIE, &CallOptions::default()).unwrap_err();
+    assert!(matches!(error, ClientError::Http { status: 403, .. }));
+    assert_eq!(carried(&transport), vec![(false, true)]);
+}
+
+#[test]
+fn the_warning_is_recorded_once_for_an_operation_called_three_times() {
+    let (client, transport, _) = client_for(fallback_spec(), creds(true, true));
+    for _ in 0..3 {
+        transport.push_json(403, json!({"message": "Insufficient scope"}));
+        transport.push_json(200, json!({}));
+    }
+    let mut recorded = 0;
+    for _ in 0..3 {
+        let out = fb_call(&client, F_BOTH, &CallOptions::default()).unwrap();
+        assert_eq!(out.refused, Some(AuthUsed::ApiKey));
+        recorded += out.warnings.len();
+    }
+    assert_eq!(recorded, 1);
+    assert_eq!(transport.requests().len(), 6);
+    assert!(
+        carried(&transport)
+            .iter()
+            .all(|(key, cookie)| !(*key && *cookie))
+    );
+}
+
 // ---------- embedded spec ----------
 
 #[test]

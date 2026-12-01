@@ -139,6 +139,12 @@ pub struct CallOptions {
     /// [`ClientError::Transport`] (see [`ClientError::ran_out_of_time`]). A request already
     /// dispatched is not interrupted. `None` is no limit.
     pub dispatch_by: Option<Duration>,
+    /// Do not try another credential when the first one is refused. Left false, a GET made with
+    /// automatic credentials that the API key is refused for (401 or 403) is made again with no
+    /// credential, then with the cookie, where the operation allows it. See
+    /// `docs/04-api-client.md`. `rollout doctor` sets it, so that it tests the key itself and
+    /// makes no extra request.
+    pub no_fallback: bool,
 }
 
 /// What would be sent. Produced without touching the network.
@@ -176,12 +182,18 @@ impl fmt::Debug for PlannedRequest {
 #[derive(Debug, Clone, PartialEq)]
 pub struct CallOutcome {
     pub operation_id: String,
+    /// The credential of the request that was answered.
     pub auth: AuthUsed,
+    /// `Some(AuthUsed::ApiKey)` when that credential was refused with a 401 or a 403 and the
+    /// request was made again with `auth`. `None` when the first choice answered.
+    pub refused: Option<AuthUsed>,
     pub status: u16,
     pub headers: Vec<(String, String)>,
     pub body: Vec<u8>,
     /// The body as JSON, when it is JSON.
     pub json: Option<Value>,
+    /// Includes, once for each operation in the life of the client, the note that a refused
+    /// credential was replaced.
     pub warnings: Warnings,
 }
 
@@ -244,6 +256,8 @@ pub struct Client<T: Transport, C: Clock> {
     cookie_policy: CookiePolicy,
     /// Limits already given to the sender's limiter, so a bucket is not reset on every call.
     limits: Mutex<HashMap<String, rollout_http::RateLimit>>,
+    /// Operations whose change of credential has been reported already.
+    reported: Mutex<HashSet<String>>,
 }
 
 impl<T: Transport, C: Clock> fmt::Debug for Client<T, C> {
@@ -263,6 +277,7 @@ impl<T: Transport, C: Clock> Client<T, C> {
             credentials,
             cookie_policy: CookiePolicy::Allow,
             limits: Mutex::new(HashMap::new()),
+            reported: Mutex::new(HashSet::new()),
         }
     }
 
@@ -322,6 +337,18 @@ impl<T: Transport, C: Clock> Client<T, C> {
                 id: operation.to_owned(),
             })?;
         let (transport_index, auth) = self.choose(op, options)?;
+        self.plan_choice(op, transport_index, auth, params, body)
+    }
+
+    /// Build the request for a transport and credential already chosen.
+    fn plan_choice(
+        &self,
+        op: &Operation,
+        transport_index: usize,
+        auth: AuthUsed,
+        params: &Map<String, Value>,
+        body: CallBody,
+    ) -> Result<PlannedRequest, ClientError> {
         let transport = &op.transports[transport_index];
 
         let mut warnings = Warnings::new();
@@ -471,6 +498,13 @@ impl<T: Transport, C: Clock> Client<T, C> {
     }
 
     /// Plan, send and decode.
+    ///
+    /// A GET made with automatic credentials that the API key is refused for (401 or 403) is made
+    /// again, once for each other way in the operation has: with no credential if a transport is
+    /// public, then with the cookie if a transport accepts one and the project allows it. The
+    /// first answer that succeeds is the result, and `refused` says that a credential was
+    /// replaced. When none succeeds, the error is the key's, and its message says what else was
+    /// tried. A call that is not a GET is never made again with another credential.
     pub async fn call(
         &self,
         operation: &str,
@@ -478,7 +512,127 @@ impl<T: Transport, C: Clock> Client<T, C> {
         body: CallBody,
         options: &CallOptions,
     ) -> Result<CallOutcome, ClientError> {
-        let plan = self.plan(operation, params, body, options)?;
+        let op = self
+            .spec
+            .operation(operation)
+            .ok_or_else(|| ClientError::UnknownOperation {
+                id: operation.to_owned(),
+            })?;
+        let (index, auth) = self.choose(op, options)?;
+        let may_retry = auth == AuthUsed::ApiKey
+            && options.auth == AuthOverride::Auto
+            && !options.no_fallback
+            && op.method == rollout_spec::Method::Get;
+        let spare = may_retry.then(|| body.clone());
+        let plan = self.plan_choice(op, index, auth, params, body)?;
+        let mut refusal = match self.attempt(plan, options).await {
+            Ok(outcome) => return Ok(outcome),
+            Err(error) => error,
+        };
+        let Some(spare) = spare else {
+            return Err(refusal);
+        };
+        if !matches!(
+            refusal,
+            ClientError::Http {
+                status: 401 | 403,
+                ..
+            }
+        ) {
+            return Err(refusal);
+        }
+
+        let mut tried: Vec<String> = Vec::new();
+        for (index, auth) in self.other_ways_in(op) {
+            let result = match self.plan_choice(op, index, auth, params, spare.clone()) {
+                Ok(plan) => self.attempt(plan, options).await,
+                Err(error) => Err(error),
+            };
+            match result {
+                Ok(mut outcome) => {
+                    outcome.refused = Some(AuthUsed::ApiKey);
+                    self.report_replaced_key(&refusal, auth, &mut outcome.warnings);
+                    return Ok(outcome);
+                }
+                Err(error) => {
+                    let secrets = self.secrets();
+                    let how = match &error {
+                        ClientError::Http {
+                            status, message, ..
+                        } => format!("HTTP {status}: {message}"),
+                        other => redact(&other.to_string(), &secrets),
+                    };
+                    tried.push(format!("{}: {how}", credential_phrase(auth)));
+                }
+            }
+        }
+        if !tried.is_empty()
+            && let ClientError::Http { message, .. } = &mut refusal
+        {
+            let note = format!("also tried {}", tried.join("; then "));
+            *message = if message.is_empty() {
+                note
+            } else {
+                format!("{message} ({note})")
+            };
+        }
+        Err(refusal)
+    }
+
+    /// The transports and credentials to try after the API key was refused, in order: no
+    /// credential when a transport is public, then the cookie when a transport accepts one, one is
+    /// set, and the project allows it.
+    fn other_ways_in(&self, op: &Operation) -> Vec<(usize, AuthUsed)> {
+        let mut ways = Vec::new();
+        if let Some(index) = op.transports.iter().position(|t| t.auth.is_public()) {
+            ways.push((index, AuthUsed::None));
+        }
+        let cookie_ok =
+            self.credentials.cookie.is_some() && self.cookie_policy == CookiePolicy::Allow;
+        if cookie_ok && let Some(index) = op.transports.iter().position(|t| t.auth.cookie) {
+            ways.push((index, AuthUsed::Cookie));
+        }
+        ways
+    }
+
+    /// Say, once for each operation, that the API key was refused and another way in answered.
+    fn report_replaced_key(&self, refusal: &ClientError, used: AuthUsed, warnings: &mut Warnings) {
+        let ClientError::Http {
+            operation, message, ..
+        } = refusal
+        else {
+            return;
+        };
+        let first_time = self
+            .reported
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(operation.clone());
+        if !first_time {
+            return;
+        }
+        let why = if message.is_empty() {
+            "no reason given"
+        } else {
+            message.as_str()
+        };
+        warnings.push(Warning {
+            context: operation.clone(),
+            pointer: String::new(),
+            expected: "the API key to be accepted".to_owned(),
+            found: format!(
+                "the API key was refused for {operation} ({why}); read {} instead",
+                credential_phrase(used)
+            ),
+        });
+    }
+
+    /// Send one planned request and decode the answer.
+    async fn attempt(
+        &self,
+        plan: PlannedRequest,
+        options: &CallOptions,
+    ) -> Result<CallOutcome, ClientError> {
         let operation_id = plan.operation_id.clone();
 
         let limit = self
@@ -529,6 +683,7 @@ impl<T: Transport, C: Clock> Client<T, C> {
         Ok(CallOutcome {
             operation_id,
             auth: plan.auth,
+            refused: None,
             status,
             headers,
             body,
@@ -638,6 +793,15 @@ impl<T: Transport, C: Clock> Client<T, C> {
             operation: op.id.clone(),
             reason: reason.to_owned(),
         })
+    }
+}
+
+/// "with the cookie" or "with no credential".
+fn credential_phrase(auth: AuthUsed) -> &'static str {
+    match auth {
+        AuthUsed::ApiKey => "with the API key",
+        AuthUsed::Cookie => "with the cookie",
+        AuthUsed::None => "with no credential",
     }
 }
 

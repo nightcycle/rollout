@@ -496,6 +496,8 @@ async fn check_credentials_api_key_statuses() {
     assert!(
         matches!(&report.api_key, Check::Failed(msg) if msg.contains("works") && msg.contains("100"))
     );
+    // Doctor shows the key's own answer and makes no request to look for another way in.
+    assert_eq!(transport.requests().len(), 1);
 
     // 404 Not Found
     let (c, transport) = client();

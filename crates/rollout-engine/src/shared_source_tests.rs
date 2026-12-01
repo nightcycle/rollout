@@ -297,7 +297,8 @@ async fn a_failed_shared_source_fails_once_and_leaves_every_item_unread() {
     );
     env.list_and_items();
     let found = run_plan(&env, all_three()).await;
-    assert_eq!(env.gets(SHARED), 1);
+    // Once with the key and, since it was refused, once with the cookie; the item reads share them.
+    assert_eq!(env.gets(SHARED), 2);
     assert!(!found.has_changes(), "{:?}", found.resources);
     for address in ["things.es", "things.fr", "things.de"] {
         let one = found
@@ -355,7 +356,8 @@ async fn an_import_shares_a_failure_of_the_shared_source() {
         .route_json(Method::Get, SHARED, 403, json!({"errors": []}));
     env.list_and_items();
     let imported = run_import(&env).await;
-    assert_eq!(env.gets(SHARED), 1);
+    // Once with the key and, since it was refused, once with the cookie; the item reads share them.
+    assert_eq!(env.gets(SHARED), 2);
     let things = imported.sections.get("things").unwrap();
     for label in ["es", "fr", "de"] {
         assert_eq!(things[label], json!({"mine": "en"}), "{label}");

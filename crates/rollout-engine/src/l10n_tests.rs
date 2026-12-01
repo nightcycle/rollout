@@ -1437,9 +1437,10 @@ async fn without_the_scope_the_settings_are_skipped_with_a_reason_and_the_langua
         "de": {}
     }});
     let found = run_plan(&env, project, &State::new()).await;
-    // Each list was asked for once, whatever the number of languages that read from it.
-    assert_eq!(env.gets_at(TRANSLATION_LIST), 1);
-    assert_eq!(env.gets_at(DISPLAY_LIST), 1);
+    // Each list was asked for once, whatever the number of languages that read from it: with the
+    // key, which was refused, and then with the cookie, which was refused too.
+    assert_eq!(env.gets_at(TRANSLATION_LIST), 2);
+    assert_eq!(env.gets_at(DISPLAY_LIST), 2);
     // The language that is there is left alone, with its settings skipped for the reason.
     let es = resource(&found, "languages.es");
     assert_eq!(es.action, Action::None);

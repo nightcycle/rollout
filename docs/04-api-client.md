@@ -20,13 +20,15 @@ The same call is exposed on the command line as `rollout api call`, which gives 
 | Credential | Source | Used for |
 |---|---|---|
 | API key | `ROLLOUT_API_KEY` | Any operation that accepts `x-api-key`. |
-| Cookie | `ROBLOSECURITY` | Operations that only accept the cookie. |
+| Cookie | `ROBLOSECURITY` | Operations that only accept the cookie, and a read the key was refused for when the operation accepts the cookie. |
 | None | | Operations with no auth requirement. |
 
 Rules:
 
 - **Prefer the key.** If an operation has an API key transport, use it, even when a cookie is available.
-- **Never send the cookie where it is not needed.** The cookie goes only to cookie-only operations.
+- **Never send the cookie where the key works.** The cookie goes to an operation that accepts nothing else, and to a read the key was refused for (next rule). A request carries the key or the cookie, never both.
+- **A read the key is refused for is tried again.** For a GET made with automatic credentials, when the key was sent and Roblox answered 401 or 403, the client makes the call once more for each other way in the operation has, in this order: with no credential, if a transport of the operation is public; then with the cookie, if a transport accepts one, `ROBLOSECURITY` is set and the project is not `key-only`. The first that succeeds is the answer. If none does, the error is the key's, and its message says what else was tried and how it answered. Another status (404, 429, 5xx) is not tried again with another credential. A write (`POST`, `PUT`, `PATCH`, `DELETE`) is never tried again with another credential, so a write refused for a scope stays refused. An explicit override (`rollout api call --anonymous`) is never changed, and `--key-only` never sends the cookie, and `rollout doctor` turns the retry off, so that it shows the key's own answer.
+- **Say so.** The result of a call records which credential answered and which was refused. The first time in a run that an operation's key is replaced, a warning is recorded, once for the operation and not once for each call: `the API key was refused for <operation> (<Roblox's message>); read with the cookie instead` (or `with no credential`). It is printed with the other warnings by `plan`, `import`, `apply` and `check`.
 - **Fail early and say why.** If a plan needs a cookie and none is set, stop before any write and name the properties that need it.
 - **Cookie auth needs a CSRF token.** On a 403 that carries an `x-csrf-token` header, store the token and retry once.
 - **Do not trust the document's cookie labels.** Some reads labelled cookie-only work anonymously. Corrections live in rollout's overlays and are confirmed by the probes in [09-verification.md](09-verification.md).

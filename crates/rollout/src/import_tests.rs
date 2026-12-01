@@ -29,6 +29,9 @@ struct RouterState {
     routes: Vec<Route>,
     requests: Vec<HttpRequest>,
     first_request: Option<Box<dyn FnOnce() + Send>>,
+    /// A GET that carries the API key and whose URL contains one of these is answered 403, the
+    /// way Roblox answers a key without the scope.
+    refuse_key: Vec<String>,
 }
 
 /// Answers each request from the first route whose needle is in the URL, and
@@ -63,6 +66,16 @@ impl Router {
         self
     }
 
+    /// A key without the scope for the URLs that contain these pieces.
+    fn refuse_key(&self, needles: &[&str]) -> &Self {
+        self.0
+            .lock()
+            .unwrap()
+            .refuse_key
+            .extend(needles.iter().map(|n| (*n).to_owned()));
+        self
+    }
+
     fn on_first_request(&self, action: impl FnOnce() + Send + 'static) {
         self.0.lock().unwrap().first_request = Some(Box::new(action));
     }
@@ -82,6 +95,22 @@ impl Transport for Router {
         state.requests.push(request.clone());
         if let Some(action) = state.first_request.take() {
             action();
+        }
+        let has_header = |name: &str| {
+            request
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case(name))
+        };
+        if request.method == Method::Get
+            && has_header("x-api-key")
+            && state.refuse_key.iter().any(|n| request.url.contains(n))
+        {
+            return Ok(HttpResponse {
+                status: 403,
+                headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+                body: br#"{"errors":[{"code":0,"message":"Insufficient scope"}]}"#.to_vec(),
+            });
         }
         let (status, body) = state
             .routes
@@ -1656,4 +1685,153 @@ fn a_plugin_in_state_is_read_and_its_settings_are_written_into_the_project() {
         reads[0].ends_with("/v1/plugins?pluginIds=4242"),
         "{reads:?}"
     );
+}
+
+// ---------------------------------------------------------- a key without the localization scope
+
+const LOCALIZATION_URLS: [&str; 3] = [
+    "source-language/games/100",
+    "name-description/games/100",
+    "game-thumbnails/games/100/images",
+];
+
+/// The scenario with a source language, a Spanish language, its translation and a thumbnail, and
+/// a key that Roblox refuses for the three reads above.
+fn localization_scenario() -> Router {
+    let router = scenario("100", "VIP");
+    // Each goes ahead of the empty list the scenario has for it, and the longer URLs go last, so
+    // they are tried first.
+    router
+        .json_first(
+            "supported-languages/games/100",
+            json!({"data": [
+                {"languageCode": "en", "languageCodeType": "Language", "name": "English"},
+                {"languageCode": "es", "languageCodeType": "Language", "name": "Spanish"}]}),
+        )
+        .json_first(
+            "supported-languages/games/100/automatic-translation-status",
+            json!({"data": [{"languageCode": "es", "isAutomaticTranslationEnabled": false,
+                             "isImageTranslationEnabled": false}]}),
+        )
+        .json_first(
+            "supported-languages/games/100/universe-display-info-automatic-translation-settings",
+            json!({"data": [{"languageCode": "es",
+                             "isUniverseDisplayInfoAutomaticTranslationEnabled": false}]}),
+        )
+        .json_first(
+            "name-description/games/100",
+            json!({"data": [
+                {"languageCode": "en", "name": "Game", "description": "A game"},
+                {"languageCode": "es", "name": "Juego", "description": "Un juego"}]}),
+        )
+        .json_first(
+            "game-thumbnails/games/100/images",
+            json!({"data": [{"languageCode": "en", "mediaAssets": [
+                {"mediaAssetId": 55, "mediaAssetAltText": "Lobby",
+                 "imageUrl": "https://tr.rbxcdn.com/x"}]}]}),
+        );
+    router.refuse_key(&LOCALIZATION_URLS);
+    router
+}
+
+fn carried(router: &Router, needle: &str) -> Vec<(bool, bool)> {
+    router
+        .requests()
+        .iter()
+        .filter(|r| r.url.contains(needle))
+        .map(|r| {
+            let has = |name: &str| r.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
+            (has("x-api-key"), has("cookie"))
+        })
+        .collect()
+}
+
+#[test]
+fn an_import_whose_key_lacks_the_localization_scope_reads_it_with_the_cookie() {
+    let dir = Dir::new();
+    let router = localization_scenario();
+    let result = dir.import(
+        &["--env", "production", "--universe", "100", "--no-files"],
+        &router,
+    );
+    ok(&result);
+    let project = project_of(&dir);
+    assert_eq!(
+        project.sections.get("languages"),
+        Some(&json!({"es": {
+            "automaticTranslation": false,
+            "imageTranslation": false,
+            "nameTranslation": false
+        }}))
+    );
+    assert_eq!(
+        project.sections.get("translations"),
+        Some(&json!({"es": {"name": "Juego", "description": "Un juego"}}))
+    );
+    assert!(
+        project
+            .sections
+            .get("thumbnails")
+            .is_some_and(Value::is_object),
+        "{:?}",
+        project.sections.keys().collect::<Vec<_>>()
+    );
+    let state = dir.state("production").unwrap();
+    assert!(state.resource("languages.es").is_some());
+    assert!(state.resource("translations.es").is_some());
+    // Each refused read was made with the key alone, then with the cookie alone.
+    for needle in LOCALIZATION_URLS {
+        let carried = carried(&router, needle);
+        assert_eq!(carried.first(), Some(&(true, false)), "{needle}");
+        assert!(carried.contains(&(false, true)), "{needle}: {carried:?}");
+    }
+    for request in router.requests() {
+        let has = |name: &str| {
+            request
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case(name))
+        };
+        assert!(
+            !(has("x-api-key") && has("cookie")),
+            "{} carried both",
+            request.url
+        );
+    }
+    // The user is told, once for each operation.
+    for operation in [
+        "GET gameinternationalization/v1/source-language/games/{gameId}",
+        "GET gameinternationalization/v1/name-description/games/{gameId}",
+        "GET gameinternationalization/v1/game-thumbnails/games/{gameId}/images",
+    ] {
+        let said = format!(
+            "the API key was refused for {operation} (Insufficient scope); read with the cookie instead"
+        );
+        assert_eq!(result.err.matches(&said).count(), 1, "{}", result.err);
+    }
+}
+
+#[test]
+fn with_key_only_the_same_import_skips_those_reads_with_the_keys_reason() {
+    let dir = Dir::with_yml(&format!(
+        "auth: key-only
+{BASE}"
+    ));
+    let router = localization_scenario();
+    let result = dir.import(&["--env", "production", "--no-files"], &router);
+    ok(&result);
+    let project = project_of(&dir);
+    assert!(project.sections.get("translations").is_none());
+    assert!(project.sections.get("thumbnails").is_none());
+    assert!(result.out.contains("403"), "{}", result.out);
+    assert!(
+        !result.err.contains("the API key was refused"),
+        "{}",
+        result.err
+    );
+    assert!(router.requests().iter().all(|r| {
+        r.headers
+            .iter()
+            .all(|(k, _)| !k.eq_ignore_ascii_case("cookie"))
+    }));
 }

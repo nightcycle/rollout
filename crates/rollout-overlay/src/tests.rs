@@ -647,7 +647,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
     assert_eq!(changed("asset-create-required"), Some(1));
     assert_eq!(changed("event-create-required"), Some(1));
     assert_eq!(changed("legacy-settings-text"), Some(0));
-    assert_eq!(changed("localization-reads-cookie"), Some(2));
+    assert_eq!(changed("localization-reads-cookie"), Some(3));
     assert_eq!(changed("log-rule-list-status"), Some(1));
     assert_eq!(changed("place-list-items"), Some(1));
     assert_eq!(changed("public-reads"), Some(6));
