@@ -1035,6 +1035,11 @@ fn builtin_writes_validate_and_use_exact_spec_field_spelling() {
                     .chain(property.flag_writes.iter().map(|(_, reference)| reference))
                     .filter(|reference| reference.target == name)
                 {
+                    // `/` is the whole body: the value by itself, not a field. Its type is checked
+                    // by the contract check.
+                    if reference.pointer == "/" {
+                        continue;
+                    }
                     assert!(
                         fields.contains_key(&spelled(&reference.pointer)),
                         "{}.{property_name}: {}",

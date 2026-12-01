@@ -11,6 +11,9 @@ use super::*;
 const SUPPORTED: &str = "GET gameinternationalization/v1/supported-languages/games/{gameId}";
 const SUPPORTED_WRITE: &str =
     "PATCH gameinternationalization/v1/supported-languages/games/{gameId}";
+const AUTOMATIC_WRITE: &str = "PATCH gameinternationalization/v1/supported-languages/games/{gameId}/languages/{languageCode}/automatic-translation-status";
+const IMAGE_WRITE: &str = "PATCH gameinternationalization/v1/supported-languages/games/{gameId}/languages/{languageCode}/image-translation-status";
+const DISPLAY_WRITE: &str = "PATCH gameinternationalization/v1/supported-languages/games/{gameId}/languages/{languageCode}/universe-display-info-automatic-translation-settings";
 const NAMES: &str = "GET gameinternationalization/v1/name-description/games/{gameId}";
 const NAMES_WRITE: &str = "PATCH gameinternationalization/v1/name-description/games/{gameId}";
 
@@ -74,7 +77,20 @@ fn the_language_kind_has_the_shape_the_file_says() {
     assert_eq!(d.parent.as_deref(), Some("experience"));
     assert!(d.id_is_label());
     assert!(!d.singleton);
-    assert!(d.update.is_empty());
+    // Each setting is its own call, and each takes the new value as the whole body.
+    let updates: Vec<(&str, &str, BodyKind)> = d
+        .update
+        .iter()
+        .map(|(name, target)| (name.as_str(), target.op.as_str(), target.body))
+        .collect();
+    assert_eq!(
+        updates,
+        [
+            ("automaticTranslation", AUTOMATIC_WRITE, BodyKind::Json),
+            ("imageTranslation", IMAGE_WRITE, BodyKind::Json),
+            ("nameTranslation", DISPLAY_WRITE, BodyKind::Json),
+        ]
+    );
     let list = d.list.as_ref().unwrap();
     assert_eq!(list.op, SUPPORTED);
     assert_eq!(list.items, "/data");
@@ -89,10 +105,39 @@ fn the_language_kind_has_the_shape_the_file_says() {
     );
     assert_eq!(d.context.len(), 1);
     assert!(listing_uses_context(&d));
-    // Its only property is read-only, so a language is created and removed and never updated.
+    // The name is read-only. The three settings are written by their own calls, never by `create`.
     let names: Vec<&str> = d.properties.iter().map(|(n, _)| n.as_str()).collect();
-    assert_eq!(names, ["name"]);
+    assert_eq!(
+        names,
+        [
+            "name",
+            "automaticTranslation",
+            "imageTranslation",
+            "nameTranslation"
+        ]
+    );
     assert!(d.property("name").unwrap().read_only);
+    for (property, target) in [
+        ("automaticTranslation", "automaticTranslation"),
+        ("imageTranslation", "imageTranslation"),
+        ("nameTranslation", "nameTranslation"),
+    ] {
+        let property = d.property(property).unwrap();
+        assert_eq!(property.kind, PropertyKind::Boolean);
+        assert_eq!(
+            property.write,
+            [WriteRef {
+                target: target.to_owned(),
+                pointer: "/".to_owned()
+            }]
+        );
+    }
+    // Two lists, one row for each language, answer for every item, and are optional.
+    for source in ["translation", "display"] {
+        assert!(d.source_is_shared(source));
+        assert!(d.source(source).unwrap().optional);
+    }
+    assert!(!d.source_is_shared("missing"));
     let RemoveDef::Call(remove) = &d.remove else {
         panic!("removal is a call, found {:?}", d.remove);
     };
@@ -205,10 +250,114 @@ fn the_language_name_is_read_from_the_item() {
     sources.insert("item", item);
     let mut warnings = Warnings::new();
     let observed = observe(&language(), &sources, "languages.es", &mut warnings);
+    // The three settings have no source here, so they read as absent: nothing was asked.
     assert_eq!(
-        observed,
-        [("name".to_owned(), Observed::Known(json!("Spanish")))]
+        observed[0],
+        ("name".to_owned(), Observed::Known(json!("Spanish")))
     );
+    assert_eq!(observed.len(), 4);
+}
+
+fn settings_sources(id: &str) -> Sources {
+    let mut sources = Sources::new();
+    sources.set_item_id(id);
+    sources.insert(
+        "translation",
+        json!({"data": [
+            {"languageCode": "es", "isAutomaticTranslationEnabled": true,
+             "isImageTranslationEnabled": false},
+            {"languageCode": "fr", "isAutomaticTranslationEnabled": false,
+             "isImageTranslationEnabled": true},
+        ]}),
+    );
+    sources.insert(
+        "display",
+        json!({"data": [
+            {"languageCode": "es", "isUniverseDisplayInfoAutomaticTranslationEnabled": true},
+            {"languageCode": "fr", "isUniverseDisplayInfoAutomaticTranslationEnabled": false},
+        ]}),
+    );
+    sources
+}
+
+#[test]
+fn each_language_reads_its_own_row_of_the_two_lists() {
+    let mut warnings = Warnings::new();
+    let read = |id: &str, warnings: &mut Warnings| -> Vec<(String, Observed)> {
+        observe(&language(), &settings_sources(id), id, warnings)
+            .into_iter()
+            .skip(1)
+            .collect()
+    };
+    assert_eq!(
+        read("es", &mut warnings),
+        [
+            (
+                "automaticTranslation".to_owned(),
+                Observed::Known(json!(true))
+            ),
+            ("imageTranslation".to_owned(), Observed::Known(json!(false))),
+            ("nameTranslation".to_owned(), Observed::Known(json!(true))),
+        ]
+    );
+    assert_eq!(
+        read("fr", &mut warnings),
+        [
+            (
+                "automaticTranslation".to_owned(),
+                Observed::Known(json!(false))
+            ),
+            ("imageTranslation".to_owned(), Observed::Known(json!(true))),
+            ("nameTranslation".to_owned(), Observed::Known(json!(false))),
+        ]
+    );
+    assert!(warnings.is_empty());
+}
+
+#[test]
+fn a_language_with_no_row_reads_each_setting_as_missing_with_a_warning() {
+    let mut warnings = Warnings::new();
+    let observed = observe(
+        &language(),
+        &settings_sources("de"),
+        "languages.de",
+        &mut warnings,
+    );
+    for (name, value) in &observed[1..] {
+        assert_eq!(value, &Observed::Unknown, "{name}");
+    }
+    // One warning for each setting, naming the field that is not there.
+    assert_eq!(warnings.len(), 3);
+    assert!(
+        warnings
+            .iter()
+            .all(|w| w.found == "no such field" && w.pointer.contains("[languageCode=$id]"))
+    );
+}
+
+#[test]
+fn a_failed_list_leaves_its_settings_unknown_and_the_others_alone() {
+    let mut sources = settings_sources("es");
+    sources.insert_failure("translation", "HTTP 403: forbidden");
+    let mut warnings = Warnings::new();
+    let observed = observe(&language(), &sources, "languages.es", &mut warnings);
+    assert_eq!(observed[1].1, Observed::Unknown);
+    assert_eq!(observed[2].1, Observed::Unknown);
+    assert_eq!(observed[3].1, Observed::Known(json!(true)));
+    let property = language().property("automaticTranslation").unwrap().clone();
+    assert_eq!(
+        read_failure(&property, &sources).as_deref(),
+        Some("HTTP 403: forbidden")
+    );
+}
+
+#[test]
+fn a_pointer_that_selects_by_id_cannot_be_read_before_the_item_has_one() {
+    let mut sources = Sources::new();
+    sources.insert("translation", json!({"data": []}));
+    let property = language().property("automaticTranslation").unwrap().clone();
+    let reason = read_failure(&property, &sources).unwrap();
+    assert!(reason.contains("no ID yet"), "{reason}");
 }
 
 #[test]
@@ -249,6 +398,78 @@ fn removing_a_language_marks_the_element_deleted() {
     assert_eq!(
         body(&call),
         &json!([{"languageCode": "es", "languageCodeType": "Language", "delete": true}])
+    );
+}
+
+fn setting_call(property: &str, value: Value) -> WriteCall {
+    let d = language();
+    let language = source_language("en");
+    let (calls, left) =
+        plan_update(&d, &desired(&[(property, value)]), &context(&language)).unwrap();
+    assert!(left.is_empty());
+    assert_eq!(calls.len(), 1);
+    calls.into_iter().next().unwrap()
+}
+
+#[test]
+fn each_setting_is_one_call_whose_body_is_the_value_by_itself() {
+    for (property, op) in [
+        ("automaticTranslation", AUTOMATIC_WRITE),
+        ("imageTranslation", IMAGE_WRITE),
+        ("nameTranslation", DISPLAY_WRITE),
+    ] {
+        for value in [true, false] {
+            let call = setting_call(property, json!(value));
+            assert_eq!(call.op, op);
+            assert_eq!(call.params.get("gameId"), Some(&json!("5")));
+            assert_eq!(call.params.get("languageCode"), Some(&json!("es")));
+            assert_eq!(call.params.len(), 2);
+            assert_eq!(body(&call), &json!(value));
+            assert_eq!(call.properties, [property]);
+        }
+    }
+}
+
+#[test]
+fn several_settings_changed_together_are_three_calls_in_the_order_written() {
+    let d = language();
+    let language = source_language("en");
+    let (calls, left) = plan_update(
+        &d,
+        &desired(&[
+            ("nameTranslation", json!(true)),
+            ("automaticTranslation", json!(false)),
+            ("imageTranslation", json!(true)),
+        ]),
+        &context(&language),
+    )
+    .unwrap();
+    assert!(left.is_empty());
+    let targets: Vec<&str> = calls.iter().map(|c| c.target.as_str()).collect();
+    assert_eq!(
+        targets,
+        [
+            "automaticTranslation",
+            "imageTranslation",
+            "nameTranslation"
+        ]
+    );
+}
+
+#[test]
+fn creating_a_language_leaves_the_settings_to_their_own_calls() {
+    let d = language();
+    let language = source_language("en");
+    let (call, left) = plan_create(
+        &d,
+        &desired(&[("automaticTranslation", json!(true))]),
+        &context(&language),
+    )
+    .unwrap();
+    assert_eq!(left, ["automaticTranslation"]);
+    assert_eq!(
+        body(&call),
+        &json!([{"languageCode": "es", "languageCodeType": "Language"}])
     );
 }
 

@@ -14,7 +14,8 @@ use rollout_lenient::{Reader, Warnings};
 use rollout_resources::{
     Definition, Difference, ImportSource, Observed, ParamContext, PropertyKind, Sources, compare,
     importing_uses_context, labelling_uses_context, listing_uses_context, normalize_desired,
-    observe, read_failure, reading_uses_context, resolve_params, resolve_pointer, suggest_label,
+    observe, read_failure, reading_uses_context, resolve_params, resolve_pointer,
+    resolve_pointer_for, suggest_label,
 };
 use rollout_state::{FileBinding, State};
 use serde_json::{Map, Value};
@@ -591,7 +592,7 @@ async fn fetch_source<T: Transport, C: Clock>(
         .await
         .map_err(|e| failure_reason(&e))?;
     let bytes = if let Some(pointer) = &source.location {
-        let resolved = resolve_pointer(pointer, &resource.ctx.values)?;
+        let resolved = resolve_pointer_for(pointer, &resource.ctx.values, Some(resource.id))?;
         let mut scratch = Warnings::new();
         let url = outcome
             .json

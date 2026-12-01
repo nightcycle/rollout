@@ -23,6 +23,16 @@ read:
   language:
     op: GET gameinternationalization/v1/source-language/games/{gameId}
     params: { gameId: $experience.id }
+  # One list for the whole experience, with a row for each language (seen live on 2026-12-01).
+  # With an API key these two need the legacy-universe:manage scope.
+  translation:
+    op: GET gameinternationalization/v1/supported-languages/games/{gameId}/automatic-translation-status
+    params: { gameId: $experience.id }
+    optional: true
+  display:
+    op: GET gameinternationalization/v1/supported-languages/games/{gameId}/universe-display-info-automatic-translation-settings
+    params: { gameId: $experience.id }
+    optional: true
 
 context:
   language: language:/languageCode
@@ -36,6 +46,21 @@ create:
   fixed:
     /0/languageCode: $id
     /0/languageCodeType: Language
+
+# Each setting is its own call, and the body is the new value by itself.
+update:
+  automaticTranslation:
+    op: PATCH gameinternationalization/v1/supported-languages/games/{gameId}/languages/{languageCode}/automatic-translation-status
+    params: { gameId: $experience.id, languageCode: $id }
+    body: json
+  imageTranslation:
+    op: PATCH gameinternationalization/v1/supported-languages/games/{gameId}/languages/{languageCode}/image-translation-status
+    params: { gameId: $experience.id, languageCode: $id }
+    body: json
+  nameTranslation:
+    op: PATCH gameinternationalization/v1/supported-languages/games/{gameId}/languages/{languageCode}/universe-display-info-automatic-translation-settings
+    params: { gameId: $experience.id, languageCode: $id }
+    body: json
 
 # The spec does not say whether removing a language deletes its translations.
 remove:
@@ -53,3 +78,19 @@ properties:
     type: string
     read: item:/name
     read-only: true
+  # Whether Roblox translates the experience's text into this language by itself. The spec does
+  # not say what it costs or which languages allow it.
+  automaticTranslation:
+    type: boolean
+    read: translation:/data/[languageCode=$id]/isAutomaticTranslationEnabled
+    write: automaticTranslation:/
+  # The same, for images.
+  imageTranslation:
+    type: boolean
+    read: translation:/data/[languageCode=$id]/isImageTranslationEnabled
+    write: imageTranslation:/
+  # The same, for the experience's name and description.
+  nameTranslation:
+    type: boolean
+    read: display:/data/[languageCode=$id]/isUniverseDisplayInfoAutomaticTranslationEnabled
+    write: nameTranslation:/

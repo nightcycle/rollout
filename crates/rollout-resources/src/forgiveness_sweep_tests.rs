@@ -11,7 +11,7 @@ use serde_json::{Value, json};
 
 use crate::{
     Definition, Observed, PropertyDef, PropertyKind, ReadRef, Sources, builtin, observe,
-    resolve_context, resolve_pointer, suggest_label, to_label,
+    resolve_context, suggest_label, to_label,
 };
 
 const LONG_TEXT: usize = 16_384;
@@ -192,7 +192,7 @@ struct Fixture {
 }
 
 fn resolved(reference: &ReadRef, sources: &Sources) -> Vec<Step> {
-    steps(&resolve_pointer(&reference.pointer, sources.context()).expect("seeded context"))
+    steps(&sources.resolve(&reference.pointer).expect("seeded context"))
 }
 
 fn seed(sources: &mut Sources, reference: &ReadRef, value: Value) {
@@ -207,6 +207,8 @@ fn seed(sources: &mut Sources, reference: &ReadRef, value: Value) {
 
 fn fixture(definition: &Definition) -> Fixture {
     let mut sources = Sources::new();
+    // A selection by `$id` reads the row of this item.
+    sources.set_item_id("4242");
     let targets = targets(definition);
     let mut source_names: BTreeSet<_> = definition.read.iter().map(|(n, _)| n.clone()).collect();
     if definition.list.is_some() {

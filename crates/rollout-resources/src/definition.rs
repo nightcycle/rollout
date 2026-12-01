@@ -63,6 +63,15 @@ impl Definition {
     pub fn source(&self, name: &str) -> Option<&SourceDef> {
         self.read.iter().find(|(n, _)| n == name).map(|(_, s)| s)
     }
+
+    /// True when the source answers the same for every item of the kind: its `params` do not use
+    /// `$id`, and the kind is not a singleton. Within one plan, import or check it is called once.
+    pub fn source_is_shared(&self, name: &str) -> bool {
+        !self.singleton
+            && self
+                .source(name)
+                .is_some_and(|s| !s.params.iter().any(|(_, p)| matches!(p, ParamValue::Id)))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -397,7 +406,7 @@ pub(crate) fn valid_context_name(name: &str) -> bool {
 
 /// What is wrong with a pointer (RFC 6901: empty, or `/` segments in which `~` is followed by `0`
 /// or `1`), or `None` when it is fine. With `select`, a selection step
-/// `[name=value]` is allowed, and its value may be `$context.<name>`.
+/// `[name=value]` is allowed, and its value may be `$context.<name>` or `$id`.
 pub(crate) fn pointer_problem(text: &str, select: bool) -> Option<String> {
     let generic = |found: &str| format!("expected a JSON pointer such as /name, found \"{found}\"");
     if text.is_empty() {
@@ -440,6 +449,35 @@ pub(crate) fn pointer_problem(text: &str, select: bool) -> Option<String> {
         }
     }
     None
+}
+
+/// True when a pointer has a selection step whose value is `$id`.
+pub(crate) fn selects_by_id(pointer: &str) -> bool {
+    pointer.split('/').skip(1).any(|segment| {
+        segment
+            .strip_prefix('[')
+            .and_then(|s| s.strip_suffix(']'))
+            .and_then(|s| s.split_once('='))
+            .is_some_and(|(_, value)| value == "$id")
+    })
+}
+
+/// An error when `pointer` selects by `$id` in a place where the item has no ID. `why` says so.
+fn forbid_id_selection(pointer: &str, loc: &str, why: &str) -> Parsed<()> {
+    if selects_by_id(pointer) {
+        return invalid(
+            loc,
+            format!("`$id` cannot be used in a selection here: {why}"),
+        );
+    }
+    Ok(())
+}
+
+fn forbid_id_in_singleton(pointer: &str, loc: &str, singleton: bool) -> Parsed<()> {
+    if singleton {
+        forbid_id_selection(pointer, loc, "a singleton has no `list` to pick a row for")?;
+    }
+    Ok(())
 }
 
 /// `source:/pointer`. A selection step in the pointer is accepted only when `select` is true.
@@ -656,6 +694,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
                 create: create.as_ref(),
                 update: &update,
             },
+            singleton,
         )?,
     };
     let remove = match remove_value {
@@ -724,7 +763,15 @@ fn parse_label(value: &Value) -> Parsed<LabelRule> {
     let from_loc = o.at("from");
     let from = match o.raw("from") {
         None => None,
-        Some(v) => Some(read_ref_value(v, &from_loc, true)?),
+        Some(v) => {
+            let reference = read_ref_value(v, &from_loc, true)?;
+            forbid_id_selection(
+                &reference.pointer,
+                &from_loc,
+                "a label names the item before it has an ID",
+            )?;
+            Some(reference)
+        }
     };
     o.finish()?;
     let mut fixed = Vec::new();
@@ -740,7 +787,15 @@ fn parse_label(value: &Value) -> Parsed<LabelRule> {
             let mut f = Obj::new(item, &loc)?;
             let when_loc = f.at("when");
             let when = match f.raw("when") {
-                Some(v) => read_ref_value(v, &when_loc, true)?,
+                Some(v) => {
+                    let reference = read_ref_value(v, &when_loc, true)?;
+                    forbid_id_selection(
+                        &reference.pointer,
+                        &when_loc,
+                        "a label names the item before it has an ID",
+                    )?;
+                    reference
+                }
                 None => return invalid(when_loc, "required key is missing"),
             };
             let equals_loc = f.at("equals");
@@ -772,6 +827,11 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
         Some(p) => p,
         None => return invalid(items_loc, "required key is missing"),
     };
+    forbid_id_selection(
+        &items,
+        &items_loc,
+        "the item has no ID yet when the list is read",
+    )?;
     let id = o.required_pointer("id")?;
     let page_value = o.raw("page");
     let where_loc = o.at("where");
@@ -952,7 +1012,11 @@ fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {
     Ok(out)
 }
 
-fn parse_properties(value: &Value, targets: &Targets<'_>) -> Parsed<Vec<(String, PropertyDef)>> {
+fn parse_properties(
+    value: &Value,
+    targets: &Targets<'_>,
+    singleton: bool,
+) -> Parsed<Vec<(String, PropertyDef)>> {
     let Value::Object(map) = value else {
         return invalid(
             "properties",
@@ -965,12 +1029,20 @@ fn parse_properties(value: &Value, targets: &Targets<'_>) -> Parsed<Vec<(String,
         if name.is_empty() {
             return invalid(loc, "a property name must not be empty");
         }
-        out.push((name.clone(), parse_property(property, &loc, targets)?));
+        out.push((
+            name.clone(),
+            parse_property(property, &loc, targets, singleton)?,
+        ));
     }
     Ok(out)
 }
 
-fn parse_property(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<PropertyDef> {
+fn parse_property(
+    value: &Value,
+    loc: &str,
+    targets: &Targets<'_>,
+    singleton: bool,
+) -> Parsed<PropertyDef> {
     let mut o = Obj::new(value, loc)?;
     let type_loc = o.at("type");
     let type_name = o.required_string("type")?;
@@ -1030,7 +1102,7 @@ fn parse_property(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Pro
             let Some(members) = o.raw("members") else {
                 return invalid(members_loc, "required key is missing");
             };
-            let (members, writes) = parse_members(members, &members_loc, targets)?;
+            let (members, writes) = parse_members(members, &members_loc, targets, singleton)?;
             flag_writes = writes;
             PropertyKind::Flags { members }
         }
@@ -1039,7 +1111,7 @@ fn parse_property(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Pro
             let import_loc = o.at("import");
             let import = match o.raw("import") {
                 None => Vec::new(),
-                Some(v) => parse_imports(v, &import_loc)?,
+                Some(v) => parse_imports(v, &import_loc, singleton)?,
             };
             PropertyKind::File { extension, import }
         }
@@ -1077,6 +1149,14 @@ fn parse_property(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Pro
             );
         }
     };
+    for (i, reference) in read.iter().enumerate() {
+        let here = if matches!(read_value, Some(Value::Array(_))) {
+            format!("{read_loc}[{i}]")
+        } else {
+            read_loc.clone()
+        };
+        forbid_id_in_singleton(&reference.pointer, &here, singleton)?;
+    }
     if matches!(kind, PropertyKind::Flags { .. }) && !read.is_empty() {
         return invalid(read_loc, "a flags property is read through its `members`");
     }
@@ -1213,7 +1293,12 @@ fn parse_enum_values(value: &Value, loc: &str) -> Parsed<Vec<EnumValue>> {
 
 type Members = (Vec<(String, ReadRef)>, Vec<(String, WriteRef)>);
 
-fn parse_members(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Members> {
+fn parse_members(
+    value: &Value,
+    loc: &str,
+    targets: &Targets<'_>,
+    singleton: bool,
+) -> Parsed<Members> {
     let Value::Object(map) = value else {
         return invalid(
             loc,
@@ -1240,16 +1325,20 @@ fn parse_members(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<Memb
             let Some(write) = write else {
                 return invalid(write_loc, "required key is missing");
             };
-            reads.push((name.clone(), read_ref_value(read, &read_loc, true)?));
+            let reference = read_ref_value(read, &read_loc, true)?;
+            forbid_id_in_singleton(&reference.pointer, &read_loc, singleton)?;
+            reads.push((name.clone(), reference));
             writes.push((name.clone(), parse_write_ref(write, &write_loc, targets)?));
         } else {
-            reads.push((name.clone(), read_ref_value(member, &here, true)?));
+            let reference = read_ref_value(member, &here, true)?;
+            forbid_id_in_singleton(&reference.pointer, &here, singleton)?;
+            reads.push((name.clone(), reference));
         }
     }
     Ok((reads, writes))
 }
 
-fn parse_imports(value: &Value, loc: &str) -> Parsed<Vec<ImportSource>> {
+fn parse_imports(value: &Value, loc: &str, singleton: bool) -> Parsed<Vec<ImportSource>> {
     let Value::Array(items) = value else {
         return invalid(loc, format!("expected a list, found {}", describe(value)));
     };
@@ -1267,6 +1356,9 @@ fn parse_imports(value: &Value, loc: &str) -> Parsed<Vec<ImportSource>> {
         let anonymous_value = o.boolean("anonymous")?;
         let location_loc = o.at("location");
         let location = o.pointer_selecting("location")?;
+        if let Some(pointer) = &location {
+            forbid_id_in_singleton(pointer, &location_loc, singleton)?;
+        }
         let body_loc = o.at("body");
         let body = o.boolean("body")?;
         let lossy = o.boolean("lossy")?.unwrap_or(false);
@@ -1285,6 +1377,12 @@ fn parse_imports(value: &Value, loc: &str) -> Parsed<Vec<ImportSource>> {
                     return invalid(loc, "not allowed with `url`, which makes no call");
                 }
             }
+            let url_ref = read_ref_value(url_value, &url_loc, true)?;
+            forbid_id_selection(
+                &url_ref.pointer,
+                &url_loc,
+                "only a file's `location` may select by it",
+            )?;
             out.push(ImportSource {
                 op: String::new(),
                 params: Vec::new(),
@@ -1292,7 +1390,7 @@ fn parse_imports(value: &Value, loc: &str) -> Parsed<Vec<ImportSource>> {
                 location: None,
                 body: false,
                 lossy,
-                url: Some(read_ref_value(url_value, &url_loc, true)?),
+                url: Some(url_ref),
             });
             continue;
         }

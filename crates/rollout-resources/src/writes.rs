@@ -730,6 +730,73 @@ fn check_one_body(loc: &str, body: BodyKind, pointers: &[&str]) -> Parsed<()> {
     Ok(())
 }
 
+/// The pointer that writes a property's value as the whole body.
+pub(crate) const WHOLE_BODY: &str = "/";
+
+/// A `json` target that a property writes with `/` takes that property's value as the whole body
+/// ("A value as the body" in `docs/13`). Nothing else may go into such a body: no `fixed`, `mask`
+/// or `whole`, and no other write. `name` is the target's name under `update`, or `create`.
+fn check_value_body(
+    loc: &str,
+    name: &str,
+    target: &TargetDef,
+    properties: &[(String, PropertyDef)],
+) -> Parsed<()> {
+    if target.body != BodyKind::Json {
+        return Ok(());
+    }
+    // Every write into the target: the property, whether it is a flags member, and the pointer.
+    let mut writers: Vec<(&str, bool, &str)> = Vec::new();
+    for (property_name, property) in properties {
+        for reference in property.write.iter().filter(|r| r.target == name) {
+            writers.push((property_name, false, &reference.pointer));
+        }
+        for (_, reference) in property
+            .flag_writes
+            .iter()
+            .filter(|(_, r)| r.target == name)
+        {
+            writers.push((property_name, true, &reference.pointer));
+        }
+    }
+    if !writers.iter().any(|(_, _, pointer)| *pointer == WHOLE_BODY) {
+        return Ok(());
+    }
+    if let Some((property, true, _)) = writers.iter().find(|(_, _, p)| *p == WHOLE_BODY) {
+        return invalid(
+            format!("properties.{property}.members"),
+            "a flags member cannot be written as the whole body",
+        );
+    }
+    if !target.fixed.is_empty() {
+        return invalid(
+            join(loc, "fixed"),
+            "a body that is the value by itself has no `fixed` fields",
+        );
+    }
+    if target.mask.is_some() {
+        return invalid(
+            join(loc, "mask"),
+            "a body that is the value by itself has no `mask`",
+        );
+    }
+    if target.whole {
+        return invalid(
+            join(loc, "whole"),
+            "a body that is the value by itself cannot be `whole`",
+        );
+    }
+    if let Some((property, _, _)) = writers.get(1) {
+        return invalid(
+            format!("properties.{property}.write"),
+            format!(
+                "`{name}` takes one property's value as the whole body, so nothing else is written to it"
+            ),
+        );
+    }
+    Ok(())
+}
+
 /// Every body of the definition, checked for a field and a position at the same place, as far as
 /// the pointers can be seen when the definition is parsed. The rest is found when a call is built.
 pub(crate) fn check_bodies(
@@ -764,6 +831,8 @@ pub(crate) fn check_bodies(
         all.push(("remove".to_owned(), target, Vec::new()));
     }
     for (loc, target, writes) in &all {
+        let target_name = loc.strip_prefix("update.").unwrap_or(loc);
+        check_value_body(loc, target_name, target, properties)?;
         let mut pointers: Vec<&str> = target.fixed.iter().map(|(p, _)| p.as_str()).collect();
         pointers.extend(writes.iter().copied());
         check_one_body(loc, target.body, &pointers)?;

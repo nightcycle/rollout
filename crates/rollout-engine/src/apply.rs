@@ -519,7 +519,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// resource's ID for a singleton and `None` for a kind with a list.
     async fn context_for_kind(&mut self, definition: &Definition, id: Option<&str>) -> ContextRead {
         if definition.context.is_empty() {
-            return ContextRead::default();
+            let cache = self.caches.entry(definition.kind.clone()).or_default();
+            return cache.without_context();
         }
         let universe = self.input.universe;
         let read_context = ReadContext {
@@ -1562,9 +1563,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         };
         // The read-back must see what the write left behind, so a source that was read for the
         // context is called again. The context values themselves are kept: they are read once.
+        // No shared source is carried over either: the confirming read calls every one again.
         let fresh = ContextRead {
             values: ctx.values.clone(),
-            sources: Sources::new(),
+            ..ContextRead::default()
         };
         let mut sources = read_sources(
             self.client,

@@ -6,7 +6,8 @@ use serde_json::{Map, Value};
 use crate::definition::{Definition, ParamValue, PropertyDef, PropertyKind, ReadRef};
 use crate::helpers::{FreshValue, ParamContext, fresh_value, resolve_params};
 use crate::writes::{
-    BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef, is_position, segments,
+    BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WHOLE_BODY, WaitDef, WriteRef,
+    is_position, segments,
 };
 
 /// One call an apply would make.
@@ -613,6 +614,23 @@ fn build_call(
     }
     let body = match target.body {
         BodyKind::None => WriteBody::None,
+        BodyKind::Json if entries.iter().any(|e| e.pointer == WHOLE_BODY) => {
+            // The property's value, in its wire form, is the whole body: `true`, `"text"`, `5`.
+            // Loading allows no other write to such a target.
+            let [entry] = entries else {
+                return Err(format!(
+                    "target `{name}` takes one value as the whole body, and {} were given",
+                    entries.len()
+                ));
+            };
+            if entry.value.is_null() {
+                return Err(format!(
+                    "target `{name}` takes `{}` as the whole body, and it has no value to send",
+                    entry.property
+                ));
+            }
+            WriteBody::Json(entry.value.clone())
+        }
         BodyKind::Json => {
             let mut root = Doc::new();
             let fixed_paths: Vec<Vec<String>> =

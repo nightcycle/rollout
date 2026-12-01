@@ -7,13 +7,19 @@ use serde_json::Value;
 
 use crate::definition::{Definition, PropertyDef, PropertyKind, ReadRef};
 use crate::desired::{canonical_json, canonical_number};
-use crate::helpers::{ContextValues, resolve_pointer};
+use std::borrow::Cow;
+
+use crate::helpers::{ContextValues, resolve_pointer_for};
 
 /// What each source returned. A source that failed is recorded as failed, with a reason.
 #[derive(Debug, Clone, Default)]
 pub struct Sources {
     entries: BTreeMap<String, Result<Value, String>>,
     context: ContextValues,
+    /// The ID of the item these sources were read for, for a selection step `[name=$id]`.
+    item_id: Option<String>,
+    /// Sources whose response is shared by every item of the kind (see `Definition::source_is_shared`).
+    shared: BTreeSet<String>,
 }
 
 impl Sources {
@@ -38,6 +44,24 @@ impl Sources {
     /// `$context.<name>` can be read from these sources.
     pub fn set_context(&mut self, context: ContextValues) {
         self.context = context;
+    }
+
+    /// Attach the ID of the item these sources are for, so a pointer with a selection step by
+    /// `$id` can be read from them. Without it such a pointer cannot be read.
+    pub fn set_item_id(&mut self, id: &str) {
+        self.item_id = Some(id.to_owned());
+    }
+
+    /// A pointer with the `$context.<name>` and `$id` of its selection steps filled in. `Err` says
+    /// which has no value.
+    pub fn resolve<'p>(&self, pointer: &'p str) -> Result<Cow<'p, str>, String> {
+        resolve_pointer_for(pointer, &self.context, self.item_id.as_deref())
+    }
+
+    /// Note that `name` is a source every item of the kind shares, so a warning about its failure
+    /// names the source and not this item, and reads the same for every item.
+    pub fn mark_shared(&mut self, name: &str) {
+        self.shared.insert(name.to_owned());
     }
 
     /// The context values attached with `set_context`.
@@ -223,7 +247,7 @@ fn read_flags(
 fn read_ref(kind: &PropertyKind, reference: &ReadRef, ctx: &mut Ctx<'_>) -> Lookup<Value> {
     match ctx.sources.get(&reference.source) {
         Some(root) => {
-            let pointer = match resolve_pointer(&reference.pointer, ctx.sources.context()) {
+            let pointer = match ctx.sources.resolve(&reference.pointer) {
                 Ok(pointer) => pointer,
                 Err(reason) => {
                     if ctx.warned.insert(reason.clone()) {
@@ -243,8 +267,13 @@ fn read_ref(kind: &PropertyKind, reference: &ReadRef, ctx: &mut Ctx<'_>) -> Look
         None => {
             if let Some(reason) = ctx.sources.failure(&reference.source) {
                 if ctx.warned.insert(reference.source.clone()) {
+                    let context = if ctx.sources.shared.contains(&reference.source) {
+                        format!("read {}", reference.source)
+                    } else {
+                        ctx.context.to_owned()
+                    };
                     ctx.warnings.push(Warning {
-                        context: ctx.context.to_owned(),
+                        context,
                         pointer: format!("{}:", reference.source),
                         expected: "a successful read".to_owned(),
                         found: reason.to_owned(),
@@ -261,7 +290,7 @@ fn read_ref(kind: &PropertyKind, reference: &ReadRef, ctx: &mut Ctx<'_>) -> Look
 /// What is at a reference, or `None` when its source is not there (it failed, or was not asked).
 fn presence(reference: &ReadRef, ctx: &Ctx<'_>) -> Option<Presence> {
     let root = ctx.sources.get(&reference.source)?;
-    let pointer = resolve_pointer(&reference.pointer, ctx.sources.context()).ok()?;
+    let pointer = ctx.sources.resolve(&reference.pointer).ok()?;
     let mut scratch = Warnings::new();
     let reader = Reader::new(root, ctx.context, &mut scratch);
     Some(reader.presence(&pointer))

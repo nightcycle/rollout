@@ -26,7 +26,11 @@ mod order_tests;
 #[cfg(test)]
 mod required_tests;
 #[cfg(test)]
+mod shared_source_tests;
+#[cfg(test)]
 mod testing;
+#[cfg(test)]
+mod value_body_tests;
 
 pub use apply::{
     ApplyInput, ApplyOptions, ApplyReport, OrderOutcome, OrderResult, Outcome, ResourceResult,
@@ -50,6 +54,6 @@ pub use project::{
     select_environment_for_head, set_path,
 };
 pub use reader::{
-    ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items,
-    read_context, read_context_full, read_fresh, read_sources, read_sources_status,
+    ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, SharedSources,
+    list_items, read_context, read_context_full, read_fresh, read_sources, read_sources_status,
 };

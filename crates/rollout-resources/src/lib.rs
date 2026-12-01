@@ -25,8 +25,8 @@ pub use desired::{Difference, compare, normalize_desired};
 pub use helpers::{
     ContextValues, FreshValue, ParamContext, context_sources, importing_uses_context,
     labelling_uses_context, listing_uses_context, read_failure, reading_uses_context, reads_item,
-    resolve_context, resolve_params, resolve_pointer, sources_needed, suggest_label, to_label,
-    writing_uses_context,
+    resolve_context, resolve_params, resolve_pointer, resolve_pointer_for, sources_needed,
+    suggest_label, to_label, writing_uses_context,
 };
 pub use observe::{Observed, Sources, observe, observe_property};
 pub use plan::{
@@ -50,6 +50,8 @@ mod filter_element_tests;
 #[cfg(test)]
 mod forgiveness_sweep_tests;
 #[cfg(test)]
+mod id_selection_tests;
+#[cfg(test)]
 mod json_tests;
 #[cfg(test)]
 mod list_body_tests;
@@ -62,6 +64,8 @@ mod tests;
 
 #[cfg(test)]
 mod config_tests;
+#[cfg(test)]
+mod value_body_tests;
 #[cfg(test)]
 mod write_tests;
 

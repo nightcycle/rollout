@@ -5,9 +5,10 @@ use std::collections::{BTreeMap, BTreeSet};
 use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{Definition, ParamValue, PropertyKind, ReadRef, context_name};
-use crate::required::unwritten_required;
+use crate::required::{request_schema, unwritten_required};
 use crate::writes::{
-    BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef, is_position, segments,
+    BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WHOLE_BODY, WaitDef, WriteRef,
+    is_position, segments,
 };
 
 /// One thing wrong between a definition and the spec.
@@ -986,6 +987,12 @@ impl Checker<'_> {
                     "a json property can only be written into a json body, or into a JSON document in a form field"
                         .to_owned(),
                 );
+            } else if reference.pointer == WHOLE_BODY
+                && self
+                    .target_def(&reference.target)
+                    .is_some_and(|target| target.body == BodyKind::Json)
+            {
+                self.check_value_body(reference, &here, property, is_file);
             } else {
                 self.check_write(reference, &here, property.undocumented, is_file);
             }
@@ -1014,6 +1021,63 @@ impl Checker<'_> {
                 ),
                 Some(_) => {}
             }
+        }
+    }
+
+    /// A property written with `/` into a `json` target is the whole body: the operation's request
+    /// schema must be a single value of the property's type, not an object ("A value as the body"
+    /// in `docs/13`). Nothing is checked when the operation has no request schema.
+    fn check_value_body(
+        &mut self,
+        reference: &WriteRef,
+        location: &str,
+        property: &crate::definition::PropertyDef,
+        is_file: bool,
+    ) {
+        if is_file {
+            self.problem(
+                "bad-write",
+                location,
+                format!(
+                    "a file property cannot go into the json body of `{}`",
+                    reference.target
+                ),
+            );
+            return;
+        }
+        let Some(op) = self.target_def(&reference.target).map(|t| t.op.clone()) else {
+            return;
+        };
+        let Some(schema) = request_schema(self.spec, &op, BodyKind::Json) else {
+            return;
+        };
+        let Some(found) = schema.get("type").and_then(|t| t.as_str()) else {
+            return;
+        };
+        let wanted = match property.kind {
+            PropertyKind::Boolean => "boolean",
+            PropertyKind::String | PropertyKind::Enum { .. } => "string",
+            PropertyKind::Integer => "integer",
+            PropertyKind::Number => "number",
+            // A whole value is whatever the field holds.
+            _ => return,
+        };
+        if found != wanted {
+            let message = if matches!(found, "object" | "array") {
+                format!(
+                    "`{op}` takes {} as its body, not a single {wanted}, so a property cannot be its whole body",
+                    if found == "object" {
+                        "an object"
+                    } else {
+                        "a list"
+                    }
+                )
+            } else {
+                format!(
+                    "`{op}` takes a body of type {found}, and this property is of type {wanted}"
+                )
+            };
+            self.problem("bad-write", location, message);
         }
     }
 

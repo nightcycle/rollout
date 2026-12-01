@@ -103,16 +103,29 @@ fn unreadable(name: &str, reason: &str) -> String {
 }
 
 /// A pointer with every `$context.<name>` in a selection step replaced by that value's text,
-/// escaped as RFC 6901 needs. `Err` names the context value that has no text, and why.
+/// escaped as RFC 6901 needs. `Err` names the context value that has no text, and why. A `$id`
+/// in a selection step has no item to stand for here, and is an `Err` as well.
 ///
-/// Every place that walks a definition's read pointer through a response goes through this.
+/// Every place that walks a definition's read pointer through a response goes through this, or
+/// through `resolve_pointer_for` when the item's ID is known.
 pub fn resolve_pointer<'p>(
     pointer: &'p str,
     context: &[(String, Result<String, String>)],
 ) -> Result<Cow<'p, str>, String> {
-    if !pointer.contains("$context.") {
+    resolve_pointer_for(pointer, context, None)
+}
+
+/// As `resolve_pointer`, with `id`, the item's own ID, for a selection step `[name=$id]`. `None`
+/// means the item has no ID yet, and a pointer that selects by it cannot be read.
+pub fn resolve_pointer_for<'p>(
+    pointer: &'p str,
+    context: &[(String, Result<String, String>)],
+    id: Option<&str>,
+) -> Result<Cow<'p, str>, String> {
+    if !pointer.contains("$context.") && !pointer.contains("=$id]") {
         return Ok(Cow::Borrowed(pointer));
     }
+    let escape = |text: &str| text.replace('~', "~0").replace('/', "~1");
     let mut out = String::with_capacity(pointer.len());
     for (i, segment) in pointer.split('/').enumerate() {
         if i > 0 {
@@ -121,19 +134,27 @@ pub fn resolve_pointer<'p>(
         let selection = segment
             .strip_prefix('[')
             .and_then(|s| s.strip_suffix(']'))
-            .and_then(|s| s.split_once('='))
-            .and_then(|(name, value)| Some((name, value.strip_prefix("$context.")?)));
-        match selection {
-            Some((member, wanted)) => {
-                let text = context_text(context, wanted)?;
-                out.push('[');
-                out.push_str(member);
-                out.push('=');
-                out.push_str(&text.replace('~', "~0").replace('/', "~1"));
-                out.push(']');
+            .and_then(|s| s.split_once('='));
+        let Some((member, wanted)) = selection else {
+            out.push_str(segment);
+            continue;
+        };
+        let text = if wanted == "$id" {
+            match id {
+                Some(id) => id.to_owned(),
+                None => return Err("`$id` is not known: the item has no ID yet".to_owned()),
             }
-            None => out.push_str(segment),
-        }
+        } else if let Some(name) = wanted.strip_prefix("$context.") {
+            context_text(context, name)?
+        } else {
+            out.push_str(segment);
+            continue;
+        };
+        out.push('[');
+        out.push_str(member);
+        out.push('=');
+        out.push_str(&escape(&text));
+        out.push(']');
     }
     Ok(Cow::Owned(out))
 }
@@ -145,7 +166,7 @@ pub fn read_failure(property: &PropertyDef, sources: &Sources) -> Option<String>
         if let Some(reason) = sources.failure(&reference.source) {
             return Some(reason.to_owned());
         }
-        resolve_pointer(&reference.pointer, sources.context()).err()
+        sources.resolve(&reference.pointer).err()
     })
 }
 
@@ -485,7 +506,7 @@ pub fn suggest_label(
 
 fn read_value(sources: &Sources, reference: &ReadRef) -> Option<Value> {
     let root = sources.get(&reference.source)?;
-    let pointer = resolve_pointer(&reference.pointer, sources.context()).ok()?;
+    let pointer = sources.resolve(&reference.pointer).ok()?;
     let mut scratch = Warnings::new();
     let mut reader = Reader::new(root, "label", &mut scratch);
     match reader.value(&pointer) {

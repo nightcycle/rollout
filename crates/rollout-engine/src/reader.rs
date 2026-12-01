@@ -3,6 +3,7 @@
 //! Everything here is read-only: it only issues `GET`-style operations named by a definition.
 
 use std::collections::BTreeSet;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
@@ -47,16 +48,74 @@ pub struct ReadContext<'a> {
 /// What reading a kind's context values came to: the values, and the responses of the sources
 /// they were read from, which a property that reads the same source reuses instead of calling it
 /// again. See "Context values" in `docs/13`.
+///
+/// It also carries the kind's shared sources (see `SharedSources`). Whoever holds one value of
+/// this type for a kind, and passes it to every item's read, gets each shared source called once.
+/// A clone shares them; a value built with `ContextRead::default()` starts with none.
 #[derive(Debug, Clone, Default)]
 pub struct ContextRead {
     pub values: ContextValues,
     pub sources: Sources,
+    pub shared: SharedSources,
+}
+
+/// The responses of a kind's shared sources: those under `read` whose `params` do not use `$id`,
+/// in a kind that is not a singleton. They answer the same for every item, so the first item that
+/// needs one calls it and the others take its response, a failure included, with the HTTP status
+/// of a failure. See "Sources" in `docs/13`.
+///
+/// It lives as long as the `ContextRead` it is part of, which is the kind's `ContextCache` in a
+/// plan and in an apply, and the one `ContextRead` made for the kind in an import or a check. The
+/// read that confirms a write is given a `ContextRead` with an empty one, so it calls again.
+#[derive(Debug, Clone, Default)]
+pub struct SharedSources {
+    inner: Arc<Mutex<SharedEntries>>,
+}
+
+#[derive(Debug, Default)]
+struct SharedEntries {
+    sources: Sources,
+    statuses: Vec<(String, u16)>,
+}
+
+impl SharedSources {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn entries(&self) -> MutexGuard<'_, SharedEntries> {
+        // A panic elsewhere cannot leave a half-written entry: each is inserted whole.
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Copy what was recorded under `name` into `sources`, and the status of its failure into
+    /// `statuses`. False when nothing was recorded.
+    fn serve(&self, name: &str, sources: &mut Sources, statuses: &mut Vec<(String, u16)>) -> bool {
+        let entries = self.entries();
+        if !sources.copy_entry(&entries.sources, name) {
+            return false;
+        }
+        statuses.extend(entries.statuses.iter().filter(|(n, _)| n == name).cloned());
+        true
+    }
+
+    /// Record what `sources` holds under `name`, with the status of its failure, if any.
+    fn store(&self, name: &str, sources: &Sources, status: Option<u16>) {
+        let mut entries = self.entries();
+        if entries.sources.copy_entry(sources, name) {
+            entries.statuses.retain(|(n, _)| n != name);
+            if let Some(status) = status {
+                entries.statuses.push((name.to_owned(), status));
+            }
+        }
+    }
 }
 
 /// A kind's context, read the first time something needs it and then kept.
 #[derive(Debug, Default)]
 pub struct ContextCache {
     read: Option<ContextRead>,
+    shared: SharedSources,
 }
 
 impl ContextCache {
@@ -74,9 +133,23 @@ impl ContextCache {
         warnings: &mut Warnings,
     ) -> &ContextRead {
         if self.read.is_none() {
-            self.read = Some(read_context_full(client, definition, id, context, warnings).await);
+            let mut read = read_context_full(client, definition, id, context, warnings).await;
+            read.shared = self.shared.clone();
+            self.read = Some(read);
         }
-        self.read.get_or_insert_with(ContextRead::default)
+        let shared = self.shared.clone();
+        self.read.get_or_insert_with(|| ContextRead {
+            shared,
+            ..ContextRead::default()
+        })
+    }
+
+    /// For a read that needs no context value: no values, and the kind's shared sources.
+    pub fn without_context(&self) -> ContextRead {
+        ContextRead {
+            shared: self.shared.clone(),
+            ..ContextRead::default()
+        }
     }
 }
 
@@ -190,7 +263,11 @@ pub async fn read_context_full<T: Transport, C: Clock>(
         .await;
     }
     let values = resolve_context(definition, &sources, warnings);
-    ContextRead { values, sources }
+    ContextRead {
+        values,
+        sources,
+        shared: SharedSources::new(),
+    }
 }
 
 /// Every existing item of a kind, following pages until the cursor is absent or empty.
@@ -392,6 +469,7 @@ pub async fn read_sources_status<T: Transport, C: Clock>(
     let mut statuses = Vec::new();
     let mut sources = Sources::new();
     sources.set_context(ctx.values.clone());
+    sources.set_item_id(id);
     if let Some(item) = item {
         sources.insert("item", item.clone());
     }
@@ -411,7 +489,14 @@ pub async fn read_sources_status<T: Transport, C: Clock>(
         if context_sources(definition).contains(name) && sources.copy_entry(&ctx.sources, name) {
             continue;
         }
-        if let Some(status) = call_source(
+        // A source that does not use `$id` answers the same for every item: the first item calls
+        // it, and the others take what it returned.
+        let shared = definition.source_is_shared(name);
+        if shared && ctx.shared.serve(name, &mut sources, &mut statuses) {
+            sources.mark_shared(name);
+            continue;
+        }
+        let status = call_source(
             client,
             definition,
             name,
@@ -419,8 +504,12 @@ pub async fn read_sources_status<T: Transport, C: Clock>(
             &mut sources,
             warnings,
         )
-        .await
-        {
+        .await;
+        if shared {
+            ctx.shared.store(name, &sources, status);
+            sources.mark_shared(name);
+        }
+        if let Some(status) = status {
             statuses.push((name.clone(), status));
         }
     }
@@ -452,7 +541,7 @@ pub async fn read_fresh<T: Transport, C: Clock>(
     }
     let again = ContextRead {
         values: ctx.values.clone(),
-        sources: Sources::new(),
+        ..ContextRead::default()
     };
     let sources = read_sources(
         client, definition, id, context, &again, None, &names, warnings,

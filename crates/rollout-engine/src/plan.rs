@@ -19,8 +19,7 @@ use sha2::{Digest, Sha256};
 
 use crate::project::leaves_for;
 use crate::reader::{
-    ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items,
-    read_sources_status,
+    ContextCache, EngineError, ItemRead, LiveItem, ReadContext, list_items, read_sources_status,
 };
 
 /// What `plan` needs.
@@ -414,7 +413,7 @@ async fn plan_existing<T: Transport, C: Clock>(
     // The context is read once for the definition, and only when a call needs it.
     let context_id = definition.singleton.then_some(id);
     let ctx = if !reading_uses_context(definition, Some(&needed_properties)) {
-        ContextRead::default()
+        cache.without_context()
     } else {
         cache
             .get(client, definition, context_id, &context, warnings)
@@ -1058,7 +1057,7 @@ async fn list_once<'l, T: Transport, C: Clock>(
                 .await
                 .clone()
         } else {
-            ContextRead::default()
+            cache.without_context()
         };
         *listed = Some(
             list_items(client, definition, &context, &ctx, warnings)

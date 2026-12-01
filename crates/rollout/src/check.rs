@@ -18,7 +18,7 @@ use rollout_http::{
 use rollout_lenient::{Presence, Reader, Warnings};
 use rollout_resources::{
     ContextValues, Definition, Observed, PropertyDef, PropertyKind, ReadRef, Sources,
-    observe_property, resolve_pointer,
+    observe_property,
 };
 use rollout_state::{State, StateError, StateStore, StoreError};
 use serde_json::{Map, Value, json};
@@ -200,7 +200,7 @@ fn classify_reference(
         );
         return result;
     };
-    let pointer = match resolve_pointer(&reference.pointer, sources.context()) {
+    let pointer = match sources.resolve(&reference.pointer) {
         Ok(pointer) => pointer,
         Err(reason) => {
             result.reason = Some(reason);

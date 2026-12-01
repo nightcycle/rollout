@@ -637,12 +637,18 @@ It needs the experience's source language; with an API key this needs the `unive
 
 ```yaml
 languages:
-  example: {}
+  example:
+    automaticTranslation: true
+    imageTranslation: true
+    nameTranslation: true
 ```
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
 | `name` | string |  |  | read-only |
+| `automaticTranslation` | boolean |  |  |  |
+| `imageTranslation` | boolean |  |  |  |
+| `nameTranslation` | boolean |  |  |  |
 
 ## `translations`
 

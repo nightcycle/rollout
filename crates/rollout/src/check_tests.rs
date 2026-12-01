@@ -1726,3 +1726,79 @@ fn unselected_state_kinds_do_not_read_datastore() {
     );
     assert_eq!(result.requests.len(), 3);
 }
+
+#[test]
+fn a_source_every_item_shares_is_read_once_and_each_item_reads_its_own_row() {
+    let project = Project::new();
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "/source-language/games/100",
+        200,
+        json!({"languageCode": "en"}),
+    );
+    // The two lists for the whole experience, before the list of languages, whose URL they contain.
+    transport.route_json(
+        Method::Get,
+        "/supported-languages/games/100/automatic-translation-status",
+        200,
+        json!({"data": [
+            {"languageCode": "es", "isAutomaticTranslationEnabled": true,
+             "isImageTranslationEnabled": false},
+            {"languageCode": "fr", "isAutomaticTranslationEnabled": false,
+             "isImageTranslationEnabled": true},
+        ]}),
+    );
+    transport.route_json(
+        Method::Get,
+        "/supported-languages/games/100/universe-display-info-automatic-translation-settings",
+        200,
+        json!({"data": [
+            {"languageCode": "es", "isUniverseDisplayInfoAutomaticTranslationEnabled": true},
+            {"languageCode": "fr", "isUniverseDisplayInfoAutomaticTranslationEnabled": false},
+        ]}),
+    );
+    transport.route_json(
+        Method::Get,
+        "/supported-languages/games/100",
+        200,
+        json!({"data": [
+            {"languageCode": "en", "languageCodeType": "Language", "name": "English"},
+            {"languageCode": "es", "languageCodeType": "Language", "name": "Spanish"},
+            {"languageCode": "fr", "languageCodeType": "Language", "name": "French"},
+            {"languageCode": "de", "languageCodeType": "Language", "name": "German"},
+        ]}),
+    );
+    let result = project.run(
+        &["--universe", "100", "--kind", "language", "--json"],
+        transport,
+    );
+    assert_eq!(result.code, 1, "{}{}", result.out, result.err);
+    let count = |suffix: &str| {
+        result
+            .requests
+            .iter()
+            .filter(|r| r.url.split('?').next().unwrap_or("").ends_with(suffix))
+            .count()
+    };
+    // Three languages, and one request each for the context, the list and the two shared lists.
+    assert_eq!(count("/source-language/games/100"), 1);
+    assert_eq!(count("/supported-languages/games/100"), 1);
+    assert_eq!(count("/automatic-translation-status"), 1);
+    assert_eq!(
+        count("/universe-display-info-automatic-translation-settings"),
+        1
+    );
+    assert_eq!(result.requests.len(), 4);
+    let kind = &result.json()["kinds"][0];
+    assert_eq!(kind["listed"], 3);
+    assert_eq!(kind["read"], 3);
+    // `de` has no row in either list: those three settings are missing for it, and only for it.
+    let findings = kind["findings"].as_array().unwrap();
+    assert_eq!(findings.len(), 3, "{findings:?}");
+    for finding in findings {
+        assert_eq!(finding["class"], "missing");
+        assert_eq!(finding["items"], 1);
+        assert_eq!(finding["of"], 3);
+    }
+}

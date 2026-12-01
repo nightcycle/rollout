@@ -99,7 +99,11 @@ fn pointer_of(path: &[String]) -> String {
 /// The schema of the request body an operation takes in the given form, the way the contract
 /// check finds it: the transport that takes an API key, else the first. `None` when the operation
 /// has no body schema of that kind.
-fn request_schema<'a>(spec: &'a Spec, operation: &str, body: BodyKind) -> Option<&'a Value> {
+pub(crate) fn request_schema<'a>(
+    spec: &'a Spec,
+    operation: &str,
+    body: BodyKind,
+) -> Option<&'a Value> {
     let op = spec.operation(operation)?;
     let transport = op
         .transports
@@ -131,6 +135,8 @@ pub fn missing_required(call: &WriteCall, spec: &Spec) -> Vec<MissingField> {
     let mut found: Vec<MissingField> = Vec::new();
     match &call.body {
         WriteBody::None | WriteBody::Raw { .. } => {}
+        // A body that is one value, such as `true`, has no fields to require.
+        WriteBody::Json(Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_)) => {}
         WriteBody::Json(body) => {
             if let Some(schema) = request_schema(spec, &call.op, BodyKind::Json) {
                 walk(spec, body, schema, "", call.masked, &mut found);

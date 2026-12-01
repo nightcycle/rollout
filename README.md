@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run.
 
-18 kinds, 160 properties: 130 documented, 30 probed, 0 verified.
+18 kinds, 163 properties: 133 documented, 30 probed, 0 verified.
 
 #### `experience`
 
@@ -316,11 +316,14 @@ Can be created and updated. rollout cannot list this kind. Removing one only dro
 
 #### `languages`
 
-Can be listed and created. rollout cannot update one. Removing one calls Roblox, then drops it from state.
+Can be listed, created and updated. Removing one calls Roblox, then drops it from state.
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
 | `name` | string | ❌ | ✅ | ❌ | documented |
+| `automaticTranslation` | boolean | ✅ | ✅ | ✅ | documented |
+| `imageTranslation` | boolean | ✅ | ✅ | ✅ | documented |
+| `nameTranslation` | boolean | ✅ | ✅ | ✅ | documented |
 
 #### `translations`
 

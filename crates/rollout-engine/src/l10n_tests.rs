@@ -26,6 +26,11 @@ use crate::testing::{RoutedClient, definition, routed_client};
 const SOURCE: &str = "source-language/games/100";
 const LANGUAGES: &str = "supported-languages/games/100";
 const NAMES: &str = "name-description/games/100";
+/// The two lists with a row for each language. Routes for them go before `LANGUAGES`, which every
+/// one of these URLs contains.
+const TRANSLATION_LIST: &str = "supported-languages/games/100/automatic-translation-status";
+const DISPLAY_LIST: &str =
+    "supported-languages/games/100/universe-display-info-automatic-translation-settings";
 
 /// A directory of its own for each call: tests run in parallel.
 fn dir(name: &str) -> PathBuf {
@@ -80,6 +85,36 @@ impl Env {
         self.transport
             .route_json_times(Method::Get, NAMES, 200, first, 1);
         self.route(Method::Get, NAMES, 200, later);
+    }
+
+    /// The GETs whose path, without its query, ends with `suffix`.
+    fn gets_at(&self, suffix: &str) -> usize {
+        self.transport
+            .requests()
+            .iter()
+            .filter(|r| {
+                r.method == Method::Get && r.url.split('?').next().unwrap_or("").ends_with(suffix)
+            })
+            .count()
+    }
+
+    /// The two lists answer with these rows, whatever the number of requests.
+    fn settings(&self, translation: Value, display: Value) {
+        self.route(Method::Get, TRANSLATION_LIST, 200, translation);
+        self.route(Method::Get, DISPLAY_LIST, 200, display);
+    }
+
+    /// The first request for each list is answered with the first rows, every later one with
+    /// the second.
+    fn settings_then(&self, first: (Value, Value), later: (Value, Value)) {
+        for (fragment, first, later) in [
+            (TRANSLATION_LIST, first.0, later.0),
+            (DISPLAY_LIST, first.1, later.1),
+        ] {
+            self.transport
+                .route_json_times(Method::Get, fragment, 200, first, 1);
+            self.route(Method::Get, fragment, 200, later);
+        }
     }
 
     fn writes(&self) -> Vec<HttpRequest> {
@@ -156,6 +191,26 @@ fn row(code: &str, name: &str, description: &str) -> Value {
 }
 
 fn rows(rows: Vec<Value>) -> Value {
+    json!({"data": rows})
+}
+
+fn translation_row(code: &str, automatic: bool, image: bool) -> Value {
+    json!({
+        "languageCode": code,
+        "isAutomaticTranslationEnabled": automatic,
+        "isImageTranslationEnabled": image
+    })
+}
+
+fn translation_rows(rows: Vec<Value>) -> Value {
+    json!({"data": rows})
+}
+
+fn display_row(code: &str, enabled: bool) -> Value {
+    json!({"languageCode": code, "isUniverseDisplayInfoAutomaticTranslationEnabled": enabled})
+}
+
+fn display_rows(rows: Vec<Value>) -> Value {
     json!({"data": rows})
 }
 
@@ -262,6 +317,10 @@ fn description_element(text: &str) -> Value {
 async fn import_names_the_other_languages_and_translations_and_leaves_the_rest() {
     let env = Env::new("import");
     env.source("en");
+    env.settings(
+        translation_rows(vec![translation_row("es", false, false)]),
+        display_rows(vec![display_row("es", false)]),
+    );
     env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
     env.route(
         Method::Get,
@@ -289,8 +348,15 @@ async fn import_names_the_other_languages_and_translations_and_leaves_the_rest()
     )
     .await
     .unwrap();
-    // A language with nothing to say is an empty map: it is in the project and has no properties.
-    assert_eq!(imported.sections.get("languages"), Some(&json!({"es": {}})));
+    // A language has its three settings, and nothing else: its name is read-only.
+    assert_eq!(
+        imported.sections.get("languages"),
+        Some(&json!({"es": {
+            "automaticTranslation": false,
+            "imageTranslation": false,
+            "nameTranslation": false
+        }}))
+    );
     assert_eq!(
         imported.sections.get("translations"),
         Some(&json!({"es": {"name": "Juego", "description": "Un juego"}}))
@@ -954,4 +1020,390 @@ async fn nothing_to_do_makes_no_write_and_no_second_list() {
     );
     assert!(env.writes().is_empty());
     env.assert_matched();
+}
+
+// ------------------------------------------------- the three automatic translation settings
+
+const SETTING_PATCH: &str = "supported-languages/games/100/languages";
+
+/// The three settings and where each is written.
+const SETTINGS: [(&str, &str); 3] = [
+    ("automaticTranslation", "automatic-translation-status"),
+    ("imageTranslation", "image-translation-status"),
+    (
+        "nameTranslation",
+        "universe-display-info-automatic-translation-settings",
+    ),
+];
+
+/// Routes for the writes of one language's settings. They go before the route for `LANGUAGES`,
+/// which these URLs contain.
+fn route_setting_writes(env: &Env, code: &str) {
+    for (_, tail) in SETTINGS {
+        env.route(
+            Method::Patch,
+            &format!("{SETTING_PATCH}/{code}/{tail}"),
+            200,
+            json!({}),
+        );
+    }
+}
+
+async fn import_languages(env: &Env, state: &State) -> crate::import::ImportResult {
+    let definitions = kinds();
+    import(
+        &env.client,
+        &ImportInput {
+            definitions: &definitions,
+            universe: "100",
+            project_dir: &env.dir,
+            state,
+            options: ImportOptions {
+                download_files: false,
+                overwrite_files: false,
+            },
+        },
+    )
+    .await
+    .unwrap()
+}
+
+#[tokio::test]
+async fn import_reads_each_languages_settings_from_two_requests_and_a_second_plan_is_clean() {
+    let env = Env::new("settings-import");
+    env.source("en");
+    env.settings(
+        translation_rows(vec![
+            translation_row("es", true, false),
+            translation_row("fr", false, true),
+        ]),
+        display_rows(vec![display_row("es", false), display_row("fr", true)]),
+    );
+    env.route(
+        Method::Get,
+        LANGUAGES,
+        200,
+        supported(vec![
+            language_row("en", "Language", "English"),
+            language_row("es", "Language", "Spanish"),
+            language_row("fr", "Language", "French"),
+        ]),
+    );
+    env.route(
+        Method::Get,
+        NAMES,
+        200,
+        rows(vec![row("en", "Game", "A game")]),
+    );
+    let imported = import_languages(&env, &State::new()).await;
+    assert_eq!(
+        imported.sections.get("languages"),
+        Some(&json!({
+            "es": {
+                "automaticTranslation": true,
+                "imageTranslation": false,
+                "nameTranslation": false
+            },
+            "fr": {
+                "automaticTranslation": false,
+                "imageTranslation": true,
+                "nameTranslation": true
+            }
+        }))
+    );
+    assert!(imported.skipped.is_empty(), "{:?}", imported.skipped);
+    // Two languages, and one request for each of the two lists.
+    assert_eq!(env.gets_at(TRANSLATION_LIST), 1);
+    assert_eq!(env.gets_at(DISPLAY_LIST), 1);
+    assert_eq!(env.gets_at("supported-languages/games/100"), 1);
+    assert!(env.writes().is_empty());
+    env.assert_matched();
+
+    let second = run_plan(
+        &env,
+        Value::Object(imported.sections.clone()),
+        &State::new(),
+    )
+    .await;
+    assert!(!second.has_changes(), "{:?}", second.resources);
+    assert!(
+        second.resources.iter().all(|r| r.skipped.is_empty()),
+        "{:?}",
+        second.resources
+    );
+    // The plan asked for each list once more, however many languages the project names.
+    assert_eq!(env.gets_at(TRANSLATION_LIST), 2);
+    assert_eq!(env.gets_at(DISPLAY_LIST), 2);
+    assert!(env.writes().is_empty());
+    env.assert_matched();
+}
+
+#[tokio::test]
+async fn a_changed_setting_is_one_patch_whose_body_is_the_value_by_itself() {
+    for (property, tail) in SETTINGS {
+        for desired in [true, false] {
+            let env = Env::new("settings-apply");
+            env.source("en");
+            // The plan sees the opposite of what the project says. The read after the write sees it.
+            let live = |value: bool| -> (Value, Value) {
+                (
+                    translation_rows(vec![translation_row(
+                        "es",
+                        property == "automaticTranslation" && value,
+                        property == "imageTranslation" && value,
+                    )]),
+                    display_rows(vec![display_row(
+                        "es",
+                        property == "nameTranslation" && value,
+                    )]),
+                )
+            };
+            env.settings_then(live(!desired), live(desired));
+            route_setting_writes(&env, "es");
+            env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+            let project = json!({"languages": {"es": {property: desired}}});
+            let applied = run_apply(&env, project, State::new()).await;
+            env.assert_writes(&[(
+                Method::Patch,
+                &format!("{SETTING_PATCH}/es/{tail}"),
+                json!(desired),
+            )]);
+            // The body is the value by itself, as the bytes `true` or `false`.
+            let sent = env.writes();
+            assert_eq!(
+                serde_json::to_string(body_of(&sent[0])).unwrap(),
+                desired.to_string()
+            );
+            let es = result(&applied, "languages.es");
+            assert_eq!(es.outcome, Outcome::Updated, "{property} {desired}");
+            assert_eq!(es.written, [property]);
+            assert!(es.unconfirmed.is_empty(), "{:?}", es.unconfirmed);
+            assert!(es.error.is_none());
+            assert!(applied.report.succeeded());
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_setting_already_as_the_project_says_makes_no_write() {
+    let env = Env::new("settings-same");
+    env.source("en");
+    env.settings(
+        translation_rows(vec![translation_row("es", true, false)]),
+        display_rows(vec![display_row("es", true)]),
+    );
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    let project = json!({"languages": {"es": {
+        "automaticTranslation": true, "imageTranslation": false, "nameTranslation": true
+    }}});
+    let found = run_plan(&env, project, &State::new()).await;
+    assert!(!found.has_changes(), "{:?}", found.resources);
+    assert!(env.writes().is_empty());
+}
+
+#[tokio::test]
+async fn a_language_with_a_setting_is_created_and_then_the_setting_is_written() {
+    let env = Env::new("settings-create");
+    env.source("en");
+    // `fr` has no row when the plan reads, and one after it is added.
+    env.settings_then(
+        (
+            translation_rows(vec![translation_row("es", false, false)]),
+            display_rows(vec![display_row("es", false)]),
+        ),
+        (
+            translation_rows(vec![
+                translation_row("es", false, false),
+                translation_row("fr", true, false),
+            ]),
+            display_rows(vec![display_row("es", false), display_row("fr", true)]),
+        ),
+    );
+    route_setting_writes(&env, "fr");
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    env.route(Method::Patch, LANGUAGES, 200, json!({}));
+    let project = json!({"languages": {"fr": {
+        "automaticTranslation": true, "nameTranslation": true
+    }}});
+    let applied = run_apply(&env, project, State::new()).await;
+    // The create first, then each setting's own call, in the order the definition writes them.
+    env.assert_writes(&[
+        (
+            Method::Patch,
+            "supported-languages/games/100",
+            json!([{"languageCode": "fr", "languageCodeType": "Language"}]),
+        ),
+        (
+            Method::Patch,
+            &format!("{SETTING_PATCH}/fr/automatic-translation-status"),
+            json!(true),
+        ),
+        (
+            Method::Patch,
+            &format!("{SETTING_PATCH}/fr/universe-display-info-automatic-translation-settings"),
+            json!(true),
+        ),
+    ]);
+    let writes = env.writes();
+    assert!(
+        writes[0].url.ends_with("supported-languages/games/100"),
+        "{}",
+        writes[0].url
+    );
+    let fr = result(&applied, "languages.fr");
+    assert_eq!(fr.outcome, Outcome::Created);
+    assert_eq!(fr.written, ["automaticTranslation", "nameTranslation"]);
+    assert!(fr.unconfirmed.is_empty(), "{:?}", fr.unconfirmed);
+    assert!(fr.error.is_none());
+    assert_eq!(applied.state.resource("languages.fr").unwrap().id, "fr");
+}
+
+#[tokio::test]
+async fn a_language_that_has_no_row_in_a_list_cannot_be_compared_for_that_setting() {
+    let env = Env::new("settings-no-row");
+    env.source("en");
+    // `es` is supported and has a row in the first list but none in the second.
+    env.settings(
+        translation_rows(vec![translation_row("es", false, false)]),
+        display_rows(vec![display_row("fr", true)]),
+    );
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    // When the project sets it, the setting is skipped, with the reason and a warning that names
+    // the field. It is not a change, and nothing is written.
+    let found = run_plan(
+        &env,
+        json!({"languages": {"es": {"nameTranslation": true, "automaticTranslation": false}}}),
+        &State::new(),
+    )
+    .await;
+    let es = resource(&found, "languages.es");
+    assert_eq!(es.action, Action::None);
+    assert_eq!(es.skipped.len(), 1, "{:?}", es.skipped);
+    assert_eq!(es.skipped[0].name, "nameTranslation");
+    assert_eq!(es.skipped[0].reason, "the live value could not be read");
+    assert!(
+        found.warnings.iter().any(|w| w.found == "no such field"
+            && w.pointer
+                == "/data/[languageCode=$id]/isUniverseDisplayInfoAutomaticTranslationEnabled"),
+        "{:?}",
+        found.warnings
+    );
+    assert!(env.writes().is_empty());
+    // When the project does not set it, the source is not read at all and nothing is printed.
+    let quiet = Env::new("settings-no-row-quiet");
+    quiet.source("en");
+    quiet.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    let found = run_plan(&quiet, json!({"languages": {"es": {}}}), &State::new()).await;
+    assert!(found.warnings.is_empty(), "{:?}", found.warnings);
+    assert!(found.resources.iter().all(|r| r.skipped.is_empty()));
+    assert_eq!(quiet.gets_at(TRANSLATION_LIST), 0);
+    assert_eq!(quiet.gets_at(DISPLAY_LIST), 0);
+}
+
+#[tokio::test]
+async fn without_the_scope_the_settings_are_skipped_with_a_reason_and_the_language_is_still_planned()
+ {
+    let env = Env::new("settings-403");
+    env.source("en");
+    for fragment in [TRANSLATION_LIST, DISPLAY_LIST] {
+        env.route(
+            Method::Get,
+            fragment,
+            403,
+            json!({"errors": [{"code": 0, "message": "no scope"}]}),
+        );
+    }
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    let project = json!({"languages": {
+        "es": {"automaticTranslation": true, "nameTranslation": true},
+        "fr": {"imageTranslation": true},
+        "de": {}
+    }});
+    let found = run_plan(&env, project, &State::new()).await;
+    // Each list was asked for once, whatever the number of languages that read from it.
+    assert_eq!(env.gets_at(TRANSLATION_LIST), 1);
+    assert_eq!(env.gets_at(DISPLAY_LIST), 1);
+    // The language that is there is left alone, with its settings skipped for the reason.
+    let es = resource(&found, "languages.es");
+    assert_eq!(es.action, Action::None);
+    let names: Vec<&str> = es.skipped.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(names, ["automaticTranslation", "nameTranslation"]);
+    assert!(es.skipped.iter().all(|s| s.reason.contains("403")));
+    // The languages that are not there are created. The setting of the new one is not compared:
+    // there is nothing live to compare it with.
+    assert_eq!(resource(&found, "languages.fr").action, Action::Create);
+    assert_eq!(resource(&found, "languages.de").action, Action::Create);
+    assert!(resource(&found, "languages.de").skipped.is_empty());
+    assert!(env.writes().is_empty());
+    env.assert_matched();
+}
+
+#[tokio::test]
+async fn without_the_scope_an_apply_still_creates_the_language_and_cannot_confirm_the_setting() {
+    let env = Env::new("settings-403-apply");
+    env.source("en");
+    for fragment in [TRANSLATION_LIST, DISPLAY_LIST] {
+        env.route(
+            Method::Get,
+            fragment,
+            403,
+            json!({"errors": [{"code": 0, "message": "no scope"}]}),
+        );
+    }
+    route_setting_writes(&env, "fr");
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    env.route(Method::Patch, LANGUAGES, 200, json!({}));
+    let project = json!({"languages": {
+        "es": {"automaticTranslation": true},
+        "fr": {"imageTranslation": true}
+    }});
+    let applied = run_apply(&env, project, State::new()).await;
+    env.assert_writes(&[
+        (
+            Method::Patch,
+            "supported-languages/games/100",
+            json!([{"languageCode": "fr", "languageCodeType": "Language"}]),
+        ),
+        (
+            Method::Patch,
+            &format!("{SETTING_PATCH}/fr/image-translation-status"),
+            json!(true),
+        ),
+    ]);
+    // `es` was not touched: its setting could not be compared.
+    let es = result(&applied, "languages.es");
+    assert_eq!(es.outcome, Outcome::Unchanged);
+    assert!(es.written.is_empty());
+    let fr = result(&applied, "languages.fr");
+    assert_eq!(fr.outcome, Outcome::Created);
+    assert_eq!(fr.written, ["imageTranslation"]);
+    // The read after the write is refused too, so the setting is written and not confirmed.
+    assert_eq!(fr.unconfirmed.len(), 1, "{:?}", fr.unconfirmed);
+    assert!(fr.unconfirmed[0].reason.contains("403"));
+}
+
+#[tokio::test]
+async fn the_list_of_supported_languages_alone_decides_whether_a_language_exists() {
+    // Both lists have a row for `fr`, but the list of supported languages does not: it is created.
+    let env = Env::new("settings-existence");
+    env.source("en");
+    env.settings(
+        translation_rows(vec![translation_row("fr", true, true)]),
+        display_rows(vec![display_row("fr", true)]),
+    );
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    let found = run_plan(
+        &env,
+        json!({"languages": {"fr": {"automaticTranslation": true}}}),
+        &State::new(),
+    )
+    .await;
+    assert_eq!(resource(&found, "languages.fr").action, Action::Create);
+    // And a language the list has is there even though neither list has a row for it.
+    let env = Env::new("settings-existence-2");
+    env.source("en");
+    env.settings(translation_rows(vec![]), display_rows(vec![]));
+    env.route(Method::Get, LANGUAGES, 200, english_and_spanish());
+    let found = run_plan(&env, json!({"languages": {"es": {}}}), &State::new()).await;
+    assert_eq!(resource(&found, "languages.es").action, Action::None);
 }
