@@ -1,7 +1,8 @@
-//! rollout's state: the format, conditional writes, the lock, and local backends.
+//! rollout's state: the format, conditional writes, the lock, and storage backends.
 //!
 //! See `docs/06-state.md`.
 
+mod datastore;
 mod file;
 mod format;
 mod lock;
@@ -9,8 +10,11 @@ mod memory;
 mod store;
 
 #[cfg(test)]
+mod datastore_tests;
+#[cfg(test)]
 mod tests;
 
+pub use datastore::{DataStoreBackend, DataStoreNames};
 pub use file::FileStore;
 pub use format::{FORMAT, FileBinding, LoadWarning, ResourceState, State, StateError};
 pub use lock::{acquire_lock, release_lock};
