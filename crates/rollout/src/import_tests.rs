@@ -180,6 +180,13 @@ fn scenario(universe: &str, pass_name: &str) -> Router {
         router.json(&needle, body);
     }
     router
+        // The source language, and no icon uploaded for it.
+        .json(
+            &format!("source-language/games/{universe}"),
+            json!({"languageCode": "en", "name": "English", "nativeName": "English"}),
+        )
+        .json(&format!("game-icon/games/{universe}"), json!({"data": []}));
+    router
         .json(
             &format!("cloud/v2/universes/{universe}"),
             json!({
@@ -373,7 +380,7 @@ fn new_report() -> String {
         "\
 rollout import: production (universe 100)
 
-experience: 4 properties
+experience: 5 properties
 places: none
 passes: 1 (vip)
 products: none
@@ -382,7 +389,7 @@ badges: none
 Files: 1 downloaded
   passes.vip.icon -> assets/passes/vip/icon.png
 
-Wrote rollout.yml (8 values added) and state for production.
+Wrote rollout.yml (9 values added) and state for production.
 "
     )
 }
@@ -408,7 +415,8 @@ fn new_project_is_created_with_sections_state_and_assets() {
                 "visibility": "private",
                 "active": true,
                 "devices": ["desktop", "mobile"],
-                "voiceChat": false
+                "voiceChat": false,
+                "sourceLanguage": "en"
             },
             "passes": {"vip": {
                 "name": "VIP",
@@ -658,7 +666,7 @@ fn existing_values_win_and_missing_ones_are_added() {
         result.out
     );
     assert!(
-        result.out.contains("Wrote rollout.yml (6 values added)"),
+        result.out.contains("Wrote rollout.yml (7 values added)"),
         "{}",
         result.out
     );

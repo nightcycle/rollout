@@ -10,7 +10,8 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::Warnings;
 use rollout_resources::{
     Definition, Difference, Observed, PropertyDef, PropertyKind, Sources, compare,
-    normalize_desired, observe_property, read_failure, reads_item, sources_needed,
+    listing_uses_context, normalize_desired, observe_property, read_failure, reading_uses_context,
+    reads_item, sources_needed,
 };
 use rollout_state::{ResourceState, State};
 use serde_json::{Map, Value, json};
@@ -321,7 +322,7 @@ async fn plan_existing<T: Transport, C: Clock>(
     };
     // The context is read once for the definition, and only when a call needs it.
     let context_id = definition.singleton.then_some(id);
-    let ctx = if names.is_empty() && item.value().is_none() {
+    let ctx = if !reading_uses_context(definition, Some(&needed_properties)) {
         ContextRead::default()
     } else {
         cache
@@ -559,10 +560,14 @@ pub async fn plan<T: Transport, C: Clock>(
                                 experience_id: input.universe,
                                 parent_id: parent_id(definition, input),
                             };
-                            let ctx = cache
-                                .get(client, definition, None, &context, &mut warnings)
-                                .await
-                                .clone();
+                            let ctx = if listing_uses_context(definition) {
+                                cache
+                                    .get(client, definition, None, &context, &mut warnings)
+                                    .await
+                                    .clone()
+                            } else {
+                                ContextRead::default()
+                            };
                             listed = Some(
                                 list_items(client, definition, &context, &ctx, &mut warnings)
                                     .await

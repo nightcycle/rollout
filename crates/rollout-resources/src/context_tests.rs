@@ -955,11 +955,247 @@ fn a_body_none_target_without_value_is_still_written_only_by_write_when() {
 }
 
 #[test]
-fn every_builtin_definition_still_loads_without_context() {
+fn only_the_experience_uses_context_among_the_builtin_definitions() {
     // `builtin_tests` validates each of them against the spec with its overlay.
-    let definitions = builtin().unwrap();
-    assert_eq!(definitions.len(), 13);
-    for definition in &definitions {
-        assert!(definition.context.is_empty(), "{}", definition.kind);
+    for definition in builtin().unwrap() {
+        let names: Vec<&str> = definition
+            .context
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect();
+        if definition.kind == "experience" {
+            // The icon is stored per language, so the source language is read first.
+            assert_eq!(names, ["language"]);
+            assert_eq!(context_sources(&definition), ["language"]);
+        } else {
+            assert!(names.is_empty(), "{}", definition.kind);
+        }
     }
+}
+
+#[test]
+fn the_builtin_icon_is_read_for_the_source_language_only() {
+    let experience = builtin_definition("experience").unwrap().unwrap();
+    let icon = experience.property("icon").unwrap();
+    let mut sources = Sources::new();
+    sources.insert(
+        "icons",
+        json!({ "data": [
+            { "languageCode": "fr", "imageId": "800" },
+            { "languageCode": "en", "imageId": "900" },
+        ] }),
+    );
+    sources.set_context(vec![("language".to_owned(), Ok("en".to_owned()))]);
+    let mut warnings = Warnings::new();
+    assert_eq!(
+        observe_property("icon", icon, &sources, "experience", &mut warnings),
+        Observed::Known(json!("900"))
+    );
+    // No icon for that language is "not set", not a broken read.
+    sources.set_context(vec![("language".to_owned(), Ok("de".to_owned()))]);
+    assert_eq!(
+        observe_property("icon", icon, &sources, "experience", &mut warnings),
+        Observed::Absent
+    );
+    assert!(warnings.is_empty(), "{warnings:?}");
+    // Without the source language, the icon cannot be found at all.
+    sources.set_context(vec![(
+        "language".to_owned(),
+        Err("HTTP 403: Scope not authorized.".to_owned()),
+    )]);
+    assert_eq!(
+        observe_property("icon", icon, &sources, "experience", &mut warnings),
+        Observed::Unknown
+    );
+}
+
+#[test]
+fn the_builtin_source_language_is_written_in_the_query() {
+    let experience = builtin_definition("experience").unwrap().unwrap();
+    let context = ParamContext {
+        id: Some("100"),
+        experience_id: Some("100"),
+        parent_id: None,
+        value: None,
+        context: &[],
+    };
+    let (calls, left) = plan_update(
+        &experience,
+        &[("sourceLanguage".to_owned(), json!("fr"))],
+        &context,
+    )
+    .unwrap();
+    assert!(left.is_empty());
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].op,
+        "PATCH gameinternationalization/v1/source-language/games/{gameId}"
+    );
+    assert_eq!(
+        serde_json::Value::Object(calls[0].params.clone()),
+        json!({ "gameId": "100", "languageCode": "fr" })
+    );
+    assert_eq!(calls[0].body, WriteBody::None);
+    assert_eq!(calls[0].properties, ["sourceLanguage"]);
+}
+
+#[test]
+fn the_builtin_icon_upload_is_addressed_by_the_source_language() {
+    let experience = builtin_definition("experience").unwrap().unwrap();
+    let values = [("language".to_owned(), Ok("en".to_owned()))];
+    let context = ParamContext {
+        id: Some("100"),
+        experience_id: Some("100"),
+        parent_id: None,
+        value: None,
+        context: &values,
+    };
+    let (calls, left) = plan_update(
+        &experience,
+        &[("icon".to_owned(), json!("assets/icon.png"))],
+        &context,
+    )
+    .unwrap();
+    assert!(left.is_empty());
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        serde_json::Value::Object(calls[0].params.clone()),
+        json!({ "gameId": "100", "languageCode": "en" })
+    );
+    match &calls[0].body {
+        WriteBody::Multipart { fields, files } => {
+            assert!(fields.is_empty());
+            assert_eq!(files.len(), 1);
+            assert_eq!(files[0].field, "Files");
+            assert_eq!(files[0].path, "assets/icon.png");
+        }
+        other => panic!("expected a form, found {other:?}"),
+    }
+    // Without the source language the upload cannot be addressed.
+    let unread = [("language".to_owned(), Err("HTTP 403".to_owned()))];
+    let context = ParamContext {
+        context: &unread,
+        ..context
+    };
+    let error = plan_update(
+        &experience,
+        &[("icon".to_owned(), json!("assets/icon.png"))],
+        &context,
+    )
+    .unwrap_err();
+    assert!(
+        error.contains("language") && error.contains("403"),
+        "{error}"
+    );
+}
+
+#[test]
+fn reading_uses_context_by_pointer_source_params_or_item() {
+    let definition = experience();
+    assert!(reading_uses_context(&definition, None));
+    assert!(reading_uses_context(&definition, Some(&["icon"])));
+    assert!(!reading_uses_context(
+        &definition,
+        Some(&["sourceLanguage"])
+    ));
+    assert!(!reading_uses_context(&definition, Some(&[])));
+    // A source whose parameters use a context value.
+    let text = with(
+        "    params: { gameId: $id }\n  icons:",
+        "    params: { gameId: $id }\n  icons2:\n    op: GET gameinternationalization/v1/game-icon/games/{gameId}\n    params: { gameId: $context.language }\n  icons:",
+    )
+    .replace("    read: language:/languageCode\n    write", "    read: icons2:/data/0/imageId\n    write");
+    let definition = Definition::from_yaml_str(&text).unwrap();
+    assert!(reading_uses_context(&definition, Some(&["sourceLanguage"])));
+    // `item` of a list that uses a context value.
+    let listed = Definition::from_yaml_str(PASS).unwrap();
+    assert!(!reading_uses_context(&listed, None));
+    let by_item = PASS
+        .replace(
+            "params: { universeId: $experience.id }\n  items",
+            "params: { universeId: $context.language }\n  items",
+        )
+        .replace("    read: main:/name\n", "    read: item:/name\n");
+    let listed = Definition::from_yaml_str(&by_item).unwrap();
+    assert!(reading_uses_context(&listed, Some(&["name"])));
+    assert!(listing_uses_context(&listed));
+    assert!(!listing_uses_context(&experience()));
+    let items = PASS.replace("items: /gamePasses", "items: \"/a/[k=$context.language]\"");
+    assert!(listing_uses_context(
+        &Definition::from_yaml_str(&items).unwrap()
+    ));
+}
+
+#[test]
+fn labelling_and_importing_use_context_by_pointer_or_params() {
+    assert!(!labelling_uses_context(&experience()));
+    let text = PASS.replace(
+        "from: main:/name",
+        "from: \"main:/names/[l=$context.language]\"",
+    );
+    assert!(labelling_uses_context(
+        &Definition::from_yaml_str(&text).unwrap()
+    ));
+    assert!(!importing_uses_context(&experience(), None));
+    let by_location = with(
+        "    extension: png\n",
+        "    extension: png\n    import:\n      - op: GET gameinternationalization/v1/game-icon/games/{gameId}\n        params: { gameId: $id }\n        location: \"/data/[languageCode=$context.language]/imageUrl\"\n",
+    );
+    let definition = Definition::from_yaml_str(&by_location).unwrap();
+    assert!(importing_uses_context(&definition, None));
+    assert!(importing_uses_context(&definition, Some(&["icon"])));
+    assert!(!importing_uses_context(
+        &definition,
+        Some(&["sourceLanguage"])
+    ));
+    let by_params = by_location
+        .replace(
+            "params: { gameId: $id }\n        location",
+            "params: { gameId: $context.language }\n        location",
+        )
+        .replace("[languageCode=$context.language]/imageUrl", "0/imageUrl");
+    assert!(importing_uses_context(
+        &Definition::from_yaml_str(&by_params).unwrap(),
+        None
+    ));
+}
+
+#[test]
+fn writing_uses_context_by_the_targets_the_properties_write_to() {
+    let definition = experience();
+    assert!(writing_uses_context(&definition, &["icon"], false, false));
+    // `$value` is not a context value.
+    assert!(!writing_uses_context(
+        &definition,
+        &["sourceLanguage"],
+        false,
+        false
+    ));
+    assert!(!writing_uses_context(&definition, &[], false, false));
+    // Through `write-when`.
+    let selected = with(
+        "properties:\n",
+        "properties:\n  toggle:\n    type: boolean\n    write-when: { true: uploadIcon }\n",
+    );
+    let definition = Definition::from_yaml_str(&selected).unwrap();
+    assert!(writing_uses_context(&definition, &["toggle"], false, false));
+    // `create` and `remove`, only when that is what is happening.
+    let definition = Definition::from_yaml_str(PASS).unwrap();
+    assert!(writing_uses_context(&definition, &["name"], true, false));
+    assert!(!writing_uses_context(&definition, &["name"], false, false));
+    let removing = with(
+        "properties:\n",
+        "remove:\n  op: DELETE gameinternationalization/v1/game-icon/games/{gameId}/language-codes/{languageCode}\n  params: { gameId: $id, languageCode: $context.language }\n  body: none\nproperties:\n",
+    );
+    let definition = Definition::from_yaml_str(&removing).unwrap();
+    assert!(writing_uses_context(&definition, &[], false, true));
+    assert!(!writing_uses_context(&definition, &[], false, false));
+    // `fixed` counts too.
+    let fixed = with(
+        "    body: multipart\n",
+        "    body: multipart\n    fixed:\n      /code: $context.language\n",
+    )
+    .replace("languageCode: $context.language", "languageCode: fr");
+    let definition = Definition::from_yaml_str(&fixed).unwrap();
+    assert!(writing_uses_context(&definition, &["icon"], false, false));
 }

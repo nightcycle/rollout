@@ -99,6 +99,7 @@ fn operations_used_on_builtin_definitions() {
         find_op(&uses, asset_delivery).used_by,
         vec![
             "badge.icon (import)",
+            "experience.icon (import)",
             "pass.icon (import)",
             "place.file (import)",
             "product.icon (import)",
@@ -107,7 +108,8 @@ fn operations_used_on_builtin_definitions() {
 
     // Order of first use follows definition order (experience, place, pass, product, badge).
     assert!(pos_op(&uses, cloud_exp) < pos_op(&uses, place_list));
-    assert!(pos_op(&uses, place_list) < pos_op(&uses, asset_delivery));
+    // The experience's icon import is the first use of the asset delivery operation.
+    assert!(pos_op(&uses, asset_delivery) < pos_op(&uses, place_list));
     assert!(pos_op(&uses, asset_delivery) < pos_op(&uses, pass_list));
     assert!(pos_op(&uses, pass_list) < pos_op(&uses, badge_list));
 }

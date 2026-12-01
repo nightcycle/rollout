@@ -50,19 +50,23 @@ update:
 properties:
   name:
     type: string
+    verified: probed
     read: main:/displayName
     write: main:/displayName
   description:
     type: string
+    verified: probed
     read: main:/description
     write: main:/description
     default: ""
   maxPlayers:
     type: integer
+    verified: probed
     read: main:/serverSize
     write: main:/serverSize
   serverFill:
     type: enum
+    verified: probed
     read: legacy:/socialSlotType
     write: legacy:/socialSlotType
     values:
@@ -71,14 +75,17 @@ properties:
       - { name: reservedSlots, wire: Custom }
   reservedSlots:
     type: integer
+    verified: probed
     read: legacy:/customSocialSlotsCount
     write: legacy:/customSocialSlotsCount
   allowCopying:
     type: boolean
+    verified: probed
     read: legacy:/allowCopying
     write: legacy:/allowCopying
   file:
     type: file
+    verified: probed
     read: history:/placeVersions/0/version
     write: publish:/
     extension: rbxl

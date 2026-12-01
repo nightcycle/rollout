@@ -13,8 +13,9 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::{Reader, Warning, Warnings};
 use rollout_resources::{
     Definition, Difference, Observed, ParamContext, PropertyKind, RemoveDef, Sources, WriteBody,
-    WriteCall, compare, observe_property, plan_create, plan_remove, plan_update, read_failure,
-    reads_item, sources_needed, written_together,
+    WriteCall, compare, listing_uses_context, observe_property, plan_create, plan_remove,
+    plan_update, read_failure, reading_uses_context, reads_item, sources_needed,
+    writing_uses_context, written_together,
 };
 use rollout_state::{FileBinding, State, StateStore, StoreError, acquire_lock, release_lock};
 use serde_json::{Map, Value, json};
@@ -395,8 +396,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return Ok(result);
         };
 
-        let needs_context =
-            !(rp.action == Action::Remove && matches!(definition.remove, RemoveDef::None));
+        let mut names: Vec<&str> = rp.changes.iter().map(|c| c.name.as_str()).collect();
+        if let (Action::Remove, RemoveDef::Set(values)) = (rp.action, &definition.remove) {
+            names.extend(values.iter().map(|(n, _)| n.as_str()));
+        }
+        let needs_context = writing_uses_context(
+            definition,
+            &names,
+            rp.action == Action::Create,
+            rp.action == Action::Remove,
+        ) || reading_uses_context(definition, Some(&names))
+            || (reads_item(definition, Some(&names)) && listing_uses_context(definition));
         let ctx = if needs_context {
             self.context_for(definition, rp).await
         } else {

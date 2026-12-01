@@ -111,6 +111,115 @@ pub fn read_failure(property: &PropertyDef, sources: &Sources) -> Option<String>
     })
 }
 
+fn params_use_context(params: &[(String, ParamValue)]) -> bool {
+    params
+        .iter()
+        .any(|(_, p)| matches!(p, ParamValue::Context(_)))
+}
+
+fn pointer_uses_context(pointer: &str) -> bool {
+    pointer.contains("$context.")
+}
+
+fn target_uses_context(target: &crate::writes::TargetDef) -> bool {
+    params_use_context(&target.params)
+        || target
+            .fixed
+            .iter()
+            .any(|(_, f)| matches!(f.value, ParamValue::Context(_)))
+}
+
+/// True when the kind's `list` uses a context value, in its parameters or its `items` pointer.
+pub fn listing_uses_context(definition: &Definition) -> bool {
+    definition
+        .list
+        .as_ref()
+        .is_some_and(|l| params_use_context(&l.params) || pointer_uses_context(&l.items))
+}
+
+/// True when the kind's label rules read through a context value.
+pub fn labelling_uses_context(definition: &Definition) -> bool {
+    definition.label.as_ref().is_some_and(|label| {
+        label
+            .fixed
+            .iter()
+            .map(|f| &f.when)
+            .chain(label.from.iter())
+            .any(|r| pointer_uses_context(&r.pointer))
+    })
+}
+
+/// True when reading these properties (all when `names` is `None`) uses a context value: a
+/// pointer selects by one, a source they read takes one in its parameters, or they read `item`
+/// and the list uses one.
+pub fn reading_uses_context(definition: &Definition, names: Option<&[&str]>) -> bool {
+    definition
+        .properties
+        .iter()
+        .filter(|(name, _)| names.is_none_or(|n| n.contains(&name.as_str())))
+        .flat_map(|(_, p)| p.read_refs())
+        .any(|r| {
+            pointer_uses_context(&r.pointer)
+                || if r.source == "item" {
+                    listing_uses_context(definition)
+                } else {
+                    definition
+                        .source(&r.source)
+                        .is_some_and(|s| params_use_context(&s.params))
+                }
+        })
+}
+
+/// True when an `import` entry of one of these file properties (all when `names` is `None`)
+/// uses a context value, in its parameters or its `location`.
+pub fn importing_uses_context(definition: &Definition, names: Option<&[&str]>) -> bool {
+    definition
+        .properties
+        .iter()
+        .filter(|(name, _)| names.is_none_or(|n| n.contains(&name.as_str())))
+        .any(|(_, p)| match &p.kind {
+            crate::definition::PropertyKind::File { import, .. } => import.iter().any(|i| {
+                params_use_context(&i.params)
+                    || i.location.as_deref().is_some_and(pointer_uses_context)
+            }),
+            _ => false,
+        })
+}
+
+/// True when the calls that writing these properties would make use a context value: `create`
+/// (when `creating`), the `remove` call (when `removing`), and every update target that at least
+/// one of the properties writes to, by `write`, `write-when` or a flag member.
+pub fn writing_uses_context(
+    definition: &Definition,
+    names: &[&str],
+    creating: bool,
+    removing: bool,
+) -> bool {
+    if creating && definition.create.as_ref().is_some_and(target_uses_context) {
+        return true;
+    }
+    if removing
+        && let crate::writes::RemoveDef::Call(target) = &definition.remove
+        && target_uses_context(target)
+    {
+        return true;
+    }
+    definition.update.iter().any(|(target_name, target)| {
+        target_uses_context(target)
+            && definition
+                .properties
+                .iter()
+                .filter(|(name, _)| names.contains(&name.as_str()))
+                .any(|(_, p)| {
+                    p.write
+                        .iter()
+                        .chain(p.flag_writes.iter().map(|(_, r)| r))
+                        .any(|r| r.target == *target_name)
+                        || p.write_when.iter().any(|(_, t)| t == target_name)
+                })
+    })
+}
+
 /// The names of the sources the definition's context values read from, in `read` order.
 pub fn context_sources(definition: &Definition) -> Vec<String> {
     definition

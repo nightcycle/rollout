@@ -275,6 +275,8 @@ fn property_names_match_the_brief() {
         "promotionalText",
         "archived",
         "teamCreate",
+        "sourceLanguage",
+        "icon",
     ] {
         experience.push(tail.to_owned());
     }
@@ -329,7 +331,7 @@ fn property_names_match_the_brief() {
 fn shapes_of_the_kinds() {
     let experience = get("experience");
     assert!(experience.singleton);
-    assert_eq!(experience.read.len(), 4);
+    assert_eq!(experience.read.len(), 6);
     assert_eq!(get("place").read.len(), 3);
     for kind in ["place", "pass", "product", "badge"] {
         let d = get(kind);
@@ -632,6 +634,18 @@ fn failed_legacy_sources_preserve_all_cloud_reads_and_warn_once() {
     );
     experience_sources.insert("public", json!({ "isActive": true }));
     experience_sources.insert("teamCreate", json!({ "isEnabled": false }));
+    experience_sources.insert(
+        "language",
+        json!({ "languageCode": "en", "name": "English", "nativeName": "English" }),
+    );
+    experience_sources.insert(
+        "icons",
+        json!({ "data": [
+            { "languageCode": "fr", "imageId": "800", "imageUrl": "https://t.example/fr.png", "state": "Approved" },
+            { "languageCode": "en", "imageId": "900", "imageUrl": "https://t.example/en.png", "state": "Approved" },
+        ] }),
+    );
+    experience_sources.set_context(vec![("language".to_owned(), Ok("en".to_owned()))]);
     let mut place_sources = Sources::new();
     place_sources.insert(
         "main",
@@ -835,7 +849,15 @@ fn builtin_write_targets_and_removal_policies() {
     for (kind, targets, create_id, remove) in [
         (
             "experience",
-            vec!["cloud", "legacy", "teamCreate", "activate", "deactivate"],
+            vec![
+                "cloud",
+                "legacy",
+                "teamCreate",
+                "activate",
+                "deactivate",
+                "icon",
+                "sourceLanguage",
+            ],
             None,
             RemoveDef::None,
         ),

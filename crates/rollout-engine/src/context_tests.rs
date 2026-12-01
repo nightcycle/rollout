@@ -564,14 +564,14 @@ async fn a_value_target_sends_the_new_value_in_the_query_and_the_confirm_read_se
         &definitions(&[EXPERIENCE]),
         json!({"experience": {"sourceLanguage": "de"}}),
         |transport, _| {
-            // The plan and the context read answer French; after the write, German.
+            // The plan answers French; after the write, German.
             transport
                 .route_json_times(
                     Method::Get,
                     "source-language/games/100",
                     200,
                     language("fr"),
-                    2,
+                    1,
                 )
                 .route_json(
                     Method::Get,
@@ -598,7 +598,7 @@ async fn a_value_target_sends_the_new_value_in_the_query_and_the_confirm_read_se
     assert_eq!(result.outcome, Outcome::Updated, "{result:?}");
     assert_eq!(result.written, ["sourceLanguage"]);
     assert!(result.unconfirmed.is_empty(), "{:?}", result.unconfirmed);
-    assert_eq!(gets(&applied.transport, "source-language/games/100"), 3);
+    assert_eq!(gets(&applied.transport, "source-language/games/100"), 2);
 }
 
 #[tokio::test]
@@ -695,4 +695,95 @@ async fn an_import_location_resolves_a_selection_step() {
     assert_eq!(gets(&transport, "https://c0.rbxcdn.com/fr"), 1);
     assert_eq!(gets(&transport, "https://c0.rbxcdn.com/en"), 0);
     assert_no_writes(&transport);
+}
+
+/// The experience with a plain update target for its display name.
+fn with_main_target() -> String {
+    EXPERIENCE
+        .replace(
+            "update:\n",
+            "update:\n  main:\n    op: PATCH apis/cloud/v2/universes/{universeId}\n    params: { universeId: $id }\n    body: json\n    mask: updateMask\n",
+        )
+        .replace(
+            "    read: cloud:/displayName\n",
+            "    read: cloud:/displayName\n    write: main:/displayName\n",
+        )
+}
+
+fn touches_context_source(transport: &RoutedTransport) -> bool {
+    transport.requests().iter().any(|r| {
+        r.url.contains("source-language")
+            || r.url.contains("game-icon")
+            || r.url.contains("automatic-translation")
+    })
+}
+
+#[tokio::test]
+async fn an_unrelated_property_plans_without_touching_the_context_source() {
+    let (client, transport) = routed_client();
+    routes(&transport);
+    let text = with_main_target();
+    let found = run_plan(
+        &client,
+        &definitions(&[&text]),
+        json!({"experience": {"displayName": "New name"}}),
+        &State::new(),
+    )
+    .await;
+    assert_eq!(found.resources[0].changes.len(), 1);
+    assert!(
+        !touches_context_source(&transport),
+        "{:?}",
+        transport.requests()
+    );
+    assert_no_writes(&transport);
+}
+
+#[tokio::test]
+async fn a_dependent_property_requests_the_context_source_once() {
+    let (client, transport) = routed_client();
+    routes(&transport);
+    let text = EXPERIENCE.replace("    read-only: true\n", "");
+    run_plan(
+        &client,
+        &definitions(&[&text]),
+        json!({"experience": {"iconId": "22"}}),
+        &State::new(),
+    )
+    .await;
+    assert_eq!(gets(&transport, "source-language/games/100"), 1);
+    assert_eq!(gets(&transport, "game-icon/games/100"), 1);
+}
+
+#[tokio::test]
+async fn an_unrelated_property_applies_without_touching_the_context_source() {
+    let text = with_main_target();
+    let applied = run_apply(
+        "apply-unrelated",
+        &definitions(&[&text]),
+        json!({"experience": {"displayName": "New name"}}),
+        |transport, _| {
+            transport
+                .route_json_times(
+                    Method::Get,
+                    "cloud/v2/universes/100",
+                    200,
+                    json!({"displayName": "Old name"}),
+                    1,
+                )
+                .route_json(
+                    Method::Get,
+                    "cloud/v2/universes/100",
+                    200,
+                    json!({"displayName": "New name"}),
+                )
+                .route_json(Method::Patch, "cloud/v2/universes/100", 200, json!({}));
+        },
+    )
+    .await;
+    assert_writes(&applied, &[(Method::Patch, "cloud/v2/universes/100")]);
+    let result = &applied.report.resources[0];
+    assert_eq!(result.outcome, Outcome::Updated, "{result:?}");
+    assert!(result.unconfirmed.is_empty(), "{:?}", result.unconfirmed);
+    assert!(!touches_context_source(&applied.transport));
 }

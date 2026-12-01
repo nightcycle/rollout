@@ -21,8 +21,9 @@ pub use definition::{
 };
 pub use desired::{Difference, compare, normalize_desired};
 pub use helpers::{
-    ContextValues, ParamContext, context_sources, read_failure, reads_item, resolve_context,
-    resolve_params, resolve_pointer, sources_needed, suggest_label, to_label,
+    ContextValues, ParamContext, context_sources, importing_uses_context, labelling_uses_context,
+    listing_uses_context, read_failure, reading_uses_context, reads_item, resolve_context,
+    resolve_params, resolve_pointer, sources_needed, suggest_label, to_label, writing_uses_context,
 };
 pub use observe::{Observed, Sources, observe, observe_property};
 pub use plan::{

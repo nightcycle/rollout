@@ -13,7 +13,8 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::{Reader, Warnings};
 use rollout_resources::{
     Definition, Difference, ImportSource, Observed, ParamContext, PropertyKind, Sources, compare,
-    observe, read_failure, resolve_params, resolve_pointer, suggest_label,
+    importing_uses_context, labelling_uses_context, listing_uses_context, observe, read_failure,
+    reading_uses_context, resolve_params, resolve_pointer, suggest_label,
 };
 use rollout_state::{FileBinding, State};
 use serde_json::{Map, Value};
@@ -117,6 +118,15 @@ struct Resource<'a> {
     ctx: &'a ContextRead,
 }
 
+/// Import reads the list, every property, the label rules and every file download, so the
+/// context is read only when one of them uses it.
+fn needs_context(definition: &Definition) -> bool {
+    listing_uses_context(definition)
+        || labelling_uses_context(definition)
+        || reading_uses_context(definition, None)
+        || importing_uses_context(definition, None)
+}
+
 /// Read an existing experience. Reads only; see the module documentation.
 pub async fn import<T: Transport, C: Clock>(
     client: &Client<T, C>,
@@ -137,14 +147,18 @@ pub async fn import<T: Transport, C: Clock>(
                 experience_id: input.universe,
                 parent_id: None,
             };
-            let ctx = read_context_full(
-                client,
-                definition,
-                Some(input.universe),
-                &context,
-                &mut result.warnings,
-            )
-            .await;
+            let ctx = if needs_context(definition) {
+                read_context_full(
+                    client,
+                    definition,
+                    Some(input.universe),
+                    &context,
+                    &mut result.warnings,
+                )
+                .await
+            } else {
+                ContextRead::default()
+            };
             let sources = read_sources(
                 client,
                 definition,
@@ -184,7 +198,11 @@ pub async fn import<T: Transport, C: Clock>(
         };
         // A kind that cannot be listed is left out, with the reason: a key without that scope
         // should not stop everything else from being imported.
-        let ctx = read_context_full(client, definition, None, &context, &mut result.warnings).await;
+        let ctx = if needs_context(definition) {
+            read_context_full(client, definition, None, &context, &mut result.warnings).await
+        } else {
+            ContextRead::default()
+        };
         let items = match list_items(client, definition, &context, &ctx, &mut result.warnings).await
         {
             Ok(items) => items,

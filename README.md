@@ -4,14 +4,14 @@ Infrastructure-as-code for Roblox experiences. You describe an experience in a f
 
 rollout is inspired by [Mantle](https://github.com/blake-mealey/mantle), which is no longer maintained.
 
-> **Status: design stage.** There is no code yet. The build plan is in [`docs/`](docs/README.md). Every row in the coverage tables below is a target, not a shipped feature.
+> **Status: early, and not yet proven for writes.** rollout can import an experience, show a plan and apply it. Reading has been run against Roblox for the experience and its places. **No write has been run against Roblox yet**, so treat `rollout apply` as untested. The table under [What rollout implements today](#what-rollout-implements-today) says how far each property has been proven. To use it, start with the [user guide](docs/guide/README.md).
 
 ## How rollout differs from Mantle
 
 - **The API layer is data, not code.** rollout reads Roblox's published OpenAPI document at run time, so a new or changed endpoint does not need a new release.
 - **It is forgiving.** A renamed field or an unexpected value produces a warning, not a crash.
 - **Projects can patch it.** A project can ship its own fixes for an endpoint without waiting for an upstream release.
-- **State lives in Roblox.** rollout stores its state in a data store inside the experience. No S3 bucket.
+- **State lives in Roblox.** rollout is built to store its state in a data store inside the experience, with no S3 bucket. That part is written and not yet switched on: until it has been checked against Roblox, state is a folder in the project.
 - **It reads before it writes.** rollout only manages a property automatically when it can read the live value back.
 - **It watches the docs.** A scheduled job compares Roblox's API document with the copy rollout was built against and opens an issue when they differ.
 
@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run.
 
-13 kinds, 135 properties: 135 documented, 0 probed, 0 verified.
+13 kinds, 137 properties: 107 documented, 30 probed, 0 verified.
 
 #### `experience`
 
@@ -51,12 +51,12 @@ Can be updated. rollout cannot list this kind. rollout cannot create one. Removi
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `name` | string | ❌ | ✅ | ❌ | documented |
-| `description` | string | ❌ | ✅ | ❌ | documented |
-| `visibility` | enum | ✅ | ✅ | ✅ | documented |
-| `active` | boolean | ✅ | ✅ | ✅ | documented |
-| `devices` | flags | ✅ | ✅ | ✅ | documented |
-| `voiceChat` | boolean | ✅ | ✅ | ✅ | documented |
+| `name` | string | ❌ | ✅ | ❌ | probed |
+| `description` | string | ❌ | ✅ | ❌ | probed |
+| `visibility` | enum | ✅ | ✅ | ✅ | probed |
+| `active` | boolean | ✅ | ✅ | ✅ | probed |
+| `devices` | flags | ✅ | ✅ | ✅ | probed |
+| `voiceChat` | boolean | ✅ | ✅ | ✅ | probed |
 | `privateServers.price` | integer | ✅ | ✅ | ✅ | documented |
 | `socialLinks.facebook.title` | string | ✅ | ✅ | ✅ | documented |
 | `socialLinks.facebook.uri` | string | ✅ | ✅ | ✅ | documented |
@@ -72,25 +72,27 @@ Can be updated. rollout cannot list this kind. rollout cannot create one. Removi
 | `socialLinks.robloxGroup.uri` | string | ✅ | ✅ | ✅ | documented |
 | `socialLinks.guilded.title` | string | ✅ | ✅ | ✅ | documented |
 | `socialLinks.guilded.uri` | string | ✅ | ✅ | ✅ | documented |
-| `ageRating` | string | ❌ | ✅ | ❌ | documented |
+| `ageRating` | string | ❌ | ✅ | ❌ | probed |
 | `owner.user` | string | ❌ | ✅ | ❌ | documented |
 | `owner.group` | string | ❌ | ✅ | ❌ | documented |
-| `startPlace` | string | ❌ | ✅ | ❌ | documented |
-| `genre` | enum | 🍪 | 🍪 | 🍪 | documented |
-| `avatar.type` | enum | 🍪 | 🍪 | 🍪 | documented |
-| `avatar.animation` | enum | 🍪 | 🍪 | 🍪 | documented |
-| `avatar.collision` | enum | 🍪 | 🍪 | 🍪 | documented |
-| `avatar.jointPositioning` | enum | 🍪 | 🍪 | 🍪 | documented |
-| `friendsOnly` | boolean | 🍪 | 🍪 | 🍪 | documented |
-| `paidAccess.enabled` | boolean | 🍪 | 🍪 | 🍪 | documented |
-| `paidAccess.price` | integer | 🍪 | 🍪 | 🍪 | documented |
-| `privateServers.allowed` | boolean | 🍪 | 🍪 | 🍪 | documented |
-| `studioAccessToApis` | boolean | 🍪 | 🍪 | 🍪 | documented |
-| `meshTextureApiAccess` | boolean | 🍪 | 🍪 | 🍪 | documented |
-| `rewardedAds` | boolean | 🍪 | 🍪 | 🍪 | documented |
-| `promotionalText` | string | 🍪 | 🍪 | 🍪 | documented |
-| `archived` | boolean | 🍪 | 🍪 | 🍪 | documented |
-| `teamCreate` | boolean | ✅ | ✅ | ✅ | documented |
+| `startPlace` | string | ❌ | ✅ | ❌ | probed |
+| `genre` | enum | 🍪 | 🍪 | 🍪 | probed |
+| `avatar.type` | enum | 🍪 | 🍪 | 🍪 | probed |
+| `avatar.animation` | enum | 🍪 | 🍪 | 🍪 | probed |
+| `avatar.collision` | enum | 🍪 | 🍪 | 🍪 | probed |
+| `avatar.jointPositioning` | enum | 🍪 | 🍪 | 🍪 | probed |
+| `friendsOnly` | boolean | 🍪 | 🍪 | 🍪 | probed |
+| `paidAccess.enabled` | boolean | 🍪 | 🍪 | 🍪 | probed |
+| `paidAccess.price` | integer | 🍪 | 🍪 | 🍪 | probed |
+| `privateServers.allowed` | boolean | 🍪 | 🍪 | 🍪 | probed |
+| `studioAccessToApis` | boolean | 🍪 | 🍪 | 🍪 | probed |
+| `meshTextureApiAccess` | boolean | 🍪 | 🍪 | 🍪 | probed |
+| `rewardedAds` | boolean | 🍪 | 🍪 | 🍪 | probed |
+| `promotionalText` | string | 🍪 | 🍪 | 🍪 | probed |
+| `archived` | boolean | 🍪 | 🍪 | 🍪 | probed |
+| `teamCreate` | boolean | ✅ | ✅ | ✅ | probed |
+| `sourceLanguage` | string | ✅ | ✅ | ✅ | documented |
+| `icon` | file | ✅ | ✅ | ✅ | documented |
 
 #### `places`
 
@@ -98,13 +100,13 @@ Can be listed and updated. rollout cannot create one. Removing one only drops it
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `name` | string | ✅ | ✅ | ✅ | documented |
-| `description` | string | ✅ | ✅ | ✅ | documented |
-| `maxPlayers` | integer | ✅ | ✅ | ✅ | documented |
-| `serverFill` | enum | 🍪 | 🍪 | 🍪 | documented |
-| `reservedSlots` | integer | 🍪 | 🍪 | 🍪 | documented |
-| `allowCopying` | boolean | 🍪 | 🍪 | 🍪 | documented |
-| `file` | file | ✅ | ✅ | ✅ | documented |
+| `name` | string | ✅ | ✅ | ✅ | probed |
+| `description` | string | ✅ | ✅ | ✅ | probed |
+| `maxPlayers` | integer | ✅ | ✅ | ✅ | probed |
+| `serverFill` | enum | 🍪 | 🍪 | 🍪 | probed |
+| `reservedSlots` | integer | 🍪 | 🍪 | 🍪 | probed |
+| `allowCopying` | boolean | 🍪 | 🍪 | 🍪 | probed |
+| `file` | file | ✅ | ✅ | ✅ | probed |
 
 #### `passes`
 
@@ -513,4 +515,5 @@ Roblox's document also covers accounts, avatars, trades, friends, inventory, gro
 
 ## Documentation
 
-The build plan is in [`docs/`](docs/README.md).
+- [User guide](docs/guide/README.md): getting started, the project file, authentication, what to do when Roblox changes its API, and state.
+- [Build plan](docs/README.md): how rollout is designed and built, and [`docs/STATUS.md`](docs/STATUS.md) for where the build stands.

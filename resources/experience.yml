@@ -19,6 +19,19 @@ read:
     op: GET develop/v1/universes/{universeId}/teamcreate
     params: { universeId: $id }
     optional: true
+  # With an API key this needs the universe.localization:read scope.
+  language:
+    op: GET gameinternationalization/v1/source-language/games/{gameId}
+    params: { gameId: $id }
+    optional: true
+  icons:
+    op: GET gameinternationalization/v1/game-icon/games/{gameId}
+    params: { gameId: $id }
+    optional: true
+
+# Roblox keeps an icon per language. rollout manages the one for the source language.
+context:
+  language: language:/languageCode
 
 update:
   cloud:
@@ -43,18 +56,29 @@ update:
     op: POST develop/v1/universes/{universeId}/deactivate
     params: { universeId: $id }
     body: none
+  icon:
+    op: POST gameinternationalization/v1/game-icon/games/{gameId}/language-codes/{languageCode}
+    params: { gameId: $id, languageCode: $context.language }
+    body: multipart
+  sourceLanguage:
+    op: PATCH gameinternationalization/v1/source-language/games/{gameId}
+    params: { gameId: $id, languageCode: $value }
+    body: none
 
 properties:
   name:
     type: string
+    verified: probed
     read: cloud:/displayName
     read-only: true
   description:
     type: string
+    verified: probed
     read: cloud:/description
     read-only: true
   visibility:
     type: enum
+    verified: probed
     read: cloud:/visibility
     write: cloud:/visibility
     values:
@@ -62,10 +86,12 @@ properties:
       - { name: private, wire: PRIVATE }
   active:
     type: boolean
+    verified: probed
     read: public:/isActive
     write-when: { true: activate, false: deactivate }
   devices:
     type: flags
+    verified: probed
     members:
       desktop: { read: cloud:/desktopEnabled, write: cloud:/desktopEnabled }
       mobile: { read: cloud:/mobileEnabled, write: cloud:/mobileEnabled }
@@ -74,6 +100,7 @@ properties:
       vr: { read: cloud:/vrEnabled, write: cloud:/vrEnabled }
   voiceChat:
     type: boolean
+    verified: probed
     read: cloud:/voiceChatEnabled
     write: cloud:/voiceChatEnabled
   privateServers.price:
@@ -153,6 +180,7 @@ properties:
     write: cloud:/guildedSocialLink/uri
   ageRating:
     type: string
+    verified: probed
     read: cloud:/ageRating
     read-only: true
   owner.user:
@@ -167,11 +195,13 @@ properties:
     read-only: true
   startPlace:
     type: string
+    verified: probed
     read: cloud:/rootPlace
     read-only: true
   # The spec documents these enumerations as integers; a live read on 2026-12-01 returned the names below.
   genre:
     type: enum
+    verified: probed
     read: legacy:/genre
     write: legacy:/genre
     values:
@@ -192,6 +222,7 @@ properties:
       - { name: western, wire: WildWest }
   avatar.type:
     type: enum
+    verified: probed
     read: legacy:/universeAvatarType
     write: legacy:/universeAvatarType
     values:
@@ -200,6 +231,7 @@ properties:
       - { name: playerChoice, wire: PlayerChoice }
   avatar.animation:
     type: enum
+    verified: probed
     read: legacy:/universeAnimationType
     write: legacy:/universeAnimationType
     values:
@@ -207,6 +239,7 @@ properties:
       - { name: playerChoice, wire: PlayerChoice }
   avatar.collision:
     type: enum
+    verified: probed
     read: legacy:/universeCollisionType
     write: legacy:/universeCollisionType
     values:
@@ -214,6 +247,7 @@ properties:
       - { name: outerBox, wire: OuterBox }
   avatar.jointPositioning:
     type: enum
+    verified: probed
     read: legacy:/universeJointPositioningType
     write: legacy:/universeJointPositioningType
     values:
@@ -221,42 +255,70 @@ properties:
       - { name: artistIntent, wire: ArtistIntent }
   friendsOnly:
     type: boolean
+    verified: probed
     read: legacy:/isFriendsOnly
     write: legacy:/isFriendsOnly
   paidAccess.enabled:
     type: boolean
+    verified: probed
     read: legacy:/isForSale
     write: legacy:/isForSale
   paidAccess.price:
     type: integer
+    verified: probed
     read: legacy:/price
     write: legacy:/price
   privateServers.allowed:
     type: boolean
+    verified: probed
     read: legacy:/allowPrivateServers
     write: legacy:/allowPrivateServers
   studioAccessToApis:
     type: boolean
+    verified: probed
     read: legacy:/isStudioAccessToApisAllowed
     write: legacy:/studioAccessToApisAllowed
   meshTextureApiAccess:
     type: boolean
+    verified: probed
     read: legacy:/isMeshTextureApiAccessAllowed
     write: legacy:/isMeshTextureApiAccessAllowed
   rewardedAds:
     type: boolean
+    verified: probed
     read: legacy:/isRewardedOnDemandAdsAllowed
     write: legacy:/isRewardedOnDemandAdsAllowed
   promotionalText:
     type: string
+    verified: probed
     read: legacy:/promotionalText
     write: legacy:/promotionalText
     default: ""
   archived:
     type: boolean
+    verified: probed
     read: legacy:/isArchived
     write: legacy:/isArchived
   teamCreate:
     type: boolean
+    verified: probed
     read: teamCreate:/isEnabled
     write: teamCreate:/isEnabled
+  sourceLanguage:
+    type: string
+    read: language:/languageCode
+    write: sourceLanguage:/
+  icon:
+    type: file
+    read: icons:/data/[languageCode=$context.language]/imageId
+    omitted-when-unset: true
+    write: icon:/Files
+    extension: png
+    import:
+      - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
+        params: { assetId: $value }
+        location: /location
+      - op: GET gameinternationalization/v1/game-icon/games/{gameId}
+        params: { gameId: $id }
+        location: /data/[languageCode=$context.language]/imageUrl
+        lossy: true
