@@ -32,7 +32,8 @@ pub use observe::{Observed, Sources, observe, observe_property};
 pub use plan::{
     FilePart, ThenCall, ThenField, WaitCall, WriteBody, WriteCall, create_carries_nothing,
     finish_then, fresh_reads, plan_create, plan_order, plan_remove, plan_update,
-    plan_update_target, reported_failure, then_reads, update_targets, wire_value, written_together,
+    plan_update_target, reported_failure, sent_with, then_reads, update_targets, wire_value,
+    written_together,
 };
 pub use required::{MissingField, missing_required};
 pub use writes::{
@@ -70,6 +71,8 @@ mod tests;
 mod config_tests;
 #[cfg(test)]
 mod value_body_tests;
+#[cfg(test)]
+mod words_tests;
 #[cfg(test)]
 mod write_tests;
 

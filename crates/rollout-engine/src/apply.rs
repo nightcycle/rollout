@@ -16,7 +16,7 @@ use rollout_resources::{
     Definition, Difference, FreshValue, Observed, ParamContext, PropertyKind, ReadRef, RemoveDef,
     Sources, WaitCall, WriteBody, WriteCall, compare, create_carries_nothing, finish_then,
     fresh_reads, listing_uses_context, missing_required, observe_property, plan_create, plan_order,
-    plan_remove, plan_update_target, reading_uses_context, reads_item, reported_failure,
+    plan_remove, plan_update_target, reading_uses_context, reads_item, reported_failure, sent_with,
     sources_needed, then_reads, update_targets, writing_uses_context, written_together,
 };
 use rollout_state::{
@@ -774,6 +774,30 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .map(|c| (c.name.clone(), c.to.clone()))
                 .collect()
         };
+        // A property listed under `sent-with` goes in the create call too, with the project's
+        // value. A new item has no live value to take.
+        let mut desired = desired;
+        for (name, _) in desired.clone() {
+            for listed in sent_with(definition, &name, true) {
+                if desired.iter().any(|(n, _)| *n == listed) {
+                    continue;
+                }
+                match rp.desired.iter().find(|(n, _)| *n == listed) {
+                    Some((_, value)) => desired.push((listed, value.clone())),
+                    None => {
+                        skip(
+                            result,
+                            work,
+                            RESOURCE_CREATE,
+                            format!(
+                                "`{listed}` is sent with `{name}`, and the project does not set it"
+                            ),
+                        );
+                        return Ok(());
+                    }
+                }
+            }
+        }
         work.values = desired.clone();
         // An item named by the project has its ID before it exists: its label.
         let named_id = if definition.id_is_label() {
@@ -1765,6 +1789,36 @@ fn with_companions(
                 _ => {
                     missing = Some((companion, unread));
                     break;
+                }
+            }
+        }
+        // A property listed under `sent-with` goes along: with the project's value, or else the
+        // live value the plan read.
+        if missing.is_none() {
+            for listed in sent_with(definition, &change.name, false) {
+                if together.iter().any(|(n, _)| *n == listed) {
+                    continue;
+                }
+                let found = rp
+                    .desired
+                    .iter()
+                    .chain(&rp.live)
+                    .find(|(n, _)| *n == listed)
+                    .map(|(_, v)| v.clone());
+                match found {
+                    Some(value) => together.push((listed, value)),
+                    None => {
+                        skip(
+                            result,
+                            work,
+                            &change.name,
+                            format!(
+                                "`{listed}` is sent with it, and is neither set in the project nor readable from Roblox"
+                            ),
+                        );
+                        together.clear();
+                        break;
+                    }
                 }
             }
         }

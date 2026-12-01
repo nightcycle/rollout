@@ -70,7 +70,7 @@ properties:
     values:
       - { name: private }
       - { name: public }
-      - { name: moderated }
+      - { name: moderated, read-only: true }
   featuringStatus:
     type: enum
     read: main:/featuringStatus

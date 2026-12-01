@@ -256,7 +256,11 @@ fn lifecycle(definition: &Definition, comments: &Comments) -> Result<String, Str
         RemoveDef::Call(target) => {
             target.op.split_once(' ')
                 .ok_or_else(|| format!("Removal operation has no method and path: {}", target.op))?;
-            format!("Removing one from the project calls Roblox to remove it ({}), then drops it from state.", code(&target.op))
+            let said = format!("Removing one from the project calls Roblox to remove it ({}), then drops it from state.", code(&target.op));
+            match &target.caution {
+                Some(caution) => format!("{said} {caution}"),
+                None => said,
+            }
         }
     });
     lines.push(
@@ -340,6 +344,9 @@ fn notes(
     if let Some(doubt) = &property.doubt {
         notes.push(format!("in doubt: {doubt}"));
     }
+    if let Some(caution) = &property.caution {
+        notes.push(format!("caution: {caution}"));
+    }
     if matches!(property.kind, PropertyKind::Json) {
         notes
             .push("a whole value: lists and maps are compared and written as one piece".to_owned());
@@ -349,7 +356,17 @@ fn notes(
 
 fn values(kind: &PropertyKind) -> String {
     match kind {
-        PropertyKind::Enum { values } => code_names(values.iter().map(|value| value.name.as_str())),
+        PropertyKind::Enum { values } => values
+            .iter()
+            .map(|value| {
+                if value.read_only {
+                    format!("{} (read-only)", code(&value.name))
+                } else {
+                    code(&value.name)
+                }
+            })
+            .collect::<Vec<_>>()
+            .join(", "),
         PropertyKind::Flags { members } => {
             code_names(members.iter().map(|(name, _)| name.as_str()))
         }

@@ -89,6 +89,10 @@ pub struct ResourcePlan {
     /// Every value the project sets for this resource, changed or not, normalized. Apply needs
     /// the unchanged ones when a write must carry them along. Not part of the JSON output.
     pub desired: Vec<(String, Value)>,
+    /// The live values of the properties that a property of `desired` lists under `sent-with`,
+    /// where the project does not set them: a change is sent with them. Not part of the JSON
+    /// output.
+    pub live: Vec<(String, Value)>,
 }
 
 /// What would happen to a resource as a whole.
@@ -390,11 +394,20 @@ async fn plan_existing<T: Transport, C: Clock>(
         }
     }
 
-    let needed_properties: Vec<&str> = desired
+    let mut needed_properties: Vec<&str> = desired
         .iter()
         .map(|(n, _)| n.as_str())
         .filter(|n| !matches!(files.get(n), Some(FileCheck::Settled(_))))
         .collect();
+    // A property that another lists under `sent-with` is read when the project does not set it:
+    // it travels with a change, with its live value.
+    let listed: Vec<&str> = desired
+        .iter()
+        .filter_map(|(n, _)| definition.property(n))
+        .flat_map(|p| p.sent_with.iter().map(String::as_str))
+        .filter(|n| !desired.iter().any(|(d, _)| d == n))
+        .collect();
+    needed_properties.extend(listed.iter().copied());
     let mut names = sources_needed(definition, Some(&needed_properties));
     if let Some(source) = identify
         && !names.iter().any(|n| n == source)
@@ -488,6 +501,19 @@ async fn plan_existing<T: Transport, C: Clock>(
             }),
         }
     }
+    let mut live: Vec<(String, Value)> = Vec::new();
+    for name in listed {
+        if live.iter().any(|(n, _)| n == name) {
+            continue;
+        }
+        if let Some(property) = definition.property(name)
+            && let Observed::Known(value) =
+                observe_property(name, property, &sources, address, warnings)
+            && !value.is_null()
+        {
+            live.push((name.to_owned(), value));
+        }
+    }
     let replacing = changes
         .iter()
         .any(|c| definition.property(&c.name).is_some_and(|p| p.recreate));
@@ -508,6 +534,7 @@ async fn plan_existing<T: Transport, C: Clock>(
             changes,
             skipped,
             desired: desired.clone(),
+            live,
         },
         gone,
     })
@@ -701,6 +728,7 @@ fn skipped_resource(
         changes: Vec::new(),
         skipped,
         desired: desired.clone(),
+        live: Vec::new(),
     }
 }
 
@@ -815,6 +843,7 @@ fn plan_create<T: Transport, C: Clock>(
         changes,
         skipped: Vec::new(),
         desired: desired.clone(),
+        live: Vec::new(),
     })
 }
 
@@ -994,6 +1023,7 @@ pub async fn plan<T: Transport, C: Clock>(
                 changes: Vec::new(),
                 skipped: Vec::new(),
                 desired: Vec::new(),
+                live: Vec::new(),
             });
         }
 
@@ -1134,6 +1164,7 @@ async fn plan_named<T: Transport, C: Clock>(
             ),
         }],
         desired: desired.clone(),
+        live: Vec::new(),
     })
 }
 

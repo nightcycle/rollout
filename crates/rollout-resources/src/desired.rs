@@ -107,18 +107,24 @@ pub fn normalize_desired(
                     found(value)
                 ));
             };
-            values
+            let chosen = values
                 .iter()
                 .find(|v| v.name == *text)
                 .or_else(|| values.iter().find(|v| v.name.eq_ignore_ascii_case(text)))
-                .map(|v| Value::String(v.name.clone()))
                 .ok_or_else(|| {
                     format!(
                         "expected one of {}; found {}",
                         names.join(", "),
                         found(value)
                     )
-                })
+                })?;
+            if chosen.read_only && property.is_written() {
+                return Err(format!(
+                    "{} is set by Roblox and cannot be written",
+                    chosen.name
+                ));
+            }
+            Ok(Value::String(chosen.name.clone()))
         }
         PropertyKind::Flags { members } => {
             let Value::Array(items) = value else {

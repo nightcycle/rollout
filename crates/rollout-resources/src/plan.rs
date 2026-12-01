@@ -490,7 +490,6 @@ pub fn written_together(definition: &Definition, name: &str) -> Vec<String> {
     let Some(property) = definition.property(name) else {
         return Vec::new();
     };
-    let first = |reference: &WriteRef| segments(&reference.pointer).into_iter().next();
     let mut out: Vec<String> = Vec::new();
     for (target_name, target) in &definition.update {
         if target.whole {
@@ -510,6 +509,19 @@ pub fn written_together(definition: &Definition, name: &str) -> Vec<String> {
         if target.mask.is_none() {
             continue;
         }
+        // A JSON mask names top-level fields. A form's mask names paths inside its document, so
+        // the field is the form field and the first segment inside it.
+        let depth = if target.body == BodyKind::Multipart {
+            2
+        } else {
+            1
+        };
+        let first = |reference: &WriteRef| {
+            let parts = segments(&reference.pointer);
+            let take = if parts.len() > 1 { depth } else { 1 };
+            let key: Vec<String> = parts.into_iter().take(take).collect();
+            (!key.is_empty()).then(|| key.join("/"))
+        };
         let mine: Vec<String> = target_refs(property, target_name)
             .filter_map(first)
             .collect();
@@ -529,6 +541,30 @@ pub fn written_together(definition: &Definition, name: &str) -> Vec<String> {
         }
     }
     out
+}
+
+/// The properties that `name` lists under `sent-with` and that write to a target the same call
+/// carries: with `create`, the create call; otherwise any update target `name` writes to.
+/// Returned in the order listed. One-way: what lists `name` is not looked at.
+pub fn sent_with(definition: &Definition, name: &str, create: bool) -> Vec<String> {
+    let Some(property) = definition.property(name) else {
+        return Vec::new();
+    };
+    let mine: Vec<&str> = property
+        .write_targets()
+        .into_iter()
+        .filter(|t| (*t == "create") == create)
+        .collect();
+    property
+        .sent_with
+        .iter()
+        .filter(|listed| {
+            definition
+                .property(listed)
+                .is_some_and(|other| other.write_targets().iter().any(|t| mine.contains(t)))
+        })
+        .cloned()
+        .collect()
 }
 
 fn flag_on(desired: &Value, member: &str) -> bool {

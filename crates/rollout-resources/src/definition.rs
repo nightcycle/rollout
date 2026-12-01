@@ -166,6 +166,11 @@ pub struct PropertyDef {
     pub recreate: bool,
     /// One sentence saying why the write may be refused. Shown, and changes nothing else.
     pub doubt: Option<String>,
+    /// One sentence from Roblox's document on what else a change to this property does. Shown,
+    /// and changes nothing else.
+    pub caution: Option<String>,
+    /// Other properties that must travel in the same call whenever this one is written.
+    pub sent_with: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -193,6 +198,8 @@ pub struct EnumValue {
     pub name: String,
     pub wire: String,
     pub number: Option<i64>,
+    /// Roblox sets this value and refuses it when written. It is read and shown like any other.
+    pub read_only: bool,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -247,6 +254,28 @@ impl PropertyDef {
             _ if self.read.is_empty() => Grade::None,
             _ => Grade::Full,
         }
+    }
+
+    /// Whether anything writes this property: a `write`, a `write-when` or a flag member's write.
+    pub fn is_written(&self) -> bool {
+        !self.write.is_empty() || !self.write_when.is_empty() || !self.flag_writes.is_empty()
+    }
+
+    /// The names of the write targets this property writes to, a `write-when` choice included.
+    pub fn write_targets(&self) -> Vec<&str> {
+        let mut out: Vec<&str> = Vec::new();
+        let names = self
+            .write
+            .iter()
+            .chain(self.flag_writes.iter().map(|(_, r)| r))
+            .map(|r| r.target.as_str())
+            .chain(self.write_when.iter().map(|(_, t)| t.as_str()));
+        for name in names {
+            if !out.contains(&name) {
+                out.push(name);
+            }
+        }
+        out
     }
 
     /// Every read reference of this property, including flag members.
@@ -734,6 +763,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
             singleton,
         )?,
     };
+    check_sent_with(&properties)?;
     let remove = match remove_value {
         None => RemoveDef::None,
         Some(v) => parse_remove(v, &properties)?,
@@ -1120,6 +1150,10 @@ fn parse_property(
     let recreate = o.boolean("recreate")?.unwrap_or(false);
     let doubt_loc = o.at("doubt");
     let doubt = o.string("doubt")?;
+    let caution_loc = o.at("caution");
+    let caution = o.string("caution")?;
+    let sent_with_loc = o.at("sent-with");
+    let sent_with_value = o.raw("sent-with");
 
     let mut flag_writes = Vec::new();
     let kind = match type_name.as_str() {
@@ -1275,6 +1309,32 @@ fn parse_property(
         );
     }
 
+    if caution.is_some() && write.is_empty() && write_when.is_empty() {
+        return invalid(
+            caution_loc,
+            "a caution is about a write, and this property has none",
+        );
+    }
+    let sent_with = match sent_with_value {
+        None => Vec::new(),
+        Some(v) => parse_sent_with(v, &sent_with_loc)?,
+    };
+    if !sent_with.is_empty() && write.is_empty() && write_when.is_empty() {
+        return invalid(
+            sent_with_loc,
+            "`sent-with` is about a write, and this property has none",
+        );
+    }
+    if let PropertyKind::Enum { values } = &kind
+        && values.iter().all(|v| v.read_only)
+        && (!write.is_empty() || !write_when.is_empty())
+    {
+        return invalid(
+            join(loc, "values"),
+            "every value is read-only, so nothing can be written to this property",
+        );
+    }
+
     let mut property = PropertyDef {
         kind,
         read,
@@ -1288,6 +1348,8 @@ fn parse_property(
         flag_writes,
         recreate,
         doubt,
+        caution,
+        sent_with,
     };
     if let Some(default) = default {
         let default_loc = join(loc, "default");
@@ -1305,6 +1367,56 @@ fn parse_property(
         }
     }
     Ok(property)
+}
+
+fn parse_sent_with(value: &Value, loc: &str) -> Parsed<Vec<String>> {
+    let Value::Array(items) = value else {
+        return invalid(loc, format!("expected a list, found {}", describe(value)));
+    };
+    if items.is_empty() {
+        return invalid(loc, "needs at least one property name");
+    }
+    let mut out: Vec<String> = Vec::new();
+    for (i, item) in items.iter().enumerate() {
+        let here = format!("{loc}[{i}]");
+        match item {
+            Value::String(name) if !name.is_empty() => {
+                if out.contains(name) {
+                    return invalid(here, format!("`{name}` is listed more than once"));
+                }
+                out.push(name.clone());
+            }
+            Value::String(_) => return invalid(here, "must not be empty"),
+            other => {
+                return invalid(here, format!("expected text, found {}", describe(other)));
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Each name in a `sent-with` is another property of the kind that writes to a target the
+/// listing property writes to.
+fn check_sent_with(properties: &[(String, PropertyDef)]) -> Parsed<()> {
+    for (name, property) in properties {
+        for (i, listed) in property.sent_with.iter().enumerate() {
+            let here = format!("properties.{name}.sent-with[{i}]");
+            if listed == name {
+                return invalid(here, "a property cannot list itself");
+            }
+            let Some((_, other)) = properties.iter().find(|(n, _)| n == listed) else {
+                return invalid(here, format!("there is no property `{listed}`"));
+            };
+            let mine = property.write_targets();
+            if !other.write_targets().iter().any(|t| mine.contains(t)) {
+                return invalid(
+                    here,
+                    format!("`{listed}` writes to no target that `{name}` writes to"),
+                );
+            }
+        }
+    }
+    Ok(())
 }
 
 fn parse_enum_values(value: &Value, loc: &str) -> Parsed<Vec<EnumValue>> {
@@ -1333,8 +1445,14 @@ fn parse_enum_values(value: &Value, loc: &str) -> Parsed<Vec<EnumValue>> {
                 }
             },
         };
+        let read_only = o.boolean("read-only")?.unwrap_or(false);
         o.finish()?;
-        out.push(EnumValue { name, wire, number });
+        out.push(EnumValue {
+            name,
+            wire,
+            number,
+            read_only,
+        });
     }
     Ok(out)
 }

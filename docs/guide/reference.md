@@ -78,8 +78,8 @@ experience:
 | `visibility` | enum | `public`, `private` |  |  |
 | `active` | boolean |  |  |  |
 | `devices` | flags | `desktop`, `mobile`, `tablet`, `console`, `vr` |  |  |
-| `voiceChat` | boolean |  |  |  |
-| `privateServers.price` | integer |  |  | Roblox leaves it out while unset |
+| `voiceChat` | boolean |  |  | caution: Roblox's document says updating this value will not affect active servers. |
+| `privateServers.price` | integer |  |  | Roblox leaves it out while unset; caution: Roblox's document says changing the price cancels all private server subscriptions, and unsetting it disables all active private servers. |
 | `socialLinks.facebook.title` | string |  |  | written together with `socialLinks.facebook.uri`; Roblox leaves it out while unset |
 | `socialLinks.facebook.uri` | string |  |  | written together with `socialLinks.facebook.title`; Roblox leaves it out while unset |
 | `socialLinks.twitter.title` | string |  |  | written together with `socialLinks.twitter.uri`; Roblox leaves it out while unset |
@@ -99,7 +99,7 @@ experience:
 | `owner.group` | string |  |  | read-only; Roblox leaves it out while unset |
 | `startPlace` | string |  |  | read-only |
 | `genre` | enum | `all`, `adventure`, `building`, `comedy`, `fighting`, `fps`, `horror`, `medieval`, `military`, `naval`, `rpg`, `sciFi`, `sports`, `townAndCity`, `western` |  | needs a cookie to read; needs a cookie to write; in doubt: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns. |
-| `avatar.type` | enum | `r6`, `r15`, `playerChoice` |  | needs a cookie to read; needs a cookie to write; in doubt: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns. |
+| `avatar.type` | enum | `r6`, `r15`, `playerChoice` |  | needs a cookie to read; needs a cookie to write; in doubt: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns.; caution: Roblox's document lists, among this change's errors, a failure to shut down all instances of the game after changing the avatar type, which suggests the change shuts its servers down. |
 | `avatar.animation` | enum | `standard`, `playerChoice` |  | needs a cookie to read; needs a cookie to write; in doubt: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns. |
 | `avatar.collision` | enum | `innerBox`, `outerBox` |  | needs a cookie to read; needs a cookie to write; in doubt: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns. |
 | `avatar.jointPositioning` | enum | `standard`, `artistIntent` |  | needs a cookie to read; needs a cookie to write; in doubt: Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns. |
@@ -113,7 +113,7 @@ experience:
 | `promotionalText` | string |  | `""` | needs a cookie to read; needs a cookie to write |
 | `archived` | boolean |  |  | needs a cookie to read; needs a cookie to write |
 | `teamCreate` | boolean |  |  |  |
-| `sourceLanguage` | string |  |  |  |
+| `sourceLanguage` | string |  |  | caution: Roblox's document lists, among this change's errors, a failure to disable automatic translation status for languages, which suggests the change turns automatic translation off. |
 | `icon` | file | `png` |  | Roblox leaves it out while unset; in doubt: Roblox's document says this upload refuses the source language (error 26, You can't update translations for source language), and it has no other upload for the source language. |
 
 ## `places`
@@ -141,8 +141,8 @@ places:
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
-| `name` | string |  |  |  |
-| `description` | string |  | `""` |  |
+| `name` | string |  |  | caution: Roblox's document says the experience's name and description can be updated by updating the root place's, so changing these on the root place changes the experience's. |
+| `description` | string |  | `""` | caution: Roblox's document says the experience's name and description can be updated by updating the root place's, so changing these on the root place changes the experience's. |
 | `maxPlayers` | integer |  |  |  |
 | `serverFill` | enum | `robloxOptimized`, `maximum`, `reservedSlots` |  | needs a cookie to read; needs a cookie to write |
 | `reservedSlots` | integer |  |  | needs a cookie to read; needs a cookie to write |
@@ -248,7 +248,7 @@ The label is your choice. `rollout import` derives a label from `item` at `/id`,
 
 `rollout import` can discover items of this kind.
 rollout cannot create one.
-Removing one from the project calls Roblox to remove it (`DELETE apis/cloud/v2/universes/{universeId}/secrets/{secretId}`), then drops it from state.
+Removing one from the project calls Roblox to remove it (`DELETE apis/cloud/v2/universes/{universeId}/secrets/{secretId}`), then drops it from state. Roblox's document says deleting a secret is permanent and cannot be undone.
 rollout does not manage the order of items.
 
 ```yaml
@@ -319,7 +319,7 @@ events:
 | `tagline` | string |  |  |  |
 | `startTime` | string |  |  |  |
 | `endTime` | string |  |  |  |
-| `visibility` | enum | `private`, `public`, `moderated` |  |  |
+| `visibility` | enum | `private`, `public`, `moderated` (read-only) |  |  |
 | `featuringStatus` | enum | `enabled`, `disabled` |  |  |
 | `placeId` | integer |  |  |  |
 | `categories` | json |  |  | a whole value: lists and maps are compared and written as one piece |
@@ -588,8 +588,8 @@ assets:
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
 | `type` | enum | `image`, `tshirt`, `audio`, `mesh`, `lua`, `html`, `text`, `hat`, `place`, `model`, `shirt`, `pants`, `decal`, `avatar`, `head`, `face`, `gear`, `badge`, `groupEmblem`, `animation`, `arms`, `legs`, `torso`, `rightArm`, `leftArm`, `leftLeg`, `rightLeg`, `package`, `youtubeVideo`, `gamePass`, `app`, `code`, `plugin`, `solidModel`, `meshPart`, `hairAccessory`, `faceAccessory`, `neckAccessory`, `shoulderAccessory`, `frontAccessory`, `backAccessory`, `waistAccessory`, `climbAnimation`, `deathAnimation`, `fallAnimation`, `idleAnimation`, `jumpAnimation`, `runAnimation`, `swimAnimation`, `walkAnimation`, `poseAnimation`, `localizationTableManifest`, `localizationTableTranslation`, `emoteAnimation`, `video`, `texturePack`, `tshirtAccessory`, `shirtAccessory`, `pantsAccessory`, `jacketAccessory`, `sweaterAccessory`, `shortsAccessory`, `leftShoeAccessory`, `rightShoeAccessory`, `dressSkirtAccessory`, `fontFamily`, `fontFace`, `meshHiddenSurfaceRemoval`, `eyebrowAccessory`, `eyelashAccessory`, `moodAnimation`, `dynamicHead`, `codeSnippet`, `adsVideo`, `otaUpdate`, `screenshot`, `runtimePropertySet`, `storePreviewVideo`, `gamePreviewVideo`, `creatorExperienceConfig`, `faceMakeup`, `lipMakeup`, `eyeMakeup`, `voxelFragment`, `avatarBackground`, `textDocument`, `post`, `animatedImage`, `computeFunction`, `voice` |  | set at creation only |
-| `name` | string |  |  | written together with `description` |
-| `description` | string |  | `""` | written together with `name`; Roblox leaves it out while unset |
+| `name` | string |  |  |  |
+| `description` | string |  | `""` | Roblox leaves it out while unset |
 | `creator.user` | string |  |  | set at creation only; Roblox leaves it out while unset |
 | `creator.group` | string |  |  | set at creation only; Roblox leaves it out while unset |
 | `file` | file |  |  | in doubt: Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way. |

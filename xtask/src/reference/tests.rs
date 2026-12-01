@@ -806,3 +806,76 @@ fn a_property_in_doubt_has_its_sentence_in_the_notes() {
     ));
     assert!(page.contains("| `name` | string |  | `\"\"` |  |\n"));
 }
+
+#[test]
+fn a_caution_follows_the_doubt_in_the_notes_of_a_property() {
+    let mut definition = Definition::from_yaml_str(LABELLED).unwrap();
+    for (name, property) in &mut definition.properties {
+        if name == "count" {
+            property.doubt = Some("Roblox may refuse it.".to_owned());
+            property.caution = Some("Roblox's document says it does more.".to_owned());
+        }
+        if name == "name" {
+            property.caution = Some("Roblox's document says so.".to_owned());
+        }
+    }
+    let page = render(&[definition], &[Comments::from_text(LABELLED)], &spec()).unwrap();
+    assert!(page.contains(
+        "| `count` | integer |  | `0` | set at creation only; in doubt: Roblox may refuse it.; caution: Roblox's document says it does more. |
+"
+    ));
+    assert!(page.contains(
+        "| `name` | string |  | `\"\"` | caution: Roblox's document says so. |
+"
+    ));
+}
+
+const REMOVABLE: &str = "# A removable item.
+kind: item
+section: items
+label: { from: item:/name }
+list: { op: GET apis/key, items: /items, id: /id }
+update: { main: { op: GET apis/key, body: json } }
+remove: { op: GET apis/key, body: none, caution: \"Roblox's document says this is permanent.\" }
+properties:
+  name: { type: string, read: item:/name, write: main:/name }
+";
+
+#[test]
+fn a_removes_caution_follows_the_sentence_that_says_what_removing_does() {
+    let definition = Definition::from_yaml_str(REMOVABLE).unwrap();
+    let page = render(&[definition], &[Comments::from_text(REMOVABLE)], &spec()).unwrap();
+    assert!(
+        page.contains(
+            "Removing one from the project calls Roblox to remove it (`GET apis/key`), then drops it from state. Roblox's document says this is permanent.
+"
+        ),
+        "{page}"
+    );
+}
+
+#[test]
+fn a_read_only_enum_value_is_marked_in_the_values_column() {
+    let text = "# An item.
+kind: item
+section: items
+label: { from: item:/name }
+list: { op: GET apis/key, items: /items, id: /id }
+update: { main: { op: GET apis/key, body: json } }
+properties:
+  name: { type: string, read: item:/name }
+  visibility:
+    type: enum
+    read: item:/visibility
+    write: main:/visibility
+    values:
+      - { name: private }
+      - { name: moderated, read-only: true }
+";
+    let definition = Definition::from_yaml_str(text).unwrap();
+    let page = render(&[definition], &[Comments::from_text(text)], &spec()).unwrap();
+    assert!(
+        page.contains("| `visibility` | enum | `private`, `moderated` (read-only) |"),
+        "{page}"
+    );
+}

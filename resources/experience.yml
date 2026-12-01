@@ -103,11 +103,13 @@ properties:
     verified: probed
     read: cloud:/voiceChatEnabled
     write: cloud:/voiceChatEnabled
+    caution: "Roblox's document says updating this value will not affect active servers."
   privateServers.price:
     type: integer
     read: cloud:/privateServerPriceRobux
     omitted-when-unset: true
     write: cloud:/privateServerPriceRobux
+    caution: "Roblox's document says changing the price cancels all private server subscriptions, and unsetting it disables all active private servers."
   socialLinks.facebook.title:
     type: string
     read: cloud:/facebookSocialLink/title
@@ -231,6 +233,7 @@ properties:
       - { name: r15, wire: MorphToR15 }
       - { name: playerChoice, wire: PlayerChoice }
     doubt: "Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns."
+    caution: "Roblox's document lists, among this change's errors, a failure to shut down all instances of the game after changing the avatar type, which suggests the change shuts its servers down."
   avatar.animation:
     type: enum
     verified: probed
@@ -268,6 +271,7 @@ properties:
     verified: probed
     read: legacy:/isForSale
     write: legacy:/isForSale
+    sent-with: [paidAccess.price]
   paidAccess.price:
     type: integer
     verified: probed
@@ -313,6 +317,7 @@ properties:
     type: string
     read: language:/languageCode
     write: sourceLanguage:/
+    caution: "Roblox's document lists, among this change's errors, a failure to disable automatic translation status for languages, which suggests the change turns automatic translation off."
   icon:
     type: file
     read: icons:/data/[languageCode=$context.language]/imageId

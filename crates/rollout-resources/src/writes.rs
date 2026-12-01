@@ -44,6 +44,9 @@ pub struct TargetDef {
     /// Pointer, in the response (after `wait`, if there is one), to a failure the call reports
     /// inside a success ("A failure inside a success" in `docs/13`).
     pub failed: Option<String>,
+    /// One sentence from Roblox's document on what else this call does. Only a `remove` call has
+    /// one. Shown, and changes nothing else.
+    pub caution: Option<String>,
 }
 
 /// The call made straight after a write. No property writes into it.
@@ -332,6 +335,11 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
             }
         }
     }
+    let caution_loc = o.at("caution");
+    let caution = o.string("caution")?;
+    if caution.is_some() && role != TargetRole::Remove {
+        return invalid(caution_loc, "`caution` is only allowed on `remove`");
+    }
     let mask_loc = o.at("mask");
     let mask = o.string("mask")?;
     if mask.is_some() && !matches!(body, BodyKind::Json | BodyKind::Multipart) {
@@ -386,6 +394,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         then,
         whole,
         failed,
+        caution,
     })
 }
 

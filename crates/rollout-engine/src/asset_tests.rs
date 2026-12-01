@@ -1097,13 +1097,14 @@ async fn a_rename_moves_the_revision_and_the_stored_identity_follows_it() {
         logo.error,
         logo.skipped
     );
-    assert_eq!(logo.written, ["name", "description"]);
+    // Each property of the form's document is its own field of the mask: the rename alone is sent.
+    assert_eq!(logo.written, ["name"]);
     assert!(logo.unconfirmed.is_empty(), "{:?}", logo.unconfirmed);
     // One call, and it carries the name and no file.
     env.assert_writes(&[(Method::Patch, READ_555)]);
     let form = sent_form(&env);
     assert!(form.contains(r#""displayName":"New name""#), "{form}");
-    assert!(form.contains(r#""description":"A logo""#), "{form}");
+    assert!(!form.contains("description"), "{form}");
     assert!(!form.contains("fileContent"), "{form}");
     // The identity moved with the revision; the hash is still the file's.
     let binding = file_binding(&applied);

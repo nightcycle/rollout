@@ -9,7 +9,7 @@ use clap::Args;
 use rollout_client::Credentials;
 use rollout_engine::{Action, EngineError, OrderPlan, Plan, PlanInput, ResourcePlan};
 use rollout_http::{Clock, Transport};
-use rollout_resources::{Definition, PropertyKind};
+use rollout_resources::{Definition, PropertyKind, RemoveDef};
 use rollout_spec::Spec;
 use serde_json::{Value, json};
 
@@ -83,6 +83,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     if args.json {
         let mut value = plan_json(&plan, &context.environment.name, &undocumented);
         add_doubts(&mut value, &plan, &context.definitions);
+        add_cautions(&mut value, &plan, &context.definitions);
         let text = serde_json::to_string_pretty(&value).unwrap_or_default();
         let _ = writeln!(out, "{text}");
     } else {
@@ -296,6 +297,50 @@ pub(crate) fn add_doubts(value: &mut Value, plan: &Plan, definitions: &[Definiti
     }
 }
 
+/// The caution a definition records for the property a change writes, if any.
+fn caution_of<'a>(definitions: &'a [Definition], kind: &str, property: &str) -> Option<&'a str> {
+    definitions
+        .iter()
+        .find(|d| d.kind == kind)
+        .and_then(|d| d.property(property))
+        .and_then(|p| p.caution.as_deref())
+}
+
+/// The caution on the `remove` call of a kind, if it has one.
+fn removal_caution<'a>(definitions: &'a [Definition], kind: &str) -> Option<&'a str> {
+    match definitions
+        .iter()
+        .find(|d| d.kind == kind)
+        .map(|d| &d.remove)
+    {
+        Some(RemoveDef::Call(target)) => target.caution.as_deref(),
+        _ => None,
+    }
+}
+
+/// Adds `"caution": "<sentence>"` to each change in the `--json` form that writes a property with
+/// a caution, and to each removal of a kind whose `remove` call has one.
+pub(crate) fn add_cautions(value: &mut Value, plan: &Plan, definitions: &[Definition]) {
+    for (resource, planned) in plan.resources.iter().enumerate() {
+        let Some(entry) = value.get_mut("resources").and_then(|r| r.get_mut(resource)) else {
+            continue;
+        };
+        if planned.action == Action::Remove
+            && let Some(caution) = removal_caution(definitions, &planned.kind)
+        {
+            entry["caution"] = json!(caution);
+        }
+        for (change, planned_change) in planned.changes.iter().enumerate() {
+            let Some(caution) = caution_of(definitions, &planned.kind, &planned_change.name) else {
+                continue;
+            };
+            if let Some(change_entry) = entry.get_mut("changes").and_then(|c| c.get_mut(change)) {
+                change_entry["caution"] = json!(caution);
+            }
+        }
+    }
+}
+
 const DOUBT_NOTE: &str =
     "Some of these writes are in doubt and have not been tried against Roblox; each says why.";
 
@@ -375,6 +420,11 @@ fn print_resource(
             let _ = writeln!(out, "~ {address}");
         }
     }
+    if resource.action == Action::Remove
+        && let Some(caution) = removal_caution(definitions, &resource.kind)
+    {
+        let _ = writeln!(out, "    caution: {caution}");
+    }
     let definition = definitions.iter().find(|d| d.kind == resource.kind);
     for change in &resource.changes {
         let kind = definition
@@ -399,6 +449,9 @@ fn print_resource(
         let _ = writeln!(out, "{line}");
         if let Some(doubt) = doubt_of(definitions, &resource.kind, &change.name) {
             let _ = writeln!(out, "        in doubt: {doubt}");
+        }
+        if let Some(caution) = caution_of(definitions, &resource.kind, &change.name) {
+            let _ = writeln!(out, "        caution: {caution}");
         }
     }
     for skipped in &resource.skipped {
@@ -537,6 +590,7 @@ mod json_tests {
                 }],
                 skipped: vec![],
                 desired: vec![],
+                live: vec![],
             }],
             orders: vec![],
             warnings: Default::default(),
@@ -579,6 +633,7 @@ mod json_tests {
                     reason: reason.to_owned(),
                 }],
                 desired: vec![],
+                live: vec![],
             }],
             orders: vec![],
             warnings: Default::default(),
@@ -643,6 +698,7 @@ mod order_text_tests {
             }],
             skipped: vec![],
             desired: vec![],
+            live: vec![],
         }
     }
 
@@ -797,6 +853,7 @@ mod doubt_tests {
             changes,
             skipped: vec![],
             desired: vec![],
+            live: vec![],
         }
     }
 
@@ -906,5 +963,197 @@ mod doubt_tests {
         let changes = &value["resources"][0]["changes"];
         assert_eq!(changes[0]["doubt"], json!(GENRE));
         assert!(changes[1].get("doubt").is_none());
+    }
+}
+
+#[cfg(test)]
+mod caution_tests {
+    use rollout_engine::PropertyChange;
+    use rollout_resources::builtin_with_patches;
+
+    use super::*;
+
+    const AVATAR_DOUBT: &str = "Roblox's document types this as a number where it is written. rollout sends the name, which is what the read returns.";
+    const AVATAR: &str = "Roblox's document lists, among this change's errors, a failure to shut down all instances of the game after changing the avatar type, which suggests the change shuts its servers down.";
+    const VOICE: &str =
+        "Roblox's document says updating this value will not affect active servers.";
+    const PLACE: &str = "Roblox's document says the experience's name and description can be updated by updating the root place's, so changing these on the root place changes the experience's.";
+    const SECRET: &str =
+        "Roblox's document says deleting a secret is permanent and cannot be undone.";
+    const ALT_DOUBT: &str = "Roblox's document says this call refuses the source language (error 26, You can't update translations for source language).";
+    const ALT_CAUTION: &str = "Roblox's document says this changes more.";
+
+    fn definitions() -> Vec<Definition> {
+        let patch = json!({"properties": {"altText": {"caution": ALT_CAUTION}}});
+        let mut all = builtin_with_patches(&[("thumbnail", &patch)]).unwrap();
+        all.retain(|d| ["experience", "thumbnail", "place", "secret"].contains(&d.kind.as_str()));
+        all
+    }
+
+    fn change(name: &str, from: Option<Value>, to: Value) -> PropertyChange {
+        PropertyChange {
+            name: name.to_owned(),
+            from,
+            to,
+            note: None,
+        }
+    }
+
+    fn resource(
+        address: &str,
+        kind: &str,
+        action: Action,
+        changes: Vec<PropertyChange>,
+    ) -> ResourcePlan {
+        ResourcePlan {
+            address: address.to_owned(),
+            kind: kind.to_owned(),
+            id: Some("10".to_owned()),
+            action,
+            changes,
+            skipped: vec![],
+            desired: vec![],
+            live: vec![],
+        }
+    }
+
+    fn plan_of(resources: Vec<ResourcePlan>) -> Plan {
+        Plan {
+            universe: "100".to_owned(),
+            resources,
+            orders: vec![],
+            warnings: Default::default(),
+        }
+    }
+
+    fn text(plan: &Plan) -> String {
+        let mut output = Vec::new();
+        print_text(
+            plan,
+            "production",
+            &definitions(),
+            &Undocumented::new(),
+            &mut output,
+        );
+        String::from_utf8(output).unwrap()
+    }
+
+    fn json_of(plan: &Plan) -> Value {
+        let mut value = plan_json(plan, "production", &Undocumented::new());
+        add_doubts(&mut value, plan, &definitions());
+        add_cautions(&mut value, plan, &definitions());
+        value
+    }
+
+    const HEAD: &str = "rollout plan: production (universe 100)\n\n";
+
+    #[test]
+    fn an_update_says_the_caution_under_the_change_and_after_its_doubt() {
+        let plan = plan_of(vec![resource(
+            "experience",
+            "experience",
+            Action::Update,
+            vec![
+                change("avatar.type", Some(json!("r6")), json!("r15")),
+                change("voiceChat", Some(json!(false)), json!(true)),
+                change("name", Some(json!("Old")), json!("New")),
+            ],
+        )]);
+        assert_eq!(
+            text(&plan),
+            format!(
+                "{HEAD}~ experience\n    avatar.type: r6 \u{2192} r15\n        in doubt: {AVATAR_DOUBT}\n        caution: {AVATAR}\n    voiceChat: false \u{2192} true\n        caution: {VOICE}\n    name: Old \u{2192} New\n\nPlan: 1 to update.\n{DOUBT_NOTE}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_caution_alone_adds_no_line_after_the_summary() {
+        let plan = plan_of(vec![resource(
+            "places.main",
+            "place",
+            Action::Update,
+            vec![change("name", Some(json!("Old")), json!("New"))],
+        )]);
+        assert_eq!(
+            text(&plan),
+            format!(
+                "{HEAD}~ places.main\n    name: Old \u{2192} New\n        caution: {PLACE}\n\nPlan: 1 to update.\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_create_and_a_replacement_say_the_caution_too() {
+        let create = resource(
+            "thumbnails.hero",
+            "thumbnail",
+            Action::Create,
+            vec![change("altText", None, json!("Hero"))],
+        );
+        assert_eq!(
+            text(&plan_of(vec![create])),
+            format!(
+                "{HEAD}+ thumbnails.hero (create)\n    altText: Hero\n        in doubt: {ALT_DOUBT}\n        caution: {ALT_CAUTION}\n\nPlan: 1 to create.\n{DOUBT_NOTE}\n"
+            )
+        );
+        let replace = resource(
+            "thumbnails.hero",
+            "thumbnail",
+            Action::Replace,
+            vec![change("altText", Some(json!("Old")), json!("Hero"))],
+        );
+        assert_eq!(
+            text(&plan_of(vec![replace])),
+            format!(
+                "{HEAD}-/+ thumbnails.hero (replace)\n    altText: Old \u{2192} Hero\n        in doubt: {ALT_DOUBT}\n        caution: {ALT_CAUTION}\n\nPlan: 1 to replace.\n{DOUBT_NOTE}\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_removal_says_the_removes_caution_under_it() {
+        let remove = resource("secrets.old", "secret", Action::Remove, vec![]);
+        assert_eq!(
+            text(&plan_of(vec![remove])),
+            format!("{HEAD}- secrets.old (remove)\n    caution: {SECRET}\n\nPlan: 1 to remove.\n")
+        );
+    }
+
+    #[test]
+    fn a_property_with_a_caution_that_is_not_changing_prints_nothing() {
+        let plan = plan_of(vec![resource(
+            "places.main",
+            "place",
+            Action::Update,
+            vec![change("maxPlayers", Some(json!(1)), json!(2))],
+        )]);
+        let shown = text(&plan);
+        assert!(!shown.contains("caution"), "{shown}");
+        let value = json_of(&plan);
+        assert!(value["resources"][0]["changes"][0].get("caution").is_none());
+        assert!(value["resources"][0].get("caution").is_none());
+    }
+
+    #[test]
+    fn json_carries_the_caution_on_the_change_or_the_removal() {
+        let plan = plan_of(vec![
+            resource(
+                "experience",
+                "experience",
+                Action::Update,
+                vec![
+                    change("avatar.type", Some(json!("r6")), json!("r15")),
+                    change("name", Some(json!("Old")), json!("New")),
+                ],
+            ),
+            resource("secrets.old", "secret", Action::Remove, vec![]),
+        ]);
+        let value = json_of(&plan);
+        let changes = &value["resources"][0]["changes"];
+        assert_eq!(changes[0]["caution"], json!(AVATAR));
+        assert_eq!(changes[0]["doubt"], json!(AVATAR_DOUBT));
+        assert!(changes[1].get("caution").is_none());
+        assert_eq!(value["resources"][1]["caution"], json!(SECRET));
     }
 }

@@ -53,12 +53,14 @@ properties:
     verified: probed
     read: main:/displayName
     write: main:/displayName
+    caution: "Roblox's document says the experience's name and description can be updated by updating the root place's, so changing these on the root place changes the experience's."
   description:
     type: string
     verified: probed
     read: main:/description
     write: main:/description
     default: ""
+    caution: "Roblox's document says the experience's name and description can be updated by updating the root place's, so changing these on the root place changes the experience's."
   maxPlayers:
     type: integer
     verified: probed

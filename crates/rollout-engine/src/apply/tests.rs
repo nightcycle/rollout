@@ -811,6 +811,7 @@ async fn apply_still_skips_a_create_of_a_kind_that_has_none_when_the_plan_asks_f
                 }],
                 skipped: Vec::new(),
                 desired: vec![("name".to_owned(), json!("VIP"))],
+                live: Vec::new(),
             }],
             orders: Vec::new(),
             warnings: Warnings::new(),

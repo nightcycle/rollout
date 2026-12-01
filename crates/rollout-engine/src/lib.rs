@@ -37,6 +37,8 @@ mod shared_source_tests;
 mod testing;
 #[cfg(test)]
 mod value_body_tests;
+#[cfg(test)]
+mod words_tests;
 
 pub use apply::{
     ApplyInput, ApplyOptions, ApplyReport, OrderOutcome, OrderResult, Outcome, ResourceResult,

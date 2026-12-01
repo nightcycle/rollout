@@ -290,7 +290,8 @@ properties:
         EnumValue {
             name: "public".into(),
             wire: "Public".into(),
-            number: Some(1)
+            number: Some(1),
+            read_only: false
         }
     );
     assert_eq!(
@@ -298,7 +299,8 @@ properties:
         EnumValue {
             name: "private".into(),
             wire: "private".into(),
-            number: None
+            number: None,
+            read_only: false
         }
     );
     let devices = def.property("devices").unwrap();
