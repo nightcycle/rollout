@@ -112,6 +112,19 @@ impl ResourceState {
     }
 }
 
+/// A create that was started and whose outcome no saved state records.
+///
+/// An apply writes one of these for every item it is about to create, and saves, before it sends
+/// the first create. The entry goes when the item's ID is bound, or when the create is known to
+/// have made nothing. An entry that is still there says a run died, or a call's outcome is
+/// unknown, so the item may exist on Roblox: a plan does not create that address again until a
+/// person has looked (`rollout state bind` or `rollout state unbind`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PendingCreate {
+    /// When the entry was recorded, as the `writtenAt` of the save that recorded it.
+    pub at: String,
+}
+
 /// rollout's persisted state for one experience.
 #[derive(Debug, Clone, PartialEq)]
 pub struct State {
@@ -120,6 +133,9 @@ pub struct State {
     pub written_by: String,
     pub written_at: String,
     pub resources: BTreeMap<String, ResourceState>,
+    /// The creates that were started and not recorded, by address. Stored as `pendingCreates`.
+    /// A state without that key has none.
+    pub pending: BTreeMap<String, PendingCreate>,
     extra: BTreeMap<String, Value>,
     unparsed_resources: BTreeMap<String, Value>,
 }
@@ -139,6 +155,7 @@ impl State {
             written_by: String::new(),
             written_at: String::new(),
             resources: BTreeMap::new(),
+            pending: BTreeMap::new(),
             extra: BTreeMap::new(),
             unparsed_resources: BTreeMap::new(),
         }
@@ -155,6 +172,7 @@ impl State {
         let mut written_by = String::new();
         let mut written_at = String::new();
         let mut resources = BTreeMap::new();
+        let mut pending = BTreeMap::new();
         let mut extra = BTreeMap::new();
         let mut unparsed_resources = BTreeMap::new();
         let mut warnings = Vec::new();
@@ -236,6 +254,32 @@ impl State {
                         });
                     }
                 },
+                "pendingCreates" => match val {
+                    Value::Object(entries) => {
+                        for (address, entry) in entries {
+                            // An entry that cannot be read still stands: dropping it would let
+                            // the item be created again.
+                            let at = match entry.get("at").and_then(Value::as_str) {
+                                Some(at) => at.to_owned(),
+                                None => {
+                                    warnings.push(LoadWarning {
+                                        path: format!("pendingCreates.{address}"),
+                                        message: "expected an object with a string `at`".to_owned(),
+                                    });
+                                    String::new()
+                                }
+                            };
+                            pending.insert(address, PendingCreate { at });
+                        }
+                    }
+                    other => {
+                        warnings.push(LoadWarning {
+                            path: "pendingCreates".to_owned(),
+                            message: format!("expected object, found {}", kind_of(&other)),
+                        });
+                        extra.insert(key, other);
+                    }
+                },
                 _ => {
                     extra.insert(key, val);
                 }
@@ -249,6 +293,7 @@ impl State {
                 written_by,
                 written_at,
                 resources,
+                pending,
                 extra,
                 unparsed_resources,
             },
@@ -291,6 +336,16 @@ impl State {
         }
         map.insert("resources".to_owned(), Value::Object(resources_map));
 
+        if !self.pending.is_empty() {
+            let mut pending_map = Map::new();
+            for (address, entry) in &self.pending {
+                let mut item = Map::new();
+                item.insert("at".to_owned(), Value::String(entry.at.clone()));
+                pending_map.insert(address.clone(), Value::Object(item));
+            }
+            map.insert("pendingCreates".to_owned(), Value::Object(pending_map));
+        }
+
         for (key, value) in &self.extra {
             map.insert(key.clone(), value.clone());
         }
@@ -313,7 +368,10 @@ impl State {
 
     /// Record that `label` is the Roblox resource `id`. Keeps existing file bindings if the ID is
     /// unchanged; clears them if it changed.
+    ///
+    /// Binding an address also ends its pending create: the item's ID is recorded now.
     pub fn bind(&mut self, label: &str, id: &str) {
+        self.pending.remove(label);
         self.unparsed_resources.remove(label);
         if let Some(existing) = self.resources.get_mut(label) {
             if existing.id != id {
@@ -335,6 +393,22 @@ impl State {
         resource.unparsed_files.remove(file);
         resource.files.insert(file.to_owned(), binding);
         true
+    }
+
+    /// Record that a create for `address` is about to be sent and its outcome is not saved yet.
+    pub fn add_pending(&mut self, address: &str, at: &str) {
+        self.pending
+            .insert(address.to_owned(), PendingCreate { at: at.to_owned() });
+    }
+
+    /// Forget the pending create of `address`. Returns whether there was one.
+    pub fn clear_pending(&mut self, address: &str) -> bool {
+        self.pending.remove(address).is_some()
+    }
+
+    /// Whether a create for `address` was started and its outcome not recorded.
+    pub fn is_pending(&self, address: &str) -> bool {
+        self.pending.contains_key(address)
     }
 
     /// Remove the binding for `label`, returning it if it existed.

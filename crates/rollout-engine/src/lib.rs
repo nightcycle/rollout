@@ -58,7 +58,8 @@ pub use import::{
     import, import_in_project, merge_into_sections, merge_into_sections_for,
 };
 pub use plan::{
-    Action, OrderPlan, Plan, PlanInput, PropertyChange, ResourcePlan, Skipped, file_sha256, plan,
+    Action, LiveFile, OrderPlan, Plan, PlanInput, PlannedUpload, PropertyChange, ResourcePlan,
+    Skipped, file_sha256, plan,
 };
 pub use project::{
     AuthMode, Environment, Head, Project, ProjectError, current_branch, get_path, git_head,

@@ -721,6 +721,8 @@ async fn file_hash_is_lower_case_hex_sha256() {
 async fn file_without_a_binding_is_a_change() {
     let (client, transport) = client();
     let path = write_file("icon-none.png", "one");
+    // The icon's live identity is read all the same: an upload is confirmed against it.
+    transport.push_json(200, pass_body("VIP", 100));
     let plan = run(
         &client,
         &["pass"],
@@ -729,10 +731,14 @@ async fn file_without_a_binding_is_a_change() {
     )
     .await
     .unwrap();
-    assert!(transport.requests().is_empty(), "no live read is needed");
+    assert_eq!(transport.requests().len(), 1);
     let c = &plan.resources[0].changes[0];
     assert_eq!((c.from.clone(), c.to.clone()), (None, json!(path)));
     assert_eq!(c.note.as_deref(), Some("not uploaded by rollout yet"));
+    // The plan records the hash of the file it saw.
+    let upload = &plan.resources[0].uploads[0];
+    assert_eq!(upload.property, "icon");
+    assert_eq!(upload.sha256, file_sha256(&dir().join(&path)).unwrap());
 }
 
 #[tokio::test]
@@ -741,6 +747,11 @@ async fn file_changed_locally_is_a_change_from_the_bound_id() {
     let old = write_file("icon-old.png", "old");
     let path = write_file("icon-new.png", "new");
     let state = with_file_binding("icon", &old, "777");
+    transport.push_json(200, {
+        let mut body = pass_body("VIP", 100);
+        body["iconAssetId"] = json!(777);
+        body
+    });
     let plan = run(
         &client,
         &["pass"],
@@ -749,11 +760,16 @@ async fn file_changed_locally_is_a_change_from_the_bound_id() {
     )
     .await
     .unwrap();
-    assert!(transport.requests().is_empty());
+    assert_eq!(transport.requests().len(), 1);
     let c = &plan.resources[0].changes[0];
     assert_eq!(c.from, Some(json!("777")));
     assert_eq!(c.note.as_deref(), Some("the local file changed"));
     assert_eq!(plan.resources[0].action, Action::Update);
+    // What Roblox has for the icon now is on record, for the upload to be told from it.
+    assert_eq!(
+        plan.resources[0].uploads[0].live,
+        crate::plan::LiveFile::Identity("777".to_owned())
+    );
 }
 
 #[tokio::test]

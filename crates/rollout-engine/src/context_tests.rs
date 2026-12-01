@@ -572,6 +572,15 @@ async fn an_upload_whose_path_uses_a_context_value_goes_to_the_right_url() {
         json!({"experience": {"icon": "icon.png"}}),
         |transport, dir| {
             std::fs::write(dir.join("icon.png"), b"png bytes").unwrap();
+            // What the plan reads of the icon before the upload: another file, so that the read
+            // after the upload can be told from it.
+            transport.route_json_times(
+                Method::Get,
+                "game-icon/games/100",
+                200,
+                json!({"data": [{"languageCode": "fr", "imageId": "21", "imageUrl": "u", "state": "Approved"}]}),
+                1,
+            );
             routes(transport);
             transport.route_json(
                 Method::Post,
@@ -592,7 +601,8 @@ async fn an_upload_whose_path_uses_a_context_value_goes_to_the_right_url() {
     assert!(result.unconfirmed.is_empty(), "{:?}", result.unconfirmed);
     // The context was read once for the definition, and the confirm read called the icons.
     assert_eq!(gets(&applied.transport, "source-language/games/100"), 1);
-    assert_eq!(gets(&applied.transport, "game-icon/games/100"), 1);
+    // The plan read the icons before the upload, and the confirm read again after it.
+    assert_eq!(gets(&applied.transport, "game-icon/games/100"), 2);
 }
 
 #[tokio::test]
@@ -653,6 +663,8 @@ async fn a_failed_context_fails_the_write_without_making_it() {
                 403,
                 json!({"message": "no permission"}),
             );
+            // The plan reads the icons whatever the context says; it cannot choose among them.
+            transport.route_json(Method::Get, "game-icon/games/100", 200, icons());
         },
     )
     .await;

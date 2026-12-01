@@ -45,8 +45,10 @@ pub struct Plan {
     pub warnings: Warnings,
     /// The context values each kind's reads used, by kind, as they were when the plan read them.
     /// Apply uses these, so that what it writes goes where the plan said, even when the apply
-    /// itself changes the property a context value is read from (the source language). A kind
-    /// whose context was not read, or could not be, is not here. Not part of the JSON output.
+    /// itself changes the property a context value is read from (the source language). Each value
+    /// stands on its own: one the plan could not read is in the list as an error, and apply reads
+    /// it again before its first write. A kind none of whose values was read is not here. Not part
+    /// of the JSON output.
     pub contexts: Vec<(String, ContextValues)>,
 }
 
@@ -98,6 +100,34 @@ pub struct ResourcePlan {
     /// where the project does not set them: a change is sent with them. Not part of the JSON
     /// output.
     pub live: Vec<(String, Value)>,
+    /// Every local file the project sets for this resource, with the hash the plan saw and what it
+    /// read live of the file's identity. Apply uploads a file only if it still has this hash, and
+    /// confirms an upload only by a change from the identity read here. Not part of the JSON
+    /// output.
+    pub uploads: Vec<PlannedUpload>,
+}
+
+/// One local file a plan saw, and what Roblox had for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedUpload {
+    /// The property that names the file.
+    pub property: String,
+    /// Lower-case hex SHA-256 of the file's bytes when the plan read it.
+    pub sha256: String,
+    /// What the plan read of the file's identity on Roblox before any upload.
+    pub live: LiveFile,
+}
+
+/// What a plan read of a file's identity on Roblox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveFile {
+    /// Roblox reported this identity.
+    Identity(String),
+    /// Roblox has no file there: a new item, or an empty field.
+    Absent,
+    /// The plan could not read it, so an identity read after an upload cannot be told from the
+    /// old one.
+    Unread,
 }
 
 /// What would happen to a resource as a whole.
@@ -308,8 +338,17 @@ enum FileCheck {
     /// Needs the live identity to decide.
     NeedsLive {
         remote_id: String,
+        hash: String,
     },
-    Settled(PropertyChange),
+    Settled(PropertyChange, String),
+}
+
+impl FileCheck {
+    fn hash(&self) -> &str {
+        match self {
+            FileCheck::NeedsLive { hash, .. } | FileCheck::Settled(_, hash) => hash,
+        }
+    }
 }
 
 fn check_file(
@@ -321,12 +360,15 @@ fn check_file(
     let hash = file_sha256(&project_dir.join(path_text))?;
     let to = Value::String(path_text.to_owned());
     let change = |from: Option<Value>, note: &str| {
-        FileCheck::Settled(PropertyChange {
-            name: name.to_owned(),
-            from,
-            to: to.clone(),
-            note: Some(note.to_owned()),
-        })
+        FileCheck::Settled(
+            PropertyChange {
+                name: name.to_owned(),
+                from,
+                to: to.clone(),
+                note: Some(note.to_owned()),
+            },
+            hash.clone(),
+        )
     };
     Ok(match state.and_then(|s| s.files.get(name)) {
         None => change(None, "not uploaded by rollout yet"),
@@ -336,8 +378,29 @@ fn check_file(
         ),
         Some(binding) => FileCheck::NeedsLive {
             remote_id: binding.remote_id.clone(),
+            hash: hash.clone(),
         },
     })
+}
+
+/// Whether every call that writes this file answers with the new file's identity.
+fn identity_in_response(definition: &Definition, property: &PropertyDef) -> bool {
+    let targets = property.write_targets();
+    !targets.is_empty()
+        && targets.iter().all(|target| {
+            if *target == "create" {
+                definition
+                    .create
+                    .as_ref()
+                    .is_some_and(|c| c.identity.is_some())
+            } else {
+                definition
+                    .update
+                    .iter()
+                    .find(|(name, _)| name == target)
+                    .is_some_and(|(_, update)| update.identity.is_some())
+            }
+        })
 }
 
 fn unknown_reason(property: &PropertyDef, sources: &Sources) -> String {
@@ -399,10 +462,20 @@ async fn plan_existing<T: Transport, C: Clock>(
         }
     }
 
+    // Every property the project sets is read. So is a file whose upload is decided by the local
+    // hash alone, so that the identity Roblox had for it before the upload is on record: it is
+    // what a read after the upload is told apart from. Not so a file whose every write call
+    // answers with the new identity: nothing is read back to tell it, and the plan makes no call
+    // for it.
     let mut needed_properties: Vec<&str> = desired
         .iter()
         .map(|(n, _)| n.as_str())
-        .filter(|n| !matches!(files.get(n), Some(FileCheck::Settled(_))))
+        .filter(|n| {
+            !matches!(files.get(n), Some(FileCheck::Settled(..)))
+                || !definition
+                    .property(n)
+                    .is_some_and(|p| identity_in_response(definition, p))
+        })
         .collect();
     // A property that another lists under `sent-with` is read when the project does not set it:
     // it travels with a change, with its live value. What it lists in turn is read too. A file is
@@ -479,12 +552,12 @@ async fn plan_existing<T: Transport, C: Clock>(
         let Some(property) = definition.property(name) else {
             continue;
         };
-        if let Some(FileCheck::Settled(change)) = files.get(name.as_str()) {
+        if let Some(FileCheck::Settled(change, _)) = files.get(name.as_str()) {
             changes.push(change.clone());
             continue;
         }
         let observed = observe_property(name, property, &sources, address, warnings);
-        if let Some(FileCheck::NeedsLive { remote_id }) = files.get(name.as_str()) {
+        if let Some(FileCheck::NeedsLive { remote_id, .. }) = files.get(name.as_str()) {
             match observed {
                 Observed::Known(Value::String(live)) if &live == remote_id => {}
                 Observed::Known(live) => changes.push(PropertyChange {
@@ -520,17 +593,45 @@ async fn plan_existing<T: Transport, C: Clock>(
             }),
         }
     }
+    // What the plan read of each file's identity, for the upload to be told from the old file. A
+    // file's read that fails is no skip here (a change decided by the local hash needs no live
+    // read), so its warnings are dropped.
+    let mut scratch = Warnings::new();
+    let mut uploads: Vec<PlannedUpload> = Vec::new();
+    for (name, _) in desired {
+        let (Some(check), Some(property)) = (files.get(name.as_str()), definition.property(name))
+        else {
+            continue;
+        };
+        let live = match observe_property(name, property, &sources, address, &mut scratch) {
+            Observed::Known(Value::String(identity)) if !identity.is_empty() => {
+                LiveFile::Identity(identity)
+            }
+            Observed::Known(Value::Null | Value::String(_)) | Observed::Absent => LiveFile::Absent,
+            Observed::Known(other) => LiveFile::Identity(key_text(&other)),
+            Observed::Unknown => LiveFile::Unread,
+        };
+        uploads.push(PlannedUpload {
+            property: name.clone(),
+            sha256: check.hash().to_owned(),
+            live,
+        });
+    }
     let mut live: Vec<(String, Value)> = Vec::new();
+    // The properties a change must be sent with whose live value is not there to take.
+    let mut unreadable: Vec<String> = Vec::new();
     for name in listed {
         if live.iter().any(|(n, _)| n == name) {
             continue;
         }
-        if let Some(property) = definition.property(name)
-            && let Observed::Known(value) =
-                observe_property(name, property, &sources, address, warnings)
-            && !value.is_null()
+        match definition
+            .property(name)
+            .map(|property| observe_property(name, property, &sources, address, warnings))
         {
-            live.push((name.to_owned(), value));
+            Some(Observed::Known(value)) if !value.is_null() => {
+                live.push((name.to_owned(), value));
+            }
+            _ => unreadable.push(name.to_owned()),
         }
     }
     let replacing = changes
@@ -571,7 +672,10 @@ async fn plan_existing<T: Transport, C: Clock>(
         // that the plan and the apply say the same. A skip can take another change's companion
         // with it, so this goes on until nothing more moves.
         loop {
-            let unread = crate::companions::unread_names(&skipped);
+            // A property the project leaves unset and Roblox gave no value for cannot be sent
+            // along either: the apply would skip the change, so the plan does.
+            let mut unread = crate::companions::unread_names(&skipped);
+            unread.extend(unreadable.iter().cloned());
             let known = crate::companions::Known {
                 desired,
                 live: &live,
@@ -611,6 +715,7 @@ async fn plan_existing<T: Transport, C: Clock>(
             skipped,
             desired: desired.clone(),
             live,
+            uploads,
         },
         gone,
     })
@@ -805,6 +910,7 @@ fn skipped_resource(
         skipped,
         desired: desired.clone(),
         live: Vec::new(),
+        uploads: Vec::new(),
     }
 }
 
@@ -861,17 +967,24 @@ fn plan_create<T: Transport, C: Clock>(
         ));
     }
     let mut changes = Vec::new();
+    let mut uploads = Vec::new();
     for (name, value) in desired {
         let is_file_property = definition.property(name).is_some_and(is_file);
         let note = if is_file_property {
             if let Value::String(path) = value {
-                file_sha256(&input.project_dir.join(path)).map_err(|e| match e {
+                let sha256 = file_sha256(&input.project_dir.join(path)).map_err(|e| match e {
                     EngineError::File { path, message } => EngineError::File {
                         path,
                         message: format!("{address}.{name}: {message}"),
                     },
                     other => other,
                 })?;
+                // A new item has no file of its own yet.
+                uploads.push(PlannedUpload {
+                    property: name.clone(),
+                    sha256,
+                    live: LiveFile::Absent,
+                });
             }
             Some("not uploaded by rollout yet".to_owned())
         } else {
@@ -920,7 +1033,27 @@ fn plan_create<T: Transport, C: Clock>(
         skipped: Vec::new(),
         desired: desired.clone(),
         live: Vec::new(),
+        uploads,
     })
+}
+
+/// What a plan says of a create or a replacement whose address has a pending create: a previous
+/// run started it and never recorded the outcome, so the item may exist. Not a change.
+fn hold_for_pending(state: &State, mut plan: ResourcePlan) -> ResourcePlan {
+    if !matches!(plan.action, Action::Create | Action::Replace) || !state.is_pending(&plan.address)
+    {
+        return plan;
+    }
+    plan.action = Action::None;
+    plan.changes.clear();
+    plan.skipped.push(Skipped {
+        name: "(create)".to_owned(),
+        reason: format!(
+            "a previous run started creating {address} and did not record the outcome. If it exists on Roblox, adopt it with rollout state bind {address} <id>; if it does not, clear this with rollout state unbind {address}.",
+            address = plan.address
+        ),
+    });
+    plan
 }
 
 /// Work out what would change. Reads from Roblox through `client`; writes nothing anywhere.
@@ -1042,9 +1175,10 @@ pub async fn plan<T: Transport, C: Clock>(
                         .await?,
                     );
                 }
-                None => resources.push(plan_create(
-                    client, definition, address, desired, input, None,
-                )?),
+                None => resources.push(hold_for_pending(
+                    input.state,
+                    plan_create(client, definition, address, desired, input, None)?,
+                )),
                 Some(bound) => {
                     let names: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
                     let item = if reads_item(definition, Some(&names)) {
@@ -1061,23 +1195,22 @@ pub async fn plan<T: Transport, C: Clock>(
                     } else {
                         ItemRead::NotNeeded
                     };
-                    resources.push(
-                        plan_existing(
-                            client,
-                            definition,
-                            address,
-                            &bound.id,
-                            desired,
-                            Some(bound),
-                            &item,
-                            &mut cache,
-                            input,
-                            &mut warnings,
-                            None,
-                        )
-                        .await?
-                        .plan,
-                    );
+                    let existing = plan_existing(
+                        client,
+                        definition,
+                        address,
+                        &bound.id,
+                        desired,
+                        Some(bound),
+                        &item,
+                        &mut cache,
+                        input,
+                        &mut warnings,
+                        None,
+                    )
+                    .await?
+                    .plan;
+                    resources.push(hold_for_pending(input.state, existing));
                 }
             }
         }
@@ -1102,6 +1235,7 @@ pub async fn plan<T: Transport, C: Clock>(
                 skipped: Vec::new(),
                 desired: Vec::new(),
                 live: Vec::new(),
+                uploads: Vec::new(),
             });
         }
 
@@ -1245,6 +1379,7 @@ async fn plan_named<T: Transport, C: Clock>(
         }],
         desired: desired.clone(),
         live: Vec::new(),
+        uploads: Vec::new(),
     })
 }
 

@@ -1356,3 +1356,85 @@ fn mv_refuses_an_item_named_by_the_project_and_still_moves_a_pass() {
     );
     assert_eq!(result.code, 0, "{}", result.err);
 }
+
+// -------------------------------------------------------------- pending creates
+
+fn project_with_a_pending_create() -> Project {
+    let project = Project::with_yml(BASE);
+    let mut state = sample_state();
+    state.add_pending("passes.new", "2026-12-01T11:00:00Z");
+    runtime()
+        .block_on(project.store("production").write(&state, None))
+        .unwrap();
+    project
+}
+
+#[test]
+fn show_lists_the_creates_that_were_started_and_not_recorded() {
+    let project = project_with_a_pending_create();
+    let result = project.state("show", &["--env", "production"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains(
+            "pending creates (started, and the outcome was not recorded; a plan does not create these again):\npasses.new  since 2026-12-01T11:00:00Z\n"
+        ),
+        "{}",
+        result.out
+    );
+    assert!(result.out.contains("rollout state unbind <address>"));
+    let json = project.state("show", &["--env", "production", "--json"]);
+    assert!(json.out.contains("pendingCreates"), "{}", json.out);
+    assert!(json.out.contains("passes.new"), "{}", json.out);
+}
+
+#[test]
+fn bind_adopts_a_pending_address_and_removes_the_entry() {
+    let project = project_with_a_pending_create();
+    let result = project.state_at(
+        "bind",
+        &["passes.new", "777", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .out
+            .starts_with("Bound passes.new to 777 in state for production.")
+    );
+    assert!(result.out.contains("is cleared"), "{}", result.out);
+    let current = runtime()
+        .block_on(project.store("production").read())
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(current.resource("passes.new").unwrap().id, "777");
+    assert!(current.pending.is_empty());
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn unbind_clears_a_pending_address_that_is_not_bound() {
+    let project = project_with_a_pending_create();
+    let result = project.state_at("unbind", &["passes.new", "--env", "production"], DEC_2026);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "Cleared the create of passes.new that a run started and did not record, in state for production. Nothing on Roblox was changed. The next plan offers to create it again.\n"
+    );
+    let current = runtime()
+        .block_on(project.store("production").read())
+        .unwrap()
+        .unwrap()
+        .value;
+    assert!(current.pending.is_empty());
+    assert!(current.resource("passes.new").is_none());
+    assert_eq!(current.resource("passes.vip").unwrap().id, "123456");
+    assert!(result.requests().is_empty());
+    // An address that is neither bound nor pending is still refused.
+    let again = project.state_at("unbind", &["passes.new", "--env", "production"], DEC_2026);
+    assert_eq!(again.code, 1);
+    assert_eq!(
+        again.problems(),
+        "error: `passes.new` is not bound in state, so there is nothing to forget\n"
+    );
+}

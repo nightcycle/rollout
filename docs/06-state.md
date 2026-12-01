@@ -52,6 +52,7 @@ Because Roblox publishes no operation to create an experience, the experience al
 }
 ```
 
+- `pendingCreates`, when there is one, is a map from an address to `{ "at": "<time>" }`: creates that an apply started and whose outcome was never recorded. It is written before the first create of an apply and emptied as each ID is saved; an entry that stays means a run died, or Roblox's answer never arrived. A plan will not create such an address until it is adopted (`rollout state bind`) or cleared (`rollout state unbind`). A state without the key has none. An older rollout keeps the key and ignores it, so it has no such protection.
 - `format` is the schema version. A newer rollout migrates an older format on read. An older rollout refuses a newer format and says so.
 - `serial` goes up by one on every save.
 - Unknown keys are preserved on rewrite, so a newer version's additions survive an older version's save.

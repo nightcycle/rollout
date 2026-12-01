@@ -19,6 +19,8 @@ mod datastore_tests;
 #[cfg(test)]
 mod mv_tests;
 #[cfg(test)]
+mod pending_tests;
+#[cfg(test)]
 mod rollback_tests;
 #[cfg(test)]
 mod tests;
@@ -26,7 +28,9 @@ mod tests;
 pub use bind::{BindError, Rebound, bind_binding, unbind_binding};
 pub use datastore::{DATA_STORE_OPERATIONS, DataStoreBackend, DataStoreNames};
 pub use file::FileStore;
-pub use format::{FORMAT, FileBinding, LoadWarning, ResourceState, State, StateError};
+pub use format::{
+    FORMAT, FileBinding, LoadWarning, PendingCreate, ResourceState, State, StateError,
+};
 pub use lock::{acquire_lock, release_lock, renew_lock};
 pub use memory::MemoryStore;
 pub use mv::{MoveError, Moved, move_binding};

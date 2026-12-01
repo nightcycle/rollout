@@ -36,6 +36,9 @@ pub struct Rebound {
     pub version: String,
     /// The state as saved.
     pub state: State,
+    /// The address had a pending create (a create whose outcome was never recorded), and that
+    /// entry is gone now. For an unbind of an address that was only pending, `id` is empty.
+    pub cleared_pending: bool,
 }
 
 /// `section.label` with both parts non-empty.
@@ -87,7 +90,12 @@ async fn bind_locked<S: StateStore>(
         Some(current) => (current.value, Some(current.version)),
         None => (State::new(), None),
     };
-    if let Some(bound) = state.resource(address) {
+    // An address with a pending create may be bound already: a replacement started creating the
+    // new item while the old one was bound. Adopting the new item rebinds it.
+    let cleared_pending = state.is_pending(address);
+    if let Some(bound) = state.resource(address)
+        && !cleared_pending
+    {
         return Err(BindError::AlreadyBound {
             address: address.to_owned(),
             id: bound.id.clone(),
@@ -101,11 +109,13 @@ async fn bind_locked<S: StateStore>(
         replaced,
         version,
         state,
+        cleared_pending,
     })
 }
 
 /// Forget the binding of `address`, with its file bindings, and save the result as a new
-/// revision. Changes nothing on Roblox and makes no request. The address must be bound.
+/// revision. Changes nothing on Roblox and makes no request. The address must be bound, or have a
+/// pending create (a create whose outcome was never recorded), which this clears.
 ///
 /// The state is read and written under the lock, and the lock is released whatever the result.
 pub async fn unbind_binding<S: StateStore>(
@@ -136,15 +146,19 @@ async fn unbind_locked<S: StateStore>(
         return Err(BindError::NotBound(address.to_owned()));
     };
     let mut state = current.value;
-    let Some(forgotten) = state.unbind(address) else {
-        return Err(BindError::NotBound(address.to_owned()));
+    let cleared_pending = state.clear_pending(address);
+    let id = match state.unbind(address) {
+        Some(forgotten) => forgotten.id,
+        None if cleared_pending => String::new(),
+        None => return Err(BindError::NotBound(address.to_owned())),
     };
     state.stamp(options.written_by, options.written_at);
     let version = store.write(&state, Some(&current.version)).await?;
     Ok(Rebound {
-        id: forgotten.id,
+        id,
         replaced: Some(current.version),
         version,
         state,
+        cleared_pending,
     })
 }

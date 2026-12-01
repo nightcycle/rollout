@@ -731,16 +731,19 @@ async fn a_replacement_creates_binds_and_saves_then_removes_the_old_item_by_its_
     assert_eq!(hero.error, None);
     assert!(hero.written.contains(&"image".to_owned()), "{hero:?}");
 
-    // The new ID was saved before the old item was removed.
+    // The pending create was saved first; the new ID was saved before the old item was removed.
     let requests = env.requests();
     let delete_at = requests
         .iter()
         .position(|r| r.method == Method::Delete)
         .unwrap();
     let saves = applied.store.writes();
-    let (before_delete, first) = &saves[0];
+    assert!(saves[0].1.is_pending("thumbnails.hero"));
+    assert_eq!(saves[0].1.resource("thumbnails.hero").unwrap().id, "10");
+    let (before_delete, first) = &saves[1];
     assert!(*before_delete <= delete_at, "{before_delete} {delete_at}");
     assert_eq!(first.resource("thumbnails.hero").unwrap().id, "501");
+    assert!(!first.is_pending("thumbnails.hero"));
 
     // The file binding belongs to the new ID, with the new file's hash.
     let bound = applied.state.resource("thumbnails.hero").unwrap();
@@ -785,7 +788,10 @@ async fn a_failed_create_leaves_the_old_binding_and_makes_no_removal() {
     assert_eq!(hero.outcome, Outcome::Failed);
     assert_eq!(hero.id.as_deref(), Some("10"));
     assert_eq!(applied.state.resource("thumbnails.hero").unwrap().id, "10");
-    assert!(applied.store.writes().is_empty());
+    // A 500 leaves it unknown whether the new item was made: the pending create stays, and the
+    // one save that wrote it is the only save.
+    assert_eq!(applied.store.writes().len(), 1);
+    assert!(applied.state.is_pending("thumbnails.hero"));
     // Nothing changed on Roblox, so no order was written either.
     assert!(applied.report.orders.is_empty());
 }

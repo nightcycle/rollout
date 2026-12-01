@@ -77,6 +77,16 @@ async fn rollback_locked<S: StateStore>(
         return Err(RollbackError::AlreadyCurrent(revision.to_owned()));
     }
 
+    // A create that was started and not recorded is still unknown after a rollback: the older
+    // revision cannot know about it, and forgetting it would let the item be created again.
+    if let Some(existing) = &current {
+        for (address, entry) in &existing.value.pending {
+            target
+                .pending
+                .entry(address.clone())
+                .or_insert_with(|| entry.clone());
+        }
+    }
     target.serial = current.as_ref().map_or(0, |v| v.value.serial);
     target.stamp(options.written_by, options.written_at);
 

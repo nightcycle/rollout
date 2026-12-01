@@ -208,6 +208,14 @@ Bound assets.logo to 123456 in state for production. Add it to rollout.yml, then
 
 From then on rollout manages `assets.logo` without creating it. Add the label to `rollout.yml`, then run `rollout plan`: it reads the item by its ID and shows how it differs from what you wrote.
 
+**A create that was started and never recorded.** Before an apply creates anything, it records in state which items it is about to create. If the run dies between Roblox creating an item and rollout saving its ID, that record stays, and `rollout state show` lists it under pending creates. The next plan will not create the item again; it says:
+
+```
+a previous run started creating passes.vip and did not record the outcome. If it exists on Roblox, adopt it with rollout state bind passes.vip <id>; if it does not, clear this with rollout state unbind passes.vip.
+```
+
+Look on Roblox, then run the one that fits. This matters because most of what rollout creates cannot be deleted: a second pass would be there for good.
+
 A config repository, a language and a translation are known by their names, so there is no ID to choose: `bind` accepts only the label itself for them, and refuses anything else with `configs.InExperienceConfig is named by the project: its ID is its label.` For a config, naming it in `rollout.yml` and running `rollout import` does the same and reads its values too.
 
 To forget a label without touching Roblox:

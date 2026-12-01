@@ -116,6 +116,8 @@ impl SharedSources {
 pub struct ContextCache {
     read: Option<ContextRead>,
     shared: SharedSources,
+    /// `retry_failed` has run.
+    retried: bool,
 }
 
 impl ContextCache {
@@ -155,17 +157,53 @@ impl ContextCache {
                 shared: shared.clone(),
             }),
             shared,
+            retried: false,
         }
     }
 
-    /// The values read so far, when they were read and every one of them could be. A value that
-    /// could not be read is not kept: whoever needs it next reads it again.
+    /// The values read so far, when they were read and at least one of them could be. Each value
+    /// stands on its own: one that could not be read is in the result as an error, beside the ones
+    /// that could, and is read again by `retry_failed`.
     pub fn values(&self) -> Option<ContextValues> {
         let read = self.read.as_ref()?;
         read.values
             .iter()
-            .all(|(_, value)| value.is_ok())
+            .any(|(_, value)| value.is_ok())
             .then(|| read.values.clone())
+    }
+
+    /// Read the sources again, once, for the values that could not be read, and take from that
+    /// read only those values. A value that was read is kept as it was, whatever the sources say
+    /// now: an apply that changes what a value is read from must not retarget its later calls.
+    pub async fn retry_failed<T: Transport, C: Clock>(
+        &mut self,
+        client: &Client<T, C>,
+        definition: &Definition,
+        id: Option<&str>,
+        context: &ReadContext<'_>,
+        warnings: &mut Warnings,
+    ) {
+        if self.retried {
+            return;
+        }
+        self.retried = true;
+        let failed = self
+            .read
+            .as_ref()
+            .is_some_and(|read| read.values.iter().any(|(_, value)| value.is_err()));
+        if !failed {
+            return;
+        }
+        let again = read_context_full(client, definition, id, context, warnings).await;
+        if let Some(read) = self.read.as_mut() {
+            for (name, value) in &mut read.values {
+                if value.is_err()
+                    && let Some((_, fresh)) = again.values.iter().find(|(n, _)| n == name)
+                {
+                    *value = fresh.clone();
+                }
+            }
+        }
     }
 
     /// For a read that needs no context value: no values, and the kind's shared sources.

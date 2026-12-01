@@ -26,7 +26,9 @@ use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
 use crate::companions::{Known, together, unread_names};
-use crate::plan::{Action, OrderPlan, Plan, PlanInput, ResourcePlan, Skipped, plan};
+use crate::plan::{
+    Action, LiveFile, OrderPlan, Plan, PlanInput, PlannedUpload, ResourcePlan, Skipped, plan,
+};
 use crate::reader::{
     ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items,
     read_fresh, read_sources, unread_reason,
@@ -255,6 +257,30 @@ fn unchanged(rp: &ResourcePlan) -> ResourceResult {
     }
 }
 
+/// The results for `planned.resources[from..]` of a run that must stop because its lock is lost:
+/// the first resource that had a change fails, and every one after it is skipped, so nothing more
+/// is written.
+fn stop_run(planned: &Plan, from: usize, out: &mut Vec<ResourceResult>) {
+    let mut first = true;
+    for rp in planned.resources.iter().skip(from) {
+        let mut result = unchanged(rp);
+        if rp.action != Action::None {
+            if first {
+                first = false;
+                result.outcome = Outcome::Failed;
+                result.error = Some(LOCK_LOST.to_owned());
+            } else {
+                result.outcome = Outcome::Skipped;
+                result.skipped.push(Skipped {
+                    name: RUN_LOCK.to_owned(),
+                    reason: LOCK_LOST.to_owned(),
+                });
+            }
+        }
+        out.push(result);
+    }
+}
+
 /// Makes Roblox match the project: plans, then carries the plan out with `apply_plan`.
 ///
 /// `state` is the state as read; `version` is the store's version for it, or `None` if there was
@@ -343,6 +369,9 @@ pub async fn apply_plan_timed<T: Transport, C: Clock, S: StateStore>(
     }
 
     let options = &input.options;
+    // The lease is counted from here, before the lock is asked for, so that nothing that takes
+    // time after this (the lock, the check of the state, any read) is left out of it.
+    let locked_at = time();
     match acquire_lock(
         store,
         options.lock_owner,
@@ -391,10 +420,15 @@ pub async fn apply_plan_timed<T: Transport, C: Clock, S: StateStore>(
         deleted: BTreeSet::new(),
         changed: BTreeSet::new(),
         time,
-        locked_at: time(),
+        locked_at,
         lock_expires_at: options.now.saturating_add(options.lock_seconds),
         lock_lost: false,
         unsaved_creates: Vec::new(),
+        expected: Vec::new(),
+        pending_added: Vec::new(),
+        unknown_outcome: BTreeSet::new(),
+        pending_dirty: false,
+        created: BTreeSet::new(),
     };
     let result = applier.run(planned).await;
     let Applier {
@@ -465,9 +499,23 @@ struct PendingFile {
     hash: String,
     /// From the write call's response, when the call has an `identity` pointer.
     identity: Option<String>,
-    /// The identity state held for the file before this upload, if any. A read-back that gives
-    /// the same one is no evidence that the upload took.
-    previous: Option<String>,
+    /// What the plan read of the file's identity on Roblox before the upload. A read-back that
+    /// gives the same one is no evidence that the upload took, and with none read there is nothing
+    /// to tell the new file's identity from.
+    live: LiveFile,
+}
+
+/// What is known of a write call that failed: whether the request left, and if so whether what it
+/// asked for can have happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    /// The request was never sent.
+    NotSent,
+    /// Roblox answered that it refused the request (a 4xx): nothing was made.
+    Refused,
+    /// The request may have reached Roblox and its outcome is not known: a transport error, a
+    /// timeout, a 5xx, a failure reported after the call was accepted.
+    Unknown,
 }
 
 /// What one write call came to.
@@ -475,8 +523,8 @@ enum Sent {
     /// The response, the files the call uploaded, and the identity its `identity` pointer found.
     Made(CallOutcome, Vec<PendingFile>, Option<String>),
     NotMade(String),
-    /// The message, and the HTTP status when the server answered.
-    Failed(String, Option<u16>),
+    /// The message, the HTTP status when the server answered, and what became of the request.
+    Failed(String, Option<u16>, Fate),
 }
 
 /// Bookkeeping for one resource while its calls run.
@@ -521,7 +569,7 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     changed: BTreeSet<String>,
     /// Unix seconds now. Only the difference from `locked_at` is used.
     time: &'a (dyn Fn() -> u64 + Send + Sync),
-    /// What `time` said when the lock was taken.
+    /// What `time` said just before the lock was asked for.
     locked_at: u64,
     /// When the lock now expires, in the same Unix time as `ApplyOptions::now`.
     lock_expires_at: u64,
@@ -529,11 +577,25 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     lock_lost: bool,
     /// The address and ID of each item created in this run whose binding no save has stored yet.
     unsaved_creates: Vec<(String, String)>,
+    /// What the plan saw of the local files of the resource now being written.
+    expected: Vec<PlannedUpload>,
+    /// The addresses this run wrote into the state's pending creates before its first create.
+    pending_added: Vec<String>,
+    /// Of those, the ones whose create may have happened: they stay pending.
+    unknown_outcome: BTreeSet<String>,
+    /// An entry of the pending creates was removed and no save has stored that yet.
+    pending_dirty: bool,
+    /// The addresses of the items whose create succeeded in this run.
+    created: BTreeSet<String>,
 }
 
 impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// Make sure the run still holds its lock, renewing it when less than half its length is left.
-    /// False when the lock is lost; the run must then write nothing more.
+    /// False when the lock is lost: its time has run out by the clock, or a renewal found it gone
+    /// or someone else's. The run must then write nothing more.
+    ///
+    /// A lease that has run out is not renewed: another run may have taken the lock and written,
+    /// and nothing here can know it did not.
     async fn keep_lock(&mut self) -> bool {
         if self.lock_lost {
             return false;
@@ -542,6 +604,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let now = options
             .now
             .saturating_add((self.time)().saturating_sub(self.locked_at));
+        if now >= self.lock_expires_at {
+            self.lock_lost = true;
+            return false;
+        }
         let remaining = self.lock_expires_at.saturating_sub(now);
         if remaining.saturating_mul(2) >= options.lock_seconds {
             return true;
@@ -606,13 +672,110 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             if let Some(definition) = input.definitions.iter().find(|d| d.kind == rp.kind)
                 && needs_context(definition, rp)
             {
+                // The values the plan read stay as they were; only the ones that failed are read
+                // again, once, before anything is written.
+                let id = if definition.singleton {
+                    rp.id.as_deref()
+                } else {
+                    None
+                };
+                self.retry_context(definition, id).await;
                 self.context_for(definition, rp).await;
             }
         }
         for order in planned.orders.iter().filter(|o| o.is_change()) {
             if let Some(definition) = input.definitions.iter().find(|d| d.kind == order.kind) {
+                self.retry_context(definition, None).await;
                 self.context_for_kind(definition, None).await;
             }
+        }
+    }
+
+    /// Read again the context values of a kind that the plan could not read.
+    async fn retry_context(&mut self, definition: &Definition, id: Option<&str>) {
+        if definition.context.is_empty() {
+            return;
+        }
+        let read_context = ReadContext {
+            experience_id: self.input.universe,
+            parent_id: parent_id(definition, self.input.universe),
+        };
+        let cache = self.caches.entry(definition.kind.clone()).or_default();
+        cache
+            .retry_failed(
+                self.client,
+                definition,
+                id,
+                &read_context,
+                &mut self.warnings,
+            )
+            .await;
+    }
+
+    /// Write every address the plan will create into the state's pending creates, and save, before
+    /// the first create is sent. False when the lock ran out first: nothing was written.
+    ///
+    /// An item named by the project (`id: label`) needs no entry: its label is its ID, and Roblox
+    /// says whether it exists, so a run that died before recording it creates nothing twice.
+    async fn record_pending(&mut self, planned: &Plan) -> Result<bool, EngineError> {
+        let input = self.input;
+        let creating: Vec<&str> = planned
+            .resources
+            .iter()
+            .filter(|rp| matches!(rp.action, Action::Create | Action::Replace))
+            .filter(|rp| {
+                input
+                    .definitions
+                    .iter()
+                    .find(|d| d.kind == rp.kind)
+                    .is_some_and(|d| !d.id_is_label() && d.create.is_some())
+            })
+            .map(|rp| rp.address.as_str())
+            .collect();
+        if creating.is_empty() {
+            return Ok(true);
+        }
+        if !self.keep_lock().await {
+            return Ok(false);
+        }
+        let at = input.options.written_at;
+        for address in creating {
+            self.state.add_pending(address, at);
+            self.pending_added.push(address.to_owned());
+        }
+        self.save().await?;
+        Ok(true)
+    }
+
+    /// A create for `address` is over. When nothing was made, its pending entry goes at the next
+    /// save; when it may have been made, the entry stays.
+    fn settle_pending(&mut self, address: &str, may_have_happened: bool) {
+        if may_have_happened {
+            self.unknown_outcome.insert(address.to_owned());
+        } else if self.state.clear_pending(address) {
+            self.pending_dirty = true;
+        }
+    }
+
+    /// At the end of a run: an entry of an address this run wrote down and did not attempt, or
+    /// attempted with nothing made, is removed, and one save stores that. A failure to save is a
+    /// warning: the entry stays and the next plan says so.
+    async fn finish_pending(&mut self) {
+        for address in std::mem::take(&mut self.pending_added) {
+            if !self.unknown_outcome.contains(&address) && self.state.clear_pending(&address) {
+                self.pending_dirty = true;
+            }
+        }
+        if !self.pending_dirty {
+            return;
+        }
+        if let Err(error) = self.save().await {
+            self.warnings.push(Warning {
+                context: "state".to_owned(),
+                pointer: String::new(),
+                expected: "the pending creates that made nothing to be cleared".to_owned(),
+                found: format!("could not save that: {error}"),
+            });
         }
     }
 
@@ -624,26 +787,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let mut orders: Vec<OrderResult> = Vec::new();
         let mut written = vec![false; planned.orders.len()];
         self.read_contexts(planned).await;
+        if !self.record_pending(planned).await? {
+            stop_run(planned, 0, &mut out);
+            return Ok((out, orders));
+        }
         for (index, rp) in planned.resources.iter().enumerate() {
             if rp.action == Action::None {
                 out.push(unchanged(rp));
             } else if !self.keep_lock().await {
                 // Stop here: this resource and every one after it are left alone.
-                let mut stopped = unchanged(rp);
-                stopped.outcome = Outcome::Failed;
-                stopped.error = Some(LOCK_LOST.to_owned());
-                out.push(stopped);
-                for later in planned.resources.iter().skip(index + 1) {
-                    let mut result = unchanged(later);
-                    if later.action != Action::None {
-                        result.outcome = Outcome::Skipped;
-                        result.skipped.push(Skipped {
-                            name: RUN_LOCK.to_owned(),
-                            reason: LOCK_LOST.to_owned(),
-                        });
-                    }
-                    out.push(result);
-                }
+                stop_run(planned, index, &mut out);
                 return Ok((out, orders));
             } else {
                 out.push(self.resource(rp).await?);
@@ -661,6 +814,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         // An order whose kind has no resource in the plan.
         self.write_orders(planned, None, &mut written, &mut orders)
             .await;
+        self.finish_pending().await;
         Ok((out, orders))
     }
 
@@ -677,13 +831,19 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 continue;
             }
             written[index] = true;
-            if let Some(result) = self.write_order(planned, order).await {
+            if let Some(result) = self.write_order(order).await {
                 orders.push(result);
             }
         }
     }
 
     async fn save(&mut self) -> Result<(), EngineError> {
+        // A save is a write like any other: it is made only under a lease that has not run out.
+        if !self.keep_lock().await {
+            return Err(EngineError::State {
+                message: format!("{LOCK_LOST}{}", self.orphans()),
+            });
+        }
         let options = &self.input.options;
         self.state.stamp(options.written_by, options.written_at);
         match self
@@ -695,6 +855,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 *self.version = Some(new_version);
                 self.saves += 1;
                 self.unsaved_creates.clear();
+                self.pending_dirty = false;
                 Ok(())
             }
             Err(StoreError::Conflict { .. }) => Err(EngineError::State {
@@ -735,6 +896,21 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             ..Work::default()
         };
         let input = self.input;
+        // The files this resource may upload, as the plan saw them. A create or a replacement
+        // makes a new item, which has no file of its own to tell the upload from.
+        let new_item = matches!(rp.action, Action::Create | Action::Replace);
+        self.expected = rp
+            .uploads
+            .iter()
+            .map(|upload| PlannedUpload {
+                live: if new_item {
+                    LiveFile::Absent
+                } else {
+                    upload.live.clone()
+                },
+                ..upload.clone()
+            })
+            .collect();
         if rp.action == Action::Update
             && let Some(definition) = input.definitions.iter().find(|d| d.kind == rp.kind)
         {
@@ -822,16 +998,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
             Action::Remove => match (&definition.remove, rp.id.as_deref()) {
                 (RemoveDef::Set(values), Some(id)) => {
-                    self.update_calls(
-                        definition,
-                        id,
-                        ctx,
-                        values,
-                        Known::default(),
-                        &mut result,
-                        &mut work,
-                    )
-                    .await;
+                    // The values that remove the item are the project's values for the calls
+                    // that write them: what one is sent with is found among them.
+                    let known = Known {
+                        desired: values,
+                        ..Known::default()
+                    };
+                    self.update_calls(definition, id, ctx, values, known, &mut result, &mut work)
+                        .await;
                 }
                 (RemoveDef::Call(_), Some(id)) => {
                     self.remove_call(definition, id, ctx, &mut result, &mut work)
@@ -877,7 +1051,26 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         Ok(result)
     }
 
+    /// Create an item, and settle its pending create: when the item's ID was bound, the entry went
+    /// with that save; when nothing was made, it goes at the next save; when the create may have
+    /// been made (no answer, a 5xx), it stays, and a plan will not create the address again.
     async fn create(
+        &mut self,
+        definition: &Definition,
+        rp: &ResourcePlan,
+        ctx: &ContextRead,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) -> Result<(), EngineError> {
+        self.create_item(definition, rp, ctx, result, work).await?;
+        if !work.created {
+            let unknown = self.unknown_outcome.contains(&rp.address);
+            self.settle_pending(&rp.address, unknown);
+        }
+        Ok(())
+    }
+
+    async fn create_item(
         &mut self,
         definition: &Definition,
         rp: &ResourcePlan,
@@ -970,6 +1163,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 self.unsaved_creates
                     .push((rp.address.clone(), new_id.clone()));
                 self.changed.insert(definition.kind.clone());
+                self.created.insert(rp.address.clone());
                 work.created = true;
                 self.save().await?;
             } else {
@@ -990,7 +1184,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 skip(result, work, RESOURCE_CREATE, reason);
                 return Ok(());
             }
-            Sent::Failed(message, _) => {
+            Sent::Failed(message, _, fate) => {
+                // A request that may have reached Roblox may have made the item.
+                if fate == Fate::Unknown {
+                    self.unknown_outcome.insert(rp.address.clone());
+                }
                 fail(result, work, message);
                 return Ok(());
             }
@@ -1008,6 +1206,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
         };
         let Some(new_id) = new_id else {
+            // The create was made and its ID is not known: the entry stays, for a person to adopt
+            // the item.
+            self.unknown_outcome.insert(rp.address.clone());
             let message = if definition.id_is_label() {
                 format!(
                     "{}: the create call succeeded, but the plan named no ID for the new resource, so it could not be recorded",
@@ -1029,6 +1230,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         self.unsaved_creates
             .push((rp.address.clone(), new_id.clone()));
         self.changed.insert(definition.kind.clone());
+        self.created.insert(rp.address.clone());
         result.id = Some(new_id.clone());
         work.created = true;
         work.made += 1;
@@ -1119,12 +1321,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     .await;
             }
             RemoveDef::Set(values) => {
+                let known = Known {
+                    desired: values,
+                    ..Known::default()
+                };
                 self.update_calls(
                     definition,
                     &old_id,
                     ctx,
                     values,
-                    Known::default(),
+                    known,
                     &mut gone,
                     &mut gone_work,
                 )
@@ -1276,7 +1482,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     }
                     work.blocked = true;
                 }
-                Sent::Failed(message, _) => {
+                Sent::Failed(message, _, _) => {
                     fail(result, work, message);
                     return;
                 }
@@ -1333,7 +1539,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             Ok(follow_up) => match self.send(&follow_up).await {
                 Sent::Made(..) => return Ok(()),
                 Sent::NotMade(reason) => reason,
-                Sent::Failed(message, _) => message,
+                Sent::Failed(message, _, _) => message,
             },
             Err(reason) => reason,
         };
@@ -1382,7 +1588,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             Sent::NotMade(reason) => skip(result, work, RESOURCE_REMOVE, reason),
             // Nothing is left to remove, so state may forget it. Said aloud, in case the
             // operation's address is what was wrong.
-            Sent::Failed(message, Some(404)) => {
+            Sent::Failed(message, Some(404), _) => {
                 self.deleted
                     .insert((definition.kind.clone(), id.to_owned()));
                 self.changed.insert(definition.kind.clone());
@@ -1393,7 +1599,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     found: format!("it was already gone ({message})"),
                 });
             }
-            Sent::Failed(message, _) => fail(result, work, message),
+            Sent::Failed(message, _, _) => fail(result, work, message),
         }
     }
 
@@ -1406,11 +1612,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     ///
     /// `None` when nothing needed writing after all: the items already stood in the project's
     /// order, and no item of the kind was created, replaced or removed.
-    async fn write_order(&mut self, planned: &Plan, order: &OrderPlan) -> Option<OrderResult> {
+    async fn write_order(&mut self, order: &OrderPlan) -> Option<OrderResult> {
         if order.from == order.to && !self.changed.contains(&order.kind) {
             return None;
         }
-        let outcome = self.write_order_outcome(planned, order).await;
+        let outcome = self.write_order_outcome(order).await;
         Some(OrderResult {
             section: order.section.clone(),
             kind: order.kind.clone(),
@@ -1418,7 +1624,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         })
     }
 
-    async fn write_order_outcome(&mut self, planned: &Plan, order: &OrderPlan) -> OrderOutcome {
+    async fn write_order_outcome(&mut self, order: &OrderPlan) -> OrderOutcome {
         let input = self.input;
         let Some(definition) = input.definitions.iter().find(|d| d.kind == order.kind) else {
             return OrderOutcome::Failed(format!("no definition for the kind `{}`", order.kind));
@@ -1427,17 +1633,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         for label in &order.to {
             let address = format!("{}.{label}", order.section);
             // An item named by the project has its label for an ID, whatever state holds. It is
-            // on Roblox when the plan found it there or this run created it; an item whose
-            // creation did not happen is not sent.
+            // on Roblox only on evidence: the plan found it in the kind's list, or its create
+            // succeeded in this run. An item whose creation was skipped or failed is not sent, and
+            // an order that cannot name it is not written.
             if definition.id_is_label() {
-                let found = planned
-                    .resources
-                    .iter()
-                    .any(|r| r.address == address && r.id.is_some() && r.action != Action::Create);
-                if found || self.state.resource(&address).is_some() {
+                if order.live.contains(label) || self.created.contains(&address) {
                     managed.push(label.clone());
                     continue;
                 }
+                return OrderOutcome::Skipped(format!(
+                    "`{address}` is not on Roblox (the plan did not find it, and it was not created in this run), so the order cannot be written"
+                ));
             }
             match self.state.resource(&address) {
                 Some(bound) => managed.push(bound.id.clone()),
@@ -1481,7 +1687,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         match self.send(&call).await {
             Sent::Made(..) => {}
             Sent::NotMade(reason) => return OrderOutcome::Skipped(reason),
-            Sent::Failed(message, _) => return OrderOutcome::Failed(message),
+            Sent::Failed(message, _, _) => return OrderOutcome::Failed(message),
         }
 
         let read_context = ReadContext {
@@ -1545,14 +1751,15 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return Sent::Failed(
                 format!("not sent: Roblox requires {}", fields.join(", ")),
                 None,
+                Fate::NotSent,
             );
         }
         if !self.keep_lock().await {
-            return Sent::Failed(LOCK_LOST.to_owned(), None);
+            return Sent::Failed(LOCK_LOST.to_owned(), None, Fate::NotSent);
         }
         let (body, hashes) = match self.prepare(&call.body) {
             Ok(prepared) => prepared,
-            Err(message) => return Sent::Failed(message, None),
+            Err(message) => return Sent::Failed(message, None, Fate::NotSent),
         };
         match self
             .client
@@ -1565,7 +1772,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 let outcome = match &call.wait {
                     Some(wait) => match self.wait_for(call, wait, outcome).await {
                         Ok(finished) => finished,
-                        Err(message) => return Sent::Failed(message, None),
+                        Err(message) => return Sent::Failed(message, None, Fate::Unknown),
                     },
                     None => outcome,
                 };
@@ -1580,6 +1787,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             call.op
                         ),
                         None,
+                        Fate::Unknown,
                     );
                 }
                 let identity = match (&call.identity_pointer, &outcome.json) {
@@ -1596,7 +1804,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         property,
                         hash,
                         identity: identity.clone(),
-                        previous: None,
+                        live: LiveFile::Unread,
                     })
                     .collect();
                 Sent::Made(outcome, files, identity)
@@ -1604,11 +1812,22 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             // Nothing was sent: no credential can make this call, which the plan said.
             Err(ClientError::NeedsCredential { reason, .. }) => Sent::NotMade(reason),
             Err(error) => {
-                let status = match &error {
-                    ClientError::Http { status, .. } => Some(*status),
-                    _ => None,
+                let (status, fate) = match &error {
+                    // A 4xx is Roblox refusing the request; a request that timed out (408) says
+                    // nothing of what became of it.
+                    ClientError::Http { status, .. }
+                        if (400..500).contains(status) && *status != 408 =>
+                    {
+                        (Some(*status), Fate::Refused)
+                    }
+                    ClientError::Http { status, .. } => (Some(*status), Fate::Unknown),
+                    // The request was never built, so it was never sent.
+                    ClientError::UnknownOperation { .. }
+                    | ClientError::MissingParameter { .. }
+                    | ClientError::Body { .. } => (None, Fate::NotSent),
+                    _ => (None, Fate::Unknown),
                 };
-                Sent::Failed(error.to_string(), status)
+                Sent::Failed(error.to_string(), status, fate)
             }
         }
     }
@@ -1712,6 +1931,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
     /// Build the body of a call, reading files from the project. Also returns the hash of each
     /// file read, with its property.
+    ///
+    /// A file is read once, and the bytes sent are the bytes hashed. They must be the bytes the
+    /// plan saw: a file that has changed since is not sent, whoever changed it and however long
+    /// the person reading the plan took.
     fn prepare(&self, body: &WriteBody) -> Result<(CallBody, Vec<(String, String)>), String> {
         let dir = self.input.project_dir;
         match body {
@@ -1722,7 +1945,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 let mut hashes = Vec::new();
                 for part in files {
                     let data = read_file(dir, &part.path)?;
-                    hashes.push((part.property.clone(), sha256_hex(&data)));
+                    let hash = sha256_hex(&data);
+                    self.matches_plan(&part.property, &part.path, &hash)?;
+                    hashes.push((part.property.clone(), hash));
                     let file_name = file_name_of(&part.path);
                     parts.push(FormFile {
                         field: part.field.clone(),
@@ -1742,12 +1967,23 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             WriteBody::Raw { property, path } => {
                 let data = read_file(dir, path)?;
                 let hash = sha256_hex(&data);
+                self.matches_plan(property, path, &hash)?;
                 let content_type = content_type_for(&file_name_of(path)).to_owned();
                 Ok((
                     CallBody::Bytes { content_type, data },
                     vec![(property.clone(), hash)],
                 ))
             }
+        }
+    }
+
+    /// `Ok` when the plan saw this file with this hash.
+    fn matches_plan(&self, property: &str, path: &str, hash: &str) -> Result<(), String> {
+        match self.expected.iter().find(|u| u.property == property) {
+            Some(planned) if planned.sha256 == hash => Ok(()),
+            _ => Err(format!(
+                "{path} changed after the plan was made; run rollout plan again"
+            )),
         }
     }
 
@@ -1825,11 +2061,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let pending = std::mem::take(&mut work.pending);
         let mut waiting = Vec::new();
         for mut file in pending {
-            file.previous = self
-                .state
-                .resource(&address)
-                .and_then(|r| r.files.get(&file.property))
-                .map(|binding| binding.remote_id.clone());
+            // What Roblox had for the file before the upload is what the plan read live, not what
+            // state remembers: state may be behind Roblox.
+            file.live = self
+                .expected
+                .iter()
+                .find(|u| u.property == file.property)
+                .map_or(LiveFile::Unread, |u| u.live.clone());
             match file.identity {
                 Some(_) => self.bind_file(&address, file, result, work),
                 None if definition
@@ -1990,24 +2228,32 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 &mut self.warnings,
             );
             match observed {
-                // The identity Roblox still reports is the one from before the upload: there is
-                // no evidence the new file reached it, so nothing is recorded for it.
-                Observed::Known(Value::String(identity))
-                    if !identity.is_empty()
-                        && file.previous.as_deref() == Some(identity.as_str()) =>
-                {
-                    unconfirmed(
-                        result,
-                        &file.property,
-                        format!(
-                            "uploaded, but Roblox still reports the previous file (identity {identity}), so the upload was not recorded"
-                        ),
-                    );
-                }
                 Observed::Known(Value::String(identity)) if !identity.is_empty() => {
-                    file.identity = Some(identity);
-                    let address = result.address.clone();
-                    self.bind_file(&address, file, result, work);
+                    match &file.live {
+                        // What the plan read before the upload is the only thing the read after
+                        // it can be compared with. Without it, any identity could be the old
+                        // file's.
+                        LiveFile::Unread => unconfirmed(
+                            result,
+                            &file.property,
+                            "uploaded, but the plan could not read the file's identity before the upload, so the identity read now cannot be told from the old file's; nothing was recorded"
+                                .to_owned(),
+                        ),
+                        // The identity Roblox still reports is the one from before the upload:
+                        // there is no evidence the new file reached it.
+                        LiveFile::Identity(before) if *before == identity => unconfirmed(
+                            result,
+                            &file.property,
+                            format!(
+                                "uploaded, but Roblox still reports the previous file (identity {identity}), so the upload was not recorded"
+                            ),
+                        ),
+                        LiveFile::Identity(_) | LiveFile::Absent => {
+                            file.identity = Some(identity);
+                            let address = result.address.clone();
+                            self.bind_file(&address, file, result, work);
+                        }
+                    }
                 }
                 _ => unconfirmed(result, &file.property, NO_IDENTITY_REASON.to_owned()),
             }

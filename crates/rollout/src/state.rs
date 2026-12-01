@@ -362,10 +362,9 @@ fn print_state(env: &str, state: &State, out: &mut dyn Write) {
         (true, true) => writeln!(out, "state for {env}: serial {}", state.serial),
     };
 
-    if state.resources.is_empty() {
-        return;
+    if !state.resources.is_empty() {
+        let _ = writeln!(out);
     }
-    let _ = writeln!(out);
     for (address, resource) in &state.resources {
         let _ = writeln!(out, "{address}  ->  {}", resource.id);
         for (property, binding) in &resource.files {
@@ -381,6 +380,24 @@ fn print_state(env: &str, state: &State, out: &mut dyn Write) {
                 binding.remote_id
             );
         }
+    }
+    if !state.pending.is_empty() {
+        let _ = writeln!(out);
+        let _ = writeln!(
+            out,
+            "pending creates (started, and the outcome was not recorded; a plan does not create these again):"
+        );
+        for (address, entry) in &state.pending {
+            if entry.at.is_empty() {
+                let _ = writeln!(out, "{address}");
+            } else {
+                let _ = writeln!(out, "{address}  since {}", entry.at);
+            }
+        }
+        let _ = writeln!(
+            out,
+            "If one exists on Roblox, adopt it with rollout state bind <address> <id>; if it does not, clear it with rollout state unbind <address>."
+        );
     }
 }
 
@@ -766,6 +783,13 @@ async fn run_bind(
                 "Bound {} to {} in state for {env}. Add it to rollout.yml, then run rollout plan to see how it differs.",
                 args.address, bound.id
             );
+            if bound.cleared_pending {
+                let _ = writeln!(
+                    out,
+                    "The create of {} that a run started and did not record is cleared.",
+                    args.address
+                );
+            }
             0
         }
         Err(error) => report_bind_error(error, env, err),
@@ -785,6 +809,14 @@ async fn run_unbind(
     let lock_owner = format!("rollout-{}-{now}", std::process::id());
     let options = write_options(now, &written_by, &written_at, &lock_owner);
     match rollout_state::unbind_binding(store, &args.address, &options).await {
+        Ok(forgot) if forgot.id.is_empty() && forgot.cleared_pending => {
+            let _ = writeln!(
+                out,
+                "Cleared the create of {} that a run started and did not record, in state for {env}. Nothing on Roblox was changed. The next plan offers to create it again.",
+                args.address
+            );
+            0
+        }
         Ok(forgot) => {
             let _ = writeln!(
                 out,

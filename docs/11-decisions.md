@@ -44,6 +44,9 @@ Choices made while writing this plan. None has been confirmed. Each is small eno
 | Marks carry a verification level: documented, probed or verified | [09](09-verification.md) | The document is wrong often enough that an untested mark should look different. |
 | Reads ship before writes for every resource | [10](10-roadmap.md) | Decision 7 applied to the schedule. |
 | No pass-through `extra` fields; a field rollout does not know is added as a property in a project patch | [05](05-resources.md) | A field written without being read cannot be compared or confirmed, against decision 7. A patch adds the property with its read, and needs no release either. |
+| The plan reads the live identity of every file it may upload, also when the local file's hash already shows a change | [13](13-resource-definitions.md) | An upload can then be confirmed only against what Roblox had just before it. The price is a read the plan could otherwise skip. |
+| An order that would name an item with no evidence that it exists is skipped whole | [13](13-resource-definitions.md) | Sending the rest would write an order the project did not ask for. |
+| State records the creates an apply has started, before it makes them | [06](06-state.md) | A run cut off between a create and the save of its ID would otherwise create the item again, and most of Roblox's items cannot be deleted. The price is one more save in each apply that creates something. |
 | A field missing from a response is unknown, not unset, unless its definition says Roblox omits it when unset | [13](13-resource-definitions.md) | Decision 7 again. A renamed field would otherwise read as "not set", and rollout would write the property on every apply without ever being able to confirm it. The cost is one line in a definition for each field Roblox really does omit. |
 
 ## Open

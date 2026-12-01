@@ -605,6 +605,7 @@ mod json_tests {
                 skipped: vec![],
                 desired: vec![],
                 live: vec![],
+                uploads: vec![],
             }],
             orders: vec![],
             warnings: Default::default(),
@@ -649,6 +650,7 @@ mod json_tests {
                 }],
                 desired: vec![],
                 live: vec![],
+                uploads: vec![],
             }],
             orders: vec![],
             warnings: Default::default(),
@@ -715,6 +717,7 @@ mod order_text_tests {
             skipped: vec![],
             desired: vec![],
             live: vec![],
+            uploads: vec![],
         }
     }
 
@@ -875,6 +878,7 @@ mod doubt_tests {
             skipped: vec![],
             desired: vec![],
             live: vec![],
+            uploads: vec![],
         }
     }
 
@@ -1036,6 +1040,7 @@ mod caution_tests {
             skipped: vec![],
             desired: vec![],
             live: vec![],
+            uploads: vec![],
         }
     }
 

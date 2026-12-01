@@ -80,6 +80,17 @@ pub(crate) fn together(
             if group.iter().any(|(n, _)| *n == listed) {
                 continue;
             }
+            // A property the plan could not read is refused before anything else is considered:
+            // a file the project sets is no exception, since what the plan could not check is
+            // not something to send along.
+            if known.unread.contains(&listed) {
+                return Err(Refused {
+                    reason: format!(
+                        "{listed} must be sent with it, and its live value could not be read"
+                    ),
+                    in_plan: true,
+                });
+            }
             let set = known.desired.iter().find(|(n, _)| *n == listed);
             if is_file(definition, &listed) {
                 match set {
@@ -94,14 +105,6 @@ pub(crate) fn together(
                     }
                 }
                 continue;
-            }
-            if known.unread.contains(&listed) {
-                return Err(Refused {
-                    reason: format!(
-                        "{listed} must be sent with it, and its live value could not be read"
-                    ),
-                    in_plan: true,
-                });
             }
             let found = set
                 .or_else(|| known.live.iter().find(|(n, _)| *n == listed))

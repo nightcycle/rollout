@@ -170,6 +170,8 @@ struct SpyStore {
     locks_at_write: Arc<Mutex<Vec<Option<LockRecord>>>>,
     /// A lock to put in place of the run's after its next write, as if another run took it.
     steal_after_write: Arc<Mutex<Option<LockRecord>>>,
+    /// How many writes pass before `steal_after_write` takes effect.
+    writes_before_steal: Arc<Mutex<usize>>,
 }
 
 impl SpyStore {
@@ -182,6 +184,7 @@ impl SpyStore {
             on_create_lock: Arc::default(),
             locks_at_write: Arc::default(),
             steal_after_write: Arc::default(),
+            writes_before_steal: Arc::default(),
         }
     }
 
@@ -213,7 +216,17 @@ impl StateStore for SpyStore {
                 .push((self.transport.requests().len(), state.clone()));
             let lock = self.inner.read_lock().await?;
             self.locks_at_write.lock().unwrap().push(lock);
-            let stolen = self.steal_after_write.lock().unwrap().take();
+            // The writes to let through first: the first save of an apply with creates only writes
+            // down what it is about to create.
+            let stolen = {
+                let mut wait = self.writes_before_steal.lock().unwrap();
+                if *wait > 0 {
+                    *wait -= 1;
+                    None
+                } else {
+                    self.steal_after_write.lock().unwrap().take()
+                }
+            };
             if let Some(other) = stolen {
                 self.inner.delete_lock().await?;
                 self.inner.create_lock(&other).await?;
@@ -658,19 +671,23 @@ async fn create_sends_a_form_binds_before_any_other_call_and_records_the_file() 
     let update = form_text(&writes[1]);
     assert!(update.contains("name=\"price\"\r\n\r\n100"), "{update}");
 
-    // The ID was saved after the POST and before the PATCH.
+    // The pending create was saved before the POST, the ID after the POST and before the PATCH.
     let saved = h.store.writes();
-    assert_eq!(saved.len(), 2);
-    assert_eq!(saved[0].0, 1, "the first save came after exactly the POST");
-    assert_eq!(saved[0].1.resource("passes.vip").unwrap().id, "555");
-    assert!(saved[0].1.resource("passes.vip").unwrap().files.is_empty());
-    assert_eq!(report.state_saves, 2);
+    assert_eq!(saved.len(), 3);
+    assert_eq!(saved[0].0, 0, "the first save came before any request");
+    assert!(saved[0].1.is_pending("passes.vip"));
+    assert!(saved[0].1.resource("passes.vip").is_none());
+    assert_eq!(saved[1].0, 1, "the second save came after exactly the POST");
+    assert_eq!(saved[1].1.resource("passes.vip").unwrap().id, "555");
+    assert!(!saved[1].1.is_pending("passes.vip"));
+    assert!(saved[1].1.resource("passes.vip").unwrap().files.is_empty());
+    assert_eq!(report.state_saves, 3);
 
     let hash = file_sha256(&h.dir.join("icon.png")).unwrap();
     let binding = &h.state.resource("passes.vip").unwrap().files["icon"];
     assert_eq!(binding, &FileBinding::new(&hash, "9001", false));
     assert_eq!(
-        saved[1].1.resource("passes.vip").unwrap().files["icon"],
+        saved[2].1.resource("passes.vip").unwrap().files["icon"],
         *binding
     );
     h.assert_unlocked().await;
@@ -699,9 +716,12 @@ async fn create_without_an_id_in_the_response_fails_and_binds_nothing() {
     );
     assert!(r.written.is_empty());
     assert!(!report.succeeded());
+    // The create was made and its ID is unknown: nothing is bound, and the address stays pending
+    // for a person to adopt the item.
     assert!(h.state.resources.is_empty());
-    assert_eq!(report.state_saves, 0);
-    assert!(h.store.writes().is_empty());
+    assert!(h.state.is_pending("passes.vip"));
+    assert_eq!(report.state_saves, 1);
+    assert_eq!(h.store.writes().len(), 1);
     h.assert_writes(&[(Method::Post, PASS_ROOT)]);
     h.assert_unlocked().await;
     assert_clean(&report);
@@ -812,6 +832,7 @@ async fn apply_still_skips_a_create_of_a_kind_that_has_none_when_the_plan_asks_f
                 skipped: Vec::new(),
                 desired: vec![("name".to_owned(), json!("VIP"))],
                 live: Vec::new(),
+                uploads: Vec::new(),
             }],
             orders: Vec::new(),
             warnings: Warnings::new(),
@@ -2100,7 +2121,8 @@ async fn a_long_apply_renews_its_lock_and_finishes() {
             .all(|r| r.outcome == Outcome::Created)
     );
     let locks = h.store.locks_at_write.lock().unwrap().clone();
-    assert_eq!(locks.len(), 3);
+    // One save for the pending creates, then one for each of the three.
+    assert_eq!(locks.len(), 4);
     let expiries: Vec<u64> = locks
         .iter()
         .map(|l| l.clone().unwrap().expires_at)
@@ -2108,6 +2130,7 @@ async fn a_long_apply_renews_its_lock_and_finishes() {
     assert!(expiries[0] > NOW + 600, "{expiries:?}");
     assert!(expiries[1] > expiries[0], "{expiries:?}");
     assert!(expiries[2] > expiries[1], "{expiries:?}");
+    assert!(expiries[3] > expiries[2], "{expiries:?}");
     let log = h.store.log();
     let renewals = log.iter().filter(|l| *l == "replace_lock").count();
     assert!(renewals > 0, "no renewal was made: {log:?}");
@@ -2151,6 +2174,9 @@ async fn a_short_apply_makes_no_renewal() {
 async fn a_lock_taken_away_mid_run_stops_before_the_next_write() {
     let mut h = Harness::new("lock_lost");
     route_pass_creates(&h, &["555"]);
+    // The first save writes down the creates to come; the lock is taken after the second, which
+    // records the first pass.
+    *h.store.writes_before_steal.lock().unwrap() = 1;
     *h.store.steal_after_write.lock().unwrap() = Some(LockRecord {
         owner: "other".to_owned(),
         acquired_at: NOW,
@@ -2175,7 +2201,7 @@ async fn a_lock_taken_away_mid_run_stops_before_the_next_write() {
     assert_eq!(find(&report, "passes.c").outcome, Outcome::Skipped);
     // Only the first pass was created, and it was saved.
     h.assert_writes(&[(Method::Post, PASS_ROOT)]);
-    assert_eq!(report.state_saves, 1);
+    assert_eq!(report.state_saves, 2);
     assert_eq!(h.state.resource("passes.a").unwrap().id, "555");
     assert!(h.state.resource("passes.b").is_none());
     // The other run's lock was left alone.

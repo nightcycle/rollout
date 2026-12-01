@@ -246,13 +246,23 @@ async fn the_change_is_skipped_naming_the_listed_property_when_it_is_in_neither_
     env.transport
         .route_json(Method::Get, LEGACY_READ, 200, live(false, Value::Null));
     let project = json!({"gizmo": {"forSale": true}});
+    // The plan says so: a change that cannot be sent is not offered on every run.
+    let planned = run_plan(&env, &gizmo(), project.clone(), &State::new()).await;
+    assert!(!planned.has_changes());
+    assert_eq!(planned.resources[0].action, Action::None);
+    let skip = &planned.resources[0].skipped[0];
+    assert_eq!(skip.name, "forSale");
+    assert_eq!(
+        skip.reason,
+        "cost must be sent with it, and its live value could not be read"
+    );
     let applied = run_apply(&env, &gizmo(), project, State::new()).await;
     let found = result(&applied, "gizmo");
-    assert_eq!(found.outcome, Outcome::Skipped, "{found:?}");
+    assert_eq!(found.outcome, Outcome::Unchanged, "{found:?}");
     assert_eq!(found.skipped.len(), 1, "{:?}", found.skipped);
     assert_eq!(found.skipped[0].name, "forSale");
     assert!(
-        found.skipped[0].reason.contains("`cost`"),
+        found.skipped[0].reason.contains("cost"),
         "{}",
         found.skipped[0].reason
     );
