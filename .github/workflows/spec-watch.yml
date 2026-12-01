@@ -60,7 +60,9 @@ jobs:
           curl --fail --silent --show-error --location "https://raw.githubusercontent.com/Roblox/creator-docs/$NEW_COMMIT/content/en-us/reference/cloud/openapi.json" --output "$RUNNER_TEMP/spec-openapi.json"
           test -s "$RUNNER_TEMP/spec-openapi.json"
 
-      - uses: dtolnay/rust-toolchain@stable
+      # Pinned to the toolchain the workspace was built and tested with (`rust-version` in
+      # Cargo.toml). CI denies warnings, and each new clippy adds lints: raise both together.
+      - uses: dtolnay/rust-toolchain@1.90.0
         if: steps.upstream.outputs.changed == 'true'
       - uses: Swatinem/rust-cache@v2
         if: steps.upstream.outputs.changed == 'true'
