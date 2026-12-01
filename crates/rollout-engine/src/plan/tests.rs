@@ -637,3 +637,26 @@ async fn to_json_has_a_stable_shape() {
     assert_eq!(value["resources"][1]["action"], "create");
     assert_eq!(value["resources"][1]["id"], Value::Null);
 }
+
+#[tokio::test]
+async fn an_invalid_later_section_is_reported_before_any_call() {
+    // The experience section is valid and would need a read. The passes section, which comes
+    // later, is invalid. The whole project must be checked before the first request.
+    let (client, transport) = client();
+    let error = run(
+        &client,
+        &["experience", "pass"],
+        json!({
+            "experience": {"visibility": "public"},
+            "passes": {"vip": {"price": "a lot"}}
+        }),
+        &bound("passes.vip", "555"),
+    )
+    .await
+    .unwrap_err();
+    match error {
+        EngineError::Invalid { location, .. } => assert_eq!(location, "passes.vip.price"),
+        other => panic!("expected Invalid, got {other:?}"),
+    }
+    assert!(transport.requests().is_empty());
+}

@@ -451,8 +451,8 @@ pub async fn plan<T: Transport, C: Clock>(
         }
     }
 
-    let mut warnings = Warnings::new();
-    let mut resources = Vec::new();
+    // First pass: read and check the whole project. No call is made until every section is valid.
+    let mut checked = Vec::with_capacity(input.definitions.len());
     for definition in input.definitions {
         let section_key = if definition.singleton {
             definition.kind.as_str()
@@ -463,19 +463,11 @@ pub async fn plan<T: Transport, C: Clock>(
 
         if definition.singleton {
             let desired = parse_desired(definition, section_key, section)?;
-            resources.push(
-                plan_existing(
-                    client,
-                    definition,
-                    section_key,
-                    input.universe,
-                    &desired,
-                    None,
-                    input,
-                    &mut warnings,
-                )
-                .await?,
-            );
+            checked.push((
+                definition,
+                section_key,
+                vec![(String::new(), section_key.to_owned(), desired)],
+            ));
             continue;
         }
 
@@ -495,7 +487,35 @@ pub async fn plan<T: Transport, C: Clock>(
             let desired = parse_desired(definition, &address, value)?;
             parsed.push((label.clone(), address, desired));
         }
-        for (_, address, desired) in &parsed {
+        checked.push((definition, section_key, parsed));
+    }
+
+    // Second pass: read live values and compare.
+    let mut warnings = Warnings::new();
+    let mut resources = Vec::new();
+    for (definition, section_key, parsed) in &checked {
+        let definition = *definition;
+        let section_key = *section_key;
+        if definition.singleton {
+            for (_, address, desired) in parsed {
+                resources.push(
+                    plan_existing(
+                        client,
+                        definition,
+                        address,
+                        input.universe,
+                        desired,
+                        None,
+                        input,
+                        &mut warnings,
+                    )
+                    .await?,
+                );
+            }
+            continue;
+        }
+
+        for (_, address, desired) in parsed {
             match input.state.resource(address) {
                 None => resources.push(plan_create(definition, address, desired, input)?),
                 Some(bound) => resources.push(
