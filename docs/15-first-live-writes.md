@@ -1,6 +1,8 @@
 # The first live writes
 
-Nothing rollout writes has been run against Roblox. Every write is built and passes its tests against a simulated Roblox, and every written field exists in Roblox's published document, but that is not the same as working. This page says exactly what the director will do in the sandbox experience once the project owner allows it, so the owner can see what they are agreeing to.
+**Run on 2026-12-01**, with the owner's go-ahead: steps 1 to 19. What happened at each is in [09-verification.md](09-verification.md), under "First live writes on 2026-12-01". Steps 20 and 21 wait for the owner: a second account's user ID, and a plugin's ID. The rest of this page is the plan as it was agreed, kept for the record.
+
+When this was written, nothing rollout writes had been run against Roblox. Every write is built and passes its tests against a simulated Roblox, and every written field exists in Roblox's published document, but that is not the same as working. This page says exactly what the director will do in the sandbox experience once the project owner allows it, so the owner can see what they are agreeing to.
 
 ## What is being asked
 
@@ -51,6 +53,8 @@ If the document is right about steps 16 and 17, ordering and deleting the source
 ## What is left behind
 
 One pass and one product off sale, one disabled badge, one archived image, a new place version with unchanged content, one deleted dashboard, and possibly a new icon. Everything else is removed or put back.
+
+As it turned out: no dashboard was created and the icon was not changed, both refused. Two things are left that the plan did not foresee: **one thumbnail** on the sandbox's page, uploaded by the second route of step 17, which no documented call can delete for the source language (it can be deleted in Creator Hub); and **a Twitch link** on the sandbox, which rollout could not unset until a fix made the same day.
 
 ## What is not done
 
