@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 09:48
+Last updated: 2026-12-01 10:19
 
 ## Progress
 
@@ -49,8 +49,9 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Tests through the engine and the binary for the `icon` kind, which has tests of its definition only, with fixes for whatever they show | Claude Sonnet | M8 | 09:48 |
-| A second audit, read-only: the document's words and its documented errors, for every call any definition makes. The first audit read the schemas; the last two defects were in the words. | Codex | M5 | 09:48 |
+| Two defects the document's words showed: a translation's name and description must go in separate calls (the document refuses two entries for one language), and an asset's file identity must be kept up to date when its name changes (its revision moves on any change). Specified in `docs/13`, marked as not built. | Claude Sonnet | M5 | 10:19 |
+
+Queued behind it, briefed: `caution` (a sentence from the document on what else a change does, printed in the plan), an enum value Roblox sets and refuses when written, and `sent-with` (a property that must travel with another).
 
 ## Next
 
@@ -99,6 +100,8 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01,
 - **The spec does not say which asset types an upload accepts.** The definition lists all ninety, and Roblox will refuse some.
 - **Roblox lists the source language as a supported language, with the experience's own name as its translation.** Seen live. The two localization kinds leave it out of their lists. A project that names the source language under `languages` or `translations` anyway will be planned as a create on every run.
 - **The dashboards API seems to leave out fields at their default.** Seen live: with no dashboards, the list has no `dashboards` field. An unpinned dashboard's `isPinned` or an empty description may therefore read as unknown, and stay unmanaged, until a live dashboard shows which fields to mark.
+- **Limits the document states in words are not checked.** A description of at most 1000 characters, an icon of at most 5 MB, names that must be unique, counts of at least 1: the document gives them in descriptions, not in its schemas, so the plan does not check them and Roblox refuses at apply. `docs/09-verification.md` lists them.
+- **Workers share two build directories.** `target/w-a` for the Claude worker and `target/w-b` for Codex. A directory per task filled the disk at 81 GB on 2026-12-01. Delete `target/w-*` when no worker is running.
 - **The same list is requested once for each kind that reads it.** The three kinds of translator make three identical requests, and an import reads the source language four times. Correct, and wasteful; identical reads are not shared across kinds.
 - **A config repository with nothing published answers 404.** Seen live. Its first publish is planned as a create, with the same two calls as an update; whether Roblox accepts that, and whether the sandbox needs some enrolment for configs, is untested.
 - **A secret's value cannot be written.** Roblox wants it encrypted with the experience's public key, and rollout has no encryption yet. The definition leaves the value out, so rollout cannot create a secret, only change the domain of one that exists and delete one. Adding the encryption means a new dependency, which is the owner's call.
