@@ -1,12 +1,49 @@
 # Remaining resources: pinned-spec survey
 
-This survey covers **32 resource units**: six icon/thumbnail rows, seven asset units (upload/metadata, versions, archive/restore, Store listing, permissions, quota and named aliases), six localization rows, the missing secret-value write, and the twelve remaining “Other experience resources” rows. Combined README rows stay combined. **2 fit the definition format today**, **10 fit apart from the named properties/cases**, and **20 do not fit**. These are format assessments, not verified API coverage: archive/restore is a property pair on the future asset kind; quota is read-only. “Today” means the expressive contract in [13-resource-definitions.md](13-resource-definitions.md), including proposed writes, not a claim that every executor feature has shipped.
+This survey follows the original **32 resource units**: six icon/thumbnail rows, seven asset units, six localization rows, the missing secret-value write, and twelve other experience resources. It is updated against the format and definitions on **2026-12-01, at 18 registered kinds**. The standings are **3 built, 14 partly built, 2 fits now, 4 needs more, 6 waits on the owner, and 3 not possible**. These are implementation and format assessments, not verified API coverage.
 
-Inference: the highest-reach work is dependent call workflows, structured collections, response selection/joining, caller-chosen/adopted identity, and composite identity/parent context. Asynchronous polling, explicit write-only inputs, desired properties in query parameters, root JSON booleans/arrays, multipart JSON fields, offset pagination and full-body write groups finish particular families. The final tables count resources helped by each extension; counts overlap and **do not mean resources fully enabled by that extension alone**. Missing APIs or unreadable secrets/permissions cannot be repaired by syntax, and live data (entries, queues, bans) needs a different ownership model from configuration.
+“Built” names implemented settings in a registered kind; the row names any omitted reporting fields or deliberate limits. “Partly built” names the implemented subset and what remains. The survey was reread at 18 kinds; the translators (§19) and the plugin (§32) were registered straight after, making 22. “Fits now” means the stated resource can be expressed under [13-resource-definitions.md](13-resource-definitions.md), including its contract rules, without a format addition. Owner decisions and missing APIs take precedence over mechanical fit. All fit judgments and priorities are inferences.
 
-**Evidence and notation.** Offline inspection on 2026-12-01: [spec/openapi.json](../spec/openapi.json), loaded with `rollout_overlay::load_spec(None)` into `rollout_spec::Spec` (958 merged operations, both built-in overlays applied). Scratch Rust export and `python -I` exploration stayed under ignored `target/w-survey/`. Every operation row uses the merged `Operation::id`; credentials are the union of each `Operation::transports` auth flags (`api_key`, `cookie`, `is_public()`), and scopes are deduplicated from key-capable transports. Key/cookie together means alternatives, not both required. Some transports also advertise OAuth2; the requested column reports key/cookie/public only. Public is an auth result, never inferred from GET. Missing annotations say “the spec does not say”; a rate on one transport does not establish a rate on an unannotated cookie twin. No credentials, network, live API or `rollout` binary were used; no coverage mark is upgraded.
+## Where each resource stands
 
-Source/target names are in each operations table. `item` means the selected list item. `—` means no binding in this contract. “Write-only” includes non-readable action inputs; “read-only” means no supported write here. `*`, `{key}`, brace alternatives and “same pointers” in property tables are **survey notation**, not executable RFC 6901: expand literal alternatives into separate properties; dynamic arrays/maps need the stated extension. The root pointer is empty (`target:`), never `/`, which names an empty-string member. Path/query bindings are marked where no `target:/pointer` exists. No new `flags` property is proposed: these collections use arrays/maps, not fixed named boolean members. All fit judgments, identity/label suggestions and priority recommendations are inferences. Missing operations means absent from this pinned contract, not a claim about undocumented Roblox behavior.
+| Section | Standing | What remains |
+|---|---|---|
+| 1. Experience icon | partly built | `experience.icon` uploads and imports the source-language icon. Other languages, icon deletion and moderation-state reporting are left out of that singleton; a language-labelled icon kind fits now. |
+| 2. Thumbnail images | partly built | `thumbnail` creates, replaces, imports and removes source-language images. Managing all languages in one reusable kind still needs nested-list traversal that retains each parent language beside the image ID. |
+| 3. Thumbnail order | partly built | `thumbnail.order` sends source-language image IDs in project order, converting them to integers. Per-language ordering across the whole nested list is left out because the kind retains only the source language. |
+| 4. Thumbnail alt text | partly built | `thumbnail.altText` reads and writes source-language alt text. All-language coverage needs the same retained language context as thumbnail images; the alt-text body already fits. |
+| 5. Video thumbnails | not possible | The API has no operation to attach, update or remove a video in this media collection. A filtered read-only report fits, but neither video ID field is required by the schema. |
+| 6. Homepage thumbnails | needs more | Needs repeated binary parts, selection of upload-result map entries by filename/operation ID, polling on a non-boolean status, and projection of personalization thumbnail objects to an ID list. Ordinary `wait` and a `json` property do not express those transformations. |
+| 7. Asset upload and metadata | partly built | `asset` implements ordinary upload, metadata updates, file import and async completion. Experience ownership, version publication and configurable upload controls are not defined; chunk uploads need slicing, checksums, returned-URL requests and ETag capture. |
+| 8. Asset versions and rollback | partly built | `asset.file` uploads a new revision and imports its current revision. History, individual historical downloads and rollback are not defined; path-suffix extraction and an explicit rollback action are still missing. |
+| 9. Asset archive and restore | built | `asset.state` selects archive or restore with `write-when`. Removing an asset from the project only forgets it; that deliberate choice leaves no archive/restore setting unimplemented. |
+| 10. Creator Store listing | needs more | Needs extraction of the bare product ID from the create response's resource path. Adopted products and asset metadata fit using context, `json`, multipart documents, masks and `wait`; new product identity must not be guessed from the asset ID. |
+| 11. Asset permissions | not possible | The API grants permissions but provides no permission read or revoke operation. JSON lists and `failed` can express a grant request/result, but cannot make permission ownership readable. |
+| 12. Asset upload quota | fits now | The read-only quota report fits today with a list-only kind, cursor pagination, `/path` as ID and `item` properties. The user ID must be supplied as fixed context, or by a parent that supplies it. |
+| 13. Named asset aliases | not possible | Alias resolution exists, but the API has no list/create/update/delete contract and no readable target-ID schema. The definition format cannot fill those API gaps. |
+| 14. Source language | built | `experience.sourceLanguage` reads the code and writes it through a query parameter. The descriptive `name` and `nativeName` fields are not exposed; they are read-only labels and need only bindings. |
+| 15. Supported languages | partly built | `language` manages `Language` memberships, excluding the source language. `Locale` entries are left out deliberately; a separate filtered kind can express them without a composite-ID extension. |
+| 16. Translated experience name and description | built | `translation` manages names and descriptions by language code, excluding the source language. `updateType` is a request control, not a missing setting; removal blanks both fields because the API has no documented delete/reset. |
+| 17. Automatic translation settings | partly built | `language` implements all three per-language switches using shared sources and `$id` selection. Table settings and quota/eligibility reporting are left out; the spec does not say whether the table-settings POST is a harmless read. |
+| 18. Localization table entries | needs more | Needs compound entry identity with its components available to writes, locale-keyed comparison and deletion changesets, and paginated table contents read as a whole if authored as one document. A file-based variant also needs file contents decoded into request JSON. |
+| 19. Translator roles | built | `translator`, `translatorGroup` and `translatorGroupRole` grant and revoke the role for a user, a group and a role within a group, using `id: label`, `list.where`, typed `fixed`, and create/remove calls. One kind for each type, because their IDs can collide in Roblox's one list. |
+| 20. Secret value (only the missing write support) | waits on the owner | “May rollout add a cryptography dependency, to encrypt a secret's value?” `secret` already manages domain/removal; the missing write requires protected sealed-box encryption and is not readable desired state. |
+| 21. Configs | partly built | `config` replaces published entries and conditional rules through draft overwrite followed by immediate publish. Revision history/restore, draft reset and configurable publish options are left out; history needs offset paging, and entry descriptions have no writer. |
+| 22. Experiments | needs more | Needs offset pagination, `wait` on removal, and state-guarded actions with inputs such as the completion variant ID. JSON variants, ordinary async create/update and whole-body PATCH already fit. |
+| 23. Data store entries | waits on the owner | “How far should rollout manage data that changes while a game runs: data store entries, memory stores, bans, ad campaigns?” A fixed store/scope now fits CRUD, but runtime ownership must be decided first. |
+| 24. Ordered data store entries | waits on the owner | “How far should rollout manage data that changes while a game runs: data store entries, memory stores, bans, ad campaigns?” Numeric CRUD in a fixed store/scope fits; increment and ownership of live scores remain separate decisions. |
+| 25. Memory store items | waits on the owner | “How far should rollout manage data that changes while a game runs: data store entries, memory stores, bans, ad campaigns?” Maps have readable values, but relative TTL and stateful queue reads do not define stable reconciled settings. |
+| 26. User restrictions (bans) | waits on the owner | “How far should rollout manage data that changes while a game runs: data store entries, memory stores, bans, ad campaigns?” Bans need an explicit moderation policy; import still needs the restriction ID extracted from its resource path. |
+| 27. Matchmaking attributes and scoring configurations | partly built | `playerAttribute`, `serverAttribute` and `scoringConfiguration` cover attributes and built-in weights. Custom signals and place assignments are left out because their reads are maps requiring dynamic key selection; symbolic references also need dependency resolution. |
+| 28. Game events | partly built | `event` covers scalar fields, category/thumbnail JSON arrays and deletion. Group hosting is left out because `/host/hostId` can name a user or a group; a separate group-filtered kind can use the existing format. |
+| 29. Analytics alerts and custom dashboards | partly built | `analyticsAlert` covers scalar conditions, filters, breakdowns and webhook receiver JSON. Dashboards are not defined but their inline documents and fresh concurrency tokens fit now; decoding a separate JSON file is optional missing authoring support. |
+| 30. Log attribute rules | partly built | `logAttributeRule` manages existing `CreatorCreated` rules, including per-rule order and deletion. Create lacks a returned ID or documented unique discovery key; ignore is omitted because it moves the rule out of that filtered list. |
+| 31. Ad campaigns and creatives | waits on the owner | “How far should rollout manage data that changes while a game runs: data store entries, memory stores, bans, ad campaigns?” Campaigns still need append-aware writes, scheduled-effect confirmation, request-bound idempotency and spending controls beyond Robux. |
+| 32. Plugins as a deploy target | partly built | `plugin` manages the name, description and comment setting of a plugin adopted by its ID. Icon writing lacks a read identity, content updating lacks documented Plugin support, and owner inventory is not established. |
+
+**Evidence and notation.** Offline inspection on 2026-12-01: [spec/openapi.json](../spec/openapi.json), with all five patches under [overlays/](../overlays/) applied; all 22 resource definitions; [13-resource-definitions.md](13-resource-definitions.md) in full; the parser and contract check in [rollout-resources](../crates/rollout-resources/src/); and [STATUS.md, “Waiting on the project owner”](STATUS.md#waiting-on-the-project-owner). There are 958 merged operations. Operation rows combine the credentials and key scopes of their transports; key/cookie means alternatives, not both required. Some transports also advertise OAuth2. Public is an auth result, never inferred from GET. Missing annotations say “the spec does not say”; a rate on one transport does not establish a rate on an unannotated cookie twin. No credentials, network, live API, cargo or rollout binary were used; no coverage mark is upgraded. Contract fit is checked by inspection here, not a new test run.
+
+Source/target names are in each operations table. `item` means the selected list item. `—` means no binding in this contract. “Write-only” includes action inputs; “read-only” means no supported write here. The property tables retain the original field inventory and type suggestions: their “No current … type” and “unsupported” notes are superseded by the dated fit paragraphs. `*`, `{key}`, brace alternatives and “same pointers” are **survey notation**, not executable pointers; expand literal alternatives into properties, and use `json` only where a field is read and written whole. A read's empty pointer names the whole source. For writes, docs/13 now gives `target:/` the special meaning “this property's value is the whole body”; indexed pointers build root lists. Path/query bindings in the inventories are descriptive; the dated paragraphs name their current syntax. Missing operations means absent from this pinned contract, not a claim about undocumented Roblox behavior.
 
 ## 1. Experience icon
 
@@ -29,7 +66,7 @@ Source/target names are in each operations table. `item` means the selected list
 | image | file | item:/imageId | upload:/Files | Identity-only read; rendered URL at item:/imageUrl |
 | state | enum: Approved, PendingReview, UnAvailable, Rejected, Error | item:/state | — | Read-only |
 
-**Fits the format today?** yes, apart from named properties. Existing-language image updates and deletion fit. Creating a new language icon needs a caller-chosen identity: upload returns an empty object, not an ID. Import needs a URL from the selected list item; file imports can only make another call and follow a fixed response pointer. A singleton alternative needs language selection in `/data`, not `/data/0`. These need selection, caller-chosen identity and selected-item download support.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) partly. `experience.icon` uses `context.language`, an array selection step, multipart upload and a selected download URL. A separate icon kind can cover every language with `id: label`, `list.id: /languageCode`, `item:/imageId`, `import.url: item:/imageUrl` and upload/remove paths using `$id`; the empty upload response is no longer a blocker. Moderation state is a read-only enum. These additions need definitions, not a format extension; the current singleton has no icon-delete target.
 
 **Risks.** The spec does not say whether deleting an icon restores a fallback or whether the upload spends Robux. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -56,7 +93,7 @@ Source/target names are in each operations table. `item` means the selected list
 | languageCode | string | images:/data/*/languageCode | path:languageCode | Parent identity |
 | state | enum: Approved, PendingReview, UnAvailable, Rejected, Error | images:/data/*/mediaAssets/*/state | — | Read-only |
 
-**Fits the format today?** no. A list must flatten nested language/media arrays while retaining the language for later calls; the language and image ID must both remain addressable. The file import must use the selected item URL. There is an upload and delete, but no in-place replacement operation: inference, replacing an image means create then remove and preserve its order through the order call.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) partly. `thumbnail` selects the source language with `context` and `list.items`, reads from `item`, imports `item:/mediaAssetUrl`, and uses `recreate` for create-before-remove replacement. A fixed additional language can use the same format. Enumerating every language in one kind still needs traversal of the outer language list with its language code retained for each inner image and its later path parameters; the current list selects one array, and context is shared across the kind.
 
 **Risks.** The spec does not say whether deletion is recoverable or whether uploads cost Robux. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -79,7 +116,7 @@ Source/target names are in each operations table. `item` means the selected list
 |---|---|---|---|---|
 | mediaAssetIds | No current collection type; ordered integers | images:/data/*/mediaAssets/*/mediaAssetId | order:/mediaAssetIds | Write IDs are integers; list IDs are strings |
 
-**Fits the format today?** no. An ordered collection of IDs is not a `flags` value. It needs projection of the selected language’s media IDs, string-to-integer conversion, and one collection-level call carrying the desired sequence after uploads/removals. The order write says “List of thumbnail ids in desired order”; it does not explicitly require every existing ID, so completeness must be resolved before apply.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) partly. The `thumbnail` kind's `order` target writes `/mediaAssetIds` with `type: integer`, after creates, replacements and removals, then re-lists to confirm. No general JSON projection is needed for this case. Ordering every language still needs the retained parent-language scope described in §2 and a separate order pass per language; the spec does not say whether list order is display order or whether a partial permutation is accepted.
 
 **Risks.** Inference: the visible media sequence changes. The spec does not say what omitted IDs do. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -104,7 +141,7 @@ Source/target names are in each operations table. `item` means the selected list
 | altText | string | images:/data/*/mediaAssets/*/mediaAssetAltText | alt:/altText | Nonlocalized read also has media:/data/*/altText |
 | thumbnailId | integer | images:/data/*/mediaAssets/*/mediaAssetId | alt:/thumbnailId | String read; integer body context |
 
-**Fits the format today?** no. The write itself fits (`fixed` integer ID plus one string). Import/read still need the nested language/media selection and both language and image identity. No new body-context feature is needed.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) partly. `thumbnail.altText` reads `item:/mediaAssetAltText` and writes `/altText`, with the thumbnail ID supplied by typed `fixed`. The source-language selection and the integer ID conversion are built. The only format gap for the section's all-language scope is retaining each language while traversing its images, as in §2; a fixed-language definition already fits.
 
 **Risks.** The spec does not say whether text moderation delays visibility. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -131,7 +168,7 @@ Source/target names are in each operations table. `item` means the selected list
 | approved | boolean | item:/approved | — | Read-only |
 | altText | string | item:/altText | — | Read-only |
 
-**Fits the format today?** yes, apart from named properties. A mixed-media list-only report fits. A video-only resource needs a list predicate, and ID fallback if `/videoId` is missing. No operation explicitly attaches/updates/removes a video in this experience media collection. Asset previews (§10) allow GamePreviewVideo on Place assets, but the spec does not say that this populates the games media collection; do not treat that as an established attachment binding.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) no for managed video thumbnails: the pinned API has no attachment/update/removal operation. A read-only kind can use `list.where: { /assetType: YouTubeVideo }` and `item` properties now. `list.id` still accepts one pointer, not alternatives, so reporting rows without `/videoId` would need a fallback to `/videoHash`; the spec does not guarantee either is present. Asset previews are not an established substitute for this collection.
 
 **Risks.** Read-only. The spec does not say whether old video hashes can be resolved to downloadable files. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -164,7 +201,7 @@ Source/target names are in each operations table. `item` means the selected list
 | homepageThumbnailStatus | enum: Active, Spammy | thumbs:/homepageThumbnails/*/homepageThumbnailStatus | — | Read-only |
 | personalizedConfigStatus | enum: Active, Inactive | thumbs:/homepageThumbnails/*/personalizedConfigStatus | — | Read-only |
 
-**Fits the format today?** no. Upload returns filename→operation ID map `/fileToOperationIdDict`; poll query needs those IDs, then `/uploadThumbnailStatusDict/{operationId}/homepageThumbnailId` supplies the resource identity. The format cannot encode arrays of file parts, dynamic map selection, polling, or aggregate config membership. Asset import can use `/assetId` with the delivery operation, but its response pointer is not schematized.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) no. `json` can carry the desired homepage-thumbnail ID array, but the read contains thumbnail objects and needs projection to the same array for comparison. Upload still needs repeated binary parts, filename-to-operation lookup and dynamic operation-key lookup in the result map. `wait.done` expects `true`; it cannot test the numeric aggregate status or completion-map membership, and the spec does not say what status values 1 and 2 mean. Existing thumbnail reads/removals are smaller partial briefs; this is not a missing general async or JSON-body feature.
 
 **Risks.** Creating a personalization config deactivates the previous active config and starts new statistics; update preserves its ID/statistics. The spec does not say whether deleting thumbnails is reversible. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -204,7 +241,7 @@ Source/target names are in each operations table. `item` means the selected list
 | moderationState | enum: Unspecified, Reviewing, Rejected, Approved | asset:/moderationResult/moderationState | — | Read-only |
 | additionalParameters | No current map type; string values | — | create:/additionalParameters; update:/additionalParameters | Write-only; semantic keys not specified |
 
-**Fits the format today?** no. Needs JSON metadata serialized inside multipart field `request`; update masks on multipart targets; async result capture/polling. Optional chunk upload additionally needs file slicing/checksum/size, requests to returned URLs, captured ETags, and completion/abort sequencing. `fixed` context cannot serialize nested multipart JSON. Write-only upload controls need explicit input policy, not invented read bindings.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) partly. `asset` uses kinds without a list, nested JSON in multipart `request`, multipart `mask`, `wait`, and file identity from the completed response. Name, description, user/group creator, type, content, state and moderation are defined; `expectedPrice` is fixed at zero. `creator.experienceId` and `published`/`isPublished` need only bindings; privacy and additional parameters have no read and cannot become reconciled settings. Optional chunk upload still needs file size/checksum/slicing, requests to returned URLs, response-header ETag capture and multi-call completion/abort handling. Content updates remain documented only for Models and Places.
 
 **Risks.** `expectedPrice` limits an upload fee in Robux; actual price above it yields 400. Publishing a Place version changes published content. The spec limits content updates to Models and Places, so Plugin content must not be assumed supported. Chunk URLs expire. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -236,7 +273,7 @@ Asset type enum (schema values, **not** an upload-support claim): `Unspecified`,
 | created | string | item:/createTime | — | Read-only |
 | content | file | item:/path | upload:/fileContent | Upload creates another revision; metadata envelope and polling as §7 |
 
-**Fits the format today?** yes, apart from named properties. History fits a list-only read using `/path` as ID. Reading/downloading one version needs its suffix extracted or an addressable resource-path ID. New version upload needs §7 extensions; rollback is an imperative action rather than a desired mutable version field. The spec does not say rollback makes the old version number become current, so a naïve revision equality check is unjustified.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) partly. New revision upload and the current revision's download are built in `asset.file`, including multipart JSON and `wait`. A history-only child kind can list `/assetVersions` and use each full `/path` as its ID today. Turning that ID into `versionNumber` for an individual read/download still needs resource-path extraction, and rollback needs an explicit action with a version-path input and confirmation semantics; the spec does not say that the requested old revision number becomes current. It is not a missing general polling feature.
 
 **Risks.** Rollback changes the asset; inference: consumers can observe changed content. The spec does not say how rollback interacts with published Place revisions. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -260,7 +297,7 @@ Asset type enum (schema values, **not** an upload-support claim): `Unspecified`,
 |---|---|---|---|---|
 | state | enum: Unspecified, Active, Archived | asset:/state | write-when: Archived → archive; Active → restore | Both targets have body:none; Unspecified is unused |
 
-**Fits the format today?** yes. `write-when` and operation-based `remove` already express this behavior once an asset ID is available. No archive-specific extension.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) yes. `asset.state` binds Active and Archived to `restore` and `archive` through `write-when`, in an order that restores before editing and archives afterwards. `remove: none` deliberately only forgets the asset; automatic archival on project removal is not the definition's policy. No format addition is needed, and no live write is claimed.
 
 **Risks.** The spec explicitly says archived assets disappear from the website and become unusable/invisible in experiences. Restore exists. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -297,7 +334,7 @@ Asset type enum (schema values, **not** an upload-support claim): `Unspecified`,
 | purchasable | boolean | product:/purchasable | — | Read-only |
 | userSeller; groupSeller | string | product:/userSeller; product:/groupSeller | — | Read-only |
 
-**Fits the format today?** no. Scalar product price and published fields fit after adoption. Complete listing management needs product identity extraction/discovery and asset/product linkage; arrays of previews; nested multipart metadata, its mask and poll. Setting published=false through remove:set already fits. Price exponent/significand can remain separate integer properties.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) not for the complete create/read/update lifecycle. An adopted product with a supplied bare ID fits price and publication updates; a no-list definition can obtain its typed asset ID through `context` for metadata reads, or metadata can remain on `asset`. Previews fit a `json` property inside `/request/previews`, alongside scalar icon/social fields, multipart `mask` and `wait`. Creation returns only `/path`, so it still needs extraction of `creator_store_product_id` before later calls. `id: label` cannot manufacture a server-issued product ID, and the spec does not say that it equals the asset ID. A file authoring shortcut and symbolic asset references are optional, not blockers for adopted IDs and inline previews.
 
 **Risks.** Distribution makes assets available to acquire; the spec says restrictions can prevent purchase despite published=true. Asset icons/images must be Open Use. Store distribution has a quota category (§12). The spec does not say these mutations themselves spend Robux. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -326,7 +363,7 @@ Social link fields present in the asset schema: `facebookSocialLink`, `twitterSo
 | grantToDependencies; enableDeepAccessCheck | boolean | — | grant:/requests/*/grantToDependencies; grant:/enableDeepAccessCheck | Write-only |
 | parentVersionNumber | integer | — | grant:/requests/*/parentVersionNumber | Write-only |
 
-**Fits the format today?** no. No read binding exists, so automatic management violates read-before-write irrespective of syntax. An explicit grant action could use arrays and inspect per-asset `/successAssetIds` and `/errors`; a successful HTTP status is not universal success. Do not invent a revoke action.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) no for automatic management. `json`, lists in a body and `failed: /errors` now cover the grant payload and application-level failures, but the API still has no read or revoke binding. An explicit grant action would need action execution outside reconciliation; no format feature can supply the missing permission state or reverse operation.
 
 **Risks.** Grants access, optionally to dependencies. The spec gives permission/dependency/batch-limit and RateLimited errors without numeric limits. Reversibility is not specified. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -352,7 +389,7 @@ Social link fields present in the asset schema: `facebookSocialLink`, `twitterSo
 | period | enum: UNSPECIFIED, MONTH, DAY | item:/period | — | Read-only |
 | usageResetTime | string | item:/usageResetTime | — | Read-only |
 
-**Fits the format today?** yes. List-only kind with read-only properties and fixed userId fits. Numeric-looking usage/capacity are strings, so do not claim integer bindings. A composite display label is optional polish, not a blocker.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) yes. A list-only kind with a fixed `user_id`, `/assetQuotas` items, `/path` IDs, cursor paging and read-only `item` properties passes the format's requirements. Usage and capacity stay strings. No composite ID, write target or format addition is needed; discovering which user to query is not part of this API.
 
 **Risks.** Read-only. Quotas distinguish upload from Creator Store distribution; examples are illustrative, not universal quota values. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -378,7 +415,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 | assetName | string | — | — | Caller supplies path; no readable metadata field |
 | resolved asset/content | file candidate | — | — | 200 response has no schema |
 
-**Fits the format today?** no. Missing management/readback API contract, not a format problem. The README “not in the document” needs this qualification: alias resolution exists, alias management does not.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) no. Known-name addressing is possible with `id: label` and a kind without a list, but the API still provides neither alias mutations nor a response schema for its target identity. A permissive contract check on an unschematized response is not evidence of a read binding. This is an API gap, not missing identity syntax.
 
 **Risks.** Read-only resolution; the spec does not say how aliases are changed. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -390,7 +427,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 
 | Operation ID | Purpose; binding name | Credentials | API key scope | Stability | Stated rate |
 |---|---|---|---|---|---|
-| `GET gameinternationalization/v1/source-language/games/{gameId}` | read one; `language` | key | `universe.localization:read` | EXPERIMENTAL | 6000/Minute |
+| `GET gameinternationalization/v1/source-language/games/{gameId}` | read one; `language` | key, cookie | `universe.localization:read` | EXPERIMENTAL | 6000/Minute |
 | `PATCH gameinternationalization/v1/source-language/games/{gameId}` | update; `set` | key, cookie | `legacy-universe:manage` | EXPERIMENTAL | 100/Minute |
 
 **Shape.** Experience ID is path gameId. Singleton setting on the experience; no list, own ID or pagination. `/languageCode` is the candidate label if represented separately. The write takes languageCode in the query, not JSON.
@@ -402,7 +439,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 | languageCode | string | language:/languageCode | query:languageCode | No target:/pointer exists for this query write |
 | name; nativeName | string | language:/name; language:/nativeName | — | Read-only |
 
-**Fits the format today?** yes, apart from named properties. The read fits on the experience. Writing languageCode needs desired-property-to-query binding; target params support constants/context IDs, not desired properties. Enumerating every language as write-when targets would invent an exhaustive language set the spec does not give.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) yes. `experience.sourceLanguage` reads `/languageCode` and writes through a `body: none` target whose `languageCode` parameter is `$value`; the property's write is `sourceLanguage:/`. The read-only name/native-name labels can be added with ordinary string bindings. No format addition remains; context users keep the source language read at the start of the run.
 
 **Risks.** Inference: changing source language changes the localization baseline. The spec does not say how existing translations are treated. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -428,7 +465,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 | name | string | item:/name | — | Read-only |
 | delete | boolean | — | change:/*/delete | Write-only membership action, not persistent state |
 
-**Fits the format today?** no. Needs a root JSON array and a composite ID. Create returns an empty object, so identity must come from desired language fields, not create.id. Removal needs per-item identity components in its body. A boolean membership action is not a readback property.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) partly. `language` uses `id: label`, `list.where` for `Language`, `list.except` for the source language, and root-list `fixed` entries for add/remove. The empty response is handled by re-listing. `Locale` membership can use a separate kind filtered to `Locale`, with its type fixed in the body, just as translator assignee types are separated in §19; no general composite identity is required for these two kinds.
 
 **Risks.** Inference: removing a supported language changes player language availability. The spec does not say whether translations are deleted. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -440,7 +477,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 
 | Operation ID | Purpose; binding name | Credentials | API key scope | Stability | Stated rate |
 |---|---|---|---|---|---|
-| `GET gameinternationalization/v1/name-description/games/{gameId}` | list; `translations` | key | `universe.localization:read` | EXPERIMENTAL | 6000/Minute |
+| `GET gameinternationalization/v1/name-description/games/{gameId}` | list; `translations` | key, cookie | `universe.localization:read` | EXPERIMENTAL | 6000/Minute |
 | `PATCH gameinternationalization/v1/name-description/games/{gameId}` | update/create translations; `update` | key, cookie | `legacy-universe:manage` | EXPERIMENTAL | 100/Minute |
 
 **Shape.** Experience ID in path. `/data`, no pagination; languageCode is the candidate ID/label. Body `/data` repeats languageCode plus name/description/updateType. Inference: the spec does not promise one row per language, so confirm whether updateType can split rows before using it as sole identity.
@@ -454,7 +491,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 | description | string | item:/description | update:/data/*/description |  |
 | updateType | enum: Invalid, Name, Description | item:/updateType | update:/data/*/updateType | Control field; purpose of Invalid unspecified |
 
-**Fits the format today?** no. Read-only per-language items can fit if languageCode is unique. Writes need an array changeset with each language’s fields and a policy for updateType; creation/upsert returns successOperations/failedOperations, not a single create ID. Must inspect per-language failure even after HTTP 200.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) yes. `translation` uses `id: label`, `list.except`, and two indexed `/data` elements with fixed Name/Description `updateType` values. Lists in a body omit an element when its property is not being written, and `failed: /failedOperations` catches refusal inside HTTP 200. No format gap remains for names/descriptions. Removal sends empty strings; the spec does not say that this resets a translation, and its acceptance remains untested.
 
 **Risks.** Inference: changed text becomes experience-facing content. The spec does not say how quickly moderation or translation updates propagate. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -490,7 +527,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 | automatic entry deletion | boolean | tableSettings:/isAutomaticEntriesDeletionEnabled | tableUpdate:/isAutomaticEntriesDeletionsEnabled | Singular read, plural write |
 | remaining; capacity | integer | quota:/monthlyQuota/remaining; quota:/monthlyQuota/capacity; quota:/bankQuota/remaining; quota:/bankQuota/capacity | — | Read-only |
 
-**Fits the format today?** no. Needs root-scalar JSON writes and a language join across two lists. Combined table settings require treating a POST response as a read only after its side effects are known; the spec does not establish it is a safe read. Individual item-source reads and body:none removal are already supported; neither solves the bare-boolean body.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) partly. `language.automaticTranslation`, `imageTranslation` and `nameTranslation` select their rows with `[languageCode=$id]` from shared sources and send a boolean as the whole JSON body. Quota/eligibility fields need ordinary read-only bindings. Table settings could be bound to their POST source and PATCH target mechanically, but the spec does not say whether that POST changes anything, so this survey does not endorse it as a planning read. There is no remaining root-boolean or array-join format gap.
 
 **Risks.** Monthly and bank quotas are exposed, with refresh dates for monthly quota. The spec does not say enabling translation spends Robux. Inference: automatic deletion settings can remove generated entries. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -528,7 +565,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 | updatedTime | string | item:/translations/*/updatedTime | update:/entries/*/translations/*/updatedTime |  |
 | sourceAssetId; sourceAssetVersion; assetType; assetClass; assetProp | integer; string; integer; integer; integer | assetEntries:/data/*/sourceAssetId; /sourceAssetVersion; /assetType; /assetClass; /assetProp | — | Image-entry identity has no matching update schema here |
 
-**Fits the format today?** no. Needs composite identities, repeated entry/translation changesets and keyed matching by locale; `/identifier` cannot be a scalar list ID. Table create→association requires capture of table UUID plus assetId and subsequent calls. Failures are per-entry/translation in `/failedEntriesAndTranslations` despite 200. Deletion flags must be generated from removal intent. A JSON file input would require decoding its contents into request JSON, which current file properties prohibit.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) no for the complete entry/translation model. `json` carries nested values, indexed writes build changesets, `failed: /failedEntriesAndTranslations` detects partial failures, and `then` with `$response:/id` can associate a newly created table. Missing are a compound `/identifier` used as item identity with components retained for writes, locale-keyed comparison that emits translation deletions, and aggregation of paginated entries if the table is authored as one document. A file property decoded into request JSON is still absent, but inline `json` avoids that optional file requirement. Association additionally returns `/success`: `failed` treats false as success, so a required-true result check is needed. The table-address collision and absent image-entry mutation remain spec limits, not syntax gaps.
 
 **Risks.** Deletion flags remove entries/translations. `/limits` exposes maximum lengths and maxEntriesPerUpdate at runtime; values are not fixed in this spec. Inference: changing active tables changes localized game text. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -555,7 +592,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 | revoke | boolean | — | assign:/revoke | Write-only membership action |
 | name | string | item:/name | — | Read-only |
 
-**Fits the format today?** no. A list-only read fits for a fixed role. General assignment creation/removal needs composite identity, caller-chosen IDs and typed identity components in the write body. `fixed` can already send a single scalar ID, but cannot unpack type+id or bind a desired role/assignee field into removal.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) yes. The three written kinds `translator`, `translatorGroup` and `translatorGroupRole` separate user/group/groupRole with `list.where`, take the assignee ID from `id: label`, and send it as an integer through `fixed`; role, type and revoke are constants. Their create/remove calls need no returned ID, and the list confirms membership. They were registered the same day, as kinds 19 to 21.
 
 **Risks.** Inference: granting a role gives translation-edit access; revoke removes it. The spec does not say whether revocation affects published translations. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -583,7 +620,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 | public key | string (byte/base64) | key:/secret | — | Read-only key material |
 | domain | string | existing item:/domain | create:/domain; update:/domain | Existing property; included only because create shares its body |
 
-**Fits the format today?** no. Fetch universe key, encrypt plaintext with LibSodium sealed box, base64-encode ciphertext, then send it and the matching key_id. Requires secure transform/response dependency and explicit write-only input semantics. The value cannot meet read-before-write and must not become an automatically reconciled plaintext property; metadata support already exists.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) no; waits on the owner: “May rollout add a cryptography dependency, to encrypt a secret's value?” The public key and its ID can be read, but there is no transform that seals plaintext with LibSodium and base64-encodes the ciphertext while keeping plaintext out of logs/state. A create-only input is already expressible, as `scoringConfiguration.template` shows; secure value supply and an explicit write-only update action are not. Encryption does not make the secret readable, so `secret` continues to cover only domain changes and removal.
 
 **Risks.** Max 500 secrets per universe. Only owner/authorized group members can manage them. Inference: replacing a secret can affect HTTP calls from the game. Neither plaintext nor encryption inputs should enter logs/state. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -620,7 +657,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 | draftHash | string | draft:/draftHash; stage:/draftHash | stage:/draftHash; overwrite:/draftHash; publish:/draftHash; reset:/draftHash | Response/read dependency |
 | configVersion | integer | published:/metadata/configVersion | — | Read-only |
 
-**Fits the format today?** no. Map entries cannot be enumerated as a list; values/rules need structured JSON and explicit null deletion. Draft mutation returns draftHash, which a mandatory subsequent publish must receive. Listing targets in order does not trigger publish or transfer its hash. Full overwrite must send the entire desired object, and history needs offset paging. Optimistic hash checks must use freshly read values, including reset/remove calls.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) partly. `config` has `id: label`, inline `json` entries/rules/order, `whole: true`, and `then` passing `$response:/draftHash` to publish. The old map-type, full-body and two-call blockers are gone; individual entry resources are unnecessary when the repository is the unit. `$read` can provide a fresh draft hash for updates/removal, but the definition currently omits the optional overwrite hash. History still needs offset pagination; restore/reset are explicit actions, and a file authoring option still needs JSON decoding. Publish message/strategy are fixed in the definition, and descriptions remain unwritable by the documented API.
 
 **Risks.** PATCH uses null to delete; overwrite removes omitted keys and omitted conditional rules. Restore clears staging and still needs publish. Immediate/GradualRollout are deployment choices; inference: published config affects runtime consumers. Entry/value-size limits are mentioned but their numbers are not given. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -660,7 +697,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 | completion variantId | string | — | complete:/variantId | Action input; no persistent selected-result field specified |
 | state | enum: `EXPERIMENT_STATE_DRAFT`, `EXPERIMENT_STATE_SCHEDULED`, `EXPERIMENT_STATE_RUNNING`, `EXPERIMENT_STATE_COMPLETED`, `EXPERIMENT_STATE_CANCELLED`, `EXPERIMENT_STATE_DELETED` | main:/experiment/state | start/complete/remove actions | Lifecycle; not arbitrary assignment |
 
-**Fits the format today?** no. Needs offset pagination; structured variant/targeting arrays; async creation/result ID capture and polling after every mutation; full replacement of mutable fields on PATCH. Start/schedule/complete are lifecycle transitions with prerequisites, not independent field writes. Completion selects a variant ID only assigned after start; dependencies must survive across phases.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) not in full. Draft create/update can use `json` variants and targeting, `whole` for PATCH, and `wait` on `/operation/done`, with ID `/operation/experiment/id` from the completed response. The list still needs offset/total pagination, and `writes.rs::parse_target` rejects `wait` on `remove`, although discard is asynchronous too. Start/schedule/complete need state-guarded action calls; completion's variant ID is an action input with no persistent result field to compare. `write-when` only selects `body: none` targets, and one `then` has no nested wait or property writes, so those features do not express the full lifecycle.
 
 **Risks.** Start acts immediately; complete stops the experiment and rolls out the selected variant. Discard retains a Deleted record. Exactly one baseline is required for config variants. Inference: traffic exposure/config/matchmaking changes affect players. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -703,7 +740,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 | state | enum: STATE_UNSPECIFIED, ACTIVE, DELETED | main:/state | — | Read-only |
 | increment amount | number in schema; prose requires integer | — | increment:/amount | Imperative action, not declarative value |
 
-**Fits the format today?** no. Needs structured JSON, multiple identity/context components, desired ID in query and revision-path composition. Update requires value every time; omitted users/attributes are cleared, so all companion properties must be sent together without a field mask. etag must flow from live read to write. With only one fixed store/scope, basic scalar reads fit; that does not solve safe general reconciliation.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) waits on the owner: “How far should rollout manage data that changes while a game runs: data store entries, memory stores, bans, ad campaigns?” Within a fixed store/scope, `id: label` supplies the create query ID, `json` carries values/users/attributes, `whole` sends update companions, and `$read` supplies the live etag. A reusable multi-store/scope definition still needs those identity components retained, and revision addressing needs path composition/extraction. Seed-once, migrations and increment need explicit action/ownership semantics; ordinary reconciliation is not approved by this format fit.
 
 **Risks.** Runtime data, not experience configuration. Inference: only an explicit seed-once or migration action makes sense for game-owned entries; continuous reconciliation can overwrite live player progress. Delete marks DELETED and permanently removes after 30 days. Increment has a documented out-of-range persistence/clamped-response issue. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -732,7 +769,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 | id | string | main:/id | query:id on create | Read-only body field |
 | increment amount | number | — | increment:/amount | Imperative operation |
 
-**Fits the format today?** yes, apart from named properties. A fixed store/scope with adopted IDs can list/read/update/delete numeric values today. General creation needs property-to-query binding for a chosen key; reusable definitions need store+scope context beyond a single parent ID. Increment is an action, not reconciliation. An explicit runtime-data policy is needed before treating rows as owned configuration.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) waits on the owner: “How far should rollout manage data that changes while a game runs: data store entries, memory stores, bans, ad campaigns?” A fixed store/scope can already list, create, read, update and delete numeric values: `id: label` makes `$id` available to create's `id` query parameter. General store/scope addressing still needs retained scope components, and increment/seeding require explicit actions. No general desired-property-to-query extension is needed for the chosen key.
 
 **Risks.** Runtime leaderboard/counter data. Inference: use only explicit seeding/migration of deployment-owned keys, not continuous replacement of game-managed scores. Delete is exposed; the spec does not promise revision recovery. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -775,7 +812,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 | priority | number | queueRead:/queueItems/*/priority | queueCreate:/priority |  |
 | etag | string | sorted:/etag; hash:/etag | sortedUpdate:/etag; hashUpdate:/etag | Sorted-map condition is documented; hash-map enforcement is not specified |
 
-**Fits the format today?** no. Needs structured values; map context/chosen IDs; fresh sorted-map etags (hash-map conditional semantics are not stated); update companion rules (omitting both sort keys clears existing sort key, sending both is invalid). Sorted-map/queue ttl is write-only and relative, so cannot be reconstructed from a decaying expiry as a stable desired property. Queue read is stateful and cannot be a planning list; discard needs the previous read batch ID. Flush requires an async operation workflow and path capture. These should be explicit tools, not automatic resource removal.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) waits on the owner: “How far should rollout manage data that changes while a game runs: data store entries, memory stores, bans, ad campaigns?” `json`, `id: label` and `$read` now cover fixed-map values, chosen IDs and fresh etags. Remaining mechanics are reusable map context, exclusive companion rules for sort keys, explicit TTL/action inputs, and read/discard action sequencing; flush also needs its returned resource path converted to the polling parameter. The API still has no non-mutating queue inventory. Recreating expired items or hiding queue entries during a plan is not a format solution.
 
 **Risks.** Runtime ephemeral state. Inference: declarative ownership usually makes no sense; reconciliation would recreate expired items or interfere with consumers. Queue reads hide items for invisibilityWindow (default 30s; can be 0s); queue TTL defaults to 45 days, maximum 3888000s. Sorted-map TTL is required on create/update with the same maximum. Flush affects all memory structures in a universe. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -807,7 +844,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 | startTime; inherited | string; boolean | main:/gameJoinRestriction/startTime; main:/gameJoinRestriction/inherited | — | Read-only |
 | user; updateTime | string | main:/user; main:/updateTime | — | Read-only |
 
-**Fits the format today?** no. Import cannot extract the restriction ID from `/path`. New bans need caller-supplied identity/upsert instead of server-generated create ID. All gameJoinRestriction companions must be sent atomically: existing mask grouping can do this; it is not a new format gap. Runtime expiry/inheritance must not cause automatic re-bans, and optional idempotency key/timestamp should be generated per request if used.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) waits on the owner: “How far should rollout manage data that changes while a game runs: data store entries, memory stores, bans, ad campaigns?” `id: label` can address an explicitly supplied restriction ID and mask grouping keeps gameJoinRestriction fields together, but importing a list still needs resource-path ID extraction. An explicit ban/unban action must respect expiry and inheritance; the spec does not say that restriction ID equals user ID. Optional request idempotency tokens would need generation/reuse if adopted, not a desired property.
 
 **Risks.** Runtime moderation state, not deployment configuration. A restriction prevents joins and kicks a currently joined player. Omitted duration makes it permanent; excludeAltAccounts defaults false. Inference: explicit audited ban/unban actions are appropriate; routine apply must not restore expired bans or overwrite moderation decisions. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -859,7 +896,7 @@ Quota assetType enum: `UNSPECIFIED`, `IMAGE`, `TSHIRT`, `AUDIO`, `MESH`, `LUA`, 
 | custom signal attributes and comparison | string IDs; string/number constants; number difference; enums below | scoring:/scoringConfiguration/customSignals/{name}/{typeConfiguration}/... | signalCreate:/signalConfiguration/{typeConfiguration}/...; signalUpdate: same | Detailed scalar leaves below |
 | place scoring assignment | string | places:/placeScoringConfigurations/{placeId}/id | assign:/scoringConfigurationId | assign:/placeId is integer context |
 
-**Fits the format today?** yes, apart from named properties. Player/server attributes and fixed built-in scoring weights fit, including no-read list-only attributes and typed context fields. Custom signals need dynamic map enumeration and selecting map entries by name, caller-assigned signal identity (create returns the whole scoring config), and named property binding for signalName. Place assignment reads need map-key identity; creating linked attributes/configs/assignments by project labels needs cross-resource dependency references. Explicit numeric/string IDs avoid that last need. Write-only template must be an explicit creation option.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) partly. The three registered kinds cover scalar attributes, defaults, locations and built-in weights; template is already a create-only input. Custom signal kinds can use `id: label` for names, but still need dynamic map-key reads and, for import, map-entry enumeration; `[name=$id]` selects array elements, not object keys. Place assignments have the same dynamic-key read gap. Literal linked IDs avoid a dependency feature; referring to newly created attributes/configurations by project label would need cross-resource ID resolution and creation ordering. `recreate` can express a create-only property change, but the current attribute definitions do not request replacement.
 
 **Risks.** Inference: changing assigned scoring or attribute defaults changes matchmaking for players. Feature flags expose whether customization/experiments are allowed. The spec does not say propagation timing or recovery guarantees for deletes. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -896,7 +933,7 @@ Custom signal scalar leaves: `playerCategoricalSignalConfiguration/playerAttribu
 | displayTitle; displaySubtitle; displayDescription | string | main:/displayTitle; main:/displaySubtitle; main:/displayDescription | — | Read-only |
 | allThumbnailsCreated | boolean | main:/allThumbnailsCreated | — | Read-only |
 
-**Fits the format today?** yes, apart from named properties. Scalar event fields and operation removal fit. Ranked category/thumbnail arrays need collections; groupId’s read needs a hostType condition. Null cannot clear fields because PATCH explicitly treats null/omitted as unchanged; a nullable-value extension must respect that endpoint-specific meaning.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) partly. `event` now includes `categories` and `thumbnails` as `json`, along with the scalar fields and permanent removal. `groupId` is the missing create binding: reading `/host/hostId` unconditionally would mislabel a user host. A separate kind filtered by `list.where: { /host/hostType: group }` can read it safely, with `recreate` if changing the group should replace the event; no collection extension is needed. A single mixed-host kind would instead need a conditional object-field read. Null still cannot clear a field when PATCH treats it as unchanged.
 
 **Risks.** Delete is explicitly permanent. Inference: event visibility/timing affects public event promotion. The spec does not state any Robux cost. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -943,7 +980,7 @@ Custom signal scalar leaves: `playerCategoricalSignalConfiguration/playerAttribu
 | expectedHeadEtag | string | dashboard:/dashboard/metadata/headEtag | metadata:/expectedHeadEtag; publish:/expectedHeadEtag; dashboardRemove:/expectedHeadEtag | Fresh token; not user-set desired state |
 | idempotencyKey | string | — | dashboardCreate:/idempotencyKey | Write-only request option |
 
-**Fits the format today?** yes, apart from named properties. Scalar alert conditions fit with list-only reads and ordinary create/delete. Alert filters, breakdown and receivers need collections. Dashboards need nested authoring documents and current headEtag in metadata/publish/delete bodies. Publishing is already a single update operation; it does not require a server draft, and should not be conflated with configs’ draft→publish protocol. Optional validate→publish needs a result-dependent step if adopted.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) partly. `analyticsAlert` includes the three collection fields as `json`. A dashboard kind can be written now with cursor paging, scalar metadata, one `json` document at `/document`, and `$read.dashboard:/dashboard/metadata/headEtag` in metadata/publish/remove targets; this avoids sending only half of a document. A separate file containing that JSON still needs a file-to-JSON decoder, but inline YAML does not. Optional validate-before-publish would need a required-true check for `/isValid` and a guarded follow-up that can carry the desired document; `then` only accepts `fixed` values and response/read references. These optional workflows must not be counted as blockers to basic inline dashboard CRUD.
 
 **Risks.** Alert deletion is explicitly irreversible. Inference: changing alerts can suppress notifications or trigger webhook receivers. Dashboard capability limits are returned dynamically (document bytes, cards, tiles, pinned count, etc.); no fixed limits are given. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -964,7 +1001,7 @@ Dashboard `config/page` is a union of `untabbed`, `fixedTab`, `breakdownTab`. Un
 | `PUT apis/log-attribute-http-service/v1/universe-regexes/{id}/reorder` | update: order; `order` | key, cookie | `universe.analytics:write` | EXPERIMENTAL | 60/Minute |
 | `DELETE apis/log-attribute-http-service/v1/universe-regexes/{id}` | remove; `remove` | key, cookie | `universe.analytics:write` | EXPERIMENTAL | 60/Minute |
 
-**Shape.** Universe ID in list query and create body; rule ID in mutation paths. List `/universeRegexes`, ID `/id`, candidate label `/pattern`; no pagination. Create/update/reorder return only `/order`, not rule ID.
+**Shape.** Universe ID in list query and create body; rule ID in mutation paths. The list also requires one status, as corrected by overlays/log-rule-list-status.yml; CreatorCreated, AutoGenerated and CreatorIgnored are the documented patched choices. List `/universeRegexes`, ID `/id`, candidate label `/pattern`; no pagination. Create/update/reorder return only `/order`, not rule ID.
 
 **Properties**
 
@@ -976,7 +1013,7 @@ Dashboard `config/page` is a union of `untabbed`, `fixedTab`, `breakdownTab`. Un
 | regexStatus | enum: Invalid, CreatorCreated, AutoGenerated, CreatorIgnored | item:/regexStatus | write-when: CreatorIgnored → ignore | Only ignore action; no inverse described |
 | matchedCount; sampleMessage | integer; string | item:/matchedCount; item:/sampleMessage | — | Read-only |
 
-**Fits the format today?** yes, apart from named properties. Existing-item scalar reads/writes, order and delete fit. Create cannot obtain `/id`; matching the next list by pattern/output would require a post-create discovery rule and uniqueness guarantees absent here. Do not mistake `/order` for the ID. Only CreatorIgnored can be targeted by the status action.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) partly. `logAttributeRule` implements scalar updates, the numeric per-rule order target, and deletion for the required `status: CreatorCreated` list. Creation still has no returned ID; the spec supplies no unique match that would make post-create discovery reliable, so adding such syntax alone is insufficient. Ignore is deliberately read-only in this definition because it moves the item to another status list; complete status reporting would need separate fixed-status kinds or a list that combines several calls. No general collection-order extension is needed for the existing numeric order field.
 
 **Risks.** Inference: regex grouping/ignore affects interpretation of operational logs. The spec does not say whether matching changes historic logs, whether deletion can be undone, or whether rule order is globally renumbered. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -1031,7 +1068,7 @@ Dashboard `config/page` is a union of `untabbed`, `fixedTab`, `breakdownTab`. Un
 | deliveryStatus | enum: SERVING, IN_REVIEW, NOT_SERVING, REJECTED | campaign:/deliveryStatus | — | Read-only |
 | creative moderationStatus | enum: PENDING_REVIEW, APPROVED, REJECTED | creative:/moderationStatus | — | Read-only |
 
-**Fits the format today?** no. Scalar metadata/creative archive fit after adoption, but campaigns require collections, immutable/create-only constraints, and append semantics rather than whole-set replacement. Need preflight options/validation result handling, body-bound idempotency keys, scheduled-write confirmation, and lifecycle rules for running/ended/cancelled campaigns. New creative content uses §7 upload before registration/campaign creation. Symbolic asset/billing references need dependency resolution. Monetary side effects exceed costs-robux alone: credit-card/invoice spending and ongoing auto-reload need explicit action controls.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) waits on the owner: “How far should rollout manage data that changes while a game runs: data store entries, memory stores, bans, ad campaigns?” `json` covers targeting/creative arrays, and adopted creative scalar updates fit. Remaining mechanics include append-only comparison/writes for creative IDs, state/preflight guards, confirmation of scheduled budget effects, body-bound idempotency keys, and spending controls for credit cards/invoices/ad credit. `recreate` must not silently turn immutable campaign fields into a second spending campaign. Symbolic references to newly uploaded creatives also need dependency resolution; no syntax can remove a creative from the API's append-only campaign set.
 
 **Risks.** Campaigns spend budgets; autoReloadAdCreditEnabled automatically reloads low ad credit; the spec does not say its funding mechanism here. Budget increases are immediate; decreases on running campaigns apply at next midnight in the account’s time zone. Cancellation is permanent. Missing idempotency key allows duplicate campaigns on retry; same key with changed body returns the old campaign and ignores changes. Creative archive conflicts with enabled ads. Group accounts support only ADS_CREDIT. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -1067,7 +1104,7 @@ Targeting element enums: ageGroups = `AGE_13_17`, `AGE_18_24`, `AGE_25_PLUS`; de
 | versionId; created; updated | integer; string; string | item:/versionId; item:/created; item:/updated | — | Read-only |
 | asset icon path candidate | string | asset:/icon | — | The spec does not establish equivalence with publish plugin icon |
 
-**Fits the format today?** yes, apart from named properties. Known-ID metadata fits. GET plugins is batch-get, not owner inventory; creator inventory can supply a list if its Plugin filter is established. Until then, discovery is a spec gap; adopting supplied IDs is an optional alternative, not a mandatory new format feature. Icon lacks a validated read identity; do not treat upload targetId as one. Content would need §7 multipart/polling and create-only asset-type support, but the spec does not establish Plugin content updates. Creator Store distribution is covered separately in §10.
+**Fits the format today?** (as of 2026-12-01, 18 kinds) partly. `plugin`, registered the same day as kind 22, has no list, adopts an existing ID, selects `/data/[id=$id]`, and writes name/description/commentsEnabled through the cookie-only details target; it also reports version and timestamps. No metadata format addition is needed. The file does not publish content or upload an icon: the former is not established for Plugin by the Assets update contract, and the latter has no read identity. Content download could be a read-only file property using versionId and asset delivery; it would not establish a content writer. A complete plugin deploy target remains limited by the API, not multipart or polling syntax.
 
 **Risks.** Details/icon writes require a cookie. Inference: plugin content publication can affect plugin users, so it deserves an explicit deployment action. The spec does not state cost or rollback behavior for plugin content. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -1075,67 +1112,64 @@ Targeting element enums: ageGroups = `AGE_13_17`, `AGE_18_24`, `AGE_25_PLUS`; de
 
 ## Format extensions wanted
 
-Inference: ordered by the number of surveyed units whose gaps they address. A resource may need several rows; API omissions remain blockers. Identity/workflow rows name subfeatures so the director can split them into implementation briefs.
+Inference: most-needed first for the remaining experience work. Rows distinguish required mechanics from optional authoring conveniences and owner-blocked actions; a missing API is not a format extension. These are narrower gaps than the original table's general workflows, collections and polling.
 
-| Extension | Resources helped | Resources | Exact capability |
-|---|---:|---|---|
-| Dependent operation workflows | 14 | §2 Thumbnail images; §3 Thumbnail order; §6 Homepage thumbnails; §7 Asset upload and metadata; §10 Creator Store listing; §18 Localization table entries; §20 Secret value (only the missing write support); §21 Configs; §22 Experiments; §25 Memory store items; §27 Matchmaking attributes and scoring configurations; §29 Analytics alerts and custom dashboards; §30 Log attribute rules; §31 Ad campaigns and creatives | Capture response values into later requests, trigger required follow-up calls and link newly created resources. Polling is counted separately; workflows cover replacement, draft/publish, association, preflight and read-then-act sequences. |
-| Structured values and collection writes | 14 | §3 Thumbnail order; §6 Homepage thumbnails; §10 Creator Store listing; §11 Asset permissions; §15 Supported languages; §16 Translated experience name and description; §18 Localization table entries; §21 Configs; §22 Experiments; §23 Data store entries; §25 Memory store items; §28 Game events; §29 Analytics alerts and custom dashboards; §31 Ad campaigns and creatives | Arrays, maps, arbitrary JSON and explicit null; repeat typed leaves and form changesets. Distinguish ordered sequences, sets, append and deletion semantics. Flags only represent named boolean members. |
-| Select, join and project response collections | 11 | §1 Experience icon; §2 Thumbnail images; §3 Thumbnail order; §4 Thumbnail alt text; §5 Video thumbnails; §6 Homepage thumbnails; §17 Automatic translation settings; §18 Localization table entries; §21 Configs; §27 Matchmaking attributes and scoring configurations; §28 Game events | Filter rows, flatten nested arrays with parent context, join by a field, enumerate map keys, project ordered IDs, or condition a read on another field. |
-| Caller-chosen identity and adoption without a list | 10 | §1 Experience icon; §10 Creator Store listing; §15 Supported languages; §16 Translated experience name and description; §19 Translator roles; §23 Data store entries; §24 Ordered data store entries; §25 Memory store items; §26 User restrictions (bans); §27 Matchmaking attributes and scoring configurations | Take create identity from desired fields instead of a response ID; allow explicitly supplied resources when no complete inventory exists. The resource can then use the existing scalar $id. |
-| Composite identity and parent context | 9 | §2 Thumbnail images; §4 Thumbnail alt text; §15 Supported languages; §18 Localization table entries; §19 Translator roles; §23 Data store entries; §24 Ordered data store entries; §25 Memory store items; §27 Matchmaking attributes and scoring configurations | Retain several identity components and nested parent fields for later path/query/body bindings, without encoding an opaque tuple into a single $id. |
-| Explicit write-only inputs and actions | 8 | §7 Asset upload and metadata; §11 Asset permissions; §20 Secret value (only the missing write support); §25 Memory store items; §27 Matchmaking attributes and scoring configurations; §29 Analytics alerts and custom dashboards; §31 Ad campaigns and creatives; §32 Plugins as a deploy target | Supply create/action inputs that cannot be read back without inventing a read or relaxing read-before-write. Some remain outside declarative management even with this feature. |
-| Asynchronous operation polling | 7 | §6 Homepage thumbnails; §7 Asset upload and metadata; §8 Asset versions and rollback; §10 Creator Store listing; §22 Experiments; §25 Memory store items; §32 Plugins as a deploy target | Capture operation IDs/paths, poll until done, check terminal errors, and obtain resource/file identity from the completed response before confirming or recording state. |
-| Lifecycle and runtime-data actions | 6 | §22 Experiments; §23 Data store entries; §24 Ordered data store entries; §25 Memory store items; §26 User restrictions (bans); §31 Ad campaigns and creatives | Model transitions, expiry, scheduled effects, immutable fields and seed-once ownership; avoid repeatedly imposing configuration on live mutable data. |
-| Desired properties in request parameters | 5 | §14 Source language; §23 Data store entries; §24 Ordered data store entries; §25 Memory store items; §27 Matchmaking attributes and scoring configurations | Bind desired fields to path/query/header parameters beyond constants and context IDs. Preserve parameter-specific array encoding. |
-| Fresh concurrency and request tokens | 5 | §21 Configs; §23 Data store entries; §25 Memory store items; §29 Analytics alerts and custom dashboards; §31 Ad campaigns and creatives | Copy etag/headEtag/draftHash from current reads into requests including remove; generate and persist body-bound idempotency keys for retries where specified. |
-| Structured multipart and large-file upload | 5 | §6 Homepage thumbnails; §7 Asset upload and metadata; §8 Asset versions and rollback; §10 Creator Store listing; §32 Plugins as a deploy target | Serialize nested JSON parts; allow multipart masks and arrays of files. Optional chunk uploads additionally need size/checksum/slicing and returned URLs. |
-| Application-level result validation | 4 | §11 Asset permissions; §16 Translated experience name and description; §18 Localization table entries; §31 Ad campaigns and creatives | Interpret per-item failures or valid=false inside 2xx responses; preserve partial success and retry only unresolved items. |
-| Full-body and companion write groups | 4 | §21 Configs; §22 Experiments; §23 Data store entries; §25 Memory store items | Always send declared companions for replacement APIs without requiring updateMask; distinguish omitted, clear and unchanged, including exclusive sort-key fields. |
-| Resource-path parsing and ID fallback | 4 | §5 Video thumbnails; §8 Asset versions and rollback; §10 Creator Store listing; §26 User restrictions (bans) | Extract the operation parameter from a resource path, or choose an explicitly specified alternate ID field when the primary is absent. |
-| Download from the selected list item | 2 | §1 Experience icon; §2 Thumbnail images | Follow an item URL directly, with identity and lossy marker, rather than another call with a fixed array index. |
-| Offset pagination | 2 | §21 Configs; §22 Experiments | Advance offset from page size/total or documented termination instead of expecting a returned cursor. |
-| Root scalar and array JSON bodies | 2 | §15 Supported languages; §17 Automatic translation settings | Allow the empty pointer to name the entire JSON value; current json bodies require object-field pointers. |
-| Typed wire conversions | 2 | §3 Thumbnail order; §18 Localization table entries | Convert integer/string IDs where documented. Do not guess unestablished enum or agent mappings. |
-| Post-create identity discovery | 1 | §30 Log attribute rules | After a response without an ID, select a new item from a refreshed list using a documented unique match; missing uniqueness remains a spec blocker. |
-| Secret encryption transform | 1 | §20 Secret value (only the missing write support) | Fetch key, LibSodium sealed-box encrypt, base64 encode and attach key_id, with protected plaintext handling. |
-| Spending controls beyond Robux | 1 | §31 Ad campaigns and creatives | Represent credit-card/invoice/ad-credit budgets, recurring spending and irreversible campaign activation/cancellation in explicit action policy. |
+| Missing capability | Sections it blocks or helps | Exact remaining work |
+|---|---|---|
+| Resource-path extraction and composition | §10 creation; §8 historical read/download; §23 revisions; §25 flush; §26 import | Extract a bare ID or version from a documented resource path, and compose revision addresses. A pointer can select the path string today but cannot split it. |
+| Dynamic map reads and list projection | §27 custom signals/place assignments; §6 personalization | Select an object member by the item's ID, enumerate a map as items for import, and project a list of thumbnail objects to the ID array written by the API. Array selection by a field is already built. |
+| Nested lists with retained identity components | §§2–4 all-language media; §18 entries; §§23–25 reusable store/scope/map kinds | Traverse each parent's array, keep its language/store/scope beside the child ID, and bind those components into later calls and per-parent order passes. A fixed parent avoids some of these needs. |
+| Offset pagination | §21 revision history; §22 experiment listing | Advance Skip/skip using page size and, where supplied, total; stop without requiring a next-cursor field. |
+| Compound entry identity and keyed changesets | §18 | Treat key/context/source/entryFormat as one entry identity while retaining each field; compare translations by locale and emit deletion flags for removed translations. Whole-value `json` alone does not turn a replacement into these changes. |
+| Aggregate paginated or multiple reads | §18 document-style table authoring; §30 combined-status reporting | Collect every page into one readable JSON value, or combine fixed-status lists into one kind. Separate status kinds avoid the latter requirement. |
+| Repeated file parts and map-based polling | §6 | Send the file array, select its operation IDs by filename, test completion in the operation-keyed result map or by a specified status predicate, and capture each resulting thumbnail ID. The spec still does not say what aggregate status values 1 and 2 mean. |
+| Wait for removal | §22 | Permit a removal call to poll its returned operation before forgetting state. `wait` currently belongs only to create/update; `writes.rs::parse_target` explicitly rejects it on remove. |
+| Required-true results and guarded follow-ups carrying desired values | §18 association; optional §29 validation; §31 preflight | Fail on `success: false` or `isValid: false`, and send a desired document to a dependent call only after validation passes. `failed` treats false as success; `then` has no property writes, nested `then` or `wait`. |
+| Explicit actions and state/ownership guards | §8 rollback; §21 restore/reset; §22 lifecycle; owner-blocked §§20, 23–26, 31; §11 grants outside reconciliation | Supply action-only inputs, enforce allowed source states, and record seed-once/migration or moderation intent without repeatedly imposing it as desired state. This does not create a read for secrets/permissions or a queue inventory. |
+| References to other project resources | Optional §10 asset links; §27 attribute/config/place links; §31 creative links | Resolve another label to its created Roblox ID and order dependent creates. Literal existing IDs avoid this requirement; `$parent.id` is not an arbitrary cross-resource reference. |
+| Append, exclusive-companion and delayed-confirmation rules | Owner-blocked §§25, 31 | For maps, require exactly one desired sort-key form when a sort key is used; for campaigns, append missing creative IDs without pretending removals are possible and confirm scheduled budget changes against their pending value/time. `whole` does not express these rules. |
+| Request-bound idempotency values | §31; optional §§26, 29 | Generate a key per request body, reuse it for retries, and replace it when the body changes; generate a timestamp where the chosen API requires one. Fresh server etags already use `$read`. |
+| A file decoded into request JSON | Optional §§18, 21, 29 | Read a project file, parse its JSON, compare its value and write that value into the request instead of uploading bytes. Inline `json` already works where the API reads/writes the same whole field, including basic dashboards. |
+| Chunked file upload | Optional §§7–8 | Slice files, supply sizes/checksums, upload to returned URLs, retain response-header ETags and perform completion/abort calls. Ordinary multipart JSON and async uploads are built. |
+| Conditional object-field reads | Optional §28 in one mixed-host kind | Read hostId as groupId only when hostType is group. A separate `list.where`-filtered group-event kind avoids this addition. |
+| Alternative item-ID pointers | Optional §5 read-only reporting | Try videoId then videoHash for a list item's ID. The API does not guarantee either, and still has no video attachment operation. |
+| Protected secret encryption | Owner-blocked §20 | Fetch the public key, apply LibSodium sealed-box encryption, base64-encode the ciphertext and send the matching key_id without storing/logging plaintext. Dependency approval is still pending. |
+| Spending controls beyond Robux | Owner-blocked §31 | Represent credit-card, invoice and ad-credit budgets and recurring reload/activation explicitly. The existing `costs-robux` guard does not describe these effects. |
+
+Extensions from the old table that are now built, using the names in docs/13:
+
+- **Whole values**, **Lists in a body**, and **A value as the body**: `json` maps/lists, indexed changesets and bare boolean writes.
+- **Context values**, **Selecting from an array**, **list** (`where` and `except`), **Sources** and **Files**: selection by context or the item's own ID, filtered lists, shared reads, and direct `import.url`.
+- **Items named by the project** and **Kinds rollout cannot list**: `id: label` and adoption without enumeration; separate filtered kinds avoid composite IDs for language types and translator assignees.
+- **Order** and **Replacing an item**: ordered ID writes with integer conversion, plus `recreate`.
+- **Waiting for an operation** and **A JSON document in a form field**: ordinary `wait`, nested multipart metadata and multipart masks.
+- **A follow-up call** and **A fresh value in a write**: `then`, `$response` and `$read`.
+- **Targets** / **Properties written together**, **A failure inside a success**, and **What Roblox requires**: `whole`, companion fields, `failed`, and required-field checks.
+- **A value in a parameter**: `$value` for the one property of a `body: none` update. Chosen create IDs use `id: label` and `$id`, not `$value`.
 
 ## Suggested order
 
-Inference: value to an experience developer against remaining effort; partial-resource briefs are appropriate where noted. This research recommendation does not change the project milestones or open decisions.
+Inference: value to an experience developer against remaining effort. Each row is only the unfinished slice of its survey section. This order does not reopen owner decisions; §§20, 23–26 and 31 stay out until answered. §§5, 11 and 13 have no automatic-management brief because the needed API is absent; optional video reporting is listed separately. Existing live-write approval remains separate from definition work.
 
-| Rank | Resource | Reasoning / declarative suitability |
+| Rank | Resource still to build | Reasoning |
 |---:|---|---|
-| 1 | §27 Matchmaking attributes and scoring configurations | High deployment value: scalar matchmaking attributes/weights fit; issue those briefs before custom signals and place links. |
-| 2 | §28 Game events | Useful release scheduling; scalar event CRUD fits, with ranked media after collections. |
-| 3 | §14 Source language | Small change: one property-to-query binding enables the source-language write. |
-| 4 | §1 Experience icon | High visibility, narrow upload API; solve caller-chosen language identity and selected-item import. |
-| 5 | §4 Thumbnail alt text | Accessibility value; simple write once localized thumbnail identity/selection exists. |
-| 6 | §2 Thumbnail images | Core presentation; shares language selection work, then file replacement sequencing. |
-| 7 | §3 Thumbnail order | Finish presentation ordering after image identity and collection writes. |
-| 8 | §16 Translated experience name and description | Common deployment text; needs array changesets and per-language result checks. |
-| 9 | §15 Supported languages | Small language-membership changes once root arrays and identity exist. |
-| 10 | §12 Asset upload quota | Low-effort read-only preflight; list-only definitions already fit. |
-| 11 | §9 Asset archive and restore | Actions already fit on the future asset kind; clearly expose player-facing impact. |
-| 12 | §7 Asset upload and metadata | Broad reuse; multipart metadata and async upload are foundational work. |
-| 13 | §8 Asset versions and rollback | Add history early; upload/rollback follow the asset workflow and remain explicit actions. |
-| 14 | §21 Configs | High configuration value; maps, null semantics, concurrency and draft/publish make it larger. |
-| 15 | §17 Automatic translation settings | Useful localization controls; bounded root-boolean/join work, with table-POST semantics unresolved. |
-| 16 | §19 Translator roles | Useful access configuration; composite membership identity is the main obstacle. |
-| 17 | §18 Localization table entries | High value for text-heavy games; composite entries, batching, association and spec collision make it substantial. |
-| 18 | §29 Analytics alerts and custom dashboards | Ship scalar alerts first; dashboard documents/tokens and alert arrays require more work. |
-| 19 | §30 Log attribute rules | Small operational configuration surface; missing create ID blocks new-rule management. |
-| 20 | §6 Homepage thumbnails | Homepage value; polling/maps and personalization membership make it harder than ordinary thumbnails. |
-| 21 | §10 Creator Store listing | Useful asset/plugin distribution; depends on asset metadata and separate product identity. |
-| 22 | §20 Secret value (only the missing write support) | Important input, but encryption cannot make a write-only secret comparable; design an explicit secure action. |
-| 23 | §32 Plugins as a deploy target | Known-ID metadata is easy; do not promise content publishing until the contract supports Plugin updates. |
-| 24 | §22 Experiments | Advanced configuration experiments; async lifecycle, replacement and traffic impact need deliberate support. |
-| 25 | §5 Video thumbnails | Cheap read-only reporting; no video attachment API, so no automatic writer brief. |
-| 26 | §11 Asset permissions | Useful explicit grants; no read/revoke means no declarative permission ownership. |
-| 27 | §23 Data store entries | Runtime player data: seed-once/migrations for explicitly owned keys, not ordinary reconciliation. |
-| 28 | §24 Ordered data store entries | Runtime scores/counters: small numeric API, but repeatedly restoring desired scores is usually wrong. |
-| 29 | §26 User restrictions (bans) | Runtime moderation: explicit audited ban/unban; expiry/inheritance must not become deployment drift. |
-| 30 | §31 Ad campaigns and creatives | Spends money with delayed/irreversible transitions; separate explicit campaign tooling after core infrastructure. |
-| 31 | §25 Memory store items | Ephemeral runtime state and stateful reads: operational tools, generally no declarative resource. |
-| 32 | §13 Named asset aliases | Management API absent; document resolution only and wait for an authoritative contract. |
+| 1 | §19 Translator roles | Done the same day: `translator`, `translatorGroup` and `translatorGroupRole` are built-in kinds. |
+| 2 | §29 Custom dashboards with inline documents | Reproducible analytics for an experience; `json`, fresh etags and cursor paging already cover basic CRUD. |
+| 3 | §32 Plugin metadata | Done the same day: `plugin` is a built-in kind, with the content and icon limits stated in its file. |
+| 4 | §1 Localized icons and explicit icon removal | Visible localization value; language-labelled identity and selected-item downloads now make this a definition task. |
+| 5 | §15 Locale memberships | Complete the supported-language surface with a separate filtered kind and the existing root-list write. |
+| 6 | §12 Asset quota report | Small read-only kind that helps developers assess uploads; needs an explicit user context, not new syntax. |
+| 7 | §10 Creator Store listing | Useful for shared developer assets; start with adopted product IDs, then add product-path extraction for creation. |
+| 8 | §27 Place scoring assignments and custom signals | High matchmaking value; dynamic map-key reads/enumeration are the remaining common format work. |
+| 9 | §§2–4 Localized thumbnail images, alt text and order | Reuse the built source-language behavior after adding retained language scope and ordering per language. |
+| 10 | §18 Localization table entries | High value for text-heavy games, but compound identity, keyed deletions, complete reads and association checks make it substantial. |
+| 11 | §6 Homepage thumbnails and personalization | Useful presentation control; repeated file upload and operation-map polling are still a distinct implementation effort. |
+| 12 | §7 Remaining readable asset metadata | Add experience creator and version-publication bindings with existing syntax; leave upload-support uncertainty explicit. |
+| 13 | §8 Asset history, then explicit rollback | History is a small read-only addition; historical downloads need path extraction and rollback needs an action contract. |
+| 14 | §21 Config revision history and explicit restore/reset | Core publishing is built; offset paging and deliberate revision actions finish the useful operational work. |
+| 15 | §22 Experiments | Valuable for advanced releases, but needs offset paging, async removal and state-guarded lifecycle actions. |
+| 16 | §28 Group-hosted events | Finish the one omitted create setting with a separate group-filtered kind; ranked arrays are already built. |
+| 17 | §17 Translation quota and eligibility reporting | Cheap supplementary reads; defer table-setting writes until the POST read's side effects are established. |
+| 18 | §30 Other-status log-rule reporting | Separate fixed-status kinds fit; do not issue a create brief without a reliable returned/discovered ID. |
+| 19 | §5 Video-thumbnail reporting only | Low-cost filtered reads, with missing IDs skipped; the API still cannot manage video attachment. |
+| 20 | §§7–8 Optional chunk uploads; §§18, 21, 29 optional JSON files | Convenience and scale work after ordinary upload and inline-document coverage; neither should delay the smaller definition tasks. |
