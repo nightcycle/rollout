@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Six of the review's twelve findings: a stale plan that creates an item twice; a replacement that removes the old item though the new one is incomplete; state claiming an item before a write succeeds; an unconfirmed removal forgotten; order for kinds named by the project; a create-only property shown as an update | Claude Sonnet | M5 | 11:12 |
+| Six of the review's twelve findings: a stale plan that creates an item twice; a replacement that removes the old item though the new one is incomplete; state claiming an item before a write succeeds; an unconfirmed removal forgotten; order for kinds named by the project; a create-only property shown as an update | Claude Sonnet | M5 | 11:11 |
 
 Queued behind it, briefed: the other six (companions added to every call; a file's identity never used as a path; context values kept for the whole apply; the plan and the apply agreeing about `sent-with`; a file's identity brought up to date only on evidence; an unchanged identity not taken as confirmation of an upload).
 
