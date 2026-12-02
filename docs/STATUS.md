@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 14:42
+Last updated: 2026-12-02 14:43
 
 ## Progress
 
@@ -51,6 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
+| Round 18, the fifteenth reading's six findings: a custom signal's identity made its configuration and its name together; a money property in a create's parameters holding the create; `customSignalWeights` compared as a merge; an incomplete list proving nothing; `unset:` bringing no companions; the contract check matching an update target exactly | Claude Sonnet | M8 | 14:43 |
 
 ## Next
 
