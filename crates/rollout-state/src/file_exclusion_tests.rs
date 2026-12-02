@@ -226,7 +226,17 @@ fn a_lock_held_by_another_handle_is_respected_until_it_is_let_go() {
             .is_none()
     );
     drop(file);
-    run(acquire_lock(&impatient(temp.path()), "A", 1000, 600, None)).unwrap();
+    // Asked with a store that waits, not one that tries once: another test in this binary spawns a
+    // child process, and until it execs, the child holds a copy of every open file of this one, a
+    // lock file just let go included. A lock that was never let go would still fail after the wait.
+    run(acquire_lock(
+        &FileStore::new(temp.path()),
+        "A",
+        1000,
+        600,
+        None,
+    ))
+    .unwrap();
 }
 
 #[test]
@@ -243,7 +253,10 @@ fn a_failed_change_does_not_leave_the_directory_locked() {
         note: None,
     };
     assert!(run(store.remove_lock(&expected)).is_err());
-    assert!(run(impatient(temp.path()).delete_lock()).is_ok());
+    // Asked with a store that waits, not one that tries once: another test in this binary spawns a
+    // child process, and until it execs, the child holds a copy of every open file of this one, a
+    // lock file just let go included. A lock that was never let go would still fail after the wait.
+    assert!(run(FileStore::new(temp.path()).delete_lock()).is_ok());
 }
 
 #[test]
