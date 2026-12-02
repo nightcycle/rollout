@@ -51,6 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
+| Round 17, the fourteenth reading's three small findings and one message: a renewal that cannot be confirmed releases the lock and is not called lost; a save answered unreadably is an outcome not known; a late renewal at a new ID's save says the pause was not sent | Claude Sonnet | M5 | 08:48 |
 
 ## Next
 
