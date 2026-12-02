@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 16:22
+Last updated: 2026-12-02 16:34
 
 ## Progress
 
@@ -51,13 +51,14 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The first release, 0.1.0, shaped for Rokit (the owner's go-ahead at 15:46): the release workflow's Intel macOS runner, the guide's install steps, the README and release notes; then pull request 3 from `dev` to `main`, the tag, and the draft release for the owner to publish | Claude (director) | M9 | 15:46 |
+| The first release, 0.1.0, shaped for Rokit (the owner's go-ahead at 15:46): the release workflow's Intel macOS runner, the guide's install steps, the README and release notes; then pull request 7 from `dev` to `main`, the tag, and the draft release for the owner to publish | Claude (director) | M9 | 15:46 |
+| The sixteenth reading, of round 18 (`c3323f6`) | Claude Opus | M8 | 16:25 |
 | Tests that hold for any pinned spec: pull request 6's CI failed at 15:45 on tests that pin the snapshot's commit and operation counts. Built in a separate worktree, `spec-tests` | Claude Sonnet | M2 | 16:00 |
 
 ## Next
 
-1. Round 18 live, on the sandbox: two scoring configurations that each hold a signal of one name, each managed on its own, and their weights compared as a merge.
-2. The first release: pull request 3 from `dev` to `main` for the owner to merge, then the tag `v0.1.0`, the release workflow's first run, and the draft release for the owner to publish as an ordinary release (Rokit does not see drafts or prereleases).
+1. Removals ordered children first, so that one apply can remove a scoring configuration with its signals, or a player attribute and the signals that use it (seen live at 16:31), with what the sixteenth reading finds.
+2. The first release: pull request 7 from `dev` to `main` for the owner to merge, then the tag `v0.1.0`, the release workflow's first run, and the draft release for the owner to publish as an ordinary release (Rokit does not see drafts or prereleases).
 3. The rest of `docs/14`'s order after matchmaking, each of which needs the definition format extended first: localization table entries, homepage-thumbnail uploads, asset history, config revisions, experiments. Live checks stay on the sandbox (decision 32).
 4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 5. Project fragments, as the owner asked at 16:05: a project built from several files, Rojo-style, such as a place's settings in `forest.place.yml` next to its map, joined by `$include` paths that can name environment variables (`maps/${MAP}/...`). Design sent to the owner at 16:14; planned after the first release.
@@ -85,6 +86,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01.
 
 ## Known problems
 
+- **Removals are not ordered children first.** Apply removes in the order of the kinds, parents first. Live on 2026-12-02 a player attribute's delete was refused while signals still used it (`HTTP 412`), and two configurations were deleted before their signals, whose removals then found them gone and were forgotten. Nothing was lost, but removing such a set takes two applies.
 - **The watcher's pull requests fail CI.** Tests pin the snapshot's commit and its counts of operations, so a pull request that moves the pin fails on every platform although the contract check passes (pull request 6, run at 15:45 on 2026-12-02). Being fixed in `spec-tests`.
 - **Fit for unattended use in one arrangement, by the eighth, ninth and tenth reviews: state in a data store, and one job at a time.** The CI system must run one rollout job at a time for an environment, with every writer in that one group (the deploy job, `rollout import`, the `state` commands, a person's own apply), and the machines' clocks must agree to within a minute. The tenth review (received by 22:47) found nothing that makes the engine send a write wrongly or twice on its own, and four things a person's action can turn into harm; the one to know until round 11 lands: **settle a create a run left pending (`rollout state bind` or `unbind`) before renaming or removing its label**, or the next apply can create it a second time. A killed job's lock holds the next job off for up to eleven minutes: queue jobs rather than cancel them. **Not fit for jobs that overlap**: no lease can recall a request Roblox has already been sent. **Local state** only on one machine with a state directory that persists.
 - **What the lease cannot bound.** Every write to Roblox, every renewal of the lock and every save of state to a data store carries the lease's end as its limit, on both clocks (round 9). Not bounded, and harmless by the ninth review: the first look at the lock, taking it, the state read before the first write, and the release; each is a read or a conditional write. A request already sent cannot be recalled.
@@ -121,6 +123,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-02 16:34 | Claude (director) | Round 18 run live on the sandbox (`docs/09`, "Custom signals by configuration and name"): two configurations each with a signal named `skill`, each updated and removed on its own; the fifteenth reading's first finding seen fixed live; the weights written and confirmed as a merge; a rename as a replacement. `customSignal.name` marked `verified` (69). The sixteenth reading started at 16:25, on `c3323f6`, building in `target/w-c`. Draft pull request 7 opened from `dev` to `main` for the release. | Removals are not ordered children first (Known problems): the cleanup needed a second apply. Pull request 7 stays a draft until the release notes and the README's install section are in. |
 | 2026-12-02 16:22 | Claude (director) | Round 18 committed after the gate (3,356 tests), by a Claude Sonnet worker: the fifteenth reading's six findings and a seventh, minor one. A custom signal's ID is its configuration's ID and its name joined by `/` (a list `id` written as pieces, `keep` of `$key`, a create's `id` made of `$property` values); its label is the project's own and `name` is a property, changed by a replacement. `merge: true` compares a map Roblox merges into by the entries the project sets, and is on `customSignalWeights`. A list whose response lacks its items makes a named item's create a skip. Taking a value away sends no companions; a money property in a create's parameters holds the create; the contract check matches an update target exactly. | Not run live, not read by a reviewer. A project that bound custom signals before this commit must bind them again: `rollout state unbind customSignals.<label>`, then `rollout state bind customSignals.<label> <configuration ID>/<name>`, or `rollout import`. A kind named by the project whose list leaves out an empty items field would now skip its create; none is known. |
 | 2026-12-02 16:00 | Claude (director) | The first release prepared for Rokit, after the owner's go-ahead: the release workflow builds the x86_64 macOS archive on `macos-15-intel` (GitHub retired `macos-13`) and runs the reference check, and says the asset names must stay as Rokit reads them; the guide installs with `rokit add nightcycle/rollout`, and its CI example downloads a release and checks it against `SHA256SUMS`. Pull request 6's CI failed on tests that pin the old snapshot; a worker is making them hold for any snapshot, in the worktree `spec-tests`. | The release workflow has never run: its first run is the `v0.1.0` tag, after round 18 and pull request 3. Rokit finds only a published release that is not a prerelease. |
 | 2026-12-02 14:42 | Claude (director) | The fifteenth reading recorded (`docs/09`): no regression; thumbnails in other languages and a place's configuration fit; six findings, the first serious. | **Do not apply `customSignals` unattended** until round 18: a signal is matched by its name alone, so a signal of the same name in another configuration can be overwritten and later deleted. |

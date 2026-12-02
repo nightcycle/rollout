@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-32 kinds, 264 properties: 172 documented, 24 probed, 68 verified, 19 in doubt.
+32 kinds, 264 properties: 171 documented, 24 probed, 69 verified, 19 in doubt.
 
 #### `experience`
 
@@ -249,7 +249,7 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
 | `scoringConfiguration` | string | ✅ | ✅ | ✅ (at creation) | verified |
-| `name` | string | ✅ | ✅ | ✅ (at creation) | documented |
+| `name` | string | ✅ | ✅ | ✅ (at creation) | verified |
 | `type` | enum | ✅ | ✅ | ✅ | verified, in doubt |
 | `weight` | number | ❌ | ✅ | ❌ | documented |
 | `description` | string | ✅ | ✅ | ✅ | verified |

@@ -264,11 +264,13 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
         ("localizedThumbnail", vec!["language", "image", "altText"]),
         // A player-numerical custom signal: made, and read back with its configuration, its type and
         // the five fields of its type's configuration, live on the sandbox on 2026-12-02. Its weight is
-        // not one: Roblox ignores it in a signal's own calls.
+        // not one: Roblox ignores it in a signal's own calls. Its name: made in two configurations
+        // under one name, and changed by a replacement, live the same day.
         (
             "customSignal",
             vec![
                 "scoringConfiguration",
+                "name",
                 "type",
                 "playerNumerical.playerAttribute",
                 "playerNumerical.aggregation",
@@ -300,7 +302,7 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 .map(move |(name, _)| format!("{}.{name}", definition.kind))
         })
         .collect();
-    assert_eq!(expected.len(), 68);
+    assert_eq!(expected.len(), 69);
     assert_eq!(actual, expected);
 }
 

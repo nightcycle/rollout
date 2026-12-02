@@ -524,7 +524,7 @@ Its judgement: **`plan` and `apply` fit** to run unattended, on the earlier cond
 
 Its judgement: **`plan` and `apply` fit** on the fourteenth reading's conditions, **except for custom signals**: until finding 1 is fixed, do not apply `customSignals` unattended where another scoring configuration has a signal of the same name. `import` fit for a person. All six are in round 18.
 
-Round 18, committed at 16:22 after the gate (3,356 tests), fixed all six, and a seventh, minor one: a `$property` in an `even-if-unsaved` call after a create was read from Roblox's list instead of taken from the project. Each fix has a test that was seen to fail before it, except tests of code the fix added, which could not be built before it. A custom signal is now its configuration and its name together (its ID is the two joined by `/`, and `name` is a property whose change is a replacement); `customSignalWeights` is compared by the entries the project sets (`merge: true`); a list whose response lacks its items no longer makes a named item a create, but a skip that says it could not tell. No reviewer has read round 18, and the new identity of a custom signal has not been run live.
+Round 18, committed at 16:22 after the gate (3,356 tests), fixed all six, and a seventh, minor one: a `$property` in an `even-if-unsaved` call after a create was read from Roblox's list instead of taken from the project. Each fix has a test that was seen to fail before it, except tests of code the fix added, which could not be built before it. A custom signal is now its configuration and its name together (its ID is the two joined by `/`, and `name` is a property whose change is a replacement); `customSignalWeights` is compared by the entries the project sets (`merge: true`); a list whose response lacks its items no longer makes a named item a create, but a skip that says it could not tell. No reviewer had read round 18 when it was committed. Its custom signals were run live at 16:26 ("Custom signals by configuration and name", below).
 
 
 ### First live writes on 2026-12-01
@@ -800,6 +800,22 @@ With a binary built from `44b7843`, after the weight was given back to the confi
 | S5 | 13:45 | The scoring configuration and the player attribute taken out | Both removed; an import after it found no attribute, configuration or signal, as before the first run. |
 
 So `scoringConfiguration.customSignalWeights` and `customSignal.description` are `verified` too (68 properties in all), and the weights' doubt now says what S4 showed: to take a weight away, set it to 0. Not tried: an entry for a signal that does not exist yet, a change of a signal's type, the other types' fields, and assigning a place a second configuration over a first.
+
+### Custom signals by configuration and name, on 2026-12-02
+
+With a binary built from `c3323f6` (round 18), against the sandbox, one step at a time, each plan read before it was applied. State was in the sandbox's data store, which held no matchmaking item before step L1. The two configurations are called C and R below.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| L1 | 16:26 | A player attribute and two scoring configurations, `casual` (C) and `ranked` (R): three creates | Made and confirmed; no changes after. |
+| L2 | 16:27 | `customSignals.casualSkill` in C and `customSignals.rankedSkill` in R, both named `skill`: two creates | Each made in its own configuration and bound as `C/skill` and `R/skill`; no changes after. |
+| L3 | 16:28 | `casualSkill`'s description changed, then `rankedSkill` taken out | One update, of C's `skill`, with R's left as it was; then one delete, of R's `skill`, with C's left. No changes after either. |
+| L4 | 16:29 | `rankedSkill` made again; `casualSkill` taken out; `rankedSkill` unbound with `rollout state unbind` and taken out of the file, so R's `skill` was on Roblox and unmanaged; then `casualSkill` put back, unbound | **The fifteenth reading's first finding, live:** the plan was a create in C, not an update of R's `skill`, and the apply made C's `skill` and left R's as it was. |
+| L5 | 16:30 | `customSignalWeights: {skill: 1}` on C and `{}` on R | The plan showed C's one entry changing (`{"skill":0} → {"skill":1}`, with the note that Roblox keeps every other entry) and R as no change, with the note `1 on Roblox not in the project; Roblox keeps them`. The apply's one update of C was confirmed; C's `skill` read weight 1 and R's 0. `plan --detailed-exitcode` then exited 0. C's map set to `{}` after it: no change, and the weight stayed 1. |
+| L6 | 16:31 | `casualSkill`'s name changed to `skill2`: a replacement | The new signal made in C and the old deleted, bound as `C/skill2`; R's `skill` left as it was; no changes after. |
+| L7 | 16:31 | R's `skill` bound again with `rollout state bind`, and every matchmaking item taken out: five removals | **Removed in the order of the kinds, parents first**: the player attribute's delete was refused (`HTTP 412: Component still referenced`), since the signals still used it; the two configurations were deleted, and Roblox deleted their signals with them; the signals' own removals then found them gone and were forgotten, each with a warning. The apply exited 1. A second apply removed the attribute; no changes after, and nothing of the run was left on Roblox. |
+
+So a custom signal is matched by its configuration and its name together, and `customSignal.name` is `verified` (69 properties in all); the weights are compared and written as a merge, as round 18 says. Not tried: an entry in `customSignalWeights` for a signal that does not exist yet. Found: **removals are not ordered children first**, so removing a configuration with its signals, or an attribute and the signals that use it, in one apply leaves work for a second.
 
 ## Tests
 

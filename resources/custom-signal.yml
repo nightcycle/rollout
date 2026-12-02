@@ -61,7 +61,10 @@ properties:
   # The signal's name, which is the key of its member in the configuration's map (the list keeps it as `signalName`: the
   # member's own `name` field is not relied on). It is in the path of the update and the removal, and in the body of the
   # create and the update, and Roblox has no call that changes it: a changed name is a new signal, so it is a replacement.
+  # Seen live on 2026-12-02: made in each of two configurations under one name, read back from the key of its member,
+  # and changed by a replacement that made the new signal and deleted the old.
   name:
+    verified: verified
     type: string
     read: item:/signalName
     write: create:/signalConfiguration/name
