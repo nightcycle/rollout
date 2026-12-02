@@ -152,6 +152,62 @@ fn classifier_wrong_shape_is_unreadable_even_when_omitted_or_defaulted() {
     }
 }
 
+/// The classification of one property that reads the member named by the item's ID, which a kind
+/// with items has and a singleton does not.
+fn classified_for(properties: &str, id: &str, body: Value) -> PropertyCheck {
+    let definition = Definition::from_yaml_str(&format!(
+        "kind: sample
+section: samples
+label:
+  from: item:/name
+list:
+  op: GET samples
+  items: /items
+  id: /id
+read:
+  main:
+    op: GET sample
+properties:
+{properties}"
+    ))
+    .unwrap();
+    let mut sources = Sources::new();
+    sources.set_item_id(id);
+    sources.insert("main", body);
+    classify(&definition, &sources, &Vec::new()).remove(0)
+}
+
+#[test]
+fn classifier_a_member_named_by_the_items_id_is_checked_where_the_id_puts_it() {
+    let read = "  assigned: {type: string, read: 'main:/assignments/$id/id'}";
+    let map = json!({"assignments": {"7": {"id": "cfg"}}});
+    // The member is there: read, and the definition's pointer is shown as it is written.
+    let found = classified_for(read, "7", map.clone());
+    assert_eq!(found.class, Class::Ok);
+    assert_eq!(found.pointer, "main:/assignments/$id/id");
+    // Another item has no member: the response has no such field.
+    let missing = classified_for(read, "8", map.clone());
+    assert_eq!(missing.class, Class::Missing);
+    assert_eq!(
+        missing.reason.as_deref(),
+        Some("the response has no such field")
+    );
+    // The item's member is there, and what is read below it is not what the property takes: the
+    // field is there, so it is unreadable and not missing.
+    let wrong = classified_for(read, "7", json!({"assignments": {"7": {"id": {"x": 1}}}}));
+    assert_eq!(wrong.class, Class::Unreadable);
+    // The map is not an object.
+    let list = classified_for(read, "7", json!({"assignments": ["x"]}));
+    assert_eq!(list.class, Class::Unreadable);
+    // Marked as left out while unset, an item with no member is not set.
+    let marked = classified_for(
+        "  assigned: {type: string, read: 'main:/assignments/$id/id', omitted-when-unset: true}",
+        "8",
+        map,
+    );
+    assert_eq!(marked.class, Class::Unset);
+}
+
 #[test]
 fn classifier_failed_source_is_unavailable_even_when_omitted_is_allowed() {
     let definition =

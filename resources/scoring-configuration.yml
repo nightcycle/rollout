@@ -1,4 +1,4 @@
-# A matchmaking scoring configuration: how servers are scored for players. Place links are not defined.
+# A matchmaking scoring configuration: how servers are scored for players. Its custom signals are the `customSignals`, and the places that use it are set on each place.
 # The format is documented in docs/13-resource-definitions.md.
 kind: scoringConfiguration
 section: scoringConfigurations
@@ -100,7 +100,9 @@ properties:
     read: scoring:/scoringConfiguration/customSignals
     each: /weight
     default: {}
-    write: [create:/customSignalWeights, main:/customSignalWeights]
+    # A signal's weight is the signal's own (`customSignals`), so the project cannot set it and each update sends the weights Roblox has.
+    read-only: true
+    write: main:/customSignalWeights
     doubt: "Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried."
   # Only on create: it is never read back, so a later run cannot compare it.
   template:

@@ -1,0 +1,153 @@
+# A custom signal of a matchmaking scoring configuration: how one attribute of the players and the servers is compared, and its weight.
+# The format is documented in docs/13-resource-definitions.md.
+kind: customSignal
+section: customSignals
+parent: scoringConfiguration
+id: label
+example-label: skill
+
+# The label is the signal's name, which is its ID. Roblox lists the signals inside each scoring configuration, as a map keyed by name.
+list:
+  op: GET apis/matchmaking-api/v1/matchmaking/scoring-configurations/{universeId}
+  params: { universeId: $experience.id }
+  groups: /scoringConfigurations
+  items: /customSignals
+  keep: { scoringConfiguration: /id }
+  id: $key
+
+# No operation reads one signal, so there is no `read` and every property reads from `item`.
+
+create:
+  op: POST apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}/signals
+  params: { scoringConfigurationId: $property.scoringConfiguration }
+  body: json
+  fixed: { /signalConfiguration/name: $id }
+
+update:
+  main:
+    op: PATCH apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}/signals/{signalName}
+    params: { scoringConfigurationId: $property.scoringConfiguration, signalName: $id }
+    body: json
+    # The document does not say what an update does to a field it leaves out, and the other matchmaking updates replace the whole item.
+    whole: true
+    fixed: { /signalConfiguration/name: $id }
+
+remove:
+  op: DELETE apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}/signals/{signalName}
+  params: { scoringConfigurationId: $property.scoringConfiguration, signalName: $id }
+  body: none
+  caution: "Roblox's document does not say whether a deleted custom signal can be recovered."
+
+properties:
+  # The ID of the scoring configuration the signal is in. It is in the path of every call and cannot change.
+  scoringConfiguration:
+    type: string
+    read: item:/scoringConfiguration
+    write: create:/scoringConfigurationId
+    doubt: "Roblox's document repeats the configuration's ID in the body of the create and of the update, and does not say whether the path alone is enough; rollout sends it in the path of every call, and in the body of the create only."
+  type:
+    type: enum
+    read: item:/customSignalType
+    write: [create:/signalConfiguration/customSignalType, main:/signalConfiguration/customSignalType]
+    doubt: "Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; rollout sends the whole signal each time."
+    values:
+      - { name: Invalid }
+      - { name: PlayerCategorical }
+      - { name: ServerCategorical }
+      - { name: ServerNumerical }
+      - { name: PlayerNumerical }
+  # The signal's own weight: the scoring configuration's `customSignalWeights` is read-only and carries it.
+  weight:
+    type: number
+    read: item:/weight
+    write: [create:/signalConfiguration/weight, main:/signalConfiguration/weight]
+    doubt: "Roblox's document takes a signal's weight in these calls and, as customSignalWeights, in the scoring configuration's update, and does not say whether the two are one value or which one a later call changes."
+  description:
+    type: string
+    read: item:/description
+    write: [create:/signalConfiguration/description, main:/signalConfiguration/description]
+  playerCategorical.playerAttribute:
+    type: string
+    read: item:/playerCategoricalSignalConfiguration/playerAttribute/id
+    write: [create:/signalConfiguration/playerCategoricalSignalConfiguration/playerAttribute/id, main:/signalConfiguration/playerCategoricalSignalConfiguration/playerAttribute/id]
+  playerCategorical.curve:
+    type: enum
+    read: item:/playerCategoricalSignalConfiguration/curveType
+    write: [create:/signalConfiguration/playerCategoricalSignalConfiguration/curveType, main:/signalConfiguration/playerCategoricalSignalConfiguration/curveType]
+    values:
+      - { name: Invalid }
+      - { name: PositiveLinear }
+      - { name: NegativeLinear }
+  serverCategorical.serverAttribute:
+    type: string
+    read: item:/serverCategoricalSignalConfiguration/serverAttribute/id
+    write: [create:/signalConfiguration/serverCategoricalSignalConfiguration/serverAttribute/id, main:/signalConfiguration/serverCategoricalSignalConfiguration/serverAttribute/id]
+  serverCategorical.playerAttribute:
+    type: string
+    read: item:/serverCategoricalSignalConfiguration/playerAttribute/id
+    write: [create:/signalConfiguration/serverCategoricalSignalConfiguration/playerAttribute/id, main:/signalConfiguration/serverCategoricalSignalConfiguration/playerAttribute/id]
+  serverCategorical.comparison:
+    type: enum
+    read: item:/serverCategoricalSignalConfiguration/comparisonType
+    write: [create:/signalConfiguration/serverCategoricalSignalConfiguration/comparisonType, main:/signalConfiguration/serverCategoricalSignalConfiguration/comparisonType]
+    values:
+      - { name: Invalid }
+      - { name: EqualityToPlayer }
+      - { name: EqualityToConstant }
+  serverCategorical.constant:
+    type: string
+    read: item:/serverCategoricalSignalConfiguration/constantValue
+    write: [create:/signalConfiguration/serverCategoricalSignalConfiguration/constantValue, main:/signalConfiguration/serverCategoricalSignalConfiguration/constantValue]
+  serverNumerical.serverAttribute:
+    type: string
+    read: item:/serverNumericalSignalConfiguration/serverAttribute/id
+    write: [create:/signalConfiguration/serverNumericalSignalConfiguration/serverAttribute/id, main:/signalConfiguration/serverNumericalSignalConfiguration/serverAttribute/id]
+  serverNumerical.playerAttribute:
+    type: string
+    read: item:/serverNumericalSignalConfiguration/playerAttribute/id
+    write: [create:/signalConfiguration/serverNumericalSignalConfiguration/playerAttribute/id, main:/signalConfiguration/serverNumericalSignalConfiguration/playerAttribute/id]
+  serverNumerical.comparison:
+    type: enum
+    read: item:/serverNumericalSignalConfiguration/comparisonType
+    write: [create:/signalConfiguration/serverNumericalSignalConfiguration/comparisonType, main:/signalConfiguration/serverNumericalSignalConfiguration/comparisonType]
+    values:
+      - { name: Invalid }
+      - { name: AbsoluteDifferentToPlayer }
+      - { name: AbsoluteDifferentToConstant }
+  serverNumerical.maxRelevantDifference:
+    type: number
+    read: item:/serverNumericalSignalConfiguration/maxRelevantDifference
+    write: [create:/signalConfiguration/serverNumericalSignalConfiguration/maxRelevantDifference, main:/signalConfiguration/serverNumericalSignalConfiguration/maxRelevantDifference]
+  serverNumerical.constant:
+    type: number
+    read: item:/serverNumericalSignalConfiguration/constantValue
+    write: [create:/signalConfiguration/serverNumericalSignalConfiguration/constantValue, main:/signalConfiguration/serverNumericalSignalConfiguration/constantValue]
+  playerNumerical.playerAttribute:
+    type: string
+    read: item:/playerNumericalSignalConfiguration/playerAttribute/id
+    write: [create:/signalConfiguration/playerNumericalSignalConfiguration/playerAttribute/id, main:/signalConfiguration/playerNumericalSignalConfiguration/playerAttribute/id]
+  playerNumerical.aggregation:
+    type: enum
+    read: item:/playerNumericalSignalConfiguration/aggregation/aggregationFunction
+    write: [create:/signalConfiguration/playerNumericalSignalConfiguration/aggregation/aggregationFunction, main:/signalConfiguration/playerNumericalSignalConfiguration/aggregation/aggregationFunction]
+    values:
+      - { name: Invalid }
+      - { name: Average }
+      - { name: Median }
+      - { name: Sum }
+  playerNumerical.comparison:
+    type: enum
+    read: item:/playerNumericalSignalConfiguration/comparisonType
+    write: [create:/signalConfiguration/playerNumericalSignalConfiguration/comparisonType, main:/signalConfiguration/playerNumericalSignalConfiguration/comparisonType]
+    values:
+      - { name: Invalid }
+      - { name: AbsoluteDifferentToPlayer }
+      - { name: AbsoluteDifferentToConstant }
+  playerNumerical.maxRelevantDifference:
+    type: number
+    read: item:/playerNumericalSignalConfiguration/maxRelevantDifference
+    write: [create:/signalConfiguration/playerNumericalSignalConfiguration/maxRelevantDifference, main:/signalConfiguration/playerNumericalSignalConfiguration/maxRelevantDifference]
+  playerNumerical.constant:
+    type: number
+    read: item:/playerNumericalSignalConfiguration/constantValue
+    write: [create:/signalConfiguration/playerNumericalSignalConfiguration/constantValue, main:/signalConfiguration/playerNumericalSignalConfiguration/constantValue]

@@ -459,6 +459,27 @@ fn a_write_in_doubt_reads_its_level_then_in_doubt_and_is_counted_and_listed() {
 }
 
 #[test]
+fn the_call_that_takes_a_value_away_is_one_of_the_properties_write_targets() {
+    let definition = Definition::from_yaml_str(
+        r#"
+kind: sample
+singleton: true
+read: { main: { op: GET apis/key } }
+update:
+  set: { op: GET apis/key, body: json }
+  take: { op: GET apis/key, body: none }
+properties:
+  setting: { type: string, read: main:/setting, write: set:/setting, unset: take }
+  plain: { type: string, read: main:/plain, write: set:/plain }
+"#,
+    )
+    .unwrap();
+    let targets = |name: &str| write_targets(definition.property(name).unwrap());
+    assert_eq!(targets("setting"), ["set", "take"]);
+    assert_eq!(targets("plain"), ["set"]);
+}
+
+#[test]
 fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
     let block = render(&definitions(), &spec());
     assert!(!block.contains("in doubt."));
@@ -470,7 +491,7 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
     assert!(block.contains(
-        "31 kinds, 242 properties: 160 documented, 24 probed, 58 verified, 17 in doubt."
+        "32 kinds, 263 properties: 181 documented, 24 probed, 58 verified, 21 in doubt."
     ));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
@@ -481,7 +502,11 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     assert_eq!(
         names,
         [
+            "places.scoringConfiguration",
             "scoringConfigurations.customSignalWeights",
+            "customSignals.scoringConfiguration",
+            "customSignals.type",
+            "customSignals.weight",
             "assets.creator.experience",
             "assets.file",
             "assets.published",
@@ -500,7 +525,7 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
             "localizedThumbnails.altText"
         ]
     );
-    assert_eq!(block.matches(", in doubt |").count(), 17);
+    assert_eq!(block.matches(", in doubt |").count(), 21);
 }
 
 #[test]

@@ -10,6 +10,8 @@ mod definition;
 mod desired;
 mod helpers;
 mod instant;
+mod map_fields;
+mod member;
 mod observe;
 mod plan;
 mod required;
@@ -34,7 +36,7 @@ pub use helpers::{
     sources_needed, suggest_label, to_label, writing_uses_context,
 };
 pub use observe::{
-    Observed, Scheduled, Sources, observe, observe_property, observe_property_origin,
+    Observed, Scheduled, Sources, member_miss, observe, observe_property, observe_property_origin,
     observe_scheduled,
 };
 pub use plan::{
@@ -57,6 +59,8 @@ mod asset_tests;
 #[cfg(test)]
 mod builtin_tests;
 #[cfg(test)]
+mod carried_tests;
+#[cfg(test)]
 mod context_tests;
 #[cfg(test)]
 mod doubt_tests;
@@ -71,15 +75,21 @@ mod filter_element_tests;
 #[cfg(test)]
 mod forgiveness_sweep_tests;
 #[cfg(test)]
+mod id_member_tests;
+#[cfg(test)]
 mod id_selection_tests;
 #[cfg(test)]
 mod idempotency_tests;
 #[cfg(test)]
 mod json_tests;
 #[cfg(test)]
+mod kinds_custom_signal_tests;
+#[cfg(test)]
 mod list_body_tests;
 #[cfg(test)]
 mod list_group_tests;
+#[cfg(test)]
+mod list_members_tests;
 #[cfg(test)]
 mod omitted_at_tests;
 #[cfg(test)]
@@ -95,6 +105,8 @@ mod scheduled_tests;
 #[cfg(test)]
 mod sealed_tests;
 #[cfg(test)]
+mod spec_sample;
+#[cfg(test)]
 mod spending_tests;
 #[cfg(test)]
 mod tests;
@@ -102,6 +114,8 @@ mod tests;
 mod text_elements_tests;
 #[cfg(test)]
 mod unlisted_tests;
+#[cfg(test)]
+mod unset_tests;
 
 #[cfg(test)]
 mod config_tests;
@@ -140,6 +154,8 @@ mod kinds_localized_thumbnail_tests;
 mod kinds_media_tests;
 #[cfg(test)]
 mod kinds_ops_tests;
+#[cfg(test)]
+mod kinds_place_assignment_tests;
 #[cfg(test)]
 mod kinds_plugin_tests;
 #[cfg(test)]

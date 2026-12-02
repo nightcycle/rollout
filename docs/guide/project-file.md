@@ -125,7 +125,7 @@ Changing the setting does not move existing state. Run `rollout state push --env
 
 ## Sections and properties
 
-Each section holds one kind of resource. There are thirty-one built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip in the sandbox on 2026-12-01 as `verified`; the rest remain `documented` or `probed`.
+Each section holds one kind of resource. There are thirty-two built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip in the sandbox on 2026-12-01 as `verified`; the rest remain `documented` or `probed`.
 
 There are two shapes of section.
 
@@ -287,6 +287,38 @@ creatorStoreProducts:
 - **Read-only.** `assetId` (the asset the product sells, from whichever typed field Roblox sets), `purchasable`, `seller.user`, `seller.group` and `restrictions` are reported and never written. The price a buyer sees, `purchasePrice`, is left out: Roblox derives it from the base price for each buyer's locale.
 - **Removing a product from the file unpublishes it.** Roblox has no call that deletes a product, so removal sets `published` to `false`, as a pass is taken off sale, and drops the label from state. Setting `published: true` again publishes it.
 
+## Matchmaking: a place's configuration and custom signals
+
+**Nothing in this section has been run against Roblox.** It needs an API key with the scopes `universe.matchmaking-configuration:read` and `universe.matchmaking-configuration:write`, or a cookie. The scoring configurations themselves (`scoringConfigurations`) and the attributes (`playerAttributes`, `serverAttributes`) passed a round trip on 2026-12-01; this is what was added to them.
+
+A scoring configuration says how Roblox scores servers for players. Which configuration a place uses, and the custom signals a configuration has, are set by calls of their own, so each is written where it belongs: a place's `scoringConfiguration`, and the section `customSignals`.
+
+```yaml
+places:
+  start:
+    scoringConfiguration: "<the configuration's ID>"
+
+customSignals:
+  skill:
+    scoringConfiguration: "<the configuration's ID>"
+    type: ServerNumerical
+    weight: 8
+    serverNumerical:
+      serverAttribute: "<the server attribute's ID>"
+      playerAttribute: "<the player attribute's ID>"
+      comparison: AbsoluteDifferentToPlayer
+      maxRelevantDifference: 10
+```
+
+- **The configuration a place uses** is the configuration's ID, as text. `rollout import` writes it for each place that has one, and `rollout outputs` gives the ID of a configuration under `scoringConfigurations.<label>`. Setting it makes one call, `POST .../scoring-configuration/place`, with the place's ID as a number and the configuration's ID as text. Naming another configuration makes the same call: Roblox's document does not say that it replaces the one the place has, and the plan says so under the change. `scoringConfiguration: null` takes the configuration away, with `DELETE .../scoring-configuration/place/<place ID>`. rollout never sends the first call a null, which the document marks as allowed without saying what it does.
+- **A place with no configuration is unknown until a patch says it is not set.** Roblox gives the configuration of every place as one map, keyed by place ID. Its document describes the call as listing the places that have a configuration, which suggests that a place with none is left out, but does not say so, and rollout does not guess. So it reads such a place's property as unknown: the plan skips it (`the live value could not be read: no member of /placeScoringConfigurations is named 7001`), `rollout import` leaves it out and says why, and a configuration taken away is reported as written and `unconfirmed`, since the read afterwards finds nothing to compare. Once you have looked at the live answer with `rollout api call` and seen that a place with none is left out of the map, say so: `rollout patch new place-unassigned --property place.scoringConfiguration --omitted-when-unset`. A place with none then reads as not set: the plan offers the assignment, and `null` for a place with none is no change.
+- **A signal's label is its name on Roblox** (`id: label`), and its name is its ID in every call: `skill` above is the signal called `skill`. A signal belongs to one configuration, named by `scoringConfiguration`, the configuration's ID, which is in the path of every call. The project must set it for a signal to be created: a signal without it is a skip, `a customSignal cannot be created without it: Roblox's call takes it in a parameter; set customSignals.skill.scoringConfiguration`. It cannot be changed afterwards: naming another configuration for a signal that exists is a skip, `scoringConfiguration can only be set when the item is created`. To move a signal, take it out of the file and apply, then add it back under the other configuration and apply again. A configuration made in the same apply has no ID to name yet: apply, then name it.
+- **`type` says which configuration the signal uses:** `PlayerCategorical`, `ServerCategorical`, `ServerNumerical` or `PlayerNumerical`, with the properties of that name (`serverNumerical.serverAttribute`, `serverNumerical.comparison` and so on); the attributes are named by their IDs. The properties of the types the signal does not use are left out. Roblox's document gives these calls a summary and no description, lists no error for them, and does not say whether a type can be changed or what an update does to a field it leaves out, so the plan marks `type` and `weight` in doubt and says why.
+- **The weight is the signal's.** A signal's weight is set with its `weight` and nowhere else. The scoring configuration's `customSignalWeights` is read-only: each update of the configuration sends the weights Roblox has, since Roblox refuses an update without them (seen live: `CustomSignalWeights cannot be null`), and setting it in the project is an error that says it is read-only, with its location, before anything is read. A project that set `customSignalWeights` takes each weight to the `weight` of the signal it names; it had been seen live only as an empty map. One apply that changes a configuration and the weight of one of its signals updates the configuration first, with the weights Roblox has, and then the signal with the new weight, so each value is sent once. `rollout import` writes each weight on its signal, and none on the configuration.
+- **A change to a signal sends the whole signal.** Roblox's document does not say what an update does to a field it leaves out, so a change to one property sends every property the signal has: the values the project sets, then the rest as Roblox has them, which the plan lists under the change as `sent with it:`, marked `(from Roblox)`. If Roblox's answer leaves out a field the call must send, the change is skipped with the reason, and nothing is sent that might clear what rollout could not see. A field Roblox leaves out while a value is not set (the configurations of the types a signal does not use, if it does that) is said so with a patch, as for any property: see [When Roblox changes](when-roblox-changes.md).
+- **Removing a label deletes the signal,** from the configuration Roblox says it is in, read for the call. Roblox's document does not say that a deleted signal can be recovered, and the plan says so under the removal. A signal Roblox no longer lists is forgotten without a call.
+- **A name that two configurations both hold fails the list.** The document does not say that a signal's name is unique across configurations, and a call that names a signal names it by that name, so rollout cannot tell which one is meant: each signal is skipped, with the reason, and nothing is sent for `customSignals` until one of them is renamed on Roblox.
+
 ## Secrets
 
 A secret's value is never written in `rollout.yml`. Name an environment variable instead, and rollout reads it when it makes the call:
@@ -383,6 +415,7 @@ What removal does depends on the kind. This is taken from the `remove` key of ea
 | `playerAttributes` | Calls Roblox to delete the attribute, then drops it from state. |
 | `serverAttributes` | Calls Roblox to delete the attribute, then drops it from state. |
 | `scoringConfigurations` | Calls Roblox to delete the configuration, then drops it from state. |
+| `customSignals` | Calls Roblox to delete the signal from its configuration, then drops it from state. Roblox's document does not say a deleted signal can be recovered. |
 | `analyticsAlerts` | Calls Roblox to delete the alert, then drops it from state. |
 | `logAttributeRules` | Calls Roblox to delete the rule, then drops it from state. |
 | `thumbnails` | Nothing on Roblox: rollout cannot remove a thumbnail (Roblox refused the delete for the source language live on 2026-12-01), so it forgets the label and says Roblox still has it. |

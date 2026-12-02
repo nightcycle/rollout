@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-fn kinds() -> [&'static str; 31] {
+fn kinds() -> [&'static str; 32] {
     [
         "experience",
         "place",
@@ -18,6 +18,7 @@ fn kinds() -> [&'static str; 31] {
         "playerAttribute",
         "serverAttribute",
         "scoringConfiguration",
+        "customSignal",
         "analyticsAlert",
         "logAttributeRule",
         "thumbnail",
@@ -417,6 +418,7 @@ fn property_names_match_the_brief() {
             "reservedSlots",
             "allowCopying",
             "file",
+            "scoringConfiguration",
         ]
     );
     assert_eq!(
@@ -453,7 +455,8 @@ fn shapes_of_the_kinds() {
     let experience = get("experience");
     assert!(experience.singleton);
     assert_eq!(experience.read.len(), 6);
-    assert_eq!(get("place").read.len(), 3);
+    // The cloud and legacy reads, the history, and the matchmaking assignments.
+    assert_eq!(get("place").read.len(), 4);
     for kind in ["place", "pass", "product", "badge"] {
         let d = get(kind);
         assert!(!d.singleton, "{kind}");
@@ -773,6 +776,12 @@ fn failed_legacy_sources_preserve_all_cloud_reads_and_warn_once() {
         json!({ "displayName": "Start", "description": "A place", "serverSize": 12 }),
     );
     place_sources.insert("history", json!({ "placeVersions": [{ "version": 7 }] }));
+    // The place reads the configuration it uses from the map of assignments, by its own ID.
+    place_sources.set_item_id("7");
+    place_sources.insert(
+        "assignments",
+        json!({ "placeScoringConfigurations": { "7": { "id": "cfg" } } }),
+    );
 
     let reason = "this operation only accepts a cookie; set ROBLOSECURITY";
     for (kind, cloud, cloud_count, legacy_count, mut sources) in [
@@ -983,7 +992,7 @@ fn builtin_write_targets_and_removal_policies() {
         ),
         (
             "place",
-            vec!["main", "legacy", "publish"],
+            vec!["main", "legacy", "publish", "assign", "unassign"],
             None,
             RemoveDef::None,
         ),
@@ -1042,7 +1051,27 @@ fn every_writable_builtin_property_has_a_write() {
                 || !property.flag_writes.is_empty()
                 || property.in_create_params;
             if property.read_only {
-                assert!(!any_write, "{}.{name} is read-only", definition.kind);
+                // The project never sets it. The one write it may have is to a `whole` update
+                // target, which carries the value Roblox has ("A read-only value a whole call
+                // carries" in `docs/13`).
+                assert!(
+                    property.write_when.is_empty()
+                        && property.flag_writes.is_empty()
+                        && !property.in_create_params,
+                    "{}.{name} is read-only",
+                    definition.kind
+                );
+                for reference in &property.write {
+                    assert!(
+                        definition
+                            .update
+                            .iter()
+                            .any(|(target, call)| *target == reference.target && call.whole),
+                        "{}.{name} is read-only and written to {}, which is not a whole update target",
+                        definition.kind,
+                        reference.target
+                    );
+                }
                 continue;
             }
             if let Some((kind, name, reason)) = unwritable

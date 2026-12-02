@@ -328,6 +328,13 @@ fn notes(
     if !writable(property) {
         notes.push("read-only".to_owned());
     }
+    // A value Roblox wants in a call that replaces the item whole, and the project does not manage.
+    if property.read_only && !targets.is_empty() {
+        notes.push(
+            "every change to the item sends it with the value Roblox has, since that call replaces the item whole"
+                .to_owned(),
+        );
+    }
     if property.read_refs().next().is_some()
         && reads
             .iter()
@@ -385,6 +392,15 @@ fn notes(
                 code(&yaml_value(key))
             ));
         }
+    }
+    // A value that is taken away by a call of its own says which.
+    if let Some(target) = &property.unset
+        && let Some((_, call)) = definition.update.iter().find(|(name, _)| name == target)
+    {
+        notes.push(format!(
+            "set to `null` it is taken away by {}, and not by the call that sets it",
+            code(&call.op)
+        ));
     }
     // A value that chooses a call that goes out when the save of a new item's ID failed
     // (`even-if-unsaved`), or a property written to one, says so: that change is not left unsent.

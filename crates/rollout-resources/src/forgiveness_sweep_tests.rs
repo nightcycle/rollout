@@ -194,7 +194,19 @@ struct Fixture {
 }
 
 fn resolved(reference: &ReadRef, sources: &Sources) -> Vec<Step> {
-    steps(&sources.resolve(&reference.pointer).expect("seeded context"))
+    let resolve = |pointer: &str| steps(&sources.resolve(pointer).expect("seeded context"));
+    // A `$id` segment names the member whose key is the item's ID, even when the ID is digits,
+    // which every other step of a pointer would take for a position in a list.
+    match crate::member::split_id_segment(&reference.pointer) {
+        Some((before, after)) => {
+            let id = sources.item_id().expect("a fixture item has an ID");
+            let mut path = resolve(before);
+            path.push(Step::Key(id.to_owned()));
+            path.extend(resolve(after));
+            path
+        }
+        None => resolve(&reference.pointer),
+    }
 }
 
 fn seed(sources: &mut Sources, reference: &ReadRef, value: Value) {
@@ -242,14 +254,17 @@ fn fixture(definition: &Definition) -> Fixture {
         }
     }
     if let Some(list) = &definition.list {
-        seed(
-            &mut sources,
-            &ReadRef {
-                source: "item".into(),
-                pointer: list.id.clone(),
-            },
-            json!("4242"),
-        );
+        // The ID of a member of a map is its key, which is no field of the item to seed.
+        if !list.id_is_key() {
+            seed(
+                &mut sources,
+                &ReadRef {
+                    source: "item".into(),
+                    pointer: list.id.clone(),
+                },
+                json!("4242"),
+            );
+        }
         for (path, value) in &list.filters {
             seed(
                 &mut sources,

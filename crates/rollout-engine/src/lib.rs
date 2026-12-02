@@ -52,7 +52,11 @@ mod list_failed_tests;
 #[cfg(test)]
 mod list_group_tests;
 #[cfg(test)]
+mod list_members_tests;
+#[cfg(test)]
 mod localized_thumbnail_tests;
+#[cfg(test)]
+mod matchmaking_tests;
 #[cfg(test)]
 mod order_tests;
 #[cfg(test)]

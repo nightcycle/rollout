@@ -158,17 +158,39 @@ properties:
 - When no element matches, the field is missing, as any other missing field is, and the reason a property is skipped for it says what was looked for: `no element of /data has id 4242`; a selection on a non-null value that is not an array is unknown, with a warning naming that value's pointer and saying an array was expected. An icon that was never uploaded for a language has no element, which is why the example says `omitted-when-unset`.
 - `$id` is the item's own ID. Use it to pick the item's row from what a source returns for the whole experience: the automatic translation settings of every language come in one list, and a language reads its own with `translation:/data/[languageCode=$id]/isAutomaticTranslationEnabled`. It is allowed in a property's `read`, a `flags` member's read and an `import` entry's `location`; not in `list.items` or a label rule, where the item has no ID yet, not in an `import` entry's `url`, and not for a singleton. When no row matches, the field is missing, as for any selection: the setting is skipped as unreadable, and is not taken to be unset.
 - A segment that begins with `[` is always a selection step. A member whose real name begins with `[` cannot be named.
-- Everything else about pointers is RFC 6901.
+- Everything else about pointers is RFC 6901, with two exceptions: the selection step above, and the segment `$id` below.
+
+## Reading a member of a map
+
+Status: **Proposed**, written 2026-12-02 (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+Roblox lists an experience's matchmaking assignments as a map keyed by place ID: `placeScoringConfigurations`, whose member `"4242"` is the scoring configuration place 4242 uses. A selection step picks an array element by a field it holds. A pointer segment written `$id` picks an object member by its key, and the key is the item's own ID.
+
+```yaml
+properties:
+  scoringConfiguration:
+    type: string
+    read: assignments:/placeScoringConfigurations/$id/id
+```
+
+- **What it reads.** `/placeScoringConfigurations/$id/id` is the `id` of the member of `placeScoringConfigurations` whose key is this item's ID, compared exactly as text (case matters). The rest of the pointer goes on below that member, as any pointer does, and a pointer that ends at the segment reads the member itself.
+- **A key of digits is a key.** Every other step of a pointer takes a segment of digits for a position in a list. The segment `$id` never does: it names a member of an object, whatever the ID looks like, which is how a place's ID, `4242`, can name one.
+- **Where it may appear.** Where a selection step by `$id` may: in a property's `read` (and in each alternative of one), in a `flags` member's read, in the pointers of `scheduled` and `scheduled-at`, and in the pointer form of `omitted-when-unset` (below). Not in `list.groups`, `list.items` or `list.id`, a label rule, a `context` value, a write or `fixed` pointer, an `import` entry's `location` or `url` (a response is read there with the pointer as it is written), and not for a singleton. Loading refuses each, with its location: where the segment is not read it would name a member called `$id`, which no field of Roblox's is, so a pointer that holds one there is a mistake. A pointer has one `$id` segment at most. A segment that is only like it (`$ids`, `a$id`) is a member name as any other, and a member whose real name is exactly `$id` cannot be named, as one that begins with `[` cannot.
+- **When the object has no such member.** The field is missing, as any missing field is: the property is unknown, with a warning that names the pointer (`/placeScoringConfigurations/$id/id`: the field to be in the response, found no such field), and the reason it is skipped says what was looked for: `no member of /placeScoringConfigurations is named 4242`. A map that is not there at all is a missing field too. A null map or a null member is a null: the field is not set. A map that is not an object (a list, text, a number) is unknown, with a warning that expected `object`.
+- **`omitted-when-unset`.** `true` makes a missing field not set, a missing map included. The pointer form `omitted-when-unset: /placeScoringConfigurations/$id` names the one field Roblox leaves out, and so says only a place with no member is not set: the property is not set when the map is there, as an object, and has no member for this item. A map that is missing, or is not an object, and a member that is there without what is read below it, stay unknown. The segment may stand anywhere in the pointer (`/placeScoringConfigurations/$id/signalWeights/Age`). This is the form to use where the response lists only what is set.
+- **With no ID.** An item that has no ID yet cannot be read by it: the property is unknown, and the reason is `` `$id` is not known: the item has no ID yet ``.
+- **A warning names the member.** A value below the member that cannot be used is reported at its whole pointer, with the member's key in place of the segment: `/placeScoringConfigurations/4242/id`.
+- **The contract.** The field before the segment is typed as an object in the response schema (`unknown-pointer`: `` names a member of `/x` by `$id`, which the response of `op` types array, not an object ``), and what follows is checked in the schema of the object's members where the spec describes them (`additionalProperties`), which the flattened list of a response's fields leaves out (`unknown-pointer`, as for any pointer). The pointer of `omitted-when-unset` must still be the start of every pointer the property reads (`bad-read`).
 
 ## `list`
 
 | Key | Meaning |
 |---|---|
 | `op`, `params`, `anonymous` | As for a source. |
-| `items` | Pointer to the array of items in the response. A missing array means no items. With `groups`, a pointer inside one group. |
+| `items` | Pointer to the array of items in the response. A missing array means no items. With `groups`, a pointer inside one group. With `id: $key`, the object whose members are the items. |
 | `groups` | Optional. Pointer to the array of groups, when the response holds its items inside groups. See "A list in groups". |
 | `keep` | Optional, and only with `groups`. A map from a name to a pointer inside the group: each item keeps that field of its group, as a member of the name. See "A list in groups". |
-| `id` | Pointer, within one item, to its Roblox ID. |
+| `id` | Pointer, within one item, to its Roblox ID. Or `$key`, when `items` names an object: the key of each member is its ID. See "A list over a map's members". |
 | `page` | Optional. `param` is the request parameter that carries the cursor; `next` is the pointer to the next cursor in the response. A list ends at a missing, null or empty cursor. It also ends at a cursor that was already used or returned in this read, but only when two things are true: the page that brought it lists nothing that was not already listed, and the pages read since that cursor was first followed include one with no rows (a page with no list field counts, since Roblox leaves an empty list out). That is a list that has come round through its end. Roblox's list of secrets does this (seen live on 2026-12-01): with one secret, the secret and a cursor, then an empty page and another cursor, then the first page again; with none, every page is empty and has the same cursor. A server that ignores the cursor and answers with the first page again comes round with no empty page on the way: what is on the pages it never gives is not known, so that list fails (`the page cursor came back with nothing new and the list never reached an empty page; it does not end`), as does a list whose cursor comes back with rows not listed before (`the page cursor came back with rows not listed before; the list does not end`). An unreadable list is safe, and a short one called whole is not. A page that lists nothing new with a cursor not seen before is followed. A row is the row already listed when it has the same ID and the same values at the list's `where` and `except` pointers, which are what tell two rows with one ID apart (a user and a group among the translators): it is listed once, as first read, even if some other field of it changed between two pages of one read. A row with no usable ID is compared whole. A cursor that is there and is not text fails the list too (`could not list <kind>: the next-page cursor could not be read (<what was found>)`): ending there would call a short list whole. No list is followed for more than 1,000 pages. There is no per-list key for any of this, and `last` under `page` is an unknown key. `rollout check` lists through the same pager. |
 | `where` | Optional. A map from pointer to value. Only items whose field at each pointer equals the value, compared as text, are items of this kind. Use it when one list mixes kinds, as the experience's media list mixes images and videos. A missing field does not match. A value may be `$context.<name>`. |
 | `except` | Optional. A map from pointer to value, written as `where` is. An item whose field at any of these pointers equals the value, compared as text, is not an item of this kind. A missing or null field does not match, so the item stays. A value may be `$context.<name>`: Roblox lists an experience's source language among its translations, and `except: { /languageCode: $context.language }` leaves it out. When a context value a filter uses cannot be read, the list fails with the reason: no item is taken to be there or not there. |
@@ -197,6 +219,29 @@ list:
 - **A group with no list of items** has no items, and proves nothing of any item, as a page with no list field proves nothing: Roblox leaves an empty list out. A group whose `items` is there and is not a list, and a group that is not an object, fail the list, with the group's position: a list cannot be partial.
 - **Pages.** A page's groups are read in order, and their items follow those of the page before. The cursor is read from the response, not from a group.
 - **The contract.** `groups`, `items` (inside a group) and every pointer of `keep` (inside a group) are in the response schema (`unknown-pointer` at `list.groups`, `list.items` and `list.keep.<name>`). Every pointer into an item (`id`, `where`, `except`, every property's `read: item:/...`, the label) is checked in an item that has the kept names as fields, with the type of the group field each keeps. A kept name that is a field of the item already would hide it, and is a problem (`bad-list` at `list.keep.<name>`). `keep` without `groups` is an error when the definition is loaded, as is a kept name that is not letters, digits, `_` and `-` starting with a letter, and a pointer that is not a field of the group.
+
+### A list over a map's members
+
+Status: **Proposed**, written 2026-12-02 (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+Roblox returns a scoring configuration's custom signals as a map keyed by the signal's name: `customSignals`, whose member `"skill"` is the signal called skill. The name is the signal's ID in every call, and no field of the member says it as the key does. `id: $key` makes the members of the object at `items` the items of the list, each with its key for its ID:
+
+```yaml
+list:
+  op: GET apis/matchmaking-api/v1/matchmaking/scoring-configurations/{universeId}
+  params: { universeId: $experience.id }
+  groups: /scoringConfigurations           # one element for each configuration
+  items: /customSignals                    # a map, inside each group
+  keep: { scoringConfiguration: /id }      # each signal keeps the ID of its configuration
+  id: $key
+```
+
+- **The items are the members, in the order of the response,** each as Roblox gave it, with the members `keep` adds in a list in groups. An item is the member's value: the key is its ID and is no field of it. A member that is not an object is an item too, and keeps nothing. Without `id: $key`, `items` is the array it always was.
+- **The key is the ID.** It is usable when it has some text (not empty, not only white space). A member whose key is not is a row with no usable ID, as an element of an array can be: it is skipped, with a warning, and a list asked whether an item is gone cannot say it is. `$key` is the whole of `id` and is no expression anywhere else (not in `items`, a filter's pointer or a property's `read`): the member's own fields are read from `item`, and its key is its ID.
+- **`where` and `except` test the member's fields,** as they test an element's.
+- **When the map is not there.** A page, or a group, with no map, or a null one, has no items and proves nothing of any item, as an array that is not there does (Roblox leaves an empty list out). An empty map is a whole list of no items. A value that is not an object fails the list (`/scoringConfiguration/customSignals in the response is not a map`, and, in a group, `in group 2 of the response`).
+- **In groups, a key belongs to one group.** The rule of a list in groups holds: the same key in two groups fails the list, since a call that names the item names its group as well, and rollout could not tell which is meant. For custom signals that is a signal name that two scoring configurations both hold: the list fails until one is renamed, and the spec does not say that names are unique across configurations.
+- **The contract.** `items` is typed as an object where the spec types it, and `id: $key` with anything else there is a problem (`bad-list` at `list.id`: `` `id: $key` lists the members of an object, and `/x` is array in the response of `op` ``); an object at `items` with no `id: $key` is one too (`bad-list` at `list.items`: its members are the items only with `id: $key`). Every pointer into an item (a property's read, a label, `where`, `except`, a kept member) is checked in the schema of the object's members where the spec describes them (`unknown-pointer`), which the flattened list of a response's fields leaves out.
 
 ### A create the list would not show
 
@@ -239,13 +284,14 @@ A property name may contain dots. `socialLinks.discord.title` appears in `rollou
 | `read` | all | Where the live value comes from. Omit for a property that cannot be read. |
 | `default` | all | The value that means the same as "not set on Roblox". A live value that is absent reads as this. |
 | `omitted-when-unset` | all with a `read` | `true` when Roblox leaves the field out of the response while it is not set, as Cloud v2 does for a social link or a private server price. Without it, a field missing from the response is unknown, not unset. It may instead be a JSON pointer naming the one field Roblox leaves out, such as `/scoringConfiguration/signalWeights/Age` for a weight read at `.../signalWeights/Age/weight`: the pointer must be the start of every pointer the property reads (or equal to it). The property is then not set only when that field's parent is there, as an object, and the field is missing from it or null. Anything else that reaches nothing, such as the parent missing or the field there without the rest of the pointer, is still unknown, with a warning. Use the pointer form where the response lists only what is set, so that a renamed field is still noticed. |
-| `read-only` | all | `true` for a value rollout reports and never changes. Import leaves it out of `rollout.yml`. |
+| `read-only` | all | `true` for a value rollout reports and never changes. Import leaves it out of `rollout.yml`. It may still be written to a `whole` update target, which carries the value Roblox has: see "A read-only value a whole call carries". |
 | `undocumented` | all | `true` when the spec's response schema omits the field but the live API returns it. Skips the contract check for this pointer. |
 | `verified` | all | `documented`, `probed` or `verified`. Defaults to `documented`. See [09-verification.md](09-verification.md). |
 | `caution` | all with a `write`, or that the create names in a parameter | One sentence, from Roblox's document, saying what else changing this property does: `Roblox's document says changing the price cancels all private server subscriptions.` Shown in the plan under a change that would write the property (`caution: ...`), and in the reference page. It changes nothing rollout does. |
 | `sent-with` | all with a `write`, or that the create names in a parameter | A list of other properties that Roblox wants in the same call: whenever this property is written to a target, each of them that writes to that target is sent too, with the value the project sets, or the live value when the project does not set it. A `sealed` property may be listed, and then comes only from the project (see "Sealed values"). If one of them can be neither read nor found in the project, the change is skipped with the reason; a live value that is null counts as not found. When a listed property could not be read, whether or not the project sets it, the change that needs it is skipped in the plan: `<property> must be sent with it, and its live value could not be read`. A listed `file` is taken only from a path the project sets, never from what Roblox reports, which is an identity and not content. It is one-way: listing B on A does not send A when B changes. Use it where Roblox's document says one field is required when another is set. |
 | `doubt` | all with a `write`, or that the create names in a parameter | One sentence saying why this property's write may be refused, when Roblox's document or a live check gives a reason to think so and no live write has settled it. It changes nothing rollout does. It is shown wherever the property is: in the plan, under a change that would write it (`in doubt: ...`); in the README's table, where the status reads `in doubt`; and in the reference page. It is taken out when a live write settles the matter, one way or the other. |
 | `write` | all | Where the value is written. See "Writes". |
+| `unset` | scalar types with a `read` and a `write` | The name of an update target with `body: none`: the call that takes the value away, when the project sets the property to `null` and Roblox has a value. See "Taking a value away with another call". |
 | `recreate` | any written to `create`, or named in a parameter of it | `true` when Roblox cannot change this property of an existing item. A change to it replaces the item: the new one is created, then the old one is removed. See "Replacing an item". |
 | `money` | all with a `write`, or that the create names in a parameter | `true` when a change to this property commits money (a budget, an automatic reload of credit, when a campaign starts and how long it runs, an ad added to it), whichever way the change goes, or, on an `enum`, a list of its value names (`money: [active]`) when only a change **to** one of them does: a campaign's `status` spends when it is set to `active` and saves money when it is set to `paused`. The names must be values of the property: loading the definition says which is not, with the values it may name, once any patch file is applied. A change is judged by what it would send: it commits money when its wire value is the wire value of a value the list names, whatever name the project gave it. The call that carries it is skipped unless `--allow-spending` is given, and the plan says so under the change. A property marked `money` that the project sets and whose live value cannot be read fails the resource. See "A guard on spending". |
 | `add-only` | `json` with a `write` | `true` when the value is a list that Roblox can only add to. It is compared as "the live list contains every element the project lists", and a write sends only the elements the live list lacks. It cannot have a `default`. See "A list that can only be added to". |
@@ -583,6 +629,64 @@ properties:
 - **The project must set it for a create.** A create without it, and a replacement (which makes a new item) without it, is a skip, under the property: `a localizedThumbnail cannot be created without it: Roblox's call takes it in a parameter; set localizedThumbnails.hero.language`. Apply checks it again. For an existing item the project need not set it: the item has it.
 - **A value that cannot be had fails the call that needs it.** For a call on an existing item, a list that cannot be read, or an item without the field, means the call is not made and the resource fails with the reason: `` `$property.language` is not available: HTTP 500: ... (parameter `languageCode`) ``. A removal is an exception when the kind's list was read in full and no row of it is the item, a row left out included: it is gone, as a 404 says, and is forgotten from state with a warning (not for a kind whose removal says `not-found-is-not-gone`). A list that was not read in full, or that holds the item in a group the kind leaves out, says nothing of it, and the removal fails.
 - **The contract.** The property exists (`unknown-property`). It is text a parameter takes, and in a create it is one the project can set: not read-only, and with no `default` for the create to stand on; in a call on an existing item it has a `read`, and no update target writes it, so that a call could not tell the value the item has from the one the project asks for (`bad-expression` at `<call>.params.<name>`). `recreate` needs the property written to `create` or named in a parameter of it (`bad-write` at `properties.<p>.recreate`).
+
+### Taking a value away with another call
+
+Status: **Proposed**, written 2026-12-02 (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+Roblox sets a place's scoring configuration with a POST that names the configuration, and takes it away with a DELETE that names only the place. Sending the POST a null would be a guess: the spec marks the configuration's ID nullable and does not say what null does. A property that is taken away by a call of its own says which with `unset`:
+
+```yaml
+update:
+  assign:
+    op: POST apis/matchmaking-api/v1/matchmaking/scoring-configuration/place
+    body: json
+    fixed: { /placeId: { value: $id, type: integer } }
+  unassign:
+    op: DELETE apis/matchmaking-api/v1/matchmaking/scoring-configuration/place/{placeId}
+    params: { placeId: $id }
+    body: none
+properties:
+  scoringConfiguration:
+    type: string
+    read: assignments:/placeScoringConfigurations/$id/id
+    write: assign:/scoringConfigurationId
+    unset: unassign
+```
+
+- **What the project writes.** `scoringConfiguration: null` says the place has none. A value is written by `write`, as ever. A null is never sent by the call that sets the value: it is taken away.
+- **What the plan does.** A null equals a value Roblox does not have (no change), and a change from a value to null is made by the call `unset` names: the call itself, with `body: none` and the item's own parameters (`$id`). It is one of the resource's calls, and goes where its target stands under `update`, as a call chosen by `write-when` does. The plan, the credential checks, the scope the doctor lists and the apply see that call for a null and the call of `write` for a value, and never both for one change.
+- **What it is not.** It is not `write-when`, which chooses a call from a list of values and writes the value at a field: this property's value is any text, and only its absence chooses the call. A create has nothing to take away, and carries a null for a property it writes as it always did.
+- **Money.** A property marked `money: true` is carried by the call that takes its value away as well as by the call that sets it, so either is held without `--allow-spending`. One marked with a list of values is judged by the value the call sends, which for a null is none of them.
+- **The rules.** `unset` is for a property of a kind that can be null (a string, a number, a boolean, a time or an enum: not a `json`, `file`, `flags` or `sealed` property) that has a `read`, so that the value Roblox has is known, and a `write`, the call that sets what the other takes away, and is not `read-only`. The target is an update target, not `create`, with `body: none`, and no property writes fields to it (the rule for any target with no body). Loading refuses each, at `properties.<p>.unset`; the contract check says the same of a definition built another way (`unknown-target`, `bad-write`, `bad-read`).
+- **Confirmation.** After the call the item is read again and the property must read as not set. A field Roblox leaves out while a value is not set needs `omitted-when-unset` for that to be read; without it the read after the call is unknown, and the report says the property is `unconfirmed`, with the reason.
+
+### A read-only value a whole call carries
+
+Status: **Proposed**, written 2026-12-02 (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+A scoring configuration's update cannot leave out its custom signal weights (seen live: `CustomSignalWeights cannot be null`), and a weight is the signal's own, set with the custom signal. The update has to carry the weights Roblox has, and the project must not set them: one value is managed by one kind.
+
+```yaml
+update:
+  main:
+    op: PATCH apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}
+    params: { scoringConfigurationId: $id }
+    body: json
+    whole: true
+properties:
+  customSignalWeights:
+    type: json
+    read: scoring:/scoringConfiguration/customSignals
+    each: /weight
+    default: {}
+    read-only: true
+    write: main:/customSignalWeights
+```
+
+- **A read-only property may be written to a `whole` update target, and to no other write.** It is a value Roblox wants in the call and rollout does not manage. A write to `create` or to a target that is not `whole`, a `write-when` entry and a flag member's write are refused (a write at `properties.<p>.write` with the target named; `bad-write` from the contract check for a definition built another way, for a write).
+- **The call carries the value Roblox has.** The project cannot set it (`rollout cannot write this property: it is read-only ...`, before anything is read), so a call that carries it takes the value the plan read, or the property's `default` when Roblox has none, and leaves it out when there is none: the rule for every property of a `whole` target that the project does not set. A value that could not be read skips the change, with the reason, so that nothing is sent that might clear what rollout could not see. The plan lists it under `sent with it:`, as `(from Roblox)`.
+- **Everything else about a read-only property holds.** It is reported, never imported, and the README and the reference page show it as not writable, with a note that every change carries it.
 
 ### What `apply` does with them
 
@@ -987,4 +1091,8 @@ The rules behind all three:
 - every `$property.<name>` names a property of the kind (`unknown-property`), a call that takes it is `create`, an update target or `remove`, and the property is a plain value: in a create, not read-only and with no `default`; in a call on an existing item, read, and written by no update target (`bad-expression` at `<call>.params.<name>`); a `recreate` property is written to `create` or named in a parameter of it (`bad-write` at `properties.<p>.recreate`);
 - a `json` target that a property writes with the pointer `/` is written by that property alone, has no `fixed`, `mask` or `whole`, and its request schema is a single value of the property's type, not an object;
 - `$id` in a selection step appears only where it is allowed, and not in a singleton;
+- a `$id` segment names a member of an object: the field before it is typed as an object in the response schema, and what follows is checked in the schema of the object's members (`unknown-pointer`); it appears only in a property's read, a `flags` member's read, `scheduled`, `scheduled-at` and the pointer of `omitted-when-unset`, once in a pointer, and not in a singleton (loading refuses the rest, at the pointer's location);
+- a list with `id: $key` has an object at `items` where the spec types it, and a list with any other `id` does not (`bad-list` at `list.id` and `list.items`), and every pointer into its items is checked in the schema of the object's members (`unknown-pointer`);
+- `unset` names an update target with `body: none` (`unknown-target`, or `bad-write` for `create`, a target with a body, a property that is `read-only`, one of a kind that cannot be null, or one with no `write`; `bad-read` for one with no `read`, at `properties.<p>.unset`); loading checks the same, so only a definition built another way can break these here;
+- a `read-only` property is written only to a `whole` update target (`bad-write` at `properties.<p>.write`, or the entry of a list of writes); loading checks the same, and refuses a `write-when` entry and a flag member's write too;
 - a target whose `params` use `$value` has `body: none` and is written by exactly one property, with the pointer `/`; no `write-when` selects it. `$value` in the `params` of `create`, of `remove`, or of a target that sends a body is an unknown expression.

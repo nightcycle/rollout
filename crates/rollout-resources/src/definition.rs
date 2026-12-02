@@ -5,6 +5,7 @@ use thiserror::Error;
 
 use crate::desired::{canonical_json, normalize_desired};
 use crate::helpers::context_text;
+use crate::member::{ID_SEGMENT, id_segments, split_id_segment};
 use crate::writes::{
     BodyKind, OrderDef, RemoveDef, TargetDef, Targets, WriteRef, check_bodies, parse_create,
     parse_order, parse_remove, parse_update, parse_write, parse_write_ref, parse_write_when,
@@ -108,6 +109,17 @@ pub struct ListDef {
     pub except: Vec<(String, Value)>,
 }
 
+impl ListDef {
+    /// Whether the items are the members of an object, each with its key for an ID (`id: $key`,
+    /// "A list over a map's members" in `docs/13`), and not the elements of an array.
+    pub fn id_is_key(&self) -> bool {
+        self.id == KEY_ID
+    }
+}
+
+/// What `list.id` says when the ID of each item is the key of the member it is.
+pub(crate) const KEY_ID: &str = "$key";
+
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageDef {
     pub param: String,
@@ -192,6 +204,11 @@ pub struct PropertyDef {
     pub write_when: Vec<(Value, WriteRef)>,
     /// For `flags`: member name to where its boolean is written.
     pub flag_writes: Vec<(String, WriteRef)>,
+    /// The update target whose call takes the value away when the project sets the property to
+    /// `null` and Roblox has one ("Taking a value away with another call" in `docs/13`). The call
+    /// has `body: none`: the call itself is the write. The change is made by it and by no call of
+    /// `write`.
+    pub unset: Option<String>,
     /// Roblox cannot change this property of an existing item, so a change replaces the item.
     pub recreate: bool,
     /// The create call takes this property's value in one of its parameters (`$property.<name>`):
@@ -385,8 +402,9 @@ impl PropertyDef {
         }
     }
 
-    /// The names of the write targets this property writes to, a `write-when` choice included, and
-    /// `create` when the create takes the property's value in a parameter.
+    /// The names of the write targets this property writes to, a `write-when` choice and the call
+    /// that takes its value away (`unset`) included, and `create` when the create takes the
+    /// property's value in a parameter.
     pub fn write_targets(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         let names = self
@@ -395,6 +413,7 @@ impl PropertyDef {
             .chain(self.flag_writes.iter().map(|(_, r)| r))
             .chain(self.write_when.iter().map(|(_, r)| r))
             .map(|r| r.target.as_str())
+            .chain(self.unset.as_deref())
             .chain(self.in_create_params.then_some("create"));
         for name in names {
             if !out.contains(&name) {
@@ -644,8 +663,15 @@ pub(crate) fn valid_context_name(name: &str) -> bool {
 
 /// What is wrong with a pointer (RFC 6901: empty, or `/` segments in which `~` is followed by `0`
 /// or `1`), or `None` when it is fine. With `select`, a selection step
-/// `[name=value]` is allowed, and its value may be `$context.<name>` or `$id`.
+/// `[name=value]` is allowed, and its value may be `$context.<name>` or `$id`, and so is a `$id`
+/// segment, the member of an object that the item's ID names ("Reading a member of a map" in
+/// `docs/13`). A pointer that is not read may not hold one: it would name a member called `$id`.
 pub(crate) fn pointer_problem(text: &str, select: bool) -> Option<String> {
+    pointer_problem_with(text, select, select)
+}
+
+/// As `pointer_problem`, with `ids` saying whether a `$id` segment is allowed, apart from `select`.
+pub(crate) fn pointer_problem_with(text: &str, select: bool, ids: bool) -> Option<String> {
     let generic = |found: &str| format!("expected a JSON pointer such as /name, found \"{found}\"");
     if text.is_empty() {
         return None;
@@ -686,7 +712,14 @@ pub(crate) fn pointer_problem(text: &str, select: bool) -> Option<String> {
             ));
         }
     }
-    None
+    match id_segments(text) {
+        0 => None,
+        _ if !ids => Some(format!(
+            "`{ID_SEGMENT}` as a segment stands for the item's own ID, and only a property's read may use it"
+        )),
+        1 => None,
+        _ => Some(format!("a pointer has one `{ID_SEGMENT}` segment at most")),
+    }
 }
 
 /// True when a pointer has a selection step whose value is `$id`.
@@ -711,9 +744,27 @@ fn forbid_id_selection(pointer: &str, loc: &str, why: &str) -> Parsed<()> {
     Ok(())
 }
 
+/// An error when `pointer` names a member by a `$id` segment in a place where the item has no ID, or
+/// where the pointer is not read in the way that segment needs. `why` says so.
+fn forbid_id_segment(pointer: &str, loc: &str, why: &str) -> Parsed<()> {
+    if split_id_segment(pointer).is_some() {
+        return invalid(
+            loc,
+            format!("`{ID_SEGMENT}` cannot be used as a segment here: {why}"),
+        );
+    }
+    Ok(())
+}
+
+/// Both of the above: the pointer neither selects by `$id` nor names a member by it.
+fn forbid_id(pointer: &str, loc: &str, why: &str) -> Parsed<()> {
+    forbid_id_selection(pointer, loc, why)?;
+    forbid_id_segment(pointer, loc, why)
+}
+
 fn forbid_id_in_singleton(pointer: &str, loc: &str, singleton: bool) -> Parsed<()> {
     if singleton {
-        forbid_id_selection(pointer, loc, "a singleton has no `list` to pick a row for")?;
+        forbid_id(pointer, loc, "a singleton has no `list` to pick a row for")?;
     }
     Ok(())
 }
@@ -1059,7 +1110,7 @@ fn parse_label(value: &Value) -> Parsed<LabelRule> {
         None => None,
         Some(v) => {
             let reference = read_ref_value(v, &from_loc, true)?;
-            forbid_id_selection(
+            forbid_id(
                 &reference.pointer,
                 &from_loc,
                 "a label names the item before it has an ID",
@@ -1083,7 +1134,7 @@ fn parse_label(value: &Value) -> Parsed<LabelRule> {
             let when = match f.raw("when") {
                 Some(v) => {
                     let reference = read_ref_value(v, &when_loc, true)?;
-                    forbid_id_selection(
+                    forbid_id(
                         &reference.pointer,
                         &when_loc,
                         "a label names the item before it has an ID",
@@ -1128,7 +1179,7 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
         (Some(&items[..]), &items_loc),
     ] {
         if let Some(pointer) = pointer {
-            forbid_id_selection(pointer, loc, "the item has no ID yet when the list is read")?;
+            forbid_id(pointer, loc, "the item has no ID yet when the list is read")?;
         }
     }
     // With groups, the items are inside a group: an empty pointer would make the group the item.
@@ -1140,7 +1191,14 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
     }
     let keep_loc = o.at("keep");
     let keep_value = o.raw("keep");
-    let id = o.required_pointer("id")?;
+    // The ID is a field of each item, or the key of each member of an object ("A list over a map's
+    // members" in `docs/13`).
+    let id = if matches!(o.map.get("id"), Some(Value::String(text)) if text == KEY_ID) {
+        o.raw("id");
+        KEY_ID.to_owned()
+    } else {
+        o.required_pointer("id")?
+    };
     let page_value = o.raw("page");
     let where_loc = o.at("where");
     let where_value = o.raw("where");
@@ -1551,7 +1609,7 @@ fn parse_property(
     let (omitted_when_unset, omitted_at) = match o.raw("omitted-when-unset") {
         None => (false, None),
         Some(Value::Bool(b)) => (*b, None),
-        Some(Value::String(s)) => match pointer_problem(s, false) {
+        Some(Value::String(s)) => match pointer_problem_with(s, false, true) {
             None if !s.is_empty() => (false, Some(s.clone())),
             None => {
                 return invalid(
@@ -1596,6 +1654,8 @@ fn parse_property(
     let write_value = o.raw("write");
     let write_when_loc = o.at("write-when");
     let write_when_value = o.raw("write-when");
+    let unset_loc = o.at("unset");
+    let unset = o.string("unset")?;
     let recreate_loc = o.at("recreate");
     let recreate = o.boolean("recreate")?.unwrap_or(false);
     let doubt_loc = o.at("doubt");
@@ -1776,13 +1836,28 @@ fn parse_property(
         );
     }
     if read_only {
-        for (here, present) in [
-            (write_loc.clone(), !write.is_empty()),
-            (write_when_loc.clone(), !write_when.is_empty()),
-        ] {
-            if present {
-                return invalid(here, "a read-only property cannot be written");
+        // What Roblox wants in a call that replaces the item whole, and rollout does not manage,
+        // is carried with the value Roblox has: such a write is the only one a read-only property
+        // may have ("A read-only value a whole call carries" in `docs/13`).
+        for reference in &write {
+            let carried = targets
+                .update_target(&reference.target)
+                .is_some_and(|call| call.whole);
+            if !carried {
+                return invalid(
+                    write_loc.clone(),
+                    format!(
+                        "a read-only property cannot be written, except to a `whole` update target, which carries the value Roblox has: `{}` is not one",
+                        reference.target
+                    ),
+                );
             }
+        }
+        if !write_when.is_empty() {
+            return invalid(
+                write_when_loc.clone(),
+                "a read-only property cannot be written",
+            );
         }
         if let Some((member, _)) = flag_writes.first() {
             return invalid(
@@ -1790,6 +1865,15 @@ fn parse_property(
                 "a read-only property cannot be written",
             );
         }
+    }
+
+    if let Some(target) = &unset {
+        check_unset(
+            target,
+            (&unset_loc, &kind),
+            (read_only, !read.is_empty(), !write.is_empty()),
+            targets,
+        )?;
     }
 
     if doubt.is_some() && write.is_empty() && write_when.is_empty() && !in_create_params {
@@ -1953,6 +2037,7 @@ fn parse_property(
         write,
         write_when,
         flag_writes,
+        unset,
         recreate,
         in_create_params,
         doubt,
@@ -1986,6 +2071,66 @@ fn parse_property(
         }
     }
     Ok(property)
+}
+
+/// What `unset` needs ("Taking a value away with another call" in `docs/13`): a property whose value
+/// can be null, that is read and written, and an update target with no body, where the call itself
+/// takes the value away. `(read_only, read, write)` say what the property has.
+fn check_unset(
+    target: &str,
+    (loc, kind): (&str, &PropertyKind),
+    (read_only, read, write): (bool, bool, bool),
+    targets: &Targets<'_>,
+) -> Parsed<()> {
+    let kind_name = match kind {
+        PropertyKind::Json => Some("json"),
+        PropertyKind::File { .. } => Some("file"),
+        PropertyKind::Flags { .. } => Some("flags"),
+        PropertyKind::Sealed { .. } => Some("sealed"),
+        _ => None,
+    };
+    if let Some(kind_name) = kind_name {
+        return invalid(
+            loc,
+            format!(
+                "`unset` takes away a value that the project sets to null, and a {kind_name} property has no such value: use it on a string, a number, a boolean, a time or an enum"
+            ),
+        );
+    }
+    if read_only {
+        return invalid(
+            loc,
+            "a read-only property is never changed, so no call takes its value away",
+        );
+    }
+    if !write {
+        return invalid(
+            loc,
+            "`unset` is the call that takes away what `write` sets, and this property has no `write`",
+        );
+    }
+    if !read {
+        return invalid(
+            loc,
+            "`unset` takes away a value Roblox has, and this property has no `read` to tell whether it does",
+        );
+    }
+    if target == "create" {
+        return invalid(
+            loc,
+            "`unset` names an update target, not `create`: there is no value to take away from an item that is not made yet",
+        );
+    }
+    match targets.update_target(target) {
+        None => invalid(loc, format!("there is no update target `{target}`")),
+        Some(call) if call.body != BodyKind::None => invalid(
+            loc,
+            format!(
+                "`{target}` must have `body: none` to take a value away: the call itself is the write"
+            ),
+        ),
+        Some(_) => Ok(()),
+    }
 }
 
 fn parse_sent_with(value: &Value, loc: &str) -> Parsed<Vec<String>> {
@@ -2175,6 +2320,11 @@ fn parse_imports(value: &Value, loc: &str, singleton: bool) -> Parsed<Vec<Import
         let location = o.pointer_selecting("location")?;
         if let Some(pointer) = &location {
             forbid_id_in_singleton(pointer, &location_loc, singleton)?;
+            forbid_id_segment(
+                pointer,
+                &location_loc,
+                "an import reads the response with the pointer as written, and only a property's read can name a member by it",
+            )?;
         }
         let body_loc = o.at("body");
         let body = o.boolean("body")?;
@@ -2199,6 +2349,11 @@ fn parse_imports(value: &Value, loc: &str, singleton: bool) -> Parsed<Vec<Import
                 &url_ref.pointer,
                 &url_loc,
                 "only a file's `location` may select by it",
+            )?;
+            forbid_id_segment(
+                &url_ref.pointer,
+                &url_loc,
+                "only a property's read can name a member by it",
             )?;
             out.push(ImportSource {
                 op: String::new(),

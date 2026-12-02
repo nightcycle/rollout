@@ -3,7 +3,7 @@
 use crate::definition::{Definition, DefinitionError};
 
 /// Each built-in file as `(kind, text)`, in the order `builtin` returns them.
-const FILES: [(&str, &str); 31] = [
+const FILES: [(&str, &str); 32] = [
     (
         "experience",
         include_str!(concat!(
@@ -79,6 +79,14 @@ const FILES: [(&str, &str); 31] = [
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../resources/scoring-configuration.yml"
+        )),
+    ),
+    // After the scoring configuration it belongs to: a signal needs its configuration.
+    (
+        "customSignal",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/custom-signal.yml"
         )),
     ),
     (

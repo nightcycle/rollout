@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-31 kinds, 242 properties: 160 documented, 24 probed, 58 verified, 17 in doubt.
+32 kinds, 263 properties: 181 documented, 24 probed, 58 verified, 21 in doubt.
 
 #### `experience`
 
@@ -110,6 +110,7 @@ Can be listed and updated. rollout cannot create one. Removing one only drops it
 | `reservedSlots` | integer | 🍪 | 🍪 | 🍪 | verified |
 | `allowCopying` | boolean | 🍪 | 🍪 | 🍪 | probed |
 | `file` | file | ✅ | ✅ | ✅ | verified |
+| `scoringConfiguration` | string | ✅ | ✅ | ✅ | documented, in doubt |
 
 #### `passes`
 
@@ -238,8 +239,35 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 | `weights.deviceType` | number | ✅ | ✅ | ✅ | documented |
 | `weights.playHistory` | number | ✅ | ✅ | ✅ | documented |
 | `weights.textChat` | number | ✅ | ✅ | ✅ | documented |
-| `customSignalWeights` | json | ✅ | ✅ | ✅ | documented, in doubt |
+| `customSignalWeights` | json | ❌ | ✅ | ❌ | documented, in doubt |
 | `template` | enum | ❌ | ❌ | ✅ (at creation) | documented |
+
+#### `customSignals`
+
+Can be listed, created and updated. Removing one calls Roblox, then drops it from state.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `scoringConfiguration` | string | ✅ | ✅ | ✅ (at creation) | documented, in doubt |
+| `type` | enum | ✅ | ✅ | ✅ | documented, in doubt |
+| `weight` | number | ✅ | ✅ | ✅ | documented, in doubt |
+| `description` | string | ✅ | ✅ | ✅ | documented |
+| `playerCategorical.playerAttribute` | string | ✅ | ✅ | ✅ | documented |
+| `playerCategorical.curve` | enum | ✅ | ✅ | ✅ | documented |
+| `serverCategorical.serverAttribute` | string | ✅ | ✅ | ✅ | documented |
+| `serverCategorical.playerAttribute` | string | ✅ | ✅ | ✅ | documented |
+| `serverCategorical.comparison` | enum | ✅ | ✅ | ✅ | documented |
+| `serverCategorical.constant` | string | ✅ | ✅ | ✅ | documented |
+| `serverNumerical.serverAttribute` | string | ✅ | ✅ | ✅ | documented |
+| `serverNumerical.playerAttribute` | string | ✅ | ✅ | ✅ | documented |
+| `serverNumerical.comparison` | enum | ✅ | ✅ | ✅ | documented |
+| `serverNumerical.maxRelevantDifference` | number | ✅ | ✅ | ✅ | documented |
+| `serverNumerical.constant` | number | ✅ | ✅ | ✅ | documented |
+| `playerNumerical.playerAttribute` | string | ✅ | ✅ | ✅ | documented |
+| `playerNumerical.aggregation` | enum | ✅ | ✅ | ✅ | documented |
+| `playerNumerical.comparison` | enum | ✅ | ✅ | ✅ | documented |
+| `playerNumerical.maxRelevantDifference` | number | ✅ | ✅ | ✅ | documented |
+| `playerNumerical.constant` | number | ✅ | ✅ | ✅ | documented |
 
 #### `analyticsAlerts`
 
@@ -508,7 +536,11 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 
 **In doubt.**
 
+- `places.scoringConfiguration`: Roblox's document gives the assign call a summary and no list of errors, marks the configuration's ID nullable without saying what null does, and does not say whether it replaces a configuration the place already has; rollout takes a configuration away with the unassign call, and never sends null.
 - `scoringConfigurations.customSignalWeights`: Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried.
+- `customSignals.scoringConfiguration`: Roblox's document repeats the configuration's ID in the body of the create and of the update, and does not say whether the path alone is enough; rollout sends it in the path of every call, and in the body of the create only.
+- `customSignals.type`: Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; rollout sends the whole signal each time.
+- `customSignals.weight`: Roblox's document takes a signal's weight in these calls and, as customSignalWeights, in the scoring configuration's update, and does not say whether the two are one value or which one a later call changes.
 - `assets.creator.experience`: Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience.
 - `assets.file`: Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.
 - `assets.published`: Roblox's document describes `published` as whether to publish the version a request creates, and says to set it to true when a Place's content is updated; it does not say that a request which changes no content publishes the current revision, or that false withdraws it.

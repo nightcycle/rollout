@@ -1304,6 +1304,11 @@ fn script_an_empty_experience(t: &FakeDataStore) {
             "https://apis.roblox.com/matchmaking-api/v1/matchmaking/scoring-configurations/100",
             json!({"scoringConfigurations": []}),
         ),
+        // The custom signals are listed from the same configurations, by a list of their own.
+        (
+            "https://apis.roblox.com/matchmaking-api/v1/matchmaking/scoring-configurations/100",
+            json!({"scoringConfigurations": []}),
+        ),
         (
             "https://apis.roblox.com/analytics-alert-control-plane/v1/resource/Universe/id/100/alerts",
             json!([]),

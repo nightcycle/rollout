@@ -139,6 +139,7 @@ places:
     reservedSlots: 1
     allowCopying: true
     file: "assets/example.rbxl"
+    scoringConfiguration: "..."
 ```
 
 | Property | Type | Values | Default | Notes |
@@ -150,6 +151,7 @@ places:
 | `reservedSlots` | integer |  |  | needs a cookie to read; needs a cookie to write |
 | `allowCopying` | boolean |  |  | needs a cookie to read; needs a cookie to write |
 | `file` | file | `rbxl` |  |  |
+| `scoringConfiguration` | string |  |  | set to `null` it is taken away by `DELETE apis/matchmaking-api/v1/matchmaking/scoring-configuration/place/{placeId}`, and not by the call that sets it; in doubt: Roblox's document gives the assign call a summary and no list of errors, marks the configuration's ID nullable without saying what null does, and does not say whether it replaces a configuration the place already has; rollout takes a configuration away with the unassign call, and never sends null. |
 
 ## `passes`
 
@@ -416,7 +418,7 @@ serverAttributes:
 
 ## `scoringConfigurations`
 
-A matchmaking scoring configuration: how servers are scored for players. Place links are not defined.
+A matchmaking scoring configuration: how servers are scored for players. Its custom signals are the `customSignals`, and the places that use it are set on each place.
 
 The label is your choice. `rollout import` derives a label from `scoring` at `/scoringConfiguration/name`, in lower camel case.
 
@@ -439,7 +441,6 @@ scoringConfigurations:
       deviceType: 1.5
       playHistory: 1.5
       textChat: 1.5
-    customSignalWeights: {}
     template: NotApplicable
 ```
 
@@ -455,8 +456,71 @@ scoringConfigurations:
 | `weights.deviceType` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.playHistory`, `weights.textChat`, `customSignalWeights`; Roblox leaves it out while unset |
 | `weights.playHistory` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.textChat`, `customSignalWeights`; Roblox leaves it out while unset |
 | `weights.textChat` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `customSignalWeights`; Roblox leaves it out while unset |
-| `customSignalWeights` | json |  | `{}` | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`; in doubt: Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried.; a whole value: lists and maps are compared and written as one piece |
+| `customSignalWeights` | json |  | `{}` | read-only; every change to the item sends it with the value Roblox has, since that call replaces the item whole; written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`; in doubt: Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried.; a whole value: lists and maps are compared and written as one piece |
 | `template` | enum | `NotApplicable`, `UseDefault` |  | set at creation only |
+
+## `customSignals`
+
+A custom signal of a matchmaking scoring configuration: how one attribute of the players and the servers is compared, and its weight.
+
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `skill`.
+
+`rollout import` can discover items of this kind.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`DELETE apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}/signals/{signalName}`), then drops it from state. Roblox's document does not say whether a deleted custom signal can be recovered.
+rollout does not manage the order of items.
+
+```yaml
+customSignals:
+  skill:
+    scoringConfiguration: "..."
+    type: Invalid
+    weight: 1.5
+    description: "..."
+    playerCategorical:
+      playerAttribute: "..."
+      curve: Invalid
+    serverCategorical:
+      serverAttribute: "..."
+      playerAttribute: "..."
+      comparison: Invalid
+      constant: "..."
+    serverNumerical:
+      serverAttribute: "..."
+      playerAttribute: "..."
+      comparison: Invalid
+      maxRelevantDifference: 1.5
+      constant: 1.5
+    playerNumerical:
+      playerAttribute: "..."
+      aggregation: Invalid
+      comparison: Invalid
+      maxRelevantDifference: 1.5
+      constant: 1.5
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `scoringConfiguration` | string |  |  | set at creation only; in doubt: Roblox's document repeats the configuration's ID in the body of the create and of the update, and does not say whether the path alone is enough; rollout sends it in the path of every call, and in the body of the create only. |
+| `type` | enum | `Invalid`, `PlayerCategorical`, `ServerCategorical`, `ServerNumerical`, `PlayerNumerical` |  | written together with `weight`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant`; in doubt: Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; rollout sends the whole signal each time. |
+| `weight` | number |  |  | written together with `type`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant`; in doubt: Roblox's document takes a signal's weight in these calls and, as customSignalWeights, in the scoring configuration's update, and does not say whether the two are one value or which one a later call changes. |
+| `description` | string |  |  | written together with `type`, `weight`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `playerCategorical.playerAttribute` | string |  |  | written together with `type`, `weight`, `description`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `playerCategorical.curve` | enum | `Invalid`, `PositiveLinear`, `NegativeLinear` |  | written together with `type`, `weight`, `description`, `playerCategorical.playerAttribute`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverCategorical.serverAttribute` | string |  |  | written together with `type`, `weight`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverCategorical.playerAttribute` | string |  |  | written together with `type`, `weight`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverCategorical.comparison` | enum | `Invalid`, `EqualityToPlayer`, `EqualityToConstant` |  | written together with `type`, `weight`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverCategorical.constant` | string |  |  | written together with `type`, `weight`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverNumerical.serverAttribute` | string |  |  | written together with `type`, `weight`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverNumerical.playerAttribute` | string |  |  | written together with `type`, `weight`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverNumerical.comparison` | enum | `Invalid`, `AbsoluteDifferentToPlayer`, `AbsoluteDifferentToConstant` |  | written together with `type`, `weight`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverNumerical.maxRelevantDifference` | number |  |  | written together with `type`, `weight`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverNumerical.constant` | number |  |  | written together with `type`, `weight`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `playerNumerical.playerAttribute` | string |  |  | written together with `type`, `weight`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `playerNumerical.aggregation` | enum | `Invalid`, `Average`, `Median`, `Sum` |  | written together with `type`, `weight`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `playerNumerical.comparison` | enum | `Invalid`, `AbsoluteDifferentToPlayer`, `AbsoluteDifferentToConstant` |  | written together with `type`, `weight`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `playerNumerical.maxRelevantDifference` | number |  |  | written together with `type`, `weight`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.constant` |
+| `playerNumerical.constant` | number |  |  | written together with `type`, `weight`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference` |
 
 ## `analyticsAlerts`
 

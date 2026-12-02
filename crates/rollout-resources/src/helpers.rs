@@ -8,6 +8,7 @@ use serde_json::{Map, Value};
 
 use crate::definition::{Definition, ParamValue, PropertyDef, PropertyKind, ReadRef, context_name};
 use crate::desired::value_eq;
+use crate::member::split_id_segment;
 use crate::observe::Sources;
 
 /// A context value as read: its name, and its text or the reason it could not be read.
@@ -197,6 +198,10 @@ pub fn item_property_params(definition: &Definition, target: &str) -> Vec<String
     params.map(|p| param_properties(p)).unwrap_or_default()
 }
 
+/// Why a pointer that names the item's ID (a selection step by `$id`, or a `$id` segment) cannot be
+/// read when the item has no ID yet.
+pub(crate) const NO_ID: &str = "`$id` is not known: the item has no ID yet";
+
 /// A pointer with every `$context.<name>` in a selection step replaced by that value's text,
 /// escaped as RFC 6901 needs. `Err` names the context value that has no text, and why. A `$id`
 /// in a selection step has no item to stand for here, and is an `Err` as well.
@@ -217,6 +222,11 @@ pub fn resolve_pointer_for<'p>(
     context: &[(String, Result<String, String>)],
     id: Option<&str>,
 ) -> Result<Cow<'p, str>, String> {
+    // A `$id` segment is the member the item's ID names, and is read in two parts (`crate::member`),
+    // so it stays as it is; what is checked here is that the item has an ID to name it by.
+    if id.is_none() && split_id_segment(pointer).is_some() {
+        return Err(NO_ID.to_owned());
+    }
     if !pointer.contains("$context.") && !pointer.contains("=$id]") {
         return Ok(Cow::Borrowed(pointer));
     }
@@ -237,7 +247,7 @@ pub fn resolve_pointer_for<'p>(
         let text = if wanted == "$id" {
             match id {
                 Some(id) => id.to_owned(),
-                None => return Err("`$id` is not known: the item has no ID yet".to_owned()),
+                None => return Err(NO_ID.to_owned()),
             }
         } else if let Some(name) = wanted.strip_prefix("$context.") {
             context_text(context, name)?

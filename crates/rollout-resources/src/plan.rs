@@ -616,6 +616,12 @@ fn flag_on(desired: &Value, member: &str) -> bool {
     matches!(desired, Value::Array(items) if items.iter().any(|i| i.as_str() == Some(member)))
 }
 
+/// Whether `desired` is a value that the property's `unset` call takes away: the project sets the
+/// property to null, and the property has such a call.
+fn is_taken_away(property: &PropertyDef, desired: &Value) -> bool {
+    property.unset.is_some() && desired.is_null()
+}
+
 /// The entries target `name` gets from the given properties, in definition order.
 fn entries_for<'a>(
     definition: &'a Definition,
@@ -627,8 +633,12 @@ fn entries_for<'a>(
         let Some((_, desired)) = values.iter().find(|(n, _)| n == property_name) else {
             continue;
         };
+        // A property that is taken away by a call of its own is not written a null by the call that
+        // sets it ("Taking a value away with another call" in `docs/13`). A create has nothing to
+        // take away, and carries what the project sets as it always did.
+        let taken_away = name != "create" && is_taken_away(property, desired);
         for reference in &property.write {
-            if reference.target == name {
+            if reference.target == name && !taken_away {
                 out.push(Entry {
                     property: property_name,
                     definition: property,
@@ -1410,7 +1420,8 @@ fn matches_key(key: &Value, desired: &Value) -> bool {
 }
 
 /// The calls that write these properties to an existing resource: one per update target that at
-/// least one of them writes to, and the calls a property's value chooses with `write-when`, in
+/// least one of them writes to, the calls a property's value chooses with `write-when`, and the call
+/// that takes a value away (`unset`) for a property set to null, in
 /// the order the targets appear under `update` in the definition, except that a target marked
 /// `after-all` goes after every other one ("A call that goes last" in `docs/13`). Properties that
 /// no call carries are returned as the second value.
@@ -1471,6 +1482,29 @@ pub fn update_targets(
         if !definition.update.iter().any(|(n, _)| n == target_name) {
             return Err(format!(
                 "`{property_name}` writes to `{target_name}`, which is not an update target"
+            ));
+        }
+        targets.push(target_name.clone());
+    }
+    // A value that is taken away is the call of its own that the property names.
+    for (property_name, property) in &definition.properties {
+        let Some((_, desired)) = changed.iter().find(|(n, _)| n == property_name) else {
+            continue;
+        };
+        let Some(target_name) = property
+            .unset
+            .as_ref()
+            .filter(|_| is_taken_away(property, desired))
+        else {
+            continue;
+        };
+        carried.push(property_name);
+        if targets.contains(target_name) {
+            continue;
+        }
+        if !definition.update.iter().any(|(n, _)| n == target_name) {
+            return Err(format!(
+                "`{property_name}` is taken away by `{target_name}`, which is not an update target"
             ));
         }
         targets.push(target_name.clone());
@@ -1555,11 +1589,14 @@ pub fn plan_update_target(
             .write_when
             .iter()
             .any(|(key, reference)| reference.target == name && matches_key(key, desired));
-        if chosen && !call.properties.contains(property_name) {
+        // A value that is taken away is carried by the call of its own that the property names.
+        let taken_away =
+            property.unset.as_deref() == Some(name) && is_taken_away(property, desired);
+        if (chosen || taken_away) && !call.properties.contains(property_name) {
             call.properties.push(property_name.clone());
         }
         // A property whose value chooses the call is carried by it, whichever value chose it.
-        if chosen && property.commits_money(desired) {
+        if (chosen || taken_away) && property.commits_money(desired) {
             call.spends_money = true;
         }
     }

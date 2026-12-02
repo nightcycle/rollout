@@ -1161,28 +1161,13 @@ fn key_text(value: &Value) -> String {
     }
 }
 
-/// The update targets that write a change, by name.
+/// The update targets that write a change, by name: the calls an apply would make for it. A value
+/// that is taken away (a null, for a property with `unset`) is the call of its own that the
+/// property names, and not the call that sets it.
 fn update_targets_for(definition: &Definition, change: &PropertyChange) -> Vec<String> {
-    let Some(property) = definition.property(&change.name) else {
-        return Vec::new();
-    };
-    let named = property
-        .write
-        .iter()
-        .chain(property.flag_writes.iter().map(|(_, r)| r))
-        .map(|r| r.target.clone());
-    let chosen = property
-        .write_when
-        .iter()
-        .filter(|(key, _)| key_text(key) == key_text(&change.to))
-        .map(|(_, reference)| reference.target.clone());
-    let mut targets: Vec<String> = Vec::new();
-    for name in named.chain(chosen) {
-        if definition.update.iter().any(|(n, _)| *n == name) && !targets.contains(&name) {
-            targets.push(name);
-        }
-    }
-    targets
+    rollout_resources::update_targets(definition, &[(change.name.clone(), change.to.clone())])
+        .map(|(targets, _)| targets)
+        .unwrap_or_default()
 }
 
 fn add_note(change: &mut PropertyChange, reason: &str) {

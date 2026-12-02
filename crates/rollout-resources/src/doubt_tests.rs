@@ -120,6 +120,12 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     // that was seen live (with no language); none of its own calls has been tried.
     let language = "Roblox's document lists error 53, Language is not supported for the game, for each call that names a language, and does not say what makes a language supported, or that a thumbnail's ID is unique across languages, which the list needs to tell which language a thumbnail is in.";
     let alt = "Roblox's document lists errors 19 (New name is null or whitespaces or new name/description is too long) and 20 (New name or description is moderated) for this call, and does not say what an empty text does or how long the text may be.";
+    // The four of a place's scoring configuration and a custom signal are from the document too:
+    // its summaries are all it has for these calls, and none has been tried.
+    let assign = "Roblox's document gives the assign call a summary and no list of errors, marks the configuration's ID nullable without saying what null does, and does not say whether it replaces a configuration the place already has; rollout takes a configuration away with the unassign call, and never sends null.";
+    let parent = "Roblox's document repeats the configuration's ID in the body of the create and of the update, and does not say whether the path alone is enough; rollout sends it in the path of every call, and in the body of the create only.";
+    let signal_type = "Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; rollout sends the whole signal each time.";
+    let weight = "Roblox's document takes a signal's weight in these calls and, as customSignalWeights, in the scoring configuration's update, and does not say whether the two are one value or which one a later call changes.";
     let expected = [
         ("asset", "file", file),
         ("scoringConfiguration", "customSignalWeights", custom),
@@ -146,6 +152,10 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
         ),
         ("localizedThumbnail", "language", language),
         ("localizedThumbnail", "altText", alt),
+        ("place", "scoringConfiguration", assign),
+        ("customSignal", "scoringConfiguration", parent),
+        ("customSignal", "type", signal_type),
+        ("customSignal", "weight", weight),
     ];
     for (kind, property, sentence) in expected {
         let definition = builtin_definition(kind).unwrap().unwrap();
@@ -185,7 +195,8 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     // more that the document alone puts in doubt: the thumbnails of a homepage personalization,
     // and the publication and base price of a Creator Store product, and two more of a thumbnail
     // in another language: its language and its alt text (the live upload on 2026-12-02 settled
-    // its image's). A secret's domain has a
+    // its image's), and four more that the document alone puts in doubt: a place's scoring
+    // configuration, and a custom signal's configuration, type and weight. A secret's domain has a
     // caution instead: it is sent with the value.
     let count: usize = builtin()
         .unwrap()
@@ -193,5 +204,5 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    assert_eq!(count, 17);
+    assert_eq!(count, 21);
 }

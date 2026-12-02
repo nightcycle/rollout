@@ -548,6 +548,65 @@ properties:
 }
 
 #[test]
+fn a_value_taken_away_by_another_call_says_which_call() {
+    let source = "# A setting with a call of its own to take it away.
+kind: settings
+singleton: true
+read: { main: { op: GET apis/key } }
+update:
+  set: { op: GET apis/key, body: json }
+  take: { op: GET apis/key, body: none }
+properties:
+  setting: { type: string, read: main:/setting, write: set:/setting, unset: take }
+  plain: { type: string, read: main:/plain, write: set:/plain }
+";
+    let section = section_text(source);
+    let rows = section
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    assert_eq!(
+        rows,
+        "| `setting` | string |  |  | set to `null` it is taken away by `GET apis/key`, and not by the call that sets it |
+| `plain` | string |  |  |  |"
+    );
+}
+
+#[test]
+fn a_read_only_value_a_whole_call_carries_says_so() {
+    let source = "# A setting that the update carries whole.
+kind: settings
+singleton: true
+read: { main: { op: GET apis/key } }
+update:
+  main: { op: GET apis/key, body: json, whole: true }
+properties:
+  carried: { type: string, read: main:/carried, read-only: true, write: main:/carried }
+  plain: { type: string, read: main:/plain, write: main:/plain }
+  reported: { type: string, read: main:/reported, read-only: true }
+";
+    let section = section_text(source);
+    let rows = section
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    assert_eq!(
+        rows,
+        "| `carried` | string |  |  | read-only; every change to the item sends it with the value Roblox has, since that call replaces the item whole; written together with `plain` |
+| `plain` | string |  |  | written together with `carried` |
+| `reported` | string |  |  | read-only |"
+    );
+}
+
+#[test]
 fn cookie_only_list_reads_and_anonymous_lists_follow_coverage() {
     let cookie = LABELLED.replace("list: { op: GET apis/key", "list: { op: GET apis/cookie");
     assert!(
