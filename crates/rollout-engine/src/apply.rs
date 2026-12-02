@@ -716,6 +716,31 @@ struct Hand {
     writes_before: usize,
 }
 
+/// An item this run created, whose binding no saved state records yet.
+struct Unsaved {
+    address: String,
+    id: String,
+    /// The ID of the item this one replaces, when the create was a replacement: that item is bound
+    /// in the saved state still, and has not been removed, so adopting this one replaces its
+    /// binding and leaves it on Roblox.
+    replaces: Option<String>,
+}
+
+impl Unsaved {
+    /// What a create of `rp` made, with the ID Roblox gave it.
+    fn of(rp: &ResourcePlan, id: &str) -> Self {
+        Self {
+            address: rp.address.clone(),
+            id: id.to_owned(),
+            replaces: if rp.action == Action::Replace {
+                rp.id.clone()
+            } else {
+                None
+            },
+        }
+    }
+}
+
 /// Why a save of state did not happen.
 enum SaveStop {
     /// A renewal of the lock landed after the lease it renewed had ended: nothing more is sent or
@@ -814,8 +839,8 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     out_of_time: bool,
     /// The resource now in hand, and what has been sent for it.
     hand: Hand,
-    /// The address and ID of each item created in this run whose binding no save has stored yet.
-    unsaved_creates: Vec<(String, String)>,
+    /// Each item created in this run whose binding no save has stored yet.
+    unsaved_creates: Vec<Unsaved>,
     /// What the plan saw of the local files of the resource now being written.
     expected: Vec<PlannedUpload>,
     /// The addresses this run wrote into the state's pending creates before its first create.
@@ -1352,19 +1377,21 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         work: &mut Work,
         created: Option<&WriteCall>,
     ) -> Result<bool, EngineError> {
+        // Whether the lock was lost before this save began decides what the save says, and not
+        // whether the resource has failed: a resource can fail for any reason (Roblox refused a
+        // call), and then this save is where the lease is found to have ended, which nothing else
+        // has said. A failure that was the lost lock says so already.
+        let lost_before = self.lock_lost;
         match self.save().await {
             Ok(()) => Ok(true),
             Err(SaveStop::Error(error)) => Err(error),
             Err(SaveStop::RenewedLate) => {
-                // When the resource has already failed, its message is about the call that met the
-                // late renewal first, and says what was sent: this save only found the lock lost
-                // again, and says nothing of its own.
-                if !work.failed {
+                if !lost_before || result.error.is_none() {
                     let message = match created {
                         Some(call) => self.renewed_late_after_create(call),
                         None => self.lost_message(),
                     };
-                    fail(result, work, message);
+                    add_error(result, work, message);
                 }
                 work.stopped = true;
                 Ok(false)
@@ -1384,7 +1411,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     }
 
     /// What to add to a save error: each item this run created that no saved state names, with
-    /// the command that adopts it.
+    /// the command that adopts it. A replacement says that the old item was not removed, in the
+    /// words a replacement that failed afterwards uses, and its command carries `--force`: the
+    /// address is bound to the old item still, and `state bind` refuses to replace a binding
+    /// without it.
     fn orphans(&self) -> String {
         if self.unsaved_creates.is_empty() {
             return String::new();
@@ -1392,12 +1422,24 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let items: Vec<String> = self
             .unsaved_creates
             .iter()
-            .map(|(address, id)| {
-                format!("{address} is ID {id} (rollout state bind {address} {id})")
+            .map(|Unsaved { address, id, replaces }| match replaces {
+                None => format!("{address} is ID {id} (rollout state bind {address} {id})"),
+                Some(old) => format!(
+                    "{address} is ID {id}, and the old item {old} was not removed (rollout state bind {address} {id} --force)"
+                ),
             })
             .collect();
+        let force = if self
+            .unsaved_creates
+            .iter()
+            .any(|item| item.replaces.is_some())
+        {
+            " (with --force for a replacement)"
+        } else {
+            ""
+        };
         format!(
-            ". These items were created in this run and are not in the saved state: {}. Adopt each with rollout state bind <address> <id>, or it will be created again",
+            ". These items were created in this run and are not in the saved state: {}. Adopt each with rollout state bind <address> <id>{force}, or it will be created again",
             items.join("; ")
         )
     }
@@ -1744,8 +1786,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
             if work.made > 0 {
                 self.state.bind(&rp.address, &new_id);
-                self.unsaved_creates
-                    .push((rp.address.clone(), new_id.clone()));
+                self.unsaved_creates.push(Unsaved::of(rp, &new_id));
                 self.changed.insert(definition.kind.clone());
                 self.created.insert(rp.address.clone());
                 work.created = true;
@@ -1842,8 +1883,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
         // Bind and save before anything else can fail, so the new resource is never orphaned.
         self.state.bind(&rp.address, &new_id);
-        self.unsaved_creates
-            .push((rp.address.clone(), new_id.clone()));
+        self.unsaved_creates.push(Unsaved::of(rp, &new_id));
         self.changed.insert(definition.kind.clone());
         self.created.insert(rp.address.clone());
         result.id = Some(new_id.clone());
@@ -3138,6 +3178,19 @@ fn unconfirmed(result: &mut ResourceResult, name: &str, reason: String) {
 fn fail(result: &mut ResourceResult, work: &mut Work, message: String) {
     work.failed = true;
     result.error = Some(message);
+}
+
+/// Fail the resource for one more reason, keeping the error it has already: the earlier error
+/// first, then when and what else met it. A resource with no error yet is simply failed.
+fn add_error(result: &mut ResourceResult, work: &mut Work, message: String) {
+    work.failed = true;
+    result.error = Some(match result.error.take() {
+        Some(earlier) => format!(
+            "{}. When its state was saved, {message}",
+            earlier.trim_end_matches('.')
+        ),
+        None => message,
+    });
 }
 
 fn read_file(dir: &Path, path: &str) -> Result<Vec<u8>, String> {

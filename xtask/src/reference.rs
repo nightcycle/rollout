@@ -6,7 +6,9 @@ use rollout_engine::{
     doctor::{CookieProperty, CookieWrite, cookie_properties, cookie_writes},
     project::{leaves_for, set_path},
 };
-use rollout_resources::{Definition, PropertyDef, PropertyKind, RemoveDef, written_together};
+use rollout_resources::{
+    Definition, Money, PropertyDef, PropertyKind, RemoveDef, written_together,
+};
 use rollout_spec::Spec;
 use serde_json::{Map, Value, json};
 
@@ -343,8 +345,19 @@ fn notes(
             code_names(companions.iter().map(String::as_str))
         ));
     }
-    if property.money {
-        notes.push("spends money: a change to it needs `--allow-spending`".to_owned());
+    match &property.money {
+        Money::No => {}
+        Money::Always => {
+            notes.push("spends money: a change to it needs `--allow-spending`".to_owned());
+        }
+        Money::To(values) => notes.push(format!(
+            "spends money: a change to {} needs `--allow-spending`, and a change to any other value does not",
+            values
+                .iter()
+                .map(|value| code(value))
+                .collect::<Vec<_>>()
+                .join(" or ")
+        )),
     }
     if property.add_only {
         notes.push("can only be added to: rollout adds the elements the project lists that Roblox lacks, and never removes one".to_owned());

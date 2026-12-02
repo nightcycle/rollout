@@ -131,11 +131,13 @@ properties:
   # A create does not take a status, so one set for a new campaign is written by an update straight
   # after the create. A cancelled campaign is read, and cannot be written: removing the campaign
   # from the project is what cancels it. Setting `active` runs or resumes a campaign, which spends
-  # its budget, but `money` guards a change to a property whichever way it goes, and pausing saves
-  # money, so the guard on spending does not cover this one: the caution is what the plan shows.
+  # its budget, so a change to `active` is guarded as the budget is: `money` lists the value, and a
+  # change to any other value is not held, since pausing saves money. A create that sets `active` is
+  # covered by the create's own `spends-money`.
   status:
     type: enum
     read: campaign:/status
+    money: [active]
     write: main:/status
     values:
       - { name: active, wire: ACTIVE }

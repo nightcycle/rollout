@@ -127,9 +127,15 @@ fn spends_money_and_money_parse_and_default_to_false() {
     let def = spend();
     assert!(def.create.as_ref().unwrap().spends_money);
     assert!(def.update.iter().all(|(_, target)| !target.spends_money));
-    assert!(def.property("budget.amountMicros").unwrap().money);
-    assert!(def.property("autoReloadAdCreditEnabled").unwrap().money);
-    assert!(!def.property("name").unwrap().money);
+    assert_eq!(
+        def.property("budget.amountMicros").unwrap().money,
+        Money::Always
+    );
+    assert_eq!(
+        def.property("autoReloadAdCreditEnabled").unwrap().money,
+        Money::Always
+    );
+    assert_eq!(def.property("name").unwrap().money, Money::No);
     // A definition that says neither key spends nothing.
     let plain = Definition::from_yaml_str(
         &SPEND
@@ -138,7 +144,7 @@ fn spends_money_and_money_parse_and_default_to_false() {
     )
     .unwrap();
     assert!(!plain.create.as_ref().unwrap().spends_money);
-    assert!(plain.properties.iter().all(|(_, p)| !p.money));
+    assert!(plain.properties.iter().all(|(_, p)| p.money == Money::No));
 }
 
 #[test]
@@ -302,4 +308,168 @@ properties:
     )
     .unwrap();
     assert!(off.spends_money);
+}
+
+// ------------------------------------------------ `money` as a list of values (round 11, fix 5)
+
+/// A property whose change commits money only when it is to one of the values `money` lists:
+/// pausing a campaign saves money and resuming one spends it.
+fn status_block(money: &str) -> String {
+    format!(
+        "  status:\n    type: enum\n    read: main:/status\n    money: {money}\n    write: main:/status\n    values:\n      - {{ name: active, wire: ACTIVE }}\n      - {{ name: paused, wire: PAUSED }}\n      - {{ name: cancelled, wire: CANCELLED, read-only: true }}\n"
+    )
+}
+
+fn with_status(money: &str) -> String {
+    format!("{SPEND}{}", status_block(money))
+}
+
+fn contract(text: &str) -> Vec<ContractProblem> {
+    validate(
+        &Definition::from_yaml_str(text).unwrap(),
+        &Spec::embedded().unwrap(),
+    )
+}
+
+#[test]
+fn the_contract_accepts_money_that_lists_values_of_the_enum() {
+    let problems = contract(&with_status("[active]"));
+    assert!(problems.is_empty(), "{problems:?}");
+    let problems = contract(&with_status("[active, paused]"));
+    assert!(problems.is_empty(), "{problems:?}");
+}
+
+#[test]
+fn the_contract_rejects_a_money_value_that_is_not_a_value_of_the_enum() {
+    let problems = contract(&with_status("[active, resumed]"));
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].kind, "bad-write");
+    assert_eq!(problems[0].location, "properties.status.money");
+    assert_eq!(
+        problems[0].message,
+        "`resumed` is not a value of `status`; its values are active, paused, cancelled"
+    );
+}
+
+#[test]
+fn the_contract_rejects_the_list_form_on_a_property_that_is_not_an_enum() {
+    // `name` is text: there are no values for a list to name.
+    let text = with(
+        "    read: main:/name\n    write: [create:/name, main:/name]\n",
+        "    read: main:/name\n    money: [active]\n    write: [create:/name, main:/name]\n",
+    );
+    let problems = contract(&text);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].kind, "bad-write");
+    assert_eq!(problems[0].location, "properties.name.money");
+    assert_eq!(
+        problems[0].message,
+        "a list of values after `money` needs an `enum` property, and `name` is not one"
+    );
+}
+
+#[test]
+fn money_as_a_list_parses_to_the_values_it_names() {
+    let def = Definition::from_yaml_str(&with_status("[active]")).unwrap();
+    assert_eq!(
+        def.property("status").unwrap().money,
+        Money::To(vec!["active".to_owned()])
+    );
+    let def = Definition::from_yaml_str(&with_status("[active, paused]")).unwrap();
+    assert_eq!(
+        def.property("status").unwrap().money,
+        Money::To(vec!["active".to_owned(), "paused".to_owned()])
+    );
+    // `true` and `false` are what they were, and the list form is marked as money.
+    let def = Definition::from_yaml_str(&with_status("true")).unwrap();
+    assert_eq!(def.property("status").unwrap().money, Money::Always);
+    let def = Definition::from_yaml_str(&with_status("false")).unwrap();
+    assert_eq!(def.property("status").unwrap().money, Money::No);
+    assert!(Money::To(vec!["active".to_owned()]).is_marked());
+    assert!(Money::Always.is_marked());
+    assert!(!Money::No.is_marked());
+}
+
+#[test]
+fn a_list_of_money_values_names_at_least_one_value_and_only_text() {
+    for (money, message) in [
+        (
+            "[]",
+            "the list of values that commit money is empty; name them, or leave `money` out",
+        ),
+        (
+            "[1]",
+            "expected true or false, or a list of value names, found 1 in the list",
+        ),
+        (
+            "[[active]]",
+            "expected true or false, or a list of value names, found [\"active\"] in the list",
+        ),
+        (
+            "[\"\"]",
+            "expected true or false, or a list of value names, found \"\" in the list",
+        ),
+        (
+            "active",
+            "expected true or false, or a list of value names, found \"active\"",
+        ),
+    ] {
+        let (location, found) = parse_err(&with_status(money));
+        assert_eq!(location, "properties.status.money", "{money}");
+        assert_eq!(found, message, "{money}");
+    }
+}
+
+#[test]
+fn a_list_of_money_values_is_about_a_write_like_any_money() {
+    let text = with_status("[active]").replace("    write: main:/status\n", "");
+    let (location, message) = parse_err(&text);
+    assert_eq!(location, "properties.status.money");
+    assert_eq!(
+        message,
+        "`money` is about a write, and this property has none"
+    );
+}
+
+#[test]
+fn a_change_commits_money_only_to_a_value_the_list_names() {
+    let resume = Money::To(vec!["active".to_owned()]);
+    assert!(resume.commits(&json!("active")));
+    assert!(!resume.commits(&json!("paused")));
+    // Only a name is compared: nothing else is a value of an enum.
+    assert!(!resume.commits(&json!("ACTIVE")));
+    assert!(!resume.commits(&json!(true)));
+    assert!(!resume.commits(&Value::Null));
+    // `true` is every value, and no mark none.
+    assert!(Money::Always.commits(&json!("paused")));
+    assert!(Money::Always.commits(&Value::Null));
+    assert!(!Money::No.commits(&json!("active")));
+}
+
+#[test]
+fn a_call_carries_money_only_when_it_writes_a_value_that_commits_it() {
+    let def = Definition::from_yaml_str(&with_status("[active]")).unwrap();
+    let call = |items: &[(&str, Value)]| plan_update_target(&def, &desired(items), "main", &ctx());
+    // Resuming: the call spends.
+    assert!(call(&[("status", json!("active"))]).unwrap().spends_money);
+    // Pausing does not.
+    assert!(!call(&[("status", json!("paused"))]).unwrap().spends_money);
+    // A call is held as a whole: a name written with the resume is held with it, and with a pause
+    // it is not.
+    let resumed_and_renamed =
+        call(&[("name", json!("Autumn")), ("status", json!("active"))]).unwrap();
+    assert!(resumed_and_renamed.spends_money);
+    assert_eq!(resumed_and_renamed.properties, ["name", "status"]);
+    assert!(
+        !call(&[("name", json!("Autumn")), ("status", json!("paused"))])
+            .unwrap()
+            .spends_money
+    );
+    // `money: true` stays what it was: either way it goes.
+    let always = Definition::from_yaml_str(&with_status("true")).unwrap();
+    for to in ["active", "paused"] {
+        let call = plan_update_target(&always, &desired(&[("status", json!(to))]), "main", &ctx())
+            .unwrap();
+        assert!(call.spends_money, "{to}");
+    }
 }

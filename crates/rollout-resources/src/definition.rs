@@ -185,8 +185,8 @@ pub struct PropertyDef {
     /// Other properties that must travel in the same call whenever this one is written.
     pub sent_with: Vec<String>,
     /// Changing this property commits money (a budget, an automatic reload of credit): the call
-    /// that carries it is skipped unless `--allow-spending` is given.
-    pub money: bool,
+    /// that carries it is skipped unless `--allow-spending` is given. See [`Money`].
+    pub money: Money,
     /// The value is a list that Roblox can only add to ("A list that can only be added to" in
     /// `docs/13`): the project's list is compared as "the live list contains every element it
     /// lists", and a write sends only the elements the live list lacks.
@@ -197,6 +197,40 @@ pub struct PropertyDef {
     pub scheduled: Option<ReadRef>,
     /// Where Roblox reports the time that queued change takes effect, read as text.
     pub scheduled_at: Option<ReadRef>,
+}
+
+/// What a property's `money` key says ("A guard on spending" in `docs/13`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Money {
+    /// Not marked: changing the property commits no money.
+    #[default]
+    No,
+    /// `money: true`: a change to the property commits money, whichever way it goes.
+    Always,
+    /// `money: [active]`: a change to one of these values (names of the values of an `enum`
+    /// property) commits money, and a change to any other value does not. A campaign's `status`
+    /// is one: setting it to `active` runs the campaign and raises its spend, and pausing it saves
+    /// money.
+    To(Vec<String>),
+}
+
+impl Money {
+    /// Whether a change of the property to `to` (the project's value, as `normalize_desired` makes
+    /// it: an enum's value is its name) commits money.
+    pub fn commits(&self, to: &Value) -> bool {
+        match self {
+            Money::No => false,
+            Money::Always => true,
+            Money::To(names) => to
+                .as_str()
+                .is_some_and(|text| names.iter().any(|name| name == text)),
+        }
+    }
+
+    /// Whether the property is marked at all, `true` or a list.
+    pub fn is_marked(&self) -> bool {
+        !matches!(self, Money::No)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -356,6 +390,47 @@ pub(crate) fn describe(value: &Value) -> String {
         format!("{short}...")
     } else {
         text
+    }
+}
+
+/// The `money` key of a property: `true`, `false`, or the names of the values whose change commits
+/// money. Whether the names are values of the property is for the contract to say, once the
+/// property's kind is known.
+fn parse_money(value: Option<&Value>, location: &str) -> Parsed<Money> {
+    match value {
+        None | Some(Value::Bool(false)) => Ok(Money::No),
+        Some(Value::Bool(true)) => Ok(Money::Always),
+        Some(Value::Array(items)) => {
+            let mut names = Vec::new();
+            for item in items {
+                match item {
+                    Value::String(name) if !name.is_empty() => names.push(name.clone()),
+                    other => {
+                        return invalid(
+                            location.to_owned(),
+                            format!(
+                                "expected true or false, or a list of value names, found {} in the list",
+                                describe(other)
+                            ),
+                        );
+                    }
+                }
+            }
+            if names.is_empty() {
+                return invalid(
+                    location.to_owned(),
+                    "the list of values that commit money is empty; name them, or leave `money` out",
+                );
+            }
+            Ok(Money::To(names))
+        }
+        Some(other) => invalid(
+            location.to_owned(),
+            format!(
+                "expected true or false, or a list of value names, found {}",
+                describe(other)
+            ),
+        ),
     }
 }
 
@@ -1220,7 +1295,7 @@ fn parse_property(
     let sent_with_loc = o.at("sent-with");
     let sent_with_value = o.raw("sent-with");
     let money_loc = o.at("money");
-    let money = o.boolean("money")?.unwrap_or(false);
+    let money = parse_money(o.raw("money"), &money_loc)?;
     let add_only_loc = o.at("add-only");
     let add_only = o.boolean("add-only")?.unwrap_or(false);
     let scheduled_loc = o.at("scheduled");
@@ -1411,7 +1486,7 @@ fn parse_property(
             "a caution is about a write, and this property has none",
         );
     }
-    if money && write.is_empty() && write_when.is_empty() && flag_writes.is_empty() {
+    if money.is_marked() && write.is_empty() && write_when.is_empty() && flag_writes.is_empty() {
         return invalid(
             money_loc,
             "`money` is about a write, and this property has none",

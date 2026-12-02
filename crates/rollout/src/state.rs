@@ -138,6 +138,10 @@ struct BindArgs {
     /// The ID of the item on Roblox that the label stands for.
     #[arg(value_name = "ID")]
     id: String,
+    /// Replace the binding of a label that is bound to another ID. The item with that ID stays on
+    /// Roblox, and rollout no longer manages it.
+    #[arg(long)]
+    force: bool,
     #[command(flatten)]
     target: TargetArgs,
 }
@@ -1123,13 +1127,26 @@ async fn run_bind(
     let written_at = rfc3339_utc(now);
     let lock_owner = rollout_state::new_lock_owner(now);
     let options = write_options(now, &written_by, &written_at, &lock_owner);
-    match rollout_state::bind_binding(store, &args.address, &args.id, &options).await {
+    // Binding over a binding is replacing it, and the old item stays on Roblox with nothing to
+    // remember it by: only `--force` does it.
+    let result = if args.force {
+        rollout_state::rebind_binding(store, &args.address, &args.id, &options).await
+    } else {
+        rollout_state::bind_binding(store, &args.address, &args.id, &options).await
+    };
+    match result {
         Ok(bound) => {
             let _ = writeln!(
                 out,
                 "Bound {} to {} in state for {env}. Add it to rollout.yml, then run rollout plan to see how it differs.",
                 args.address, bound.id
             );
+            if let Some(old) = &bound.previous_id {
+                let _ = writeln!(
+                    out,
+                    "Replaced the binding to {old}: that item is still on Roblox, and rollout no longer manages it."
+                );
+            }
             if bound.cleared_pending {
                 let _ = writeln!(
                     out,

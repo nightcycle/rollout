@@ -1,8 +1,9 @@
 //! Builds the description of an existing experience: the sections for `rollout.yml`, the IDs
 //! its labels are bound to, and the files it downloaded.
 //!
-//! Import only reads from Roblox. It writes downloaded files under the project directory and
-//! nothing else; it does not write `rollout.yml` or state, it returns what to write.
+//! Import only reads from Roblox. It writes downloaded files under the project directory (or, for
+//! [`import_staged`], into a staging folder the caller moves them out of, see [`crate::staging`])
+//! and nothing else; it does not write `rollout.yml` or state, it returns what to write.
 //! See `docs/05-resources.md`.
 
 use std::collections::BTreeSet;
@@ -27,6 +28,7 @@ use crate::reader::{
     ContextRead, EngineError, LiveItem, ReadContext, list_items, read_context_full, read_sources,
     read_sources_status, unread_reason,
 };
+use crate::staging::Staging;
 
 /// Why import finds nothing of a kind that has no `list`.
 const CANNOT_LIST_REASON: &str = "Roblox cannot list these; rollout knows only the ones in its state. Adopt one with rollout state bind.";
@@ -91,6 +93,11 @@ pub struct ImportedFile {
     pub remote_id: String,
     pub lossy: bool,
     pub bytes: u64,
+    /// The bytes are in the import's staging folder ([`Staging`]), at `path` in the layout of the
+    /// project, and [`Staging::place`] moves them to the project. False for a file written in
+    /// place (what `import` does), and for one the project already has under another name, which
+    /// is not written at all.
+    pub staged: bool,
 }
 
 /// What an additional import knows about the project: which environment it is for, and what the
@@ -141,6 +148,9 @@ struct Resource<'a> {
     ctx: &'a ContextRead,
     /// Set for an additional import: files go under the environment's own folder.
     additional: Option<&'a AdditionalImport<'a>>,
+    /// Where a downloaded file is put until the import is sure it will write; `None` writes it in
+    /// the project at once.
+    staging: Option<&'a Staging>,
 }
 
 /// Import reads the list, every property, the label rules and every file download, so the
@@ -152,12 +162,14 @@ fn needs_context(definition: &Definition) -> bool {
         || importing_uses_context(definition, None)
 }
 
-/// Read an existing experience. Reads only; see the module documentation.
+/// Read an existing experience. Reads only, apart from the files it downloads, which it writes in
+/// the project at once; see the module documentation, and [`import_staged`] for an import that puts
+/// nothing in the project until the caller says so.
 pub async fn import<T: Transport, C: Clock>(
     client: &Client<T, C>,
     input: &ImportInput<'_>,
 ) -> Result<ImportResult, EngineError> {
-    import_with(client, input, None, None).await
+    import_with(client, input, None, None, None).await
 }
 
 /// As [`import`], into a project that already exists. `sections` are the project's sections: for a
@@ -168,7 +180,7 @@ pub async fn import_in_project<T: Transport, C: Clock>(
     input: &ImportInput<'_>,
     sections: &Map<String, Value>,
 ) -> Result<ImportResult, EngineError> {
-    import_with(client, input, None, Some(sections)).await
+    import_with(client, input, None, Some(sections), None).await
 }
 
 /// As [`import`], for an additional import (see [`is_additional_import`]): a downloaded file goes
@@ -180,7 +192,31 @@ pub async fn import_additional<T: Transport, C: Clock>(
     input: &ImportInput<'_>,
     additional: &AdditionalImport<'_>,
 ) -> Result<ImportResult, EngineError> {
-    import_with(client, input, Some(additional), Some(additional.sections)).await
+    import_with(
+        client,
+        input,
+        Some(additional),
+        Some(additional.sections),
+        None,
+    )
+    .await
+}
+
+/// As [`import`], [`import_in_project`] and [`import_additional`] in one, with every download put
+/// in `staging` instead of the project: the project is not written at all. Each file the result
+/// lists as `staged` goes to its place with [`Staging::place`], once the caller has checked that it
+/// is still right to write, and nothing of the import is left on disk when the [`Staging`] is
+/// dropped without that. `project_sections` are the project's sections, when it has any (see
+/// [`import_in_project`]); `additional` makes it an additional import, whose `sections` are the
+/// ones to pass here too.
+pub async fn import_staged<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    input: &ImportInput<'_>,
+    project_sections: Option<&Map<String, Value>>,
+    additional: Option<&AdditionalImport<'_>>,
+    staging: &Staging,
+) -> Result<ImportResult, EngineError> {
+    import_with(client, input, additional, project_sections, Some(staging)).await
 }
 
 async fn import_with<T: Transport, C: Clock>(
@@ -188,6 +224,7 @@ async fn import_with<T: Transport, C: Clock>(
     input: &ImportInput<'_>,
     additional: Option<&AdditionalImport<'_>>,
     project_sections: Option<&Map<String, Value>>,
+    staging: Option<&Staging>,
 ) -> Result<ImportResult, EngineError> {
     let mut result = ImportResult {
         sections: Map::new(),
@@ -246,6 +283,7 @@ async fn import_with<T: Transport, C: Clock>(
                 context,
                 ctx: &ctx,
                 additional,
+                staging,
             };
             let value = import_resource(client, input, &resource, &sources, &mut result).await;
             result.bindings.push(Binding {
@@ -415,6 +453,7 @@ async fn import_with<T: Transport, C: Clock>(
                 context,
                 ctx: &ctx,
                 additional,
+                staging,
             };
             let value = import_resource(client, input, &resource, &sources, &mut result).await;
             labelled.insert(label, value);
@@ -444,7 +483,7 @@ fn note_pending_creates(state: &State, result: &mut ImportResult) {
                 pointer: String::new(),
                 expected: "a create that was started to be settled".to_owned(),
                 found: format!(
-                    "import found item {id}, which {address} was already bound to, and that says nothing about the item a started replacement may have made, so the create is still pending in state and plans skip {address}. Adopt the new item with `rollout state bind {address} <id>`, or forget both with `rollout state unbind {address}`",
+                    "import found item {id}, which {address} was already bound to, and that says nothing about the item a started replacement may have made, so the create is still pending in state and plans skip {address}. Adopt the new item with `rollout state bind {address} <id> --force` ({id} then stays on Roblox, unmanaged), clear the entry and keep the binding with `rollout state bind {address} {id}`, or forget both with `rollout state unbind {address}`",
                     id = binding.id,
                     address = binding.address
                 ),
@@ -617,11 +656,17 @@ async fn import_file<T: Transport, C: Clock>(
             remote_id: remote_id.clone(),
             lossy,
             bytes: bytes.len() as u64,
+            staged: false,
         });
         return Some(Value::String(existing));
     }
 
+    // A staged file goes to the import's staging folder, which has the layout of the project; any
+    // other is written in the project at once.
     let write = || -> std::io::Result<()> {
+        if let Some(staging) = resource.staging {
+            return staging.put(&path, &bytes);
+        }
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -644,6 +689,7 @@ async fn import_file<T: Transport, C: Clock>(
         remote_id: remote_id.clone(),
         lossy,
         bytes: bytes.len() as u64,
+        staged: resource.staging.is_some(),
     });
     Some(Value::String(path))
 }

@@ -6,12 +6,11 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use rollout_client::Credentials;
-use rollout_engine::import::{
-    AdditionalImport, import_additional, import_overrides, is_additional_import,
-};
+use rollout_engine::import::{AdditionalImport, import_overrides, is_additional_import};
 use rollout_engine::{
     AuthMode, Environment, ImportInput, ImportOptions, ImportResult, ImportedFile, LockSeen,
-    Project, apply_to_state, leaves_for, merge_into_sections_for, see_lock,
+    Project, Staging, apply_to_state, import_staged, leaves_for, merge_into_sections_for,
+    remove_stale_staging, see_lock,
 };
 use rollout_http::{Clock, Transport};
 use rollout_resources::Definition;
@@ -127,18 +126,30 @@ async fn run_inner<T: Transport, C: Clock>(
             overwrite_files: args.overwrite_files,
         },
     };
+    // Files import downloads go to a folder of this run's own, and are moved into the project only
+    // once the state has been checked under the lock, just before `rollout.yml` is written: an
+    // import that stops before then leaves nothing on disk, as it says. The folder is removed when
+    // `staging` is dropped, which is when this function ends, however it ends. One that a killed
+    // import left more than a day ago is removed now; a younger one may belong to an import that is
+    // running, and is left alone ("Import checks that state has not moved" in `docs/06`).
+    let started = now();
+    remove_stale_staging(&context.dir, started);
+    let owner = rollout_state::new_lock_owner(started);
+    let staging = Staging::new(&context.dir, started, &owner);
     // An environment added to a project that already describes another is imported into its own
     // overrides; the shared sections are left alone.
     let additional = !project_is_new && is_additional_import(&project, &context.environment.name);
     let (result, added) = if additional {
         let resolved = project.resolved_sections(&context.environment);
-        let result = import_additional(
+        let result = import_staged(
             &context.client,
             &input,
-            &AdditionalImport {
+            Some(&resolved),
+            Some(&AdditionalImport {
                 environment: &context.environment.name,
                 sections: &resolved,
-            },
+            }),
+            &staging,
         )
         .await
         .map_err(|error| error.to_string())?;
@@ -160,10 +171,10 @@ async fn run_inner<T: Transport, C: Clock>(
     } else {
         // An existing project names items Roblox cannot list; import reads those too.
         let result = if project_is_new {
-            rollout_engine::import(&context.client, &input).await
+            import_staged(&context.client, &input, None, None, &staging).await
         } else {
             let resolved = project.resolved_sections(&context.environment);
-            rollout_engine::import_in_project(&context.client, &input, &resolved).await
+            import_staged(&context.client, &input, Some(&resolved), None, &staging).await
         }
         .map_err(|error| error.to_string())?;
         let added = merge_into_sections_for(
@@ -178,7 +189,6 @@ async fn run_inner<T: Transport, C: Clock>(
     // The lock is taken for the writes, and for nothing before them: Roblox is read without it. If
     // the lock was seen expired, it is taken over only as the record that was seen. Nothing has been
     // written yet, so a lock that is not to be had stops the import with nothing changed.
-    let owner = rollout_state::new_lock_owner(now());
     let over = match &seen {
         LockSeen::Expired { owner, expires_at } => Some(SeenLock {
             owner,
@@ -214,17 +224,23 @@ async fn run_inner<T: Transport, C: Clock>(
     // start, and another job's apply may have saved it since. Then both writes are made, and the
     // lock is released whichever way it all ends.
     let written = match check_state_unmoved(&context, &name).await {
-        Ok(()) => {
-            write_under_the_lock(
-                &mut context,
-                &project,
-                &args.project,
-                &result,
-                write_yml,
-                &name,
-            )
-            .await
-        }
+        // The check has passed: the files come out of the staging folder into the project, then
+        // `rollout.yml` and the state are written. A file that cannot be put in place stops the
+        // import before anything else is written.
+        Ok(()) => match staging.place(&context.dir, &result.files, args.overwrite_files) {
+            Ok(()) => {
+                write_under_the_lock(
+                    &mut context,
+                    &project,
+                    &args.project,
+                    &result,
+                    write_yml,
+                    &name,
+                )
+                .await
+            }
+            Err(message) => Err(format!("{message}. Nothing was written.")),
+        },
         Err(message) => Err(message),
     };
     match release_lock(&context.store, &owner).await {

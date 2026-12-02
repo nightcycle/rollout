@@ -248,7 +248,10 @@ Some things already exist on Roblox, and some kinds cannot be listed at all: an 
 
 ```
 rollout state bind assets.logo 123456 --env production
+rollout state bind assets.logo 777 --force --env production
 ```
+
+The second form is for a label that is bound to another ID already: see the end of this section.
 
 ```
 Bound assets.logo to 123456 in state for production. Add it to rollout.yml, then run rollout plan to see how it differs.
@@ -264,6 +267,17 @@ a previous run started creating passes.vip and did not record the outcome. If it
 
 Look on Roblox, then run the one that fits. This matters because most of what rollout creates cannot be deleted: a second pass would be there for good. Until you do, a plan that has such an address is not clean: `rollout apply` carries out the rest of its plan and then exits 1 with the last line `1 create(s) started by an earlier run need settling: see above.` (the number is how many addresses wait; with nothing else to do it prints the plan and that line, asks nothing and writes nothing), so a CI job does not report success over it, and `rollout plan --detailed-exitcode` exits 2. A plan without the flag still exits 0. `rollout import` does not settle such a record, since finding the old item says nothing about a new one; it tells you the record is still there. A `rollout state rollback` to an older revision can bring back a record that was settled since: clear it the same way.
 
+**Taking a label out of `rollout.yml`, or renaming it, does not make that record go away.** If `vip` is removed or renamed while its create is unsettled, nothing in the project names the record, and the plan lists it under a heading of its own instead:
+
+```
+Creates an earlier run started and never recorded:
+  passes.vip: a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it: rollout state bind passes.vip <id> if Roblox has it, or rollout state unbind passes.vip if not.
+```
+
+It counts as the others do (the last line of `rollout apply`, exit 1, and exit 2 for `rollout plan --detailed-exitcode`). And until you settle it, rollout makes no create in that section, because a create under the new label may be the very item the record stands for: each is skipped with `not created while passes.vip, a create an earlier run started, is unsettled: it may be this item under another label`. An update or a removal in the section goes on, and so does a create in another section. Settle the record, and the next run creates.
+
+**A replacement that was started.** A kind that replaces an item (no built-in kind does now; a patch file can restore one) makes the new item first and removes the old one after. If that stops in between, the address is still bound to the old item, and the new one may exist. The plan says so, and `rollout state bind passes.vip <id>` is refused for an address bound to another ID (see below): adopt the new item with `--force`, or give the address the ID it has to keep the old item and clear the record.
+
 A config repository, a language and a translation are known by their names, so there is no ID to choose: `bind` accepts only the label itself for them, and refuses anything else with `configs.InExperienceConfig is named by the project: its ID is its label.` For a config, naming it in `rollout.yml` and running `rollout import` does the same and reads its values too.
 
 To forget a label without touching Roblox:
@@ -277,7 +291,7 @@ Forgot assets.logo (was 123456) in state for production. Nothing on Roblox was c
 ```
 
 - The address needs a section and a label, such as `assets.logo`. `experience` and the other single resources cannot be bound or unbound by hand.
-- `bind` refuses an address that is already bound, and says what it is bound to. Run `unbind` first if the label should stand for something else. It also refuses an empty ID.
+- `bind` refuses an address that is bound to another ID, and says what it is bound to and that the item with that ID stays on Roblox, unmanaged, if the binding is replaced: rollout stops managing it and nothing removes it. Pass `--force` to replace the binding; it says `Replaced the binding to <id>: that item is still on Roblox, and rollout no longer manages it.` Running `unbind` first has the same effect on the old item. An address bound to the ID it is given is refused too, as already so, unless a replacement that was started is waiting on it: then binding it to that ID clears the record and keeps the binding, with no `--force`. `bind` also refuses an empty ID.
 - `unbind` refuses an address that is not bound. If the label is still in `rollout.yml`, the next run plans a create for a kind whose ID comes from state, unless required fields are missing. Configs, languages and translations are looked up by their Roblox names instead.
 - Both are saved as a new revision under the state lock, and neither changes the managed resources. With local state they make no network requests; with data store state they read and write the state and lock entries. `--project <dir>` and `--env <name>` work as for the other `state` commands. If someone else holds the lock, the command stops, as `rollback` does.
 

@@ -58,6 +58,23 @@ pub struct Plan {
     /// cannot say whether another run was applying while it was read, and `apply_plan_with`
     /// refuses it. Not part of the JSON output.
     pub lock: Option<LockSeen>,
+    /// Every create an earlier run started and never recorded (state's pending creates) that no
+    /// resource of the plan holds back: the label is no longer in the project, or the plan makes no
+    /// create for it now. The ones a resource holds back are on that resource, and
+    /// [`Plan::pending_creates`] counts both. In address order.
+    pub unsettled: Vec<UnsettledCreate>,
+}
+
+/// A create an earlier run started and never recorded, which no resource of the plan holds back
+/// (`pendingCreates` in "Format" in `docs/06`). The item may exist on Roblox, so a person settles it
+/// (`rollout state bind` or `unbind`); until then the plan names it, and `rollout apply` and
+/// `rollout plan --detailed-exitcode` do not pass over it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnsettledCreate {
+    /// The address state holds the entry under, such as `passes.vip`.
+    pub address: String,
+    /// What is true of the entry now, and what settles it: one or two sentences.
+    pub reason: String,
 }
 
 /// What a plan saw of the state lock, read after the state and before Roblox ("Concurrent runs" in
@@ -265,10 +282,16 @@ impl Plan {
             })
             .collect();
         let warnings: Vec<String> = self.warnings.iter().map(|w| w.to_string()).collect();
+        let unsettled: Vec<Value> = self
+            .unsettled
+            .iter()
+            .map(|entry| json!({"address": entry.address, "reason": entry.reason}))
+            .collect();
         json!({
             "universe": self.universe,
             "resources": resources,
             "orders": orders,
+            "unsettledCreates": unsettled,
             "warnings": warnings,
         })
     }
@@ -308,20 +331,24 @@ pub struct MoneyChange<'a> {
 }
 
 /// The properties of a resource's plan that commit money ("A guard on spending" in `docs/13`): the
-/// ones its definition marks `money`, among what would be created or changed. A create carries
-/// every property the project sets, and so does a replacement, which makes a new item; an update
-/// carries only the ones that change. A resource that would do nothing, or only be removed, commits
-/// none.
+/// ones its definition marks `money`, among what would be created or changed, and, for a list of
+/// values (`money: [active]`), only when the value is one of them. A create carries every property
+/// the project sets, and so does a replacement, which makes a new item; an update carries only the
+/// ones that change. A resource that would do nothing, or only be removed, commits none.
 pub fn money_changes<'a>(
     definition: &Definition,
     resource: &'a ResourcePlan,
 ) -> Vec<MoneyChange<'a>> {
-    let is_money = |name: &str| definition.property(name).is_some_and(|p| p.money);
+    let commits = |name: &str, to: &Value| {
+        definition
+            .property(name)
+            .is_some_and(|p| p.money.commits(to))
+    };
     match resource.action {
         Action::Create | Action::Update => resource
             .changes
             .iter()
-            .filter(|change| is_money(&change.name))
+            .filter(|change| commits(&change.name, &change.to))
             .map(|change| MoneyChange {
                 name: &change.name,
                 value: &change.to,
@@ -330,7 +357,7 @@ pub fn money_changes<'a>(
         Action::Replace => resource
             .desired
             .iter()
-            .filter(|(name, _)| is_money(name))
+            .filter(|(name, value)| commits(name, value))
             .map(|(name, value)| MoneyChange { name, value })
             .collect(),
         Action::None | Action::Remove => Vec::new(),
@@ -338,8 +365,8 @@ pub fn money_changes<'a>(
 }
 
 /// Whether carrying out this resource's plan would commit money: its create is marked
-/// `spends-money`, or it carries a property marked `money`. Apply skips such a resource unless it
-/// is given `--allow-spending`.
+/// `spends-money`, or it carries a property marked `money` (one marked with a list of values, to
+/// one of them). Apply skips such a resource unless it is given `--allow-spending`.
 pub fn spends_money(definition: &Definition, resource: &ResourcePlan) -> bool {
     let creates = matches!(resource.action, Action::Create | Action::Replace)
         && definition.create.as_ref().is_some_and(|c| c.spends_money);
@@ -1381,16 +1408,17 @@ impl ResourcePlan {
 }
 
 impl Plan {
-    /// The addresses of the resources the plan holds back because a previous run started creating
-    /// them and never recorded the outcome (see [`ResourcePlan::is_held_for_pending_create`]), in
-    /// plan order. A plan with any has no change to carry out for them, but a person has
-    /// something to settle, so `rollout apply` ends in failure and `rollout plan
-    /// --detailed-exitcode` says the plan has changes.
+    /// The addresses of every create an earlier run started and never recorded, whatever the
+    /// project now says of the address, held ones first, in plan order (see
+    /// [`ResourcePlan::is_held_for_pending_create`]), then [`Plan::unsettled`]. A plan with any has
+    /// no change to carry out for them, but a person has something to settle, so `rollout apply`
+    /// ends in failure and `rollout plan --detailed-exitcode` says the plan has changes.
     pub fn pending_creates(&self) -> Vec<&str> {
         self.resources
             .iter()
             .filter(|resource| resource.is_held_for_pending_create())
             .map(|resource| resource.address.as_str())
+            .chain(self.unsettled.iter().map(|entry| entry.address.as_str()))
             .collect()
     }
 }
@@ -1404,24 +1432,109 @@ fn hold_for_pending(state: &State, mut plan: ResourcePlan) -> ResourcePlan {
     }
     plan.action = Action::None;
     plan.changes.clear();
+    let address = &plan.address;
     // A bound address with a pending create is a replacement that was started: the old item is
-    // bound, and the new one may exist. Unbinding forgets both.
-    let bound = if state.resource(&plan.address).is_some() {
-        format!(
-            " {address} is bound to another item (the one being replaced); unbind forgets that binding too, so bind the item it should stand for afterwards.",
-            address = plan.address
-        )
-    } else {
-        String::new()
+    // bound, and the new one may exist. Adopting the new item replaces the binding, which `bind`
+    // refuses without `--force`; binding the old item again keeps it and clears the entry.
+    let reason = match state.resource(address) {
+        None => format!(
+            "{PENDING_HOLD}{address} and did not record the outcome. If it exists on Roblox, adopt it with rollout state bind {address} <id>; if it does not, clear this with rollout state unbind {address}. An entry brought back by rollout state rollback may be old: rollout state show lists them."
+        ),
+        Some(old) => format!(
+            "{PENDING_HOLD}{address} and did not record the outcome. {address} is bound to {old}, the item being replaced. If the new item exists on Roblox, adopt it with rollout state bind {address} <id> --force: that replaces the binding, and {old} stays on Roblox, unmanaged. If it does not, clear this with rollout state bind {address} {old}, which keeps the binding (rollout state unbind {address} would forget {old} too). An entry brought back by rollout state rollback may be old: rollout state show lists them.",
+            old = old.id
+        ),
     };
     plan.skipped.push(Skipped {
         name: CREATE_SKIP.to_owned(),
-        reason: format!(
-            "{PENDING_HOLD}{address} and did not record the outcome. If it exists on Roblox, adopt it with rollout state bind {address} <id>; if it does not, clear this with rollout state unbind {address}.{bound} An entry brought back by rollout state rollback may be old: rollout state show lists them.",
-            address = plan.address
-        ),
+        reason,
     });
     plan
+}
+
+/// Whether the project has a label for `address` in the section of that name.
+fn labelled_in_project(address: &str, checked: &[Checked<'_>]) -> bool {
+    let Some((section, label)) = address.split_once('.') else {
+        return false;
+    };
+    checked.iter().any(|(definition, key, parsed)| {
+        !definition.singleton && *key == section && parsed.iter().any(|(l, _, _)| l == label)
+    })
+}
+
+/// What a plan says of a create it does not make, because a create an earlier run started in the
+/// same section is unsettled and its label is no longer in the project: that create may have made
+/// this very item, under the label it had then. An update or a removal in the section goes on.
+fn hold_for_unsettled_label(plan: &mut ResourcePlan, waiting: &[&str]) {
+    plan.action = Action::None;
+    plan.changes.clear();
+    let reason = match waiting {
+        [only] => format!(
+            "not created while {only}, a create an earlier run started, is unsettled: it may be this item under another label"
+        ),
+        several => format!(
+            "not created while {}, creates an earlier run started, are unsettled: one of them may be this item under another label",
+            several.join(", ")
+        ),
+    };
+    plan.skipped.push(Skipped {
+        name: CREATE_SKIP.to_owned(),
+        reason,
+    });
+}
+
+/// How to settle the entry for `address`: adopt the item if Roblox has it, or clear the entry if
+/// not. A bound address is a replacement that was started, and then `bind` needs `--force` to
+/// replace the binding.
+fn how_to_settle(address: &str, bound: Option<&str>) -> String {
+    match bound {
+        None => format!(
+            "Settle it: rollout state bind {address} <id> if Roblox has it, or rollout state unbind {address} if not."
+        ),
+        Some(old) => format!(
+            "Settle it: rollout state bind {address} <id> --force if Roblox has the new item ({old}, which {address} is bound to now, then stays on Roblox, unmanaged), or rollout state bind {address} {old} if not."
+        ),
+    }
+}
+
+/// Every entry of state's pending creates that no resource of `resources` holds back, with what is
+/// true of it: its label is gone from the project, the address is bound (a replacement was
+/// started) and the plan does not replace it, or the plan makes no create for it now.
+fn unsettled_creates(
+    state: &State,
+    resources: &[ResourcePlan],
+    checked: &[Checked<'_>],
+) -> Vec<UnsettledCreate> {
+    state
+        .pending
+        .keys()
+        .filter(|address| {
+            !resources
+                .iter()
+                .any(|r| r.address == **address && r.is_held_for_pending_create())
+        })
+        .map(|address| {
+            let bound = state.resource(address).map(|b| b.id.as_str());
+            let how = how_to_settle(address, bound);
+            let reason = if !labelled_in_project(address, checked) {
+                format!(
+                    "a create was started by an earlier run and not settled; its label is no longer in rollout.yml. {how}"
+                )
+            } else if let Some(old) = bound {
+                format!(
+                    "a replacement was started by an earlier run and not settled: it may have made a new item, and {address} is still bound to {old}, the item it would replace. {how}"
+                )
+            } else {
+                format!(
+                    "a create was started by an earlier run and not settled; the plan makes no create for it now, but the item may exist on Roblox. {how}"
+                )
+            };
+            UnsettledCreate {
+                address: address.clone(),
+                reason,
+            }
+        })
+        .collect()
 }
 
 /// Work out what would change. Reads from Roblox through `client`; writes nothing anywhere. A
@@ -1588,6 +1701,17 @@ pub async fn plan_with<T: Transport, C: Clock>(
         rewrites: resolve_rewrites(&checked, sealing.rewrite)?,
     };
 
+    // The creates an earlier run started whose label the project no longer has. Nothing in the
+    // project names them, and a create made for another label of the same section may be the very
+    // item one of them made.
+    let label_gone: Vec<&str> = input
+        .state
+        .pending
+        .keys()
+        .map(String::as_str)
+        .filter(|address| !labelled_in_project(address, &checked))
+        .collect();
+
     // Second pass: read live values and compare.
     let mut warnings = Warnings::new();
     let mut resources = Vec::new();
@@ -1712,6 +1836,20 @@ pub async fn plan_with<T: Transport, C: Clock>(
                 uploads: Vec::new(),
             });
         }
+        // No create is made in a section while an entry whose label is gone is unsettled. An
+        // update or a removal there goes on, and so does everything in another section.
+        let waiting: Vec<&str> = label_gone
+            .iter()
+            .copied()
+            .filter(|address| address.starts_with(&prefix))
+            .collect();
+        if !waiting.is_empty() {
+            for resource in &mut resources[first..] {
+                if resource.action == Action::Create {
+                    hold_for_unsettled_label(resource, &waiting);
+                }
+            }
+        }
 
         if definition.order.is_some() && resources.len() > first {
             let labels: Vec<&str> = parsed.iter().map(|(l, _, _)| l.as_str()).collect();
@@ -1736,6 +1874,7 @@ pub async fn plan_with<T: Transport, C: Clock>(
         }
         contexts.extend(cache.values().map(|v| (definition.kind.clone(), v)));
     }
+    let unsettled = unsettled_creates(input.state, &resources, &checked);
     Ok(Plan {
         universe: input.universe.to_owned(),
         resources,
@@ -1743,6 +1882,7 @@ pub async fn plan_with<T: Transport, C: Clock>(
         warnings,
         contexts,
         lock: None,
+        unsettled,
     })
 }
 

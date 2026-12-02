@@ -1775,11 +1775,18 @@ async fn a_plan_does_not_replace_an_item_whose_replacement_was_started() {
             .iter()
             .any(|s| s.reason.contains("a previous run started creating"))
     );
-    // The address is bound (to the item being replaced): the skip says unbind forgets that too.
+    // The address is bound (to the item being replaced): the skip says what adopting the new item
+    // costs, which way keeps the old binding, and what unbinding forgets (round 11, fix 2).
     assert!(planned.resources[0].skipped.iter().any(|s| {
-        s.reason.contains("bound to another item")
+        s.reason
+            .contains("thumbnails.hero is bound to 10, the item being replaced")
             && s.reason
-                .contains("bind the item it should stand for afterwards")
+                .contains("rollout state bind thumbnails.hero <id> --force")
+            && s.reason.contains("10 stays on Roblox, unmanaged")
+            && s.reason
+                .contains("rollout state bind thumbnails.hero 10, which keeps the binding")
+            && s.reason
+                .contains("rollout state unbind thumbnails.hero would forget 10 too")
     }));
 }
 

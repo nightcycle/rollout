@@ -494,6 +494,10 @@ fn money_line(plan: &Plan, definitions: &[Definition]) -> Option<String> {
     }
 }
 
+/// The heading of the list of creates an earlier run started and never recorded that no resource of
+/// the plan holds back (`Plan::unsettled`).
+const UNSETTLED_HEADING: &str = "Creates an earlier run started and never recorded:";
+
 const DOUBT_NOTE: &str =
     "Some of these writes are in doubt and have not been tried against Roblox; each says why.";
 
@@ -544,6 +548,15 @@ pub(crate) fn print_text(
     }
     for order in &plan.orders {
         print_order(order, out);
+        let _ = writeln!(out);
+    }
+    // The creates an earlier run started that no resource above holds back: each is named, so a
+    // person finds what to settle even when the project no longer mentions it.
+    if !plan.unsettled.is_empty() {
+        let _ = writeln!(out, "{UNSETTLED_HEADING}");
+        for entry in &plan.unsettled {
+            let _ = writeln!(out, "  {}: {}", entry.address, entry.reason);
+        }
         let _ = writeln!(out);
     }
     let _ = writeln!(out, "{}", Summary::of(plan).line());
@@ -825,6 +838,7 @@ mod json_tests {
             warnings: Default::default(),
             contexts: Vec::new(),
             lock: None,
+            unsettled: Vec::new(),
         };
         let mut output = Vec::new();
         print_text(
@@ -874,6 +888,7 @@ mod json_tests {
             warnings: Default::default(),
             contexts: Vec::new(),
             lock: None,
+            unsettled: Vec::new(),
         };
         // Not a change: `--detailed-exitcode` has nothing to report, and the summary has no create.
         assert!(!plan.has_changes());
@@ -965,6 +980,7 @@ mod order_text_tests {
             warnings: Default::default(),
             contexts: Vec::new(),
             lock: None,
+            unsettled: Vec::new(),
         };
         assert_eq!(
             text(&plan),
@@ -988,6 +1004,7 @@ mod order_text_tests {
             warnings: Default::default(),
             contexts: Vec::new(),
             lock: None,
+            unsettled: Vec::new(),
         };
         assert!(plan.has_changes());
         assert_eq!(
@@ -1007,6 +1024,7 @@ mod order_text_tests {
             warnings: Default::default(),
             contexts: Vec::new(),
             lock: None,
+            unsettled: Vec::new(),
         };
         assert!(!plan.has_changes());
         assert_eq!(
@@ -1026,6 +1044,7 @@ mod order_text_tests {
             warnings: Default::default(),
             contexts: Vec::new(),
             lock: None,
+            unsettled: Vec::new(),
         };
         assert_eq!(
             text(&plan),
@@ -1042,6 +1061,7 @@ mod order_text_tests {
             warnings: Default::default(),
             contexts: Vec::new(),
             lock: None,
+            unsettled: Vec::new(),
         };
         let value = plan_json(&plan, "production", &Undocumented::new());
         assert_eq!(value["resources"][0]["action"], "replace");
@@ -1133,6 +1153,7 @@ mod doubt_tests {
             warnings: Default::default(),
             contexts: Vec::new(),
             lock: None,
+            unsettled: Vec::new(),
         }
     }
 
@@ -1310,6 +1331,7 @@ mod caution_tests {
             warnings: Default::default(),
             contexts: Vec::new(),
             lock: None,
+            unsettled: Vec::new(),
         }
     }
 
@@ -1509,6 +1531,7 @@ mod sent_with_tests {
             warnings: Default::default(),
             contexts: Vec::new(),
             lock: None,
+            unsettled: Vec::new(),
         }
     }
 
@@ -1671,6 +1694,7 @@ mod spending_tests {
             warnings: Default::default(),
             contexts: Vec::new(),
             lock: None,
+            unsettled: Vec::new(),
         }
     }
 
@@ -1916,6 +1940,7 @@ mod notes_tests {
             warnings: Default::default(),
             contexts: Vec::new(),
             lock: None,
+            unsettled: Vec::new(),
         }
     }
 

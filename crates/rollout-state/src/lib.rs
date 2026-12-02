@@ -30,7 +30,7 @@ mod rollback_tests;
 #[cfg(test)]
 mod tests;
 
-pub use bind::{BindError, Rebound, bind_binding, unbind_binding};
+pub use bind::{BindError, Rebound, bind_binding, rebind_binding, unbind_binding};
 pub use datastore::{DATA_STORE_OPERATIONS, DataStoreBackend, DataStoreNames};
 pub use file::FileStore;
 pub use format::{

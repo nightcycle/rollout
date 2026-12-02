@@ -405,6 +405,63 @@ fn a_started_create_is_a_change_for_detailed_exitcode_and_nothing_else_does() {
 }
 
 #[test]
+fn a_started_create_whose_label_left_the_project_is_a_change_for_detailed_exitcode_too() {
+    // Round 11, fix 1. The same entry, with the label taken out of rollout.yml: no resource of the
+    // plan is the entry's any more, and it used to be counted nowhere (the tenth review).
+    let project = Project::with_yml(&project_text(""));
+    let mut state = State::new();
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime()
+        .block_on(FileStore::new(project.state_dir("production")).write(&state, None))
+        .unwrap();
+    let plain = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(plain.code, 0, "{}", plain.err);
+    // Named, one line under a heading, before the plan's own last line.
+    assert!(
+        plain.out.contains(
+            "\nCreates an earlier run started and never recorded:\n  passes.vip: a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it: rollout state bind passes.vip <id> if Roblox has it, or rollout state unbind passes.vip if not.\n\nPlan: no changes.\n"
+        ),
+        "{}",
+        plain.out
+    );
+    let detailed = project.plan(
+        &["--env", "production", "--detailed-exitcode"],
+        FakeTransport::new(),
+    );
+    assert_eq!(detailed.code, 2, "{}\n{}", detailed.out, detailed.err);
+    assert_eq!(detailed.out, plain.out);
+    // The same in the JSON form, which keeps the entry apart from the resources.
+    let json = project.plan(
+        &["--env", "production", "--json", "--detailed-exitcode"],
+        FakeTransport::new(),
+    );
+    assert_eq!(json.code, 2, "{}\n{}", json.out, json.err);
+    let value: Value = serde_json::from_str(&json.out).unwrap();
+    assert_eq!(
+        value["unsettledCreates"],
+        json!([{
+            "address": "passes.vip",
+            "reason": "a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it: rollout state bind passes.vip <id> if Roblox has it, or rollout state unbind passes.vip if not."
+        }])
+    );
+}
+
+#[test]
+fn a_plan_with_no_entry_to_settle_lists_none_and_exits_clean() {
+    let project = Project::with_yml(&project_text(""));
+    let detailed = project.plan(
+        &["--env", "production", "--json", "--detailed-exitcode"],
+        FakeTransport::new(),
+    );
+    assert_eq!(detailed.code, 0, "{}\n{}", detailed.out, detailed.err);
+    let value: Value = serde_json::from_str(&detailed.out).unwrap();
+    assert_eq!(value["unsettledCreates"], json!([]));
+    let text = project.plan(&["--env", "production"], FakeTransport::new());
+    assert!(!text.out.contains("never recorded"), "{}", text.out);
+}
+
+#[test]
 fn full_plan_text_and_exit_codes() {
     let project = full_project();
     let result = project.plan(&["--env", "production"], full_transport());

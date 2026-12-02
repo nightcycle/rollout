@@ -303,11 +303,22 @@ fn coverage_type(property: &PropertyDef) -> &'static str {
 }
 
 #[test]
-fn only_the_budget_and_the_automatic_reload_commit_money() {
+fn only_the_budget_the_automatic_reload_and_a_resume_commit_money() {
     let d = campaign();
+    // `money: true`: a change to either, whichever way it goes.
     assert_eq!(
-        those(&d, |p| p.money),
+        those(&d, |p| p.money == Money::Always),
         ["budget.amountMicros", "autoReloadAdCreditEnabled"]
+    );
+    // The status is the third, only when it is set to `active`: that runs or resumes the campaign
+    // and raises its spend, and pausing it saves money (round 11, fix 5).
+    assert_eq!(
+        d.property("status").unwrap().money,
+        Money::To(vec!["active".to_owned()])
+    );
+    assert_eq!(
+        those(&d, |p| p.money.is_marked()),
+        ["budget.amountMicros", "status", "autoReloadAdCreditEnabled"]
     );
     // They are written by their own update call, and nothing else is.
     assert_eq!(
@@ -494,12 +505,14 @@ fn the_budget_the_reload_and_the_resuming_say_what_else_a_change_does() {
         .as_deref()
         .unwrap();
     assert!(reload.contains("reloaded automatically"), "{reload}");
-    // Setting a status of ACTIVE spends, and the guard on spending does not hold it: the caution is
-    // what the plan shows.
+    // Setting a status of ACTIVE spends: the guard on spending holds it, the caution is shown with
+    // it, and pausing is not held.
     let status = d.property("status").unwrap().caution.as_deref().unwrap();
     assert!(status.contains("ACTIVE"), "{status}");
     assert!(status.contains("resumes the campaign"), "{status}");
-    assert!(!d.property("status").unwrap().money);
+    let property = d.property("status").unwrap();
+    assert!(property.money.commits(&json!("active")));
+    assert!(!property.money.commits(&json!("paused")));
 }
 
 #[test]

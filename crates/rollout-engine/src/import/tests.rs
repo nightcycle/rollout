@@ -514,6 +514,7 @@ async fn first_source_downloads_the_file() {
             remote_id: "123".to_owned(),
             lossy: false,
             bytes: 7,
+            staged: false,
         }]
     );
     assert_eq!(section(&result, "passes")["vip"]["icon"], json!(path));
@@ -714,6 +715,7 @@ fn sample_result() -> ImportResult {
             remote_id: "123".to_owned(),
             lossy: true,
             bytes: 3,
+            staged: false,
         }],
         skipped: Vec::new(),
         warnings: Warnings::new(),
@@ -1319,4 +1321,35 @@ async fn an_additional_import_downloads_under_the_environment_and_keeps_no_secon
         std::fs::read(project_dir.join("assets/staging/passes/pass556/icon.png")).unwrap(),
         b"OTHER"
     );
+}
+
+// Round 11, fix 2: what import says of a started replacement it found the old item of.
+
+#[tokio::test]
+async fn a_started_replacement_import_finds_the_old_item_of_stays_pending_and_the_note_says_how_to_settle_it()
+ {
+    let (client, transport) = client();
+    transport.push_json(200, pass_list(&[1]));
+    transport.push_json(200, pass_body("Gold", 1, false));
+    let mut state = State::new();
+    state.bind("passes.gold", "1");
+    state.add_pending("passes.gold", "2026-12-01T10:00:00Z");
+    let result = run(&client, &["pass"], &state, OPTIONS, &dir("pending-note"))
+        .await
+        .unwrap();
+    let warning = result
+        .warnings
+        .iter()
+        .find(|w| w.context == "passes.gold")
+        .unwrap_or_else(|| panic!("no warning: {:?}", result.warnings));
+    let said = &warning.found;
+    // Adopting the new item replaces the binding, which `bind` does only with `--force`, and then
+    // the old item (1) stays on Roblox; binding the old item again clears the entry and keeps it.
+    assert!(
+        said.contains("rollout state bind passes.gold <id> --force"),
+        "{said}"
+    );
+    assert!(said.contains("1 then stays on Roblox, unmanaged"), "{said}");
+    assert!(said.contains("rollout state bind passes.gold 1"), "{said}");
+    assert!(said.contains("rollout state unbind passes.gold"), "{said}");
 }

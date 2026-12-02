@@ -11,6 +11,7 @@ pub mod plan;
 pub mod project;
 pub mod reader;
 pub mod seal;
+pub mod staging;
 
 #[cfg(test)]
 mod ad_tests;
@@ -61,6 +62,8 @@ mod shared_source_tests;
 #[cfg(test)]
 mod spending_tests;
 #[cfg(test)]
+mod staging_tests;
+#[cfg(test)]
 mod testing;
 #[cfg(test)]
 mod value_body_tests;
@@ -80,12 +83,12 @@ pub use doctor::{
 };
 pub use import::{
     Binding, ImportInput, ImportOptions, ImportResult, ImportedFile, SkippedImport, apply_to_state,
-    import, import_in_project, merge_into_sections, merge_into_sections_for,
+    import, import_in_project, import_staged, merge_into_sections, merge_into_sections_for,
 };
 pub use plan::{
     Action, LiveFile, LockSeen, MoneyChange, Note, OrderPlan, Plan, PlanInput, PlannedUpload,
-    PropertyChange, ResourcePlan, Skipped, file_sha256, money_changes, plan, plan_for_apply,
-    plan_guarded, plan_with, see_lock, spends_money,
+    PropertyChange, ResourcePlan, Skipped, UnsettledCreate, file_sha256, money_changes, plan,
+    plan_for_apply, plan_guarded, plan_with, see_lock, spends_money,
 };
 pub use project::{
     AuthMode, Environment, Head, Project, ProjectError, current_branch, get_path, git_head,
@@ -98,3 +101,4 @@ pub use reader::{
     read_fresh, read_sources, read_sources_status,
 };
 pub use seal::{SealError, Sealing, Secret, seal};
+pub use staging::{STALE_STAGING_SECONDS, Staging, remove_stale_staging};

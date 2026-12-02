@@ -40,8 +40,8 @@ pub struct ApplyArgs {
     /// Permit creates marked as potentially costing Robux.
     #[arg(long)]
     allow_purchases: bool,
-    /// Permit creates and changes that commit money, such as an ad campaign's budget. Separate
-    /// from --allow-purchases, which is for Robux.
+    /// Permit creates and changes that commit money, such as an ad campaign's budget, or resuming
+    /// a campaign. Separate from --allow-purchases, which is for Robux.
     #[arg(long)]
     allow_spending: bool,
     /// Print one JSON object on stdout. Requires --yes.

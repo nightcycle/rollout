@@ -859,6 +859,271 @@ fn an_ordinary_skip_keeps_apply_green_and_prints_no_settling_line() {
     assert!(!result.err.contains("need settling"), "{}", result.err);
 }
 
+// ----------- a started create whose label left the project (round 11, fix 1)
+
+/// What the plan says of a started create whose label is no longer in `rollout.yml`.
+const GONE: &str = "passes.vip: a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it: rollout state bind passes.vip <id> if Roblox has it, or rollout state unbind passes.vip if not.";
+/// The heading the entries that no resource of the plan holds are listed under.
+const GONE_HEADING: &str = "Creates an earlier run started and never recorded:";
+/// What the plan says of a create it does not make because of such an entry.
+const NOT_CREATED: &str = "? (create): skipped (not created while passes.vip, a create an earlier run started, is unsettled: it may be this item under another label)";
+const PASS_CREATE: &str = "https://apis.roblox.com/game-passes/v1/universes/100/game-passes";
+
+/// A project with `extra` in it, and a state in which an earlier run started creating `passes.vip`
+/// and never recorded the outcome, and (`bound`) which binds these addresses.
+fn with_a_started_create_and(extra: &str, bound: &[(&str, &str)]) -> Project {
+    let p = Project::with(extra);
+    let mut state = State::new();
+    for (address, id) in bound {
+        state.bind(address, id);
+    }
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime().block_on(p.store().write(&state, None)).unwrap();
+    p
+}
+
+/// `rollout state <args>` for the project: its exit code, and what it said.
+fn state_command(p: &Project, args: &[&str]) -> (i32, String, String) {
+    let mut argv = vec!["rollout", "state"];
+    argv.extend_from_slice(args);
+    argv.extend_from_slice(&["--project", p.0.to_str().unwrap(), "--env", "production"]);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let clock = FakeClock::new();
+    clock.set_wall(NOW);
+    let code = runtime().block_on(run_with_input_and_patches(
+        argv.into_iter().map(str::to_owned),
+        &lookup,
+        RoutedTransport::new(),
+        clock,
+        &mut std::io::empty(),
+        &mut out,
+        &mut err,
+        None,
+        &|| NOW,
+    ));
+    (
+        code,
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    )
+}
+
+/// Creating the pass `vip` succeeds, with the pass read back as the project says.
+fn pass_creating_transport() -> RoutedTransport {
+    let t = RoutedTransport::new();
+    t.route_json(Method::Post, PASS_CREATE, 200, json!({"gamePassId": 12}));
+    t.route_json(
+        Method::Get,
+        "game-passes/12/creator",
+        200,
+        json!({"gamePassId": 12, "name": "VIP", "description": "", "isForSale": false}),
+    );
+    t
+}
+
+#[test]
+fn a_started_create_whose_label_left_the_project_is_counted_and_named_by_apply() {
+    // An earlier run started creating `passes.vip` and never recorded the outcome, and the label
+    // was then taken out of rollout.yml: nothing in the project names the entry any more, and a run
+    // that ended green over it would leave a pass that may exist and that nothing remembers.
+    let p = with_a_started_create_and("", &[]);
+    let result = p.apply(&["--env", "production"], "", &RoutedTransport::new(), &[]);
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    // The plan names the entry, one line under a heading, and the last line counts it.
+    assert!(
+        result.out.contains(&format!("{GONE_HEADING}\n  {GONE}\n")),
+        "{}",
+        result.out
+    );
+    assert!(result.out.ends_with(SETTLING), "{}", result.out);
+    assert_eq!(result.out.matches("need settling").count(), 1);
+    // Nothing was asked, sent or saved: the entry is what it was.
+    assert!(result.requests.is_empty(), "{:?}", result.requests);
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert!(state.is_pending("passes.vip"));
+    assert_eq!(state.serial, 1);
+}
+
+#[test]
+fn with_json_the_plan_lists_the_started_create_whose_label_left_the_project() {
+    let p = with_a_started_create_and("", &[]);
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &RoutedTransport::new(),
+        &[],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(
+        value["plan"]["unsettledCreates"],
+        json!([{
+            "address": "passes.vip",
+            "reason": GONE.strip_prefix("passes.vip: ").unwrap()
+        }])
+    );
+    // The human text, and the line that counts it, went to standard error.
+    assert!(result.err.contains(GONE), "{}", result.err);
+    assert!(result.err.ends_with(SETTLING), "{}", result.err);
+}
+
+#[test]
+fn a_started_create_whose_label_was_renamed_makes_no_create_in_its_section() {
+    // `vip` became `vipPass`. The plan would create a pass for the new label, and the pass the
+    // first run may have made is the same pass: a second one cannot be deleted.
+    let p = with_a_started_create_and("passes:\n  vipPass:\n    name: VIP\n", &[]);
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &pass_creating_transport(),
+        &[],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    // Both are said: why nothing was created, and the entry that needs settling.
+    assert!(result.out.contains("~ passes.vipPass\n"), "{}", result.out);
+    assert!(
+        result.out.contains(&format!("    {NOT_CREATED}\n")),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains(&format!("{GONE_HEADING}\n  {GONE}\n")),
+        "{}",
+        result.out
+    );
+    assert!(result.out.ends_with(SETTLING), "{}", result.out);
+    // No create was sent, and nothing was bound under the new label.
+    assert!(result.requests.iter().all(|r| r.method == Method::Get));
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert!(state.resource("passes.vipPass").is_none());
+    assert!(state.is_pending("passes.vip"));
+}
+
+#[test]
+fn an_unrelated_create_in_another_section_goes_on_while_a_section_waits() {
+    let p = with_a_started_create_and(
+        "badges:\n  first:\n    name: First\n    icon: badge.png\n",
+        &[],
+    );
+    p.write("badge.png", "fake-png");
+    const BADGE_CREATE: &str = "https://apis.roblox.com/legacy-badges/v1/universes/100/badges";
+    let t = RoutedTransport::new();
+    t.route_json(Method::Post, BADGE_CREATE, 200, json!({"id":123}));
+    t.route_json(
+        Method::Get,
+        "https://badges.roblox.com/v1/badges/123",
+        200,
+        json!({"name":"First", "iconImageId":456}),
+    );
+    let result = p.apply(
+        &["--env", "production", "--yes", "--allow-purchases"],
+        "",
+        &t,
+        &[(Method::Post, BADGE_CREATE)],
+    );
+    // The badge is made. The run still ends in failure, because the pass needs settling.
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    assert!(
+        result.out.contains("badges.first: created (id 123)\n"),
+        "{}",
+        result.out
+    );
+    assert!(result.out.ends_with(&format!(
+        "Apply complete: 1 created, 0 replaced, 0 updated, 0 removed, 0 skipped, 0 failed.\n{SETTLING}"
+    )), "{}", result.out);
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert_eq!(state.resource("badges.first").unwrap().id, "123");
+    assert!(state.is_pending("passes.vip"));
+}
+
+#[test]
+fn an_update_in_a_section_that_waits_goes_on_and_a_create_beside_it_does_not() {
+    // `plus` is bound and its price changes: that is an update, and it is made. `fresh` is a label
+    // state has never seen: that is a create, and it waits for the entry.
+    let p = with_a_started_create_and(
+        "passes:\n  plus:\n    price: 300\n  fresh:\n    name: Fresh\n",
+        &[("passes.plus", "20")],
+    );
+    let pass = |price: u64| {
+        json!({
+            "gamePassId": 20, "name": "Plus", "description": "", "isForSale": true,
+            "priceInformation": {"defaultPriceInRobux": price},
+            "isManagedPricingEnabled": null, "isTrialEnabled": null, "iconAssetId": null
+        })
+    };
+    const PASS_20: &str = "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/20";
+    let t = RoutedTransport::new();
+    t.route_json_times(Method::Get, "game-passes/20/creator", 200, pass(100), 1);
+    t.route_json(Method::Get, "game-passes/20/creator", 200, pass(300));
+    t.route_json(Method::Patch, PASS_20, 200, json!({}));
+    t.route_json(Method::Post, PASS_CREATE, 200, json!({"gamePassId": 12}));
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[(Method::Patch, PASS_20)],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .contains("passes.plus: updated\n    wrote: price\n"),
+        "{}",
+        result.out
+    );
+    // The plan the person confirmed says why `fresh` is not made, and that entry is counted.
+    assert!(
+        result
+            .out
+            .contains(&format!("~ passes.fresh\n    {NOT_CREATED}\n")),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains(&format!("{GONE_HEADING}\n  {GONE}\n")),
+        "{}",
+        result.out
+    );
+    assert!(result.out.ends_with(&format!(
+        "Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.\n{SETTLING}"
+    )), "{}", result.out);
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert!(state.resource("passes.fresh").is_none());
+    assert!(state.is_pending("passes.vip"));
+}
+
+#[test]
+fn settling_the_entry_with_state_unbind_lets_the_next_run_create() {
+    let p = with_a_started_create_and("passes:\n  vipPass:\n    name: VIP\n", &[]);
+    let waiting = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &pass_creating_transport(),
+        &[],
+    );
+    assert_eq!(waiting.code, 1, "{}\n{}", waiting.out, waiting.err);
+    // The person looks on Roblox, finds no such pass, and clears the entry.
+    let (code, out, err) = state_command(&p, &["unbind", "passes.vip"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    let settled = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &pass_creating_transport(),
+        &[(Method::Post, PASS_CREATE)],
+    );
+    assert_eq!(settled.code, 0, "{}\n{}", settled.out, settled.err);
+    assert!(
+        settled.out.contains("passes.vipPass: created (id 12)\n"),
+        "{}",
+        settled.out
+    );
+    assert!(!settled.out.contains("need settling"), "{}", settled.out);
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert_eq!(state.resource("passes.vipPass").unwrap().id, "12");
+    assert!(state.pending.is_empty(), "{:?}", state.pending);
+}
+
 #[test]
 fn allow_purchases_controls_builtin_badge_creation() {
     const CREATE: &str = "https://apis.roblox.com/legacy-badges/v1/universes/100/badges";
@@ -1703,4 +1968,175 @@ fn the_json_of_an_apply_marks_the_plan_that_spends_and_reports_the_skip() {
         "{}",
         result.err
     );
+}
+
+// ---------------------------------------- resuming a campaign is spending (round 11, fix 5)
+
+const SPENDING_FLAG: &str = "this spends money; pass --allow-spending";
+const CAMPAIGN_555: &str = "https://apis.roblox.com/ads-management/v1/campaigns/555";
+
+/// A campaign bound to 555 that Roblox has with the `live` status, and whose project says the same
+/// as Roblox in everything but `status`, which the project sets to `wanted`. After a PATCH the
+/// campaign reads as `wanted`.
+fn a_campaign_whose_status_changes(live: &str, wanted: &str) -> (Project, RoutedTransport) {
+    let p = Project::with(&format!("{SUMMER}    status: {wanted}\n"));
+    p.bind(&[("adCampaigns.summer", "555")]);
+    let body = |status: &str| {
+        json!({
+            "id": "555",
+            "name": "Summer Sale",
+            "objective": "PLAYS",
+            "paymentType": "CREDIT_CARD",
+            "billingAccountId": "7",
+            "budget": {"type": "DAILY", "amountMicros": "5000000"},
+            "schedule": {"startTime": "2027-01-01T00:00:00Z", "durationInDays": 7},
+            "status": status,
+            "autoReloadAdCreditEnabled": false,
+            "creativeAssetIds": ["111"],
+            "targeting": {"audienceType": "ALL_PLAYERS"},
+            "video": {"source": "IMAGE_ONLY"},
+            "deliveryStatus": "SERVING"
+        })
+    };
+    let t = RoutedTransport::new();
+    t.route_json_times(
+        Method::Get,
+        CAMPAIGN_555,
+        200,
+        body(&live.to_uppercase()),
+        1,
+    );
+    t.route_json(Method::Get, CAMPAIGN_555, 200, body(&wanted.to_uppercase()));
+    t.route_json(Method::Patch, CAMPAIGN_555, 200, json!({}));
+    (p, t)
+}
+
+#[test]
+fn resuming_a_paused_campaign_is_skipped_without_allow_spending_and_sends_nothing() {
+    // Setting `status` to `active` runs the campaign and raises its spend, so it is guarded as the
+    // budget is, and a project that resumes a campaign does not do it by accident.
+    let (p, t) = a_campaign_whose_status_changes("paused", "active");
+    let result = p.apply(&["--env", "production", "--yes"], "", &t, &[]);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        result.out.contains(&format!(
+            "adCampaigns.summer: skipped\n    skipped: status - {SPENDING_FLAG}\n"
+        )),
+        "{}",
+        result.out
+    );
+    assert!(result.requests.iter().all(|r| r.method == Method::Get));
+}
+
+#[test]
+fn allow_spending_lets_the_resume_through_as_one_patch() {
+    let (p, t) = a_campaign_whose_status_changes("paused", "active");
+    let result = p.apply(
+        &["--env", "production", "--yes", "--allow-spending"],
+        "",
+        &t,
+        &[(Method::Patch, CAMPAIGN_555)],
+    );
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .contains("adCampaigns.summer: updated\n    wrote: status\n"),
+        "{}",
+        result.out
+    );
+    let patch = result
+        .requests
+        .iter()
+        .find(|r| r.method == Method::Patch)
+        .unwrap();
+    let Some(Body::Json(body)) = &patch.body else {
+        panic!("expected a JSON body, found {:?}", patch.body);
+    };
+    assert_eq!(body, &json!({"status": "ACTIVE"}));
+}
+
+#[test]
+fn pausing_an_active_campaign_needs_no_flag_and_is_one_patch() {
+    // Pausing saves money, so it is not held behind the flag.
+    let (p, t) = a_campaign_whose_status_changes("active", "paused");
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[(Method::Patch, CAMPAIGN_555)],
+    );
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .contains("adCampaigns.summer: updated\n    wrote: status\n"),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("--allow-spending"), "{}", result.out);
+    let patch = result
+        .requests
+        .iter()
+        .find(|r| r.method == Method::Patch)
+        .unwrap();
+    let Some(Body::Json(body)) = &patch.body else {
+        panic!("expected a JSON body, found {:?}", patch.body);
+    };
+    assert_eq!(body, &json!({"status": "PAUSED"}));
+}
+
+#[test]
+fn the_plan_says_a_resume_spends_money_and_a_pause_does_not() {
+    let (resume, t) = a_campaign_whose_status_changes("paused", "active");
+    let resumed = resume.apply(&["--env", "production", "--yes", "--json"], "", &t, &[]);
+    assert_eq!(resumed.code, 0, "{}\n{}", resumed.out, resumed.err);
+    // The text, which --json puts on standard error: the line under the change, and the count.
+    assert!(
+        resumed.err.contains("    status: paused \u{2192} active\n"),
+        "{}",
+        resumed.err
+    );
+    assert!(
+        resumed.err.contains("    spends money: status active\n"),
+        "{}",
+        resumed.err
+    );
+    assert!(
+        resumed.err.contains("1 resource would commit money; rollout apply skips it unless --allow-spending is given."),
+        "{}",
+        resumed.err
+    );
+    let value: Value = serde_json::from_str(&resumed.out).unwrap();
+    let campaign = value["plan"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(campaign["spendsMoney"], json!(true));
+
+    let (pause, t) = a_campaign_whose_status_changes("active", "paused");
+    let paused = pause.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &t,
+        &[(Method::Patch, CAMPAIGN_555)],
+    );
+    assert_eq!(paused.code, 0, "{}\n{}", paused.out, paused.err);
+    assert!(
+        paused.err.contains("    status: active \u{2192} paused\n"),
+        "{}",
+        paused.err
+    );
+    assert!(!paused.err.contains("spends money"), "{}", paused.err);
+    assert!(!paused.err.contains("would commit money"), "{}", paused.err);
+    let value: Value = serde_json::from_str(&paused.out).unwrap();
+    let campaign = value["plan"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert!(campaign.get("spendsMoney").is_none(), "{campaign}");
 }

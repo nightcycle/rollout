@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{
-    Definition, ParamValue, PropertyKind, ReadRef, context_name, example_label_problem,
+    Definition, Money, ParamValue, PropertyKind, ReadRef, context_name, example_label_problem,
 };
 use crate::required::{request_schema, unwritten_required};
 use crate::writes::{
@@ -1124,6 +1124,36 @@ impl Checker<'_> {
 
     fn check_property_writes(&mut self, name: &str, property: &crate::definition::PropertyDef) {
         let loc = format!("properties.{name}");
+        // `money: [active]` names values, so the property must have values, and each name must be
+        // one of them ("A guard on spending" in `docs/13`).
+        if let Money::To(listed) = &property.money {
+            let here = format!("{loc}.money");
+            match &property.kind {
+                PropertyKind::Enum { values } => {
+                    for value in listed {
+                        if !values.iter().any(|known| known.name == *value) {
+                            let known: Vec<&str> =
+                                values.iter().map(|known| known.name.as_str()).collect();
+                            self.problem(
+                                "bad-write",
+                                &here,
+                                format!(
+                                    "`{value}` is not a value of `{name}`; its values are {}",
+                                    known.join(", ")
+                                ),
+                            );
+                        }
+                    }
+                }
+                _ => self.problem(
+                    "bad-write",
+                    &here,
+                    format!(
+                        "a list of values after `money` needs an `enum` property, and `{name}` is not one"
+                    ),
+                ),
+            }
+        }
         let is_file = matches!(property.kind, PropertyKind::File { .. });
         let is_json = matches!(property.kind, PropertyKind::Json);
         if is_json && !property.write_when.is_empty() {

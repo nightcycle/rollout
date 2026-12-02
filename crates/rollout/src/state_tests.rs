@@ -1268,7 +1268,7 @@ fn bind_refuses_a_bound_address_a_singleton_and_an_empty_id() {
         &project,
         "bind",
         &["passes.vip", "999", "--env", "production"],
-        "error: `passes.vip` is already bound to 123456; run `rollout state unbind passes.vip` first if it should stand for something else\n",
+        "error: `passes.vip` is already bound to 123456; run `rollout state unbind passes.vip` first if it should stand for something else, or pass --force to replace the binding. Either way 123456 stays on Roblox, unmanaged: rollout stops managing it, and nothing removes it.\n",
     );
     assert_refused(
         &project,
@@ -1523,6 +1523,123 @@ fn unbind_clears_a_pending_address_that_is_not_bound() {
     assert_eq!(
         again.problems(),
         "error: `passes.new` is not bound in state, so there is nothing to forget\n"
+    );
+}
+
+// ------------------ binding over a binding (round 11, fix 2: the tenth review's finding)
+
+/// What `state bind` says when the address is bound to 123456 and the ID is another.
+const REFUSED_OVER_123456: &str = "error: `passes.vip` is already bound to 123456; run `rollout state unbind passes.vip` first if it should stand for something else, or pass --force to replace the binding. Either way 123456 stays on Roblox, unmanaged: rollout stops managing it, and nothing removes it.\n";
+
+/// The sample state, in which `passes.vip` is bound to 123456, and a replacement of it was started
+/// and never recorded: the new item may exist, and the old one is still bound.
+fn project_with_a_started_replacement() -> Project {
+    let project = Project::with_yml(BASE);
+    let mut state = sample_state();
+    state.add_pending("passes.vip", "2026-12-01T11:00:00Z");
+    runtime()
+        .block_on(project.store("production").write(&state, None))
+        .unwrap();
+    project
+}
+
+#[test]
+fn bind_over_an_address_with_a_started_replacement_is_refused_without_force() {
+    // Adopting the new item with `bind` used to replace the binding to the old one without a word,
+    // and nothing named the old item again.
+    let project = project_with_a_started_replacement();
+    assert_refused(
+        &project,
+        "bind",
+        &["passes.vip", "777", "--env", "production"],
+        REFUSED_OVER_123456,
+    );
+}
+
+#[test]
+fn bind_with_force_replaces_the_binding_and_says_which_id_it_replaced() {
+    let project = project_with_a_started_replacement();
+    let result = project.state_at(
+        "bind",
+        &["passes.vip", "777", "--force", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "Bound passes.vip to 777 in state for production. Add it to rollout.yml, then run rollout plan to see how it differs.\nReplaced the binding to 123456: that item is still on Roblox, and rollout no longer manages it.\nThe create of passes.vip that a run started and did not record is cleared.\n"
+    );
+    let current = runtime()
+        .block_on(project.store("production").read())
+        .unwrap()
+        .unwrap()
+        .value;
+    let vip = current.resource("passes.vip").unwrap();
+    assert_eq!(vip.id, "777");
+    assert!(vip.files.is_empty(), "the old item's files are not 777's");
+    assert!(current.pending.is_empty());
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn bind_over_a_binding_that_is_not_pending_needs_force_too() {
+    let project = project_with_sample_state();
+    assert_refused(
+        &project,
+        "bind",
+        &["passes.vip", "999", "--env", "production"],
+        REFUSED_OVER_123456,
+    );
+    let result = project.state_at(
+        "bind",
+        &["passes.vip", "999", "--force", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "Bound passes.vip to 999 in state for production. Add it to rollout.yml, then run rollout plan to see how it differs.\nReplaced the binding to 123456: that item is still on Roblox, and rollout no longer manages it.\n"
+    );
+}
+
+#[test]
+fn bind_to_the_id_the_address_has_settles_a_started_replacement_without_force() {
+    // The person says the old item is the one the address stands for: nothing is replaced, so
+    // nothing is refused, and the entry for the replacement that was started is cleared.
+    let project = project_with_a_started_replacement();
+    let result = project.state_at(
+        "bind",
+        &["passes.vip", "123456", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(!result.out.contains("Replaced"), "{}", result.out);
+    assert!(result.out.contains("is cleared"), "{}", result.out);
+    let current = runtime()
+        .block_on(project.store("production").read())
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(
+        current.resource("passes.vip"),
+        sample_state().resource("passes.vip"),
+        "the binding, with its file, is as it was"
+    );
+    assert!(current.pending.is_empty());
+}
+
+#[test]
+fn force_on_an_address_that_is_not_bound_is_harmless() {
+    let project = project_with_sample_state();
+    let result = project.state_at(
+        "bind",
+        &["assets.logo", "5", "--force", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "Bound assets.logo to 5 in state for production. Add it to rollout.yml, then run rollout plan to see how it differs.\n"
     );
 }
 

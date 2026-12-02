@@ -101,7 +101,7 @@ Points to note:
 | `rollout api call <operation>` | Calls any operation in the spec. `rollout api list` and `rollout api describe` browse them. Built. |
 | `rollout spec status` | Shows the pinned spec and overlay counts. `pull` and `diff` are not CLI subcommands. |
 | `rollout patch new`, `check` | Writes a property patch from `--read`, `--write` or `--omitted-when-unset`, or lists every loaded patch as active or stale. Eight patch files are built in. |
-| `rollout state show`, `history`, `rollback`, `mv`, `bind`, `unbind`, `unlock`, `push`, `pull` | Inspects, repairs or copies state; all require `--env <name>`. `bind` adopts a known ID, and `unbind` forgets it without changing the managed resource. |
+| `rollout state show`, `history`, `rollback`, `mv`, `bind`, `unbind`, `unlock`, `push`, `pull` | Inspects, repairs or copies state; all require `--env <name>`. `bind` adopts a known ID, and refuses an address bound to another ID unless given `--force`, since the item it was bound to then stays on Roblox, unmanaged; `unbind` forgets an ID without changing the managed resource. |
 | `rollout doctor` | Checks that the credentials work, lists the key scopes the project needs for reading and for applying (Roblox offers no way to ask which scopes a key has), lists what needs a cookie, and reports stale patches. |
 | `rollout check --project <dir> --env <name>` | Reads definitions with GET requests only, without comparing desired values or writing anything. Includes unlistable kinds from state and project-named kinds without a list from the resolved project. Kinds with a list use it. |
 
@@ -116,7 +116,7 @@ Flags for `plan` and `apply`:
 | `--publish` | Apply | Includes changed place files as live versions. |
 | `--universe <id>` | Apply | Refuses a selected environment with a different universe ID. |
 | `--allow-purchases` | Apply | Permits creates marked as potentially costing Robux: badges and assets. Both definitions request a cost of zero. |
-| `--allow-spending` | Apply | Permits writes that commit real money: creating an ad campaign, and changing its budget or its automatic reload of credit. Independent of `--allow-purchases`. |
+| `--allow-spending` | Apply | Permits writes that commit real money: creating an ad campaign, resuming one (setting its status to `active`), and changing its budget or its automatic reload of credit. Pausing a campaign needs no flag. Independent of `--allow-purchases`. |
 | `--detailed-exitcode` | Plan | Exits 2 when the plan has changes, or when a create an earlier run started is still unsettled. Exit 2 means nothing else: a command used wrongly (an unknown flag, a missing value, a bad argument) exits 64 for every command. |
 
 `--strict` is not built and is rejected as an unknown flag.

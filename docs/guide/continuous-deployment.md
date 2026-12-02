@@ -167,7 +167,7 @@ The report is for review, not an input to a later apply. The deploy command make
 rollout apply --env staging --yes
 ```
 
-Apply prints a plan and carries out that plan. Use `--yes`. When changes exist and standard input is not a terminal, as in CI, apply without `--yes` does not wait for an answer and never approves by itself: it prints the plan, then `Not applying: there is no terminal to ask. Run again with --yes to apply this plan without asking.`, makes no write and exits 1. Only at a terminal does it ask, and then anything other than lower-case `yes` prints `Cancelled. Nothing was changed.` and exits 1. With no changes it exits 0 without asking, unless the plan holds back a create that an earlier run started and never recorded: then it prints the plan and `1 create(s) started by an earlier run need settling: see above.`, asks nothing, writes nothing, and exits 1.
+Apply prints a plan and carries out that plan. Use `--yes`. When changes exist and standard input is not a terminal, as in CI, apply without `--yes` does not wait for an answer and never approves by itself: it prints the plan, then `Not applying: there is no terminal to ask. Run again with --yes to apply this plan without asking.`, makes no write and exits 1. Only at a terminal does it ask, and then anything other than lower-case `yes` prints `Cancelled. Nothing was changed.` and exits 1. With no changes it exits 0 without asking, unless state holds a create that an earlier run started and never recorded (the plan holds it back, or names it when its label has left `rollout.yml`): then it prints the plan and `1 create(s) started by an earlier run need settling: see above.`, asks nothing, writes nothing, and exits 1.
 
 A successful property update ends like this:
 
@@ -177,7 +177,7 @@ experience: updated
 Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.
 ```
 
-Exit 0 means no resource or order write was reported as failed, and no create is waiting to be settled. Skips and `unconfirmed` values still allow exit 0; read them before declaring a deployment complete. Exit 1 covers a failed resource or order write, a create that an earlier run started and never recorded (the run does the rest of its plan first, and its last line is `N create(s) started by an earlier run need settling: see above.`; with `--json` that line is on standard error), setup or state errors, a held lock, declined confirmation, and no terminal to ask when `--yes` is missing. Usage errors exit 64; requesting JSON without `--yes` also exits 64. To keep a machine-readable report, use both flags:
+Exit 0 means no resource or order write was reported as failed, and no create is waiting to be settled. Skips and `unconfirmed` values still allow exit 0; read them before declaring a deployment complete. Exit 1 covers a failed resource or order write, a create that an earlier run started and never recorded, whatever `rollout.yml` now says of its label (the run does the rest of its plan first, and its last line is `N create(s) started by an earlier run need settling: see above.`; with `--json` that line is on standard error), setup or state errors, a held lock, declined confirmation, and no terminal to ask when `--yes` is missing. Usage errors exit 64; requesting JSON without `--yes` also exits 64. To keep a machine-readable report, use both flags:
 
 ```
 rollout apply --env staging --yes --json
@@ -227,7 +227,7 @@ rollout plan --env staging
 rollout apply --env staging --yes
 ```
 
-The new plan reads current values and the saved bindings. If it offers to create an item that already exists, repair state first, as below. A create that was started and never recorded is not offered again: the plan skips it, says `a previous run started creating <address> and did not record the outcome`, and tells you to look on Roblox and run `rollout state bind <address> <id>` or `rollout state unbind <address>`. Until you do, every `rollout apply` for that environment exits 1 with the last line `N create(s) started by an earlier run need settling: see above.`, so a deploy job does not stay green over it, and `rollout plan --detailed-exitcode` exits 2.
+The new plan reads current values and the saved bindings. If it offers to create an item that already exists, repair state first, as below. A create that was started and never recorded is not offered again: the plan skips it, says `a previous run started creating <address> and did not record the outcome`, and tells you to look on Roblox and run `rollout state bind <address> <id>` or `rollout state unbind <address>`. Until you do, every `rollout apply` for that environment exits 1 with the last line `N create(s) started by an earlier run need settling: see above.`, so a deploy job does not stay green over it, and `rollout plan --detailed-exitcode` exits 2. That holds when the label has since been taken out of `rollout.yml` or renamed: the plan then lists the record under `Creates an earlier run started and never recorded:`, and makes no create in that section until it is settled, since a create under the new label may be the same item.
 
 ## A nightly check
 

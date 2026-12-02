@@ -19,7 +19,7 @@ pub use builtin::{builtin, builtin_definition, builtin_with_patches};
 pub use contract::{ContractProblem, validate};
 pub use definition::{
     Definition, DefinitionError, EnumValue, FixedLabel, Grade, ImportSource, LabelRule, ListDef,
-    PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, SourceDef, Verified,
+    Money, PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, SourceDef, Verified,
     list_filters_resolve, list_item_matches,
 };
 pub use desired::{

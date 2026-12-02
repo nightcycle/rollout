@@ -1,6 +1,6 @@
 use crate::{
     BindError, FileBinding, MemoryStore, RollbackOptions, State, StateStore, StoreError,
-    acquire_lock, bind_binding, unbind_binding,
+    acquire_lock, bind_binding, rebind_binding, unbind_binding,
 };
 
 fn options() -> RollbackOptions<'static> {
@@ -253,4 +253,76 @@ async fn the_lock_is_released_after_every_unbind_path() {
     assert_eq!(store.read_lock().await.unwrap(), None);
     let _ = unbind_binding(&store, "assets.logo", &options()).await;
     assert_eq!(store.read_lock().await.unwrap(), None);
+}
+
+// Round 11, fix 2: binding over a binding is replacing it, and is said.
+
+#[tokio::test]
+async fn rebind_replaces_the_binding_drops_its_files_and_says_which_id_it_replaced() {
+    let (store, v1, before) = stored().await;
+    let bound = rebind_binding(&store, "assets.logo", "999", &options())
+        .await
+        .unwrap();
+    assert_eq!(bound.id, "999");
+    assert_eq!(bound.previous_id.as_deref(), Some("555"));
+    assert!(!bound.cleared_pending);
+    assert_eq!(bound.replaced.as_deref(), Some(v1.as_str()));
+    let logo = bound.state.resource("assets.logo").unwrap();
+    assert_eq!(logo.id, "999");
+    // The file bindings were the old item's, and are not carried over to the new one.
+    assert!(logo.files.is_empty(), "{:?}", logo.files);
+    assert_eq!(
+        bound.state.resource("experience"),
+        before.resource("experience")
+    );
+    assert_eq!(bound.state.serial, before.serial + 1);
+    let current = store.read().await.unwrap().unwrap();
+    assert_eq!(current.value, bound.state);
+    // The old revision is kept, so the replaced binding is not lost to a person who looks.
+    assert_eq!(store.read_version(&v1).await.unwrap(), Some(before));
+    assert_eq!(store.read_lock().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn rebind_of_an_address_that_is_not_bound_is_a_bind_and_replaces_nothing() {
+    let (store, _, _) = stored().await;
+    let bound = rebind_binding(&store, "assets.banner", "123456", &options())
+        .await
+        .unwrap();
+    assert_eq!(bound.previous_id, None);
+    assert_eq!(bound.state.resource("assets.banner").unwrap().id, "123456");
+}
+
+#[tokio::test]
+async fn rebind_to_the_id_the_address_has_is_still_refused() {
+    // Nothing would be replaced, and there is no started create to settle: it is already so.
+    let (store, v1, before) = stored().await;
+    let err = rebind_binding(&store, "assets.logo", "555", &options())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        BindError::AlreadyBound {
+            address: "assets.logo".to_owned(),
+            id: "555".to_owned()
+        }
+    );
+    assert_unchanged(&store, &v1, &before).await;
+}
+
+#[tokio::test]
+async fn bind_refuses_an_address_bound_to_another_id_and_the_text_names_the_old_item() {
+    let (store, v1, before) = stored().await;
+    let err = bind_binding(&store, "assets.logo", "999", &options())
+        .await
+        .unwrap_err();
+    let text = err.to_string();
+    assert!(text.contains("already bound to 555"), "{text}");
+    assert!(text.contains("rollout state unbind assets.logo"), "{text}");
+    assert!(
+        text.contains("pass --force to replace the binding"),
+        "{text}"
+    );
+    assert!(text.contains("555 stays on Roblox, unmanaged"), "{text}");
+    assert_unchanged(&store, &v1, &before).await;
 }

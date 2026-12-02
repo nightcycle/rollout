@@ -159,6 +159,9 @@ struct Entry<'a> {
     pointer: &'a str,
     /// Already in wire form; for a flag member, the boolean.
     value: Value,
+    /// Writing this value commits money: the property is marked `money`, and (for a list of values)
+    /// the project's value is one of them.
+    commits_money: bool,
 }
 
 /// The most positions a list in a body may have.
@@ -631,6 +634,7 @@ fn entries_for<'a>(
                     definition: property,
                     pointer: &reference.pointer,
                     value: wire_value(property, desired),
+                    commits_money: property.money.commits(desired),
                 });
             }
         }
@@ -641,6 +645,7 @@ fn entries_for<'a>(
                     definition: property,
                     pointer: &reference.pointer,
                     value: Value::Bool(flag_on(desired, member)),
+                    commits_money: property.money.commits(desired),
                 });
             }
         }
@@ -898,7 +903,7 @@ fn build_call(
         properties,
         costs_robux: target.costs_robux,
         // The call commits money when its target says so, or when it carries a money property.
-        spends_money: target.spends_money || entries.iter().any(|e| e.definition.money),
+        spends_money: target.spends_money || entries.iter().any(|e| e.commits_money),
         idempotency,
         id_pointer: target.id.clone(),
         identity_pointer: target.identity.clone(),
@@ -1507,7 +1512,7 @@ pub fn plan_update_target(
             call.properties.push(property_name.clone());
         }
         // A property whose value chooses the call is carried by it, whichever value chose it.
-        if chosen && property.money {
+        if chosen && property.money.commits(desired) {
             call.spends_money = true;
         }
     }

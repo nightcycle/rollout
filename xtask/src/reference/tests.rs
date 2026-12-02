@@ -951,3 +951,34 @@ properties:
         "{page}"
     );
 }
+
+#[test]
+fn money_that_lists_values_says_which_values_spend() {
+    // `money: [active]` guards a change to `active` and no other: the page says so, and not that
+    // every change needs the flag (round 11, fix 5).
+    let listed = CAMPAIGN.replace(
+        "\nproperties:\n",
+        "\nproperties:\n  status: { type: enum, read: main:/status, money: [active], write: main:/status, values: [{ name: active, wire: ACTIVE }, { name: paused, wire: PAUSED }] }\n",
+    );
+    let text = section_text(&listed);
+    assert!(
+        text.contains(
+            "| `status` | enum | `active`, `paused` |  | spends money: a change to `active` needs `--allow-spending`, and a change to any other value does not |\n"
+        ),
+        "{text}"
+    );
+    // Two values are joined with `or`.
+    let two = listed.replace("money: [active]", "money: [active, paused]");
+    assert!(
+        section_text(&two).contains("spends money: a change to `active` or `paused` needs `--allow-spending`, and a change to any other value does not"),
+        "{}",
+        section_text(&two)
+    );
+    // `money: true` keeps its words.
+    let always = listed.replace("money: [active]", "money: true");
+    assert!(
+        section_text(&always).contains("| `status` | enum | `active`, `paused` |  | spends money: a change to it needs `--allow-spending` |\n"),
+        "{}",
+        section_text(&always)
+    );
+}

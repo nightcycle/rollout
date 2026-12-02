@@ -559,6 +559,194 @@ async fn automatic_reload_of_ad_credit_is_guarded_as_the_budget_is() {
 
 // ----------------------------------------------------------------- the creatives
 
+// ------------------------------------------------ resuming a campaign (round 11, fix 5)
+
+fn paused() -> Value {
+    with(live(), &["status"], json!("PAUSED"))
+}
+
+#[tokio::test]
+async fn the_plan_says_a_resume_commits_money_and_a_pause_does_not() {
+    let definitions = [campaign_kind()];
+    // Paused, and the project says active: setting `active` runs the campaign, which spends.
+    let env = Env::new();
+    env.campaign_reads(paused(), live());
+    let planned = run_plan(&env, &definitions, project(summer()), &bound()).await;
+    let update = resource(&planned, "adCampaigns.summer");
+    assert_eq!(update.action, Action::Update);
+    assert!(crate::spends_money(&definitions[0], update));
+    let money = crate::money_changes(&definitions[0], update);
+    assert_eq!(money.len(), 1);
+    assert_eq!(money[0].name, "status");
+    assert_eq!(money[0].value, &json!("active"));
+
+    // Active, and the project says paused: that saves money, and nothing is committed.
+    let env = Env::new();
+    env.campaign_reads(live(), paused());
+    let planned = run_plan(
+        &env,
+        &definitions,
+        project(with(summer(), &["status"], json!("paused"))),
+        &bound(),
+    )
+    .await;
+    let update = resource(&planned, "adCampaigns.summer");
+    assert_eq!(update.action, Action::Update);
+    assert!(!crate::spends_money(&definitions[0], update));
+    assert!(crate::money_changes(&definitions[0], update).is_empty());
+}
+
+#[tokio::test]
+async fn a_resume_is_skipped_without_the_flag_and_is_one_patch_with_it() {
+    let env = Env::new();
+    env.campaign_reads(paused(), live());
+    env.transport
+        .route_json(Method::Patch, &format!("{CAMPAIGNS}/555"), 200, json!({}));
+    let applied = run_apply(&env, &[campaign_kind()], project(summer()), bound(), false).await;
+    let r = result(&applied, "adCampaigns.summer");
+    assert_eq!(r.outcome, Outcome::Skipped, "{r:?}");
+    assert_eq!(r.skipped.len(), 1);
+    assert_eq!(r.skipped[0].name, "status");
+    assert_eq!(r.skipped[0].reason, SPENDING);
+    env.assert_writes(&[]);
+
+    let env = Env::new();
+    env.campaign_reads(paused(), live());
+    env.transport
+        .route_json(Method::Patch, &format!("{CAMPAIGNS}/555"), 200, json!({}));
+    let applied = run_apply(&env, &[campaign_kind()], project(summer()), bound(), true).await;
+    let r = result(&applied, "adCampaigns.summer");
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert_eq!(r.written, ["status"]);
+    env.assert_writes(&[(
+        Method::Patch,
+        &format!("{CAMPAIGNS}/555"),
+        json!({"status": "ACTIVE"}),
+    )]);
+}
+
+#[tokio::test]
+async fn a_pause_is_one_patch_without_the_flag() {
+    let env = Env::new();
+    env.campaign_reads(live(), paused());
+    env.transport
+        .route_json(Method::Patch, &format!("{CAMPAIGNS}/555"), 200, json!({}));
+    let applied = run_apply(
+        &env,
+        &[campaign_kind()],
+        project(with(summer(), &["status"], json!("paused"))),
+        bound(),
+        false,
+    )
+    .await;
+    let r = result(&applied, "adCampaigns.summer");
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert_eq!(r.written, ["status"]);
+    env.assert_writes(&[(
+        Method::Patch,
+        &format!("{CAMPAIGNS}/555"),
+        json!({"status": "PAUSED"}),
+    )]);
+}
+
+#[tokio::test]
+async fn a_resume_holds_back_what_is_written_in_its_call_and_a_pause_does_not() {
+    // `name` and `status` are written by one call, and a call is held as a whole: a rename sent
+    // with a resume waits for the flag with it. Sent with a pause, it does not wait.
+    let renamed = |status: &str| {
+        with(
+            with(summer(), &["name"], json!("Autumn Sale")),
+            &["status"],
+            json!(status),
+        )
+    };
+    let env = Env::new();
+    env.campaign_reads(paused(), live());
+    let applied = run_apply(
+        &env,
+        &[campaign_kind()],
+        project(renamed("active")),
+        bound(),
+        false,
+    )
+    .await;
+    let r = result(&applied, "adCampaigns.summer");
+    assert_eq!(r.outcome, Outcome::Skipped, "{r:?}");
+    let held: Vec<&str> = r.skipped.iter().map(|s| s.name.as_str()).collect();
+    assert_eq!(held, ["name", "status"]);
+    env.assert_writes(&[]);
+
+    let env = Env::new();
+    env.campaign_reads(live(), with(paused(), &["name"], json!("Autumn Sale")));
+    env.transport
+        .route_json(Method::Patch, &format!("{CAMPAIGNS}/555"), 200, json!({}));
+    let applied = run_apply(
+        &env,
+        &[campaign_kind()],
+        project(renamed("paused")),
+        bound(),
+        false,
+    )
+    .await;
+    let r = result(&applied, "adCampaigns.summer");
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    env.assert_writes(&[(
+        Method::Patch,
+        &format!("{CAMPAIGNS}/555"),
+        json!({"name": "Autumn Sale", "status": "PAUSED"}),
+    )]);
+}
+
+#[tokio::test]
+async fn a_create_that_sets_active_is_covered_by_the_creates_own_guard_alone() {
+    // Without the flag the create is skipped, and the update that would set the status after it is
+    // never made. With it, the status goes in the update that follows, which is guarded too, and
+    // the flag passes both.
+    let env = Env::new();
+    let applied = run_apply(
+        &env,
+        &[campaign_kind()],
+        project(summer()),
+        State::new(),
+        false,
+    )
+    .await;
+    let r = result(&applied, "adCampaigns.summer");
+    assert_eq!(r.outcome, Outcome::Skipped, "{r:?}");
+    assert_eq!(r.skipped.len(), 1);
+    assert_eq!(r.skipped[0].name, "(create)");
+    assert_eq!(r.skipped[0].reason, SPENDING);
+    env.assert_writes(&[]);
+    // The plan lists `status` among what the create commits money to, beside the budget.
+    let env = Env::new();
+    let definitions = [campaign_kind()];
+    let planned = run_plan(&env, &definitions, project(summer()), &State::new()).await;
+    let create = resource(&planned, "adCampaigns.summer");
+    let money: Vec<&str> = crate::money_changes(&definitions[0], create)
+        .iter()
+        .map(|change| change.name)
+        .collect();
+    assert_eq!(
+        money,
+        ["budget.amountMicros", "status", "autoReloadAdCreditEnabled"]
+    );
+    // A create that sets `paused` commits money by the create alone.
+    let planned = run_plan(
+        &env,
+        &definitions,
+        project(with(summer(), &["status"], json!("paused"))),
+        &State::new(),
+    )
+    .await;
+    let create = resource(&planned, "adCampaigns.summer");
+    let money: Vec<&str> = crate::money_changes(&definitions[0], create)
+        .iter()
+        .map(|change| change.name)
+        .collect();
+    assert_eq!(money, ["budget.amountMicros", "autoReloadAdCreditEnabled"]);
+    assert!(crate::spends_money(&definitions[0], create));
+}
+
 #[tokio::test]
 async fn a_creative_added_sends_only_the_new_asset_id() {
     let more = with(summer(), &["creativeAssetIds"], json!(["111", "222"]));

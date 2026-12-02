@@ -29,6 +29,8 @@ struct RouterState {
     routes: Vec<Route>,
     requests: Vec<HttpRequest>,
     first_request: Option<Box<dyn FnOnce() + Send>>,
+    /// Actions to run when a request whose URL contains the needle arrives, each once.
+    on_url: Vec<(String, Box<dyn FnOnce() + Send>)>,
     /// A GET that carries the API key and whose URL contains one of these is answered 403, the
     /// way Roblox answers a key without the scope.
     refuse_key: Vec<String>,
@@ -80,6 +82,15 @@ impl Router {
         self.0.lock().unwrap().first_request = Some(Box::new(action));
     }
 
+    /// Run `action` once, when the first request whose URL contains `needle` arrives.
+    fn on_request_to(&self, needle: &str, action: impl FnOnce() + Send + 'static) {
+        self.0
+            .lock()
+            .unwrap()
+            .on_url
+            .push((needle.to_owned(), Box::new(action)));
+    }
+
     fn requests(&self) -> Vec<HttpRequest> {
         self.0.lock().unwrap().requests.clone()
     }
@@ -94,6 +105,14 @@ impl Transport for Router {
         let mut state = self.0.lock().unwrap();
         state.requests.push(request.clone());
         if let Some(action) = state.first_request.take() {
+            action();
+        }
+        if let Some(at) = state
+            .on_url
+            .iter()
+            .position(|(needle, _)| request.url.contains(needle.as_str()))
+        {
+            let (_, action) = state.on_url.remove(at);
             action();
         }
         let has_header = |name: &str| {
@@ -1222,6 +1241,274 @@ fn an_import_that_cannot_read_the_state_to_check_it_writes_nothing() {
     assert!(message.ends_with(" Nothing was written."), "{message}");
     assert_eq!(dir.yml(), before);
     assert_eq!(dir.lock(), None, "the lock was left held");
+}
+
+// ------------- files import downloaded are not left behind (round 11, fix 3: the tenth review)
+
+/// The names of the staging folders in the project's `.rollout/`, where import downloads to.
+fn staging_folders(dir: &Dir) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir.path(".rollout")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("import-"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// A folder where a killed import would have left what it downloaded: `.rollout/import-<time>-...`
+/// with the icon of the pass `vip` in it, as the project would have it.
+fn leave_a_staging_folder(dir: &Dir, started: u64) -> PathBuf {
+    let folder = dir.path(&format!(
+        ".rollout/import-{started}-rollout-4242-{started}-0f0f"
+    ));
+    std::fs::create_dir_all(folder.join("assets/passes/vip")).unwrap();
+    std::fs::write(
+        folder.join("assets/passes/vip/icon.png"),
+        "left by a killed run",
+    )
+    .unwrap();
+    folder
+}
+
+/// A first import of a pass with an icon, overlapped by another job's save of the state (serial 1
+/// to 2) while import reads Roblox: the tenth review's repro. It stops, saying nothing was written.
+fn an_import_with_a_download_overlapped_by_a_save() -> (Dir, Router, Outcome, String) {
+    let dir = Dir::local();
+    let mut earlier = State::new();
+    earlier.bind("experience", "100");
+    earlier.stamp("an earlier run", "2026-12-01T08:00:00Z");
+    runtime()
+        .block_on(dir.store().write(&earlier, None))
+        .unwrap();
+    let mut later = earlier.clone();
+    later.stamp("the other job's apply", "2026-12-01T09:00:00Z");
+    let router = scenario("100", "VIP");
+    let state_dir = dir.state_dir("production");
+    router.on_first_request(move || {
+        std::fs::write(state_dir.join("state.json"), later.to_json_string()).unwrap();
+    });
+    let yml_before = dir.yml().unwrap();
+    let first = dir.import_at(&["--env", "production"], &router, NOW);
+    (dir, router, first, yml_before)
+}
+
+#[test]
+fn an_import_stopped_for_moved_state_leaves_no_downloaded_file_on_disk() {
+    let (dir, router, first, yml_before) = an_import_with_a_download_overlapped_by_a_save();
+    assert_eq!(first.code, 1, "{}", first.out);
+    assert_eq!(first.err.lines().last().unwrap(), STATE_MOVED);
+    assert!(first.err.contains("Nothing was written"));
+    // It did download the icon while it read Roblox, and then put it nowhere: "Nothing was written"
+    // is true.
+    assert!(
+        router.urls().iter().any(|url| url.contains("rbxcdn.com")),
+        "the scenario did not reach the download: {:?}",
+        router.urls()
+    );
+    assert!(
+        !dir.path("assets").exists(),
+        "a downloaded file is on disk: {:?}",
+        std::fs::read_dir(dir.path("assets")).map(|e| e.count())
+    );
+    assert_eq!(dir.yml().unwrap(), yml_before);
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+    assert_eq!(dir.lock(), None);
+}
+
+#[test]
+fn the_import_run_again_after_a_stop_writes_the_icon_its_property_and_its_binding() {
+    // The error says to run import again. The files of the first run are not in its way: the second
+    // writes the icon, the property that names it and the binding that records it.
+    let (dir, router, _first, _) = an_import_with_a_download_overlapped_by_a_save();
+    let second = dir.import_at(&["--env", "production"], &router, NOW);
+    assert_eq!(second.code, 0, "{}\n{}", second.out, second.err);
+    assert!(
+        !second.out.contains("a file already exists"),
+        "{}",
+        second.out
+    );
+    assert_eq!(
+        std::fs::read(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        PNG
+    );
+    assert!(
+        dir.yml()
+            .unwrap()
+            .contains("icon: assets/passes/vip/icon.png"),
+        "{}",
+        dir.yml().unwrap()
+    );
+    let state = dir.state("production").unwrap();
+    let icon = &state.resource("passes.vip").unwrap().files["icon"];
+    assert_eq!(icon.remote_id, "123");
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+}
+
+#[test]
+fn an_import_that_cannot_read_the_state_to_check_it_leaves_no_downloaded_file_either() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let state_dir = dir.state_dir("production");
+    router.on_first_request(move || {
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::write(state_dir.join("state.json"), "this is not a state file").unwrap();
+    });
+    let result = dir.import_at(&["--env", "production"], &router, NOW);
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert!(
+        result.err.contains("Nothing was written."),
+        "{}",
+        result.err
+    );
+    assert!(!dir.path("assets").exists());
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+}
+
+#[test]
+fn an_ordinary_import_puts_each_file_in_place_and_leaves_no_staging_folder() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(result.out.contains("Files: 1 downloaded"), "{}", result.out);
+    assert!(
+        result
+            .out
+            .contains("passes.vip.icon -> assets/passes/vip/icon.png"),
+        "{}",
+        result.out
+    );
+    assert_eq!(
+        std::fs::read(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        PNG
+    );
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+}
+
+#[test]
+fn an_import_does_not_replace_a_file_that_appeared_while_it_ran_without_overwrite_files() {
+    // The check that skips a file already at the path is made when the file is moved into place as
+    // well as when it is read: a file that came after that is not written over, and nothing at all
+    // is written.
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let appeared = dir.path("assets/passes/vip/icon.png");
+    // The file comes when the icon is downloaded: after the check that would have skipped it.
+    router.on_request_to("rbxcdn.com", move || {
+        std::fs::create_dir_all(appeared.parent().unwrap()).unwrap();
+        std::fs::write(&appeared, "put there by someone else").unwrap();
+    });
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert!(
+        result
+            .err
+            .contains("a file appeared at assets/passes/vip/icon.png after import began"),
+        "{}",
+        result.err
+    );
+    assert!(result.err.contains("Nothing was written"), "{}", result.err);
+    // The file is theirs, as it was, and no state or project file was written.
+    assert_eq!(
+        std::fs::read_to_string(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        "put there by someone else"
+    );
+    assert!(dir.yml().unwrap().starts_with("environments:"));
+    assert!(
+        !dir.yml().unwrap().contains("passes:"),
+        "{}",
+        dir.yml().unwrap()
+    );
+    assert!(dir.state("production").is_none());
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+    assert_eq!(dir.lock(), None);
+}
+
+#[test]
+fn a_staging_folder_a_killed_import_left_more_than_a_day_ago_is_removed_by_the_next_import() {
+    // A run that was killed after it downloaded leaves its folder. An import is over in minutes, so
+    // a folder that old is nobody's, and the next import clears it. It does not break the import.
+    let dir = Dir::local();
+    let left = leave_a_staging_folder(&dir, NOW - 2 * 24 * 60 * 60);
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(!left.exists(), "the old staging folder is still there");
+    // The icon is the one Roblox gave, not what the killed run left in its folder.
+    assert_eq!(
+        std::fs::read(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        PNG
+    );
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+}
+
+#[test]
+fn a_recent_staging_folder_is_left_alone_because_another_import_may_be_using_it() {
+    // A folder that began a minute ago may belong to an import that is running now. It is not
+    // touched, and this import is not troubled by it: each run has a folder of its own.
+    let dir = Dir::local();
+    let left = leave_a_staging_folder(&dir, NOW - 60);
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert_eq!(
+        std::fs::read_to_string(left.join("assets/passes/vip/icon.png")).unwrap(),
+        "left by a killed run"
+    );
+    assert_eq!(
+        std::fs::read(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        PNG
+    );
+    // Only the other run's folder is there.
+    assert_eq!(
+        staging_folders(&dir).len(),
+        1,
+        "{:?}",
+        staging_folders(&dir)
+    );
+}
+
+#[test]
+fn a_folder_in_rollout_that_is_not_a_staging_folder_is_never_touched() {
+    let dir = Dir::local();
+    std::fs::create_dir_all(dir.path(".rollout/import-notes")).unwrap();
+    std::fs::write(dir.path(".rollout/import-notes/keep.txt"), "mine").unwrap();
+    std::fs::create_dir_all(dir.path(".rollout/rollback")).unwrap();
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert_eq!(
+        std::fs::read_to_string(dir.path(".rollout/import-notes/keep.txt")).unwrap(),
+        "mine"
+    );
+    assert!(dir.path(".rollout/rollback").exists());
 }
 
 // ---------------------------------------------------------- existing projects
