@@ -52,7 +52,7 @@ The live results are in `docs/09-verification.md`.
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
 | Round 14, the twelfth reading's findings 1, 4 and 5: a campaign's resume sent last and only when every other change it came with was made; `money: [...]` judged by the wire value sent, and an enum's values with different wire values; a `money` property that cannot be read failing the run | Claude Sonnet | M8 | 04:55 |
-| Round 15, in a separate working copy (a git worktree on branch `round-15`, under the director's scratch folder) so that it runs beside round 14: the twelfth reading's findings 2 and 3 and its minor points (a save of state that may have been made never taken for a refusal; import adopting no new item in a section with an unsettled create; `state bind` refusing an ID another address in the section has) | Claude Sonnet | M5 | 04:58 |
+| Round 15, in a separate working copy (a git worktree on branch `round-15`, under the director's scratch folder) so that it runs beside round 14: the twelfth reading's findings 2 and 3 and its minor points (a save of state that may have been made never taken for a refusal; import adopting no new item in a section with an unsettled create; `state bind` refusing an ID another address in the section has) | Claude Sonnet | M5 | 04:56 |
 
 ## Next
 
