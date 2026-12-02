@@ -255,12 +255,12 @@ fn fixture(definition: &Definition) -> Fixture {
     }
     if let Some(list) = &definition.list {
         // The ID of a member of a map is its key, which is no field of the item to seed.
-        if !list.id_is_key() {
+        if !list.over_members() {
             seed(
                 &mut sources,
                 &ReadRef {
                     source: "item".into(),
-                    pointer: list.id.clone(),
+                    pointer: list.id.to_string(),
                 },
                 json!("4242"),
             );

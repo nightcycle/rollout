@@ -119,7 +119,7 @@ fn property_key(name: &str) -> String {
 }
 
 /// The text `$property.<name>` stands for, or why there is none.
-fn property_text(
+pub(crate) fn property_text(
     context: &[(String, Result<String, String>)],
     name: &str,
 ) -> Result<String, String> {
@@ -170,14 +170,29 @@ pub fn param_properties(params: &[(String, ParamValue)]) -> Vec<String> {
     out
 }
 
-/// The properties the create names in its parameters: the project's value of each is in the path (or
-/// the query) of the create, and the project must set them.
+/// The properties the create names in its parameters, or makes the new item's ID of: the project's
+/// value of each is in the path (or the query) of the create, or in the ID it records, and the project
+/// must set them. Those of the parameters first, then the pieces of the ID that are not among them.
 pub fn create_property_params(definition: &Definition) -> Vec<String> {
+    let Some(create) = definition.create.as_ref() else {
+        return Vec::new();
+    };
+    let mut names = param_properties(&create.params);
+    for name in &create.id_from {
+        if !names.contains(name) {
+            names.push(name.clone());
+        }
+    }
+    names
+}
+
+/// Whether the create takes the property's value in a parameter, as opposed to only making the new
+/// item's ID of it ([`create_property_params`] holds both).
+pub fn create_names_in_params(definition: &Definition, name: &str) -> bool {
     definition
         .create
         .as_ref()
-        .map(|create| param_properties(&create.params))
-        .unwrap_or_default()
+        .is_some_and(|create| param_properties(&create.params).iter().any(|n| n == name))
 }
 
 /// The properties a call on an existing item names: in its parameters, where the item's value of

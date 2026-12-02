@@ -94,6 +94,7 @@ fn by_hand_create() -> TargetDef {
         body: BodyKind::Json,
         mask: None,
         id: Some("/id".to_owned()),
+        id_from: Vec::new(),
         identity: None,
         costs_robux: false,
         spends_money: false,

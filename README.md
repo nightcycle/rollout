@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-32 kinds, 263 properties: 171 documented, 24 probed, 68 verified, 19 in doubt.
+32 kinds, 264 properties: 172 documented, 24 probed, 68 verified, 19 in doubt.
 
 #### `experience`
 
@@ -249,6 +249,7 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
 | `scoringConfiguration` | string | ✅ | ✅ | ✅ (at creation) | verified |
+| `name` | string | ✅ | ✅ | ✅ (at creation) | documented |
 | `type` | enum | ✅ | ✅ | ✅ | verified, in doubt |
 | `weight` | number | ❌ | ✅ | ❌ | documented |
 | `description` | string | ✅ | ✅ | ✅ | verified |
@@ -537,7 +538,7 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 **In doubt.**
 
 - `places.scoringConfiguration`: Roblox's document gives the assign call a summary and no list of errors, marks the configuration's ID nullable without saying what null does, and does not say whether it replaces a configuration the place already has; rollout takes a configuration away with the unassign call, and never sends null.
-- `scoringConfigurations.customSignalWeights`: Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had, so leaving a signal out does not take its weight away (set it to 0 instead); not tried: an entry for a signal that does not exist yet.
+- `scoringConfigurations.customSignalWeights`: Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had (a map of no entries, sent for a signal at weight 1, left it at 1), so rollout compares the map as a merge; not tried through rollout: a write of only the entries that differ, and an entry for a signal that does not exist yet.
 - `customSignals.type`: Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; seen live on 2026-12-02 only for a player-numerical signal, whose update took the whole signal, so a change of type and the fields of the other types have not been written, and neither has an update that leaves out a weight the scoring configuration set (rollout never sends the weight).
 - `assets.creator.experience`: Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience.
 - `assets.file`: Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.

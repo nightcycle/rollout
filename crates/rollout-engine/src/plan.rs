@@ -11,9 +11,9 @@ use rollout_lenient::Warnings;
 use rollout_resources::{
     ContextValues, Definition, Difference, Observed, ParamContext, PropertyDef, PropertyKind,
     Sources, add_only_extra, compare, create_property_params, filters_the_project_sets,
-    listing_uses_context, missing_required, normalize_desired, observe_property, observe_scheduled,
-    property_value, reading_uses_context, reads_item, sealed_variable, sources_needed,
-    unlisted_values,
+    listing_uses_context, merge_extra, missing_required, normalize_desired, observe_property,
+    observe_scheduled, property_value, reading_uses_context, reads_item, sealed_variable,
+    sources_needed, unlisted_values,
 };
 use rollout_state::{ResourceState, State, StateStore, StoreError};
 use serde_json::{Map, Value, json};
@@ -22,7 +22,7 @@ use sha2::{Digest, Sha256};
 use crate::companions::{SentWith, sent_values};
 use crate::project::leaves_for;
 use crate::reader::{
-    ContextCache, EngineError, ItemRead, LiveItem, ReadContext, list_items_whole,
+    ContextCache, EngineError, Gap, ItemRead, LiveItem, ReadContext, list_items_noted,
     read_sources_status, unread_reason,
 };
 use crate::seal::{Sealing, not_set_reason};
@@ -545,6 +545,10 @@ const QUEUED_FOR_LATER: &str = "scheduled: takes effect later";
 /// What the plan says of a change to an add-only list: it adds these elements, and no more.
 const ADD_ONLY_NOTE: &str = "adds these to the list on Roblox; it cannot remove an element";
 
+/// What the plan says of a change to a map that Roblox merges into: it sets these entries, and no more.
+const MERGE_NOTE: &str =
+    "sets these entries on Roblox; it keeps every other entry and cannot take one away";
+
 /// What a project file that sets `extra` is told.
 const EXTRA_MESSAGE: &str = "rollout has no pass-through fields. To use a field rollout does not know, add it as a property in a patch file under patches/ (see docs/guide/when-roblox-changes.md).";
 
@@ -822,6 +826,13 @@ async fn plan_existing<T: Transport, C: Clock>(
         let Some(property) = definition.property(root) else {
             continue;
         };
+        // A value that is being taken away takes no companion along, so none is read for it.
+        if desired
+            .iter()
+            .any(|(d, value)| d == root && crate::companions::is_taken_away(definition, d, value))
+        {
+            continue;
+        }
         for name in property.sent_with.iter().map(String::as_str) {
             if desired.iter().any(|(d, _)| d == name)
                 || listed.contains(&name)
@@ -966,6 +977,17 @@ async fn plan_existing<T: Transport, C: Clock>(
                 });
             }
         }
+        // The same for the entries of a map that Roblox merges into and the project does not set:
+        // Roblox keeps them, and an update does not take them away.
+        if property.merge {
+            let extra = merge_extra(value, &observed);
+            if extra > 0 {
+                notes.push(Note {
+                    name: name.clone(),
+                    text: format!("{extra} on Roblox not in the project; Roblox keeps them"),
+                });
+            }
+        }
         match compare(property, value, &observed) {
             Difference::Same => {}
             // Roblox applies some changes later and reports the value it has queued: when that is
@@ -980,7 +1002,11 @@ async fn plan_existing<T: Transport, C: Clock>(
                         name: name.clone(),
                         from,
                         to,
-                        note: property.add_only.then(|| ADD_ONLY_NOTE.to_owned()),
+                        note: if property.add_only {
+                            Some(ADD_ONLY_NOTE.to_owned())
+                        } else {
+                            property.merge.then(|| MERGE_NOTE.to_owned())
+                        },
                     }),
                 }
             }
@@ -1568,13 +1594,31 @@ fn unset_create_params(definition: &Definition, address: &str, desired: &Desired
         .into_iter()
         .filter(|name| !desired.iter().any(|(n, _)| n == name))
         .map(|name| Skipped {
-            reason: format!(
-                "a {} cannot be created without it: Roblox's call takes it in a parameter; set {address}.{name}",
-                definition.kind
-            ),
+            reason: missing_for_create_reason(definition, address, &name),
             name,
         })
         .collect()
+}
+
+/// Why a create cannot be made without a property the project does not set: Roblox's call takes it in
+/// a parameter, or the new item's ID is made of it ("A property's value in a parameter" and "A create
+/// the list shows under another ID" in `docs/13`).
+pub(crate) fn missing_for_create_reason(
+    definition: &Definition,
+    address: &str,
+    name: &str,
+) -> String {
+    if rollout_resources::create_names_in_params(definition, name) {
+        format!(
+            "a {} cannot be created without it: Roblox's call takes it in a parameter; set {address}.{name}",
+            definition.kind
+        )
+    } else {
+        format!(
+            "a {} cannot be created without it: the new item's ID is made of it; set {address}.{name}",
+            definition.kind
+        )
+    }
 }
 
 /// What a plan says of a create, or a replacement, of an item the kind's list would not show ("A
@@ -1997,7 +2041,7 @@ pub async fn plan_with<T: Transport, C: Clock>(
         // A kind whose properties read from the list is listed once, the first time one of
         // its resources needs it.
         let first = resources.len();
-        let mut listed: Option<Result<Vec<LiveItem>, String>> = None;
+        let mut listed: Option<Listed> = None;
         for (label, address, desired) in parsed {
             match input.state.resource(address) {
                 // A kind that names its items: the label is the ID and Roblox says whether the item
@@ -2178,7 +2222,7 @@ async fn plan_named<T: Transport, C: Clock>(
     input: &PlanInput<'_>,
     cache: &mut ContextCache,
     warnings: &mut Warnings,
-    listed: &mut Option<Result<Vec<LiveItem>, String>>,
+    listed: &mut Option<Listed>,
     seals: &Seals<'_>,
 ) -> Result<ResourcePlan, EngineError> {
     let id = label.as_str();
@@ -2204,6 +2248,30 @@ async fn plan_named<T: Transport, C: Clock>(
     } else {
         ItemRead::NotNeeded
     };
+    // An item the list does not show, in a list whose response lacked its list of items (a page, or
+    // a group), may be in the part that was not there: nothing says it does not exist, so no create
+    // is planned for it ("A list in groups" in `docs/13`). The gap is said once for the kind.
+    if absent_from_list && let Some(gap) = listed.as_ref().and_then(|l| l.gap.clone()) {
+        if let Some(listed) = listed.as_mut()
+            && !listed.warned
+        {
+            listed.warned = true;
+            warnings.push(gap_warning(definition, &gap));
+        }
+        return Ok(skipped_resource(
+            definition,
+            address,
+            Some(id),
+            desired,
+            vec![Skipped {
+                name: "(list)".to_owned(),
+                reason: format!(
+                    "could not tell whether {address} exists: {}",
+                    gap_reason(&gap)
+                ),
+            }],
+        ));
+    }
     // The read's warnings are held back: when the read says the item is not there, nothing went
     // wrong and they are dropped; any other outcome keeps them.
     let mut read_warnings = Warnings::new();
@@ -2235,7 +2303,7 @@ async fn plan_named<T: Transport, C: Clock>(
         // With the list unreadable, nothing says whether the item exists, even when no property
         // of it was compared.
         if let Some(reason) = list_failure {
-            let why = format!("could not tell whether {id} exists: {reason}");
+            let why = format!("could not tell whether {address} exists: {reason}");
             if !plan.changes.is_empty() {
                 // A change settled by the project alone, such as a file with no upload on record,
                 // needs no live read, but it is still a write to an item that may not be there.
@@ -2350,6 +2418,36 @@ fn resolve_rewrites(
     Ok(out)
 }
 
+/// A kind's live items as a plan read them, once: the items, or why they could not be listed, and where
+/// the response lacked its list of items when it did.
+struct Listed {
+    items: Result<Vec<LiveItem>, String>,
+    /// The first page or group of the response that had no list of items. The items are those of the
+    /// parts that were there, and an item that is not among them may be in the part that was not.
+    gap: Option<Gap>,
+    /// The plan has said so, once for the kind.
+    warned: bool,
+}
+
+/// What a plan warns when the response of a list lacked its list of items: which field, and where.
+fn gap_warning(definition: &Definition, gap: &Gap) -> rollout_lenient::Warning {
+    rollout_lenient::Warning {
+        context: format!("list {}", definition.kind),
+        pointer: gap.pointer.clone(),
+        expected: "the list of items".to_owned(),
+        found: match gap.group {
+            Some(group) => format!("missing in group {group}; the list is not complete"),
+            None => "missing; the list is not complete".to_owned(),
+        },
+    }
+}
+
+/// Why a missing list of items leaves an item's existence open: Roblox leaves out an empty list, so
+/// the gap proves nothing of an item the list does not show.
+fn gap_reason(gap: &Gap) -> String {
+    format!("{gap}, and a list with its items missing proves nothing of an item it does not show")
+}
+
 /// The kind's live items, listed the first time and then kept in `listed`.
 async fn list_once<'l, T: Transport, C: Clock>(
     client: &Client<T, C>,
@@ -2357,7 +2455,7 @@ async fn list_once<'l, T: Transport, C: Clock>(
     input: &PlanInput<'_>,
     cache: &mut ContextCache,
     warnings: &mut Warnings,
-    listed: &'l mut Option<Result<Vec<LiveItem>, String>>,
+    listed: &'l mut Option<Listed>,
 ) -> &'l Result<Vec<LiveItem>, String> {
     if listed.is_none() {
         let context = ReadContext {
@@ -2373,12 +2471,27 @@ async fn list_once<'l, T: Transport, C: Clock>(
             cache.without_context()
         };
         *listed = Some(
-            list_items_whole(client, definition, &context, &ctx, warnings)
-                .await
-                .map_err(|e| e.to_string()),
+            match list_items_noted(client, definition, &context, &ctx, warnings).await {
+                Ok(listing) => Listed {
+                    items: Ok(listing.items),
+                    gap: listing.gap,
+                    warned: false,
+                },
+                Err(error) => Listed {
+                    items: Err(error.to_string()),
+                    gap: None,
+                    warned: false,
+                },
+            },
         );
     }
-    listed.get_or_insert_with(|| Err("the list was not read".to_owned()))
+    &listed
+        .get_or_insert_with(|| Listed {
+            items: Err("the list was not read".to_owned()),
+            gap: None,
+            warned: false,
+        })
+        .items
 }
 
 /// The order entry of one section of a kind with `order`: what its items are now, and what the

@@ -98,7 +98,9 @@ pub struct ListDef {
     /// What an item keeps of the group it sits in, in file order: the name the kept member has in
     /// the item, and where in the group its value is. Only with `groups`.
     pub keep: Vec<(String, String)>,
-    pub id: String,
+    /// How an item's ID is made: a pointer to it in the item, the key of the member the item is, or
+    /// several of those joined ("A list over a map's members" in `docs/13`).
+    pub id: ListId,
     pub page: Option<PageDef>,
     /// Pointer within an item to the value it must have, in file order (`where`). Only items that
     /// match every entry belong to the kind. A string `$context.<name>` stands for that context
@@ -110,15 +112,130 @@ pub struct ListDef {
 }
 
 impl ListDef {
-    /// Whether the items are the members of an object, each with its key for an ID (`id: $key`,
-    /// "A list over a map's members" in `docs/13`), and not the elements of an array.
-    pub fn id_is_key(&self) -> bool {
-        self.id == KEY_ID
+    /// Whether the items are the members of an object, each with its key (`$key` in `id`, "A list over
+    /// a map's members" in `docs/13`), and not the elements of an array.
+    pub fn over_members(&self) -> bool {
+        self.id.uses_key()
     }
 }
 
-/// What `list.id` says when the ID of each item is the key of the member it is.
+/// What `list.id` and `list.keep` say for the key of the member an item is.
 pub(crate) const KEY_ID: &str = "$key";
+
+/// One piece of an item's ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdPart {
+    /// A pointer to it in the item, which includes what the item keeps of its group.
+    Pointer(String),
+    /// The key of the member the item is, in a list over a map's members.
+    Key,
+}
+
+impl IdPart {
+    fn text(&self) -> &str {
+        match self {
+            IdPart::Pointer(pointer) => pointer,
+            IdPart::Key => KEY_ID,
+        }
+    }
+}
+
+/// How the ID of an item of a list is made: one piece, or several joined by `/`. A list gives the
+/// pieces; the ID is their texts in the order written ("A list over a map's members" in `docs/13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListId {
+    parts: Vec<IdPart>,
+}
+
+impl ListId {
+    /// An ID that is the pointer's value in the item.
+    pub fn pointer(pointer: impl Into<String>) -> Self {
+        Self {
+            parts: vec![IdPart::Pointer(pointer.into())],
+        }
+    }
+
+    /// An ID that is the key of the member the item is.
+    pub fn key() -> Self {
+        Self {
+            parts: vec![IdPart::Key],
+        }
+    }
+
+    /// An ID joined from these pieces, in order. At least one.
+    pub fn joined(parts: Vec<IdPart>) -> Option<Self> {
+        (!parts.is_empty()).then_some(Self { parts })
+    }
+
+    /// The pieces, in order.
+    pub fn parts(&self) -> &[IdPart] {
+        &self.parts
+    }
+
+    /// Whether the ID uses the key of a member: the items are then the members of an object.
+    pub fn uses_key(&self) -> bool {
+        self.parts.contains(&IdPart::Key)
+    }
+
+    /// The pointer, when the ID is one pointer into the item and nothing else.
+    pub fn as_pointer(&self) -> Option<&str> {
+        match self.parts.as_slice() {
+            [IdPart::Pointer(pointer)] => Some(pointer),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ListId {
+    /// As the definition writes it: the piece, or the pieces in a list.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.parts.as_slice() {
+            [only] => write!(f, "{}", only.text()),
+            several => write!(
+                f,
+                "[{}]",
+                several
+                    .iter()
+                    .map(IdPart::text)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+}
+
+impl ListId {
+    /// Whether `text` is the ID as the definition writes it (what `Display` shows), without making the
+    /// text to compare it with.
+    fn is_written_as(&self, text: &str) -> bool {
+        if let [only] = self.parts.as_slice() {
+            return only.text() == text;
+        }
+        let Some(inner) = text
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        else {
+            return false;
+        };
+        let mut pieces = inner.split(", ");
+        self.parts
+            .iter()
+            .all(|part| pieces.next() == Some(part.text()))
+            && pieces.next().is_none()
+    }
+}
+
+impl PartialEq<&str> for ListId {
+    fn eq(&self, other: &&str) -> bool {
+        self.is_written_as(other)
+    }
+}
+
+impl PartialEq<str> for ListId {
+    fn eq(&self, other: &str) -> bool {
+        self.is_written_as(other)
+    }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct PageDef {
@@ -240,6 +357,11 @@ pub struct PropertyDef {
     /// writes in it is turned into its decimal text when the project is loaded, anything else that
     /// is not text is refused, and what Roblox returns is read the same way.
     pub text_elements: bool,
+    /// The value is a map that Roblox merges an update into ("A map that Roblox merges into" in
+    /// `docs/13`): it sets the entries the update names and keeps the others. The project's map is
+    /// compared as "the live map has every entry it sets, at that value", and a write sends the
+    /// entries that differ.
+    pub merge: bool,
     /// Where Roblox reports the value this property is queued to take, when a change to it takes
     /// effect later ("A change Roblox applies later" in `docs/13`). Read from a source the property
     /// reads from.
@@ -1196,13 +1318,20 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
     }
     let keep_loc = o.at("keep");
     let keep_value = o.raw("keep");
-    // The ID is a field of each item, or the key of each member of an object ("A list over a map's
-    // members" in `docs/13`).
-    let id = if matches!(o.map.get("id"), Some(Value::String(text)) if text == KEY_ID) {
-        o.raw("id");
-        KEY_ID.to_owned()
-    } else {
-        o.required_pointer("id")?
+    // The ID is a field of each item, or the key of each member of an object, or several of those
+    // joined ("A list over a map's members" in `docs/13`).
+    let id_loc = o.at("id");
+    let id = match o.map.get("id") {
+        Some(Value::String(text)) if text == KEY_ID => {
+            o.raw("id");
+            ListId::key()
+        }
+        Some(Value::Array(parts)) => {
+            let parts = parts.clone();
+            o.raw("id");
+            parse_id_parts(&parts, &id_loc)?
+        }
+        _ => ListId::pointer(o.required_pointer("id")?),
     };
     let page_value = o.raw("page");
     let where_loc = o.at("where");
@@ -1232,6 +1361,15 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
         None => Vec::new(),
         Some(value) => parse_keep(value, &keep_loc, groups.is_some())?,
     };
+    // The key of a member is kept only where the items are members.
+    if let Some((name, _)) = keep.iter().find(|(_, pointer)| pointer == KEY_ID)
+        && !id.uses_key()
+    {
+        return invalid(
+            join(&keep_loc, name),
+            "`$key` keeps the key of the member an item is, and the items are members only when `id` uses `$key`",
+        );
+    }
     Ok(ListDef {
         op,
         params,
@@ -1278,11 +1416,17 @@ fn parse_keep(value: &Value, loc: &str, in_groups: bool) -> Parsed<Vec<(String, 
             return invalid(
                 here,
                 format!(
-                    "expected a JSON pointer such as /languageCode, found {}",
+                    "expected a JSON pointer such as /languageCode, or `$key`, found {}",
                     describe(pointer)
                 ),
             );
         };
+        // The key of the member the item is, kept as a field of it ("A list over a map's members" in
+        // `docs/13`). Whether the list has members is for `parse_list` to say, once it has the ID.
+        if pointer == KEY_ID {
+            out.push((name.clone(), pointer.clone()));
+            continue;
+        }
         if pointer.is_empty() {
             return invalid(here, "a pointer here must name a field of the group");
         }
@@ -1292,6 +1436,48 @@ fn parse_keep(value: &Value, loc: &str, in_groups: bool) -> Parsed<Vec<(String, 
         out.push((name.clone(), pointer.clone()));
     }
     Ok(out)
+}
+
+/// `list.id` written as a list: two or more pieces, each a pointer into the item or `$key`, at most one
+/// of them `$key`. The ID is the pieces joined by `/` ("A list over a map's members" in `docs/13`).
+fn parse_id_parts(parts: &[Value], loc: &str) -> Parsed<ListId> {
+    if parts.len() < 2 {
+        return invalid(
+            loc,
+            "an `id` written as a list joins two or more pieces; write one piece alone",
+        );
+    }
+    let mut out: Vec<IdPart> = Vec::with_capacity(parts.len());
+    for (index, part) in parts.iter().enumerate() {
+        let here = format!("{loc}[{index}]");
+        let Value::String(text) = part else {
+            return invalid(
+                here,
+                format!(
+                    "expected a JSON pointer such as /id, or `$key`, found {}",
+                    describe(part)
+                ),
+            );
+        };
+        if text == KEY_ID {
+            if out.contains(&IdPart::Key) {
+                return invalid(
+                    here,
+                    "`$key` is the key of the member, and is one piece of an `id` at most",
+                );
+            }
+            out.push(IdPart::Key);
+            continue;
+        }
+        if let Some(message) = pointer_problem(text, false) {
+            return invalid(here, message);
+        }
+        out.push(IdPart::Pointer(text.clone()));
+    }
+    match ListId::joined(out) {
+        Some(id) => Ok(id),
+        None => invalid(loc, "an `id` needs a piece"),
+    }
 }
 
 /// `list.where` and `list.except`: a mapping from a pointer to a scalar or to `$context.<name>`.
@@ -1691,6 +1877,8 @@ fn parse_property(
     let add_only = o.boolean("add-only")?.unwrap_or(false);
     let text_elements_loc = o.at("text-elements");
     let text_elements = o.boolean("text-elements")?.unwrap_or(false);
+    let merge_loc = o.at("merge");
+    let merge = o.boolean("merge")?.unwrap_or(false);
     let scheduled_loc = o.at("scheduled");
     let scheduled_value = o.raw("scheduled");
     let scheduled_at_loc = o.at("scheduled-at");
@@ -1975,6 +2163,29 @@ fn parse_property(
             );
         }
     }
+    if merge {
+        if !matches!(kind, PropertyKind::Json) {
+            return invalid(merge_loc, "`merge` is only allowed on a `json` property");
+        }
+        if write.is_empty() && write_when.is_empty() {
+            return invalid(
+                merge_loc,
+                "`merge` is about a write, and this property has none",
+            );
+        }
+        if add_only {
+            return invalid(
+                merge_loc,
+                "`merge` is for a map and `add-only` is for a list: a property is one or the other",
+            );
+        }
+        if text_elements {
+            return invalid(
+                merge_loc,
+                "`merge` is for a map and `text-elements` is for a list of text: a property is one or the other",
+            );
+        }
+    }
     if add_only {
         if !matches!(kind, PropertyKind::Json) {
             return invalid(
@@ -2068,6 +2279,7 @@ fn parse_property(
         money,
         add_only,
         text_elements,
+        merge,
         scheduled,
         scheduled_at,
     };
@@ -2080,6 +2292,12 @@ fn parse_property(
                 Err(message) => return invalid(default_loc, message),
             }
         } else if matches!(property.kind, PropertyKind::Json) {
+            if property.merge && !default.is_object() {
+                return invalid(
+                    default_loc,
+                    "a map that Roblox merges into has a map for its default",
+                );
+            }
             property.default = Some(canonical_json(&default));
         } else if default.is_null() {
             return invalid(default_loc, "a default must not be null");

@@ -298,6 +298,33 @@ campaigns:
 ");
 }
 
+/// A map that Roblox merges into says so, and is not said to be written as one piece: its example is a
+/// map, whatever its default says, and it is compared by the entries the project lists.
+#[test]
+fn a_map_that_is_merged_into_says_so_and_not_that_it_is_a_whole_value() {
+    let merged = CAMPAIGN.replace(
+        "  ids: { type: json, add-only: true, read: main:/ids, write: [create:/ids, main:/ids] }",
+        "  ids: { type: json, merge: true, default: {}, read: main:/ids, write: [create:/ids, main:/ids] }",
+    );
+    let text = section_text(&merged);
+    assert!(
+        text.contains("| `ids` | json |  | `{}` | a map that Roblox merges into: rollout sets the entries the project lists and leaves every other entry as Roblox has it, so an update cannot take an entry away |"),
+        "{text}"
+    );
+    assert!(!text.contains("a whole value"), "{text}");
+    let definition = Definition::from_yaml_str(&merged).unwrap();
+    let comments = Comments::from_text(&merged);
+    let yaml = example(&definition, &comments).unwrap();
+    assert!(
+        yaml.contains(
+            "    ids: {}
+"
+        ),
+        "{yaml}"
+    );
+    assert_example(&definition, &yaml);
+}
+
 #[test]
 fn a_create_that_costs_robux_and_spends_money_names_both_flags() {
     let both = CAMPAIGN.replace(

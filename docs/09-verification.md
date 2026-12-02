@@ -524,6 +524,8 @@ Its judgement: **`plan` and `apply` fit** to run unattended, on the earlier cond
 
 Its judgement: **`plan` and `apply` fit** on the fourteenth reading's conditions, **except for custom signals**: until finding 1 is fixed, do not apply `customSignals` unattended where another scoring configuration has a signal of the same name. `import` fit for a person. All six are in round 18.
 
+Round 18, committed at 16:22 after the gate (3,356 tests), fixed all six, and a seventh, minor one: a `$property` in an `even-if-unsaved` call after a create was read from Roblox's list instead of taken from the project. Each fix has a test that was seen to fail before it, except tests of code the fix added, which could not be built before it. A custom signal is now its configuration and its name together (its ID is the two joined by `/`, and `name` is a property whose change is a replacement); `customSignalWeights` is compared by the entries the project sets (`merge: true`); a list whose response lacks its items no longer makes a named item a create, but a skip that says it could not tell. No reviewer has read round 18, and the new identity of a custom signal has not been run live.
+
 
 ### First live writes on 2026-12-01
 

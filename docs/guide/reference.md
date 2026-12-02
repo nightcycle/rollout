@@ -457,14 +457,14 @@ scoringConfigurations:
 | `weights.deviceType` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.playHistory`, `weights.textChat`, `customSignalWeights`; Roblox leaves it out while unset |
 | `weights.playHistory` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.textChat`, `customSignalWeights`; Roblox leaves it out while unset |
 | `weights.textChat` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `customSignalWeights`; Roblox leaves it out while unset |
-| `customSignalWeights` | json |  | `{}` | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`; in doubt: Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had, so leaving a signal out does not take its weight away (set it to 0 instead); not tried: an entry for a signal that does not exist yet.; a whole value: lists and maps are compared and written as one piece |
+| `customSignalWeights` | json |  | `{}` | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`; a map that Roblox merges into: rollout sets the entries the project lists and leaves every other entry as Roblox has it, so an update cannot take an entry away; in doubt: Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had (a map of no entries, sent for a signal at weight 1, left it at 1), so rollout compares the map as a merge; not tried through rollout: a write of only the entries that differ, and an entry for a signal that does not exist yet. |
 | `template` | enum | `NotApplicable`, `UseDefault` |  | set at creation only |
 
 ## `customSignals`
 
 A custom signal of a matchmaking scoring configuration: how one attribute of the players and the servers is compared. Its weight is the configuration's to set (`customSignalWeights`), and is only reported here.
 
-The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `skill`.
+The label is your choice. `rollout import` derives a label from `item` at `/signalName`, in lower camel case.
 
 `rollout import` can discover items of this kind.
 rollout can create one.
@@ -473,8 +473,9 @@ rollout does not manage the order of items.
 
 ```yaml
 customSignals:
-  skill:
+  example:
     scoringConfiguration: "..."
+    name: "..."
     type: Invalid
     description: "..."
     playerCategorical:
@@ -502,6 +503,7 @@ customSignals:
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
 | `scoringConfiguration` | string |  |  | set at creation only |
+| `name` | string |  |  | set at creation only; changing it replaces the item |
 | `type` | enum | `Invalid`, `PlayerCategorical`, `ServerCategorical`, `ServerNumerical`, `PlayerNumerical` |  | written together with `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant`; in doubt: Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; seen live on 2026-12-02 only for a player-numerical signal, whose update took the whole signal, so a change of type and the fields of the other types have not been written, and neither has an update that leaves out a weight the scoring configuration set (rollout never sends the weight). |
 | `weight` | number |  |  | read-only: A signal's weight is set under its scoring configuration, in `customSignalWeights`, by the signal's name: Roblox ignores the weight in the signal's own calls. |
 | `description` | string |  |  | written together with `type`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |

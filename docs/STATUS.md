@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 16:00
+Last updated: 2026-12-02 16:22
 
 ## Progress
 
@@ -51,16 +51,16 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 18, the fifteenth reading's six findings: a custom signal's identity made its configuration and its name together; a money property in a create's parameters holding the create; `customSignalWeights` compared as a merge; an incomplete list proving nothing; `unset:` bringing no companions; the contract check matching an update target exactly | Claude Sonnet | M8 | 14:43 |
 | The first release, 0.1.0, shaped for Rokit (the owner's go-ahead at 15:46): the release workflow's Intel macOS runner, the guide's install steps, the README and release notes; then pull request 3 from `dev` to `main`, the tag, and the draft release for the owner to publish | Claude (director) | M9 | 15:46 |
 | Tests that hold for any pinned spec: pull request 6's CI failed at 15:45 on tests that pin the snapshot's commit and operation counts. Built in a separate worktree, `spec-tests` | Claude Sonnet | M2 | 16:00 |
 
 ## Next
 
-1. When round 18 reports: the gate, a commit, and a live run on the sandbox of two scoring configurations that each hold a signal of one name, with their weights compared as a merge.
+1. Round 18 live, on the sandbox: two scoring configurations that each hold a signal of one name, each managed on its own, and their weights compared as a merge.
 2. The first release: pull request 3 from `dev` to `main` for the owner to merge, then the tag `v0.1.0`, the release workflow's first run, and the draft release for the owner to publish as an ordinary release (Rokit does not see drafts or prereleases).
 3. The rest of `docs/14`'s order after matchmaking, each of which needs the definition format extended first: localization table entries, homepage-thumbnail uploads, asset history, config revisions, experiments. Live checks stay on the sandbox (decision 32).
 4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
+5. Project fragments, as the owner asked at 16:05: a project built from several files, Rojo-style, such as a place's settings in `forest.place.yml` next to its map, joined by `$include` paths that can name environment variables (`maps/${MAP}/...`). Design sent to the owner at 16:14; planned after the first release.
 
 ## Waiting on the project owner
 
@@ -121,6 +121,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-02 16:22 | Claude (director) | Round 18 committed after the gate (3,356 tests), by a Claude Sonnet worker: the fifteenth reading's six findings and a seventh, minor one. A custom signal's ID is its configuration's ID and its name joined by `/` (a list `id` written as pieces, `keep` of `$key`, a create's `id` made of `$property` values); its label is the project's own and `name` is a property, changed by a replacement. `merge: true` compares a map Roblox merges into by the entries the project sets, and is on `customSignalWeights`. A list whose response lacks its items makes a named item's create a skip. Taking a value away sends no companions; a money property in a create's parameters holds the create; the contract check matches an update target exactly. | Not run live, not read by a reviewer. A project that bound custom signals before this commit must bind them again: `rollout state unbind customSignals.<label>`, then `rollout state bind customSignals.<label> <configuration ID>/<name>`, or `rollout import`. A kind named by the project whose list leaves out an empty items field would now skip its create; none is known. |
 | 2026-12-02 16:00 | Claude (director) | The first release prepared for Rokit, after the owner's go-ahead: the release workflow builds the x86_64 macOS archive on `macos-15-intel` (GitHub retired `macos-13`) and runs the reference check, and says the asset names must stay as Rokit reads them; the guide installs with `rokit add nightcycle/rollout`, and its CI example downloads a release and checks it against `SHA256SUMS`. Pull request 6's CI failed on tests that pin the old snapshot; a worker is making them hold for any snapshot, in the worktree `spec-tests`. | The release workflow has never run: its first run is the `v0.1.0` tag, after round 18 and pull request 3. Rokit finds only a published release that is not a prerelease. |
 | 2026-12-02 14:42 | Claude (director) | The fifteenth reading recorded (`docs/09`): no regression; thumbnails in other languages and a place's configuration fit; six findings, the first serious. | **Do not apply `customSignals` unattended** until round 18: a signal is matched by its name alone, so a signal of the same name in another configuration can be overwritten and later deleted. |
 | 2026-12-02 14:15 | Claude (director) | CI passed on everything pushed since the Actions outage (`cac6645`, 14:14, Linux, macOS, Windows). The fifteenth reading started. | |

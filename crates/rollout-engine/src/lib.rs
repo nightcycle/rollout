@@ -28,6 +28,8 @@ mod cookie_fallback_tests;
 #[cfg(test)]
 mod create_answer_tests;
 #[cfg(test)]
+mod custom_signal_identity_tests;
+#[cfg(test)]
 mod dashboard_tests;
 #[cfg(test)]
 mod group_event_tests;
@@ -39,6 +41,8 @@ mod icon_tests;
 mod idempotency_tests;
 #[cfg(test)]
 mod import_unsettled_tests;
+#[cfg(test)]
+mod incomplete_list_tests;
 #[cfg(test)]
 mod json_map_tests;
 #[cfg(test)]
@@ -57,6 +61,10 @@ mod list_members_tests;
 mod localized_thumbnail_tests;
 #[cfg(test)]
 mod matchmaking_tests;
+#[cfg(test)]
+mod merge_map_tests;
+#[cfg(test)]
+mod money_param_tests;
 #[cfg(test)]
 mod order_tests;
 #[cfg(test)]
@@ -90,6 +98,10 @@ mod testing;
 #[cfg(test)]
 mod unknown_save_tests;
 #[cfg(test)]
+mod unsaved_property_tests;
+#[cfg(test)]
+mod unset_companions_tests;
+#[cfg(test)]
 mod value_body_tests;
 #[cfg(test)]
 mod words_tests;
@@ -121,9 +133,9 @@ pub use project::{
     select_environment_for_head, set_path,
 };
 pub use reader::{
-    ContextCache, ContextRead, EngineError, ItemRead, ListRead, LiveItem, ReadContext,
-    SharedSources, list_items, list_items_whole, list_read, read_context, read_context_full,
-    read_fresh, read_sources, read_sources_status,
+    ContextCache, ContextRead, EngineError, Gap, ItemRead, ListRead, Listing, LiveItem,
+    ReadContext, SharedSources, list_items, list_items_noted, list_items_whole, list_read,
+    read_context, read_context_full, read_fresh, read_sources, read_sources_status,
 };
 pub use seal::{SealError, Sealing, Secret, seal};
 pub use staging::{

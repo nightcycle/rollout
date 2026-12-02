@@ -120,6 +120,7 @@ fn call_with(op: &str, body: WriteBody, masked: bool) -> WriteCall {
         spends_money: false,
         idempotency: None,
         id_pointer: None,
+        new_id: None,
         identity_pointer: None,
         wait: None,
         then: None,

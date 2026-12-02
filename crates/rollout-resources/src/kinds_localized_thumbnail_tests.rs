@@ -122,7 +122,12 @@ fn the_list_is_every_language_but_the_source_language_with_each_thumbnail_keepin
         let kept: Vec<&str> = rows
             .iter()
             .filter(|item| list_item_matches(list, item, &language(source)).unwrap())
-            .map(|item| item.pointer(&list.id).unwrap().as_str().unwrap())
+            .map(|item| {
+                item.pointer(list.id.as_pointer().unwrap())
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+            })
             .collect();
         assert_eq!(kept, expected, "source language {source}");
     }

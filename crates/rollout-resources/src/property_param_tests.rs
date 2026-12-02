@@ -353,6 +353,44 @@ fn the_create_puts_the_language_in_its_path_and_the_file_in_its_form() {
     assert_eq!(call.id_pointer.as_deref(), Some("/mediaAssetId"));
 }
 
+/// The fifteenth reading's finding 2: the create carries `language` in its path, and a property
+/// marked `money` is carried by the call that names it in a parameter as much as by one that puts it in
+/// its body, so the call commits money, and apply holds it without `--allow-spending`.
+#[test]
+fn a_create_that_carries_a_money_property_only_in_a_parameter_commits_money() {
+    let priced = PROPERTIES.replace(
+        "  language:\n    type: string\n",
+        "  language:\n    type: string\n    money: true\n",
+    );
+    let priced = Definition::from_yaml_str(&text(&priced)).unwrap();
+    let mut holder = Vec::new();
+    let given = context(&priced, None, &[("language", json!("es"))], &mut holder);
+    let (call, _) = plan_create(&priced, &desired("art/hero.png"), &given).unwrap();
+    assert!(call.spends_money);
+    // Marked for some values only, it holds the create when the value is one of them and not otherwise.
+    let some = PROPERTIES.replace(
+        "  language:\n    type: string\n",
+        "  language:\n    type: enum\n    money: [spanish]\n    values:\n      - { name: spanish, wire: es }\n      - { name: french, wire: fr }\n",
+    );
+    let some = Definition::from_yaml_str(&text(&some)).unwrap();
+    for (language, spends) in [("spanish", true), ("french", false)] {
+        let values = vec![
+            ("language".to_owned(), json!(language)),
+            ("image".to_owned(), json!("art/hero.png")),
+        ];
+        let mut holder = Vec::new();
+        let given = context(&some, None, &[("language", json!(language))], &mut holder);
+        let (call, _) = plan_create(&some, &values, &given).unwrap();
+        assert_eq!(call.spends_money, spends, "{language}");
+    }
+    // Not marked, the create commits nothing.
+    let definition = media();
+    let mut holder = Vec::new();
+    let given = context(&definition, None, &[("language", json!("es"))], &mut holder);
+    let (call, _) = plan_create(&definition, &desired("art/hero.png"), &given).unwrap();
+    assert!(!call.spends_money);
+}
+
 #[test]
 fn what_the_create_cannot_carry_is_left_for_the_calls_after_it() {
     let definition = media();
@@ -963,4 +1001,108 @@ fn a_definition_built_another_way_cannot_name_a_property_in_the_body_of_any_othe
         found.contains(&pair("bad-expression", "order.fixed./note")),
         "{found:?}"
     );
+}
+
+// ------------------------------------------------- only in the calls it is allowed in
+
+/// A follow-up call of the update target `main`, with `$property.scoringConfiguration` in its params.
+fn follow_up_naming_a_property() -> ThenDef {
+    ThenDef {
+        op: SIGNAL_UPDATE.to_owned(),
+        params: vec![
+            (
+                "scoringConfigurationId".to_owned(),
+                ParamValue::Property("scoringConfiguration".to_owned()),
+            ),
+            ("signalName".to_owned(), ParamValue::Literal(json!("x"))),
+        ],
+        body: BodyKind::Json,
+        fixed: Vec::new(),
+        failed: None,
+    }
+}
+
+/// A wait of the update target `main`, with `$property.scoringConfiguration` in its params.
+fn wait_naming_a_property() -> WaitDef {
+    WaitDef {
+        op:
+            "GET apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}"
+                .to_owned(),
+        params: vec![(
+            "scoringConfigurationId".to_owned(),
+            ParamValue::Property("scoringConfiguration".to_owned()),
+        )],
+        operation: "/scoringConfiguration/id".to_owned(),
+        param: "scoringConfigurationId".to_owned(),
+        done: "/scoringConfiguration/id".to_owned(),
+        failed: None,
+    }
+}
+
+/// The fifteenth reading's finding 6 (`r6a`): the contract check let `$property.<name>` stand in the
+/// `params` of the follow-up call of an update target, because the check asked whether the place
+/// began with `update.`, and `update.main.then` does. Loading refuses it there; only a definition
+/// built another way gets as far as this check.
+#[test]
+fn a_definition_built_another_way_cannot_name_a_property_in_the_params_of_an_update_targets_follow_up()
+ {
+    let mut definition = signal();
+    definition.update[0].1.then = Some(Box::new(follow_up_naming_a_property()));
+    let found = problems(&definition);
+    assert!(
+        found.contains(&pair(
+            "bad-expression",
+            "update.main.then.params.scoringConfigurationId"
+        )),
+        "{found:?}"
+    );
+    // The create's follow-up is no place for it either, and was never accepted.
+    let mut definition = signal();
+    if let Some(create) = definition.create.as_mut() {
+        create.then = Some(Box::new(follow_up_naming_a_property()));
+    }
+    let found = problems(&definition);
+    assert!(
+        found.contains(&pair(
+            "bad-expression",
+            "create.then.params.scoringConfigurationId"
+        )),
+        "{found:?}"
+    );
+}
+
+/// The same finding (`r6b`), for the `wait` of an update target.
+#[test]
+fn a_definition_built_another_way_cannot_name_a_property_in_the_params_of_an_update_targets_wait() {
+    let mut definition = signal();
+    definition.update[0].1.wait = Some(Box::new(wait_naming_a_property()));
+    let found = problems(&definition);
+    assert!(
+        found.contains(&pair(
+            "bad-expression",
+            "update.main.wait.params.scoringConfigurationId"
+        )),
+        "{found:?}"
+    );
+    let mut definition = signal();
+    if let Some(create) = definition.create.as_mut() {
+        create.wait = Some(Box::new(wait_naming_a_property()));
+    }
+    let found = problems(&definition);
+    assert!(
+        found.contains(&pair(
+            "bad-expression",
+            "create.wait.params.scoringConfigurationId"
+        )),
+        "{found:?}"
+    );
+}
+
+/// The check says the same of the one place it is allowed (the target's own `params`) as before, so
+/// the exact match does not take that away: the definitions that name a property there load and
+/// pass.
+#[test]
+fn the_params_of_the_update_target_itself_still_take_a_property() {
+    assert_eq!(problems(&signal()), []);
+    assert_eq!(problems(&media()), []);
 }

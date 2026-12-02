@@ -197,7 +197,10 @@ fn lists_metadata_with_cursor_paging_and_suggests_a_readable_label() {
     );
     let response = json!({"dashboards": [metadata()], "nextPageToken": "page-two"});
     let item = &response.pointer(&list.items).unwrap()[0];
-    assert_eq!(item.pointer(&list.id).unwrap(), "dashboard-123");
+    assert_eq!(
+        item.pointer(list.id.as_pointer().unwrap()).unwrap(),
+        "dashboard-123"
+    );
     assert_eq!(
         response.pointer(&list.page.as_ref().unwrap().next).unwrap(),
         "page-two"
@@ -269,7 +272,12 @@ fn list_excludes_deleted_dashboards_but_keeps_active_and_missing_lifecycle_state
         .unwrap()
         .iter()
         .filter(|item| list_item_matches(list, item, &[]).unwrap())
-        .map(|item| item.pointer(&list.id).unwrap().as_str().unwrap())
+        .map(|item| {
+            item.pointer(list.id.as_pointer().unwrap())
+                .unwrap()
+                .as_str()
+                .unwrap()
+        })
         .collect();
     assert_eq!(ids, ["active", "missing-state"]);
 }

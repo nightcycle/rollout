@@ -3,53 +3,69 @@
 kind: customSignal
 section: customSignals
 parent: scoringConfiguration
-id: label
-example-label: skill
 
-# The label is the signal's name, which is its ID. Roblox lists the signals inside each scoring configuration, as a map keyed by name.
+# A signal is the signal of its configuration, and Roblox does not say a name is unique across configurations, so the
+# label is the project's own. `rollout import` suggests the signal's name, and numbers a second one of the same name
+# (`skill`, `skill2`).
+label:
+  from: item:/signalName
+
+# Roblox lists the signals inside each scoring configuration, as a map keyed by name. A signal's ID is its
+# configuration's ID and its name joined by `/`, so that two configurations may hold a signal of one name and each is its
+# own item. The list keeps the configuration's ID and the name, the key of the member, as fields of each signal.
 list:
   op: GET apis/matchmaking-api/v1/matchmaking/scoring-configurations/{universeId}
   params: { universeId: $experience.id }
   groups: /scoringConfigurations
   items: /customSignals
-  keep: { scoringConfiguration: /id }
-  id: $key
+  keep: { scoringConfiguration: /id, signalName: $key }
+  id: [/scoringConfiguration, $key]
 
 # No operation reads one signal, so there is no `read` and every property reads from `item`.
 
+# The create answers with the whole configuration, which does not say which signal is the new one, so the new signal's
+# ID is made of the project's values, the same two pieces the list's ID is made of.
 create:
   op: POST apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}/signals
   params: { scoringConfigurationId: $property.scoringConfiguration }
   body: json
-  fixed: { /signalConfiguration/name: $id }
+  id: [$property.scoringConfiguration, $property.name]
 
 update:
   main:
     op: PATCH apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}/signals/{signalName}
-    params: { scoringConfigurationId: $property.scoringConfiguration, signalName: $id }
+    params: { scoringConfigurationId: $property.scoringConfiguration, signalName: $property.name }
     body: json
     # The document does not say what an update does to a field it leaves out, and the other matchmaking updates replace the whole item.
     whole: true
     # Seen live on 2026-12-02: an update with no `scoringConfigurationId` in its body was refused (`Value cannot be
     # null`), and the same body with it was accepted. It is the configuration the signal is in, which the item has
-    # and a signal cannot change, so it is the item's value and never the project's.
-    fixed: { /scoringConfigurationId: $property.scoringConfiguration, /signalConfiguration/name: $id }
+    # and a signal cannot change, so it is the item's value and never the project's. The name is the item's too.
+    fixed: { /scoringConfigurationId: $property.scoringConfiguration, /signalConfiguration/name: $property.name }
 
 remove:
   op: DELETE apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}/signals/{signalName}
-  params: { scoringConfigurationId: $property.scoringConfiguration, signalName: $id }
+  params: { scoringConfigurationId: $property.scoringConfiguration, signalName: $property.name }
   body: none
   caution: "Roblox's document does not say whether a deleted custom signal can be recovered."
 
 properties:
   # The ID of the scoring configuration the signal is in. It is in the path of every call, in the body of the create
   # (the project's value) and in the body of the update (the item's own: see `update.main.fixed`), and it cannot change.
-  # Seen live on 2026-12-02: made with the create, and read back from the list.
+  # With the name it makes the signal's ID. Seen live on 2026-12-02: made with the create, and read back from the list.
   scoringConfiguration:
     verified: verified
     type: string
     read: item:/scoringConfiguration
     write: create:/scoringConfigurationId
+  # The signal's name, which is the key of its member in the configuration's map (the list keeps it as `signalName`: the
+  # member's own `name` field is not relied on). It is in the path of the update and the removal, and in the body of the
+  # create and the update, and Roblox has no call that changes it: a changed name is a new signal, so it is a replacement.
+  name:
+    type: string
+    read: item:/signalName
+    write: create:/signalConfiguration/name
+    recreate: true
   # Seen live on 2026-12-02, for a player-numerical signal: made, and its type read back. A change of type, and the
   # fields of the other types, were not tried.
   type:
