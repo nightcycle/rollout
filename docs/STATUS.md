@@ -73,7 +73,7 @@ The live results are in `docs/09-verification.md`.
 | What happens to a removed pass, product or badge? | Nothing now. Built to the recommendation, and run live: a pass or product is taken off sale, a badge is disabled, and each is dropped from state. | open question 5 |
 | Where does the cookie come from? | M6 | open question 4 |
 
-The owner removed the `ROBLOSECURITY` repository secret on 2026-12-01 (18:41), after being told that Roblox ties a cookie to a region: the nightly check will read what the API key can.
+The owner removed the `ROBLOSECURITY` repository secret on 2026-12-01 (seen gone at 18:53), after being told that Roblox ties a cookie to a region: the nightly check will read what the API key can.
 
 Answered on 2026-12-01: the director may write to the sandbox ("yes, write to the sandbox"); a cryptography dependency may be added; a second account was named for the translator step, which then passed; **rollout stays away from anything undocumented** ("that will likely change / break without warning"), so the calls Mantle used for the source language's icon and thumbnails will not be tried, and those stay read and import only; and a pull request from `dev` to `main` was opened at 17:07, with `dev` pushed as far as `37d1214`. The `universe.localization:read` scope needs no answer: Roblox's own catalog of scopes has no such scope, so no key can have it, and rollout reads those with the cookie.
 
