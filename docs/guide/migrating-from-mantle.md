@@ -10,7 +10,7 @@ rollout is early: its first live writes ran under supervision in one sandbox exp
 
 ### One environment
 
-Build and install rollout as described in [Getting started](getting-started.md#1-build-rollout). Set `ROLLOUT_API_KEY` for the experience; Mantle's `MANTLE_OPEN_CLOUD_API_KEY` variable is not read by rollout. Set `ROBLOSECURITY` as well if you manage cookie-only settings, such as genre or avatar type; rollout does not get the cookie from Studio. See [Authentication](authentication.md).
+Install rollout as described in [Getting started](getting-started.md#1-install-rollout). Set `ROLLOUT_API_KEY` for the experience; Mantle's `MANTLE_OPEN_CLOUD_API_KEY` variable is not read by rollout. Set `ROBLOSECURITY` as well if you manage cookie-only settings, such as genre or avatar type; rollout does not get the cookie from Studio. See [Authentication](authentication.md).
 
 Find the universe ID of the experience Mantle deployed to this environment. The examples call the test environment `staging`; use your own environment name in the Mantle command. Mantle's outputs include the universe ID at `experience_singleton.experience.assetId`; the start place ID is a different number:
 

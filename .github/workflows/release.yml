@@ -1,5 +1,12 @@
 # Builds release archives for supported targets and publishes a draft GitHub
 # release with SHA256SUMS for a tagged version.
+#
+# The archives are made for Rokit (rojo-rbx/rokit), which picks a release's asset by the operating
+# system and architecture in its name and takes the executable named like the tool out of it: keep
+# `rollout-<version>-<os>-<arch>.zip` (os: windows, macos, linux; arch: x86_64, aarch64) with the
+# binary at the archive's root. Rokit finds only a published release that is not a prerelease, so the
+# draft this makes is published by hand once it has been looked at.
+#
 # Note: this workflow has not been run yet.
 
 name: Release
@@ -81,6 +88,9 @@ jobs:
       - name: README coverage table is up to date
         shell: bash
         run: cargo xtask coverage --check
+      - name: Resource reference is up to date
+        shell: bash
+        run: cargo xtask reference --check
 
   build:
     name: Build (${{ matrix.target }})
@@ -95,7 +105,8 @@ jobs:
             os: windows
             arch: x86_64
           - target: x86_64-apple-darwin
-            runner: macos-13
+            # GitHub retired macos-13; macos-15-intel is its Intel macOS runner now.
+            runner: macos-15-intel
             os: macos
             arch: x86_64
           - target: aarch64-apple-darwin
