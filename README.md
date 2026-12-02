@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-24 kinds, 180 properties: 101 documented, 24 probed, 55 verified, 2 in doubt.
+26 kinds, 204 properties: 125 documented, 24 probed, 55 verified, 5 in doubt.
 
 #### `experience`
 
@@ -92,7 +92,10 @@ Can be updated. rollout cannot list this kind. rollout cannot create one. Removi
 | `archived` | boolean | 🍪 | 🍪 | 🍪 | probed |
 | `teamCreate` | boolean | ✅ | ✅ | ✅ | probed |
 | `sourceLanguage` | string | 🍪 | 🍪 | ✅ | documented |
+| `sourceLanguageName` | string | ❌ | 🍪 | ❌ | documented |
+| `sourceLanguageNativeName` | string | ❌ | 🍪 | ❌ | documented |
 | `icon` | file | ✅ | ✅ | ❌ | documented |
+| `iconModeration` | enum | ❌ | ✅ | ❌ | documented |
 
 #### `places`
 
@@ -301,9 +304,12 @@ Can be created and updated. rollout cannot list this kind. Removing one only dro
 | `description` | string | ✅ | ✅ | ✅ | verified |
 | `creator.user` | string | ✅ | ✅ | ✅ (at creation) | documented |
 | `creator.group` | string | ✅ | ✅ | ✅ (at creation) | documented |
+| `creator.experience` | string | ✅ | ✅ | ✅ (at creation) | documented, in doubt |
 | `file` | file | ✅ | ✅ | ✅ | documented, in doubt |
 | `state` | enum | ✅ | ✅ | ✅ | verified |
+| `published` | boolean | ✅ | ✅ | ✅ | documented, in doubt |
 | `moderation` | enum | ❌ | ✅ | ❌ | documented |
+| `revisionTime` | time | ❌ | ✅ | ❌ | documented |
 
 #### `configs`
 
@@ -392,13 +398,48 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
 | `image` | file | ✅ | ✅ | ✅ | documented |
+| `moderation` | enum | ❌ | ✅ | ❌ | documented |
+
+#### `locales`
+
+Can be listed and created. rollout cannot update one. Removing one calls Roblox, then drops it from state.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `name` | string | ❌ | 🍪 | ❌ | documented |
+
+#### `groupEvents`
+
+Can be listed, created and updated. Removing one calls Roblox, then drops it from state.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `groupId` | integer | ✅ | ✅ | ✅ (at creation) | documented, in doubt |
+| `title` | string | ✅ | ✅ | ✅ | documented |
+| `subtitle` | string | ✅ | ✅ | ✅ | documented |
+| `description` | string | ✅ | ✅ | ✅ | documented |
+| `tagline` | string | ✅ | ✅ | ✅ | documented |
+| `startTime` | time | ✅ | ✅ | ✅ | documented |
+| `endTime` | time | ✅ | ✅ | ✅ | documented |
+| `visibility` | enum | ✅ | ✅ | ✅ | documented |
+| `featuringStatus` | enum | ✅ | ✅ | ✅ | documented |
+| `placeId` | integer | ✅ | ✅ | ✅ | documented |
+| `categories` | json | ✅ | ✅ | ✅ | documented |
+| `thumbnails` | json | ✅ | ✅ | ✅ | documented |
+| `displayTitle` | string | ❌ | ✅ | ❌ | documented |
+| `displaySubtitle` | string | ❌ | ✅ | ❌ | documented |
+| `displayDescription` | string | ❌ | ✅ | ❌ | documented |
+| `allThumbnailsCreated` | boolean | ❌ | ✅ | ❌ | documented |
 
 **Write-only.** `secrets.value` is sealed: Roblox never returns the value, so it is never read, compared or imported. It is encrypted with the experience's public key and sent when the item is created, and afterwards only when `--rewrite` names it.
 
 **In doubt.**
 
 - `scoringConfigurations.customSignalWeights`: Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried.
+- `assets.creator.experience`: Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience.
 - `assets.file`: Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.
+- `assets.published`: Roblox's document describes `published` as whether to publish the version a request creates, and says to set it to true when a Place's content is updated; it does not say that a request which changes no content publishes the current revision, or that false withdraws it.
+- `groupEvents.groupId`: Roblox's document says a create without groupId is hosted by the authenticated user, and gives for a create the error `Caller lacks permission or quota is exhausted`; it does not say what permission in the group the caller needs, or whether an API key can host an event for a group.
 
 <!-- coverage:end -->
 

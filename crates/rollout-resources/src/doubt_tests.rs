@@ -99,9 +99,16 @@ fn a_patch_can_add_a_doubt_and_a_null_removes_it() {
 fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     let file = "Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.";
     let custom = "Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried.";
+    // The three after those are from Roblox's document alone, not from a live write.
+    let experience = "Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience.";
+    let published = "Roblox's document describes `published` as whether to publish the version a request creates, and says to set it to true when a Place's content is updated; it does not say that a request which changes no content publishes the current revision, or that false withdraws it.";
+    let group = "Roblox's document says a create without groupId is hosted by the authenticated user, and gives for a create the error `Caller lacks permission or quota is exhausted`; it does not say what permission in the group the caller needs, or whether an API key can host an event for a group.";
     let expected = [
         ("asset", "file", file),
         ("scoringConfiguration", "customSignalWeights", custom),
+        ("asset", "creator.experience", experience),
+        ("asset", "published", published),
+        ("groupEvent", "groupId", group),
     ];
     for (kind, property, sentence) in expected {
         let definition = builtin_definition(kind).unwrap().unwrap();
@@ -136,12 +143,14 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
         }
     }
     // What is left: the asset's file, and the scoring configuration's custom weights, seen only
-    // empty. A secret's domain has a caution instead: it is sent with the value.
+    // empty, and three that the document alone puts in doubt: an asset's creator experience and
+    // its publication, and the group that hosts an event. A secret's domain has a caution
+    // instead: it is sent with the value.
     let count: usize = builtin()
         .unwrap()
         .iter()
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    assert_eq!(count, 2);
+    assert_eq!(count, 5);
 }

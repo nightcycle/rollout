@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-fn kinds() -> [&'static str; 24] {
+fn kinds() -> [&'static str; 26] {
     [
         "experience",
         "place",
@@ -31,6 +31,8 @@ fn kinds() -> [&'static str; 24] {
         "plugin",
         "dashboard",
         "icon",
+        "locale",
+        "groupEvent",
     ]
 }
 
@@ -384,7 +386,10 @@ fn property_names_match_the_brief() {
         "archived",
         "teamCreate",
         "sourceLanguage",
+        "sourceLanguageName",
+        "sourceLanguageNativeName",
         "icon",
+        "iconModeration",
     ] {
         experience.push(tail.to_owned());
     }

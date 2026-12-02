@@ -1,4 +1,4 @@
-# A scheduled event of an experience, shown to players.
+# A scheduled event of an experience, shown to players, that no group hosts (those are `groupEvents`).
 # The format is documented in docs/13-resource-definitions.md.
 kind: event
 section: events
@@ -14,6 +14,8 @@ list:
   items: /gameEvents
   id: /id
   page: { param: pageToken, next: /nextPageToken }
+  # An event hosted by a group is a `groupEvents` item. A missing host stays here.
+  except: { /host/hostType: group }
 
 read:
   main:

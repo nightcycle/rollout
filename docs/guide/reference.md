@@ -113,7 +113,10 @@ experience:
 | `archived` | boolean |  |  | needs a cookie to read; needs a cookie to write |
 | `teamCreate` | boolean |  |  |  |
 | `sourceLanguage` | string |  |  | needs a cookie to read; caution: Roblox's document lists, among this change's errors, a failure to disable automatic translation status for languages, which suggests the change turns automatic translation off. |
+| `sourceLanguageName` | string |  |  | read-only; needs a cookie to read |
+| `sourceLanguageNativeName` | string |  |  | read-only; needs a cookie to read |
 | `icon` | file | `png` |  | read-only; Roblox leaves it out while unset |
+| `iconModeration` | enum | `approved`, `pendingReview`, `unavailable`, `rejected`, `error` |  | read-only |
 
 ## `places`
 
@@ -288,7 +291,7 @@ notifications:
 
 ## `events`
 
-A scheduled event of an experience, shown to players.
+A scheduled event of an experience, shown to players, that no group hosts (those are `groupEvents`).
 
 The label is your choice. `rollout import` derives a label from `main` at `/title`, in lower camel case.
 
@@ -583,8 +586,10 @@ assets:
     creator:
       user: "..."
       group: "..."
+      experience: "..."
     file: "assets/example.bin"
     state: active
+    published: true
 ```
 
 | Property | Type | Values | Default | Notes |
@@ -594,9 +599,12 @@ assets:
 | `description` | string |  | `""` | Roblox leaves it out while unset |
 | `creator.user` | string |  |  | set at creation only; Roblox leaves it out while unset |
 | `creator.group` | string |  |  | set at creation only; Roblox leaves it out while unset |
+| `creator.experience` | string |  |  | set at creation only; in doubt: Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience. |
 | `file` | file |  |  | in doubt: Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way. |
 | `state` | enum | `active`, `archived` |  |  |
+| `published` | boolean |  |  | in doubt: Roblox's document describes `published` as whether to publish the version a request creates, and says to set it to true when a Place's content is updated; it does not say that a request which changes no content publishes the current revision, or that false withdraws it. |
 | `moderation` | enum | `reviewing`, `rejected`, `approved` |  | read-only |
+| `revisionTime` | time |  |  | read-only |
 
 ## `configs`
 
@@ -813,6 +821,74 @@ icons:
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
 | `image` | file | `png` |  |  |
+| `moderation` | enum | `approved`, `pendingReview`, `unavailable`, `rejected`, `error` |  | read-only |
+
+## `locales`
+
+A locale the experience is offered in, beside its languages.
+
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `es_mx`.
+
+`rollout import` can discover items of this kind.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`PATCH gameinternationalization/v1/supported-languages/games/{gameId}`), then drops it from state.
+rollout does not manage the order of items.
+
+```yaml
+locales:
+  es_mx: {}
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `name` | string |  |  | read-only; needs a cookie to read |
+
+## `groupEvents`
+
+A scheduled event of an experience, shown to players, hosted by a group.
+
+The label is your choice. `rollout import` derives a label from `main` at `/title`, in lower camel case.
+
+`rollout import` can discover items of this kind.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`DELETE apis/virtual-events/v3/game-events/{eventId}`), then drops it from state.
+rollout does not manage the order of items.
+
+```yaml
+groupEvents:
+  example:
+    groupId: 1
+    title: "..."
+    subtitle: "..."
+    description: "..."
+    tagline: "..."
+    startTime: "2026-01-01T00:00:00Z"
+    endTime: "2026-01-01T00:00:00Z"
+    visibility: private
+    featuringStatus: enabled
+    placeId: 1
+    categories: {}
+    thumbnails: {}
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `groupId` | integer |  |  | set at creation only; in doubt: Roblox's document says a create without groupId is hosted by the authenticated user, and gives for a create the error `Caller lacks permission or quota is exhausted`; it does not say what permission in the group the caller needs, or whether an API key can host an event for a group. |
+| `title` | string |  |  |  |
+| `subtitle` | string |  |  |  |
+| `description` | string |  |  |  |
+| `tagline` | string |  |  |  |
+| `startTime` | time |  |  |  |
+| `endTime` | time |  |  |  |
+| `visibility` | enum | `private`, `public`, `moderated` (read-only) |  |  |
+| `featuringStatus` | enum | `enabled`, `disabled` |  |  |
+| `placeId` | integer |  |  |  |
+| `categories` | json |  |  | a whole value: lists and maps are compared and written as one piece |
+| `thumbnails` | json |  |  | a whole value: lists and maps are compared and written as one piece |
+| `displayTitle` | string |  |  | read-only |
+| `displaySubtitle` | string |  |  | read-only |
+| `displayDescription` | string |  |  | read-only |
+| `allThumbnailsCreated` | boolean |  |  | read-only |
 
 ## Not in this page
 

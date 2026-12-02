@@ -131,14 +131,15 @@ fn the_shape_identifies_icons_by_language_and_excludes_the_source_language() {
 }
 
 #[test]
-fn the_image_is_the_only_property_and_has_both_create_and_update_writes() {
+fn the_image_is_the_only_written_property_and_has_both_create_and_update_writes() {
     let definition = icon();
     let names: Vec<&str> = definition
         .properties
         .iter()
         .map(|(n, _)| n.as_str())
         .collect();
-    assert_eq!(names, ["image"]);
+    // The moderation state is the other, and is only reported.
+    assert_eq!(names, ["image", "moderation"]);
     for (name, property) in &definition.properties {
         assert!(
             property.read_only || !property.write.is_empty(),
@@ -228,7 +229,10 @@ fn label_and_observation_use_the_language_and_image_identity_of_the_list_item() 
     let mut warnings = Warnings::new();
     assert_eq!(
         observe(&definition, &sources, "icons.es", &mut warnings),
-        [("image".to_owned(), Observed::Known(json!("200")))]
+        [
+            ("image".to_owned(), Observed::Known(json!("200"))),
+            ("moderation".to_owned(), Observed::Known(json!("approved"))),
+        ]
     );
     assert!(warnings.is_empty());
 }
@@ -244,7 +248,10 @@ fn a_missing_or_malformed_image_identity_is_unknown_with_a_warning() {
         let mut warnings = Warnings::new();
         assert_eq!(
             observe(&icon(), &sources(value), "icons.es", &mut warnings),
-            [("image".to_owned(), Observed::Unknown)]
+            [
+                ("image".to_owned(), Observed::Unknown),
+                ("moderation".to_owned(), Observed::Known(json!("approved"))),
+            ]
         );
         assert_eq!(warnings.len(), 1);
         assert_eq!(warnings.iter().next().unwrap().pointer, "/imageId");

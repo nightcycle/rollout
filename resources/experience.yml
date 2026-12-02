@@ -312,6 +312,15 @@ properties:
     read: language:/languageCode
     write: sourceLanguage:/
     caution: "Roblox's document lists, among this change's errors, a failure to disable automatic translation status for languages, which suggests the change turns automatic translation off."
+  # The source language's name, and its name in that language, as Roblox gives them.
+  sourceLanguageName:
+    type: string
+    read: language:/name
+    read-only: true
+  sourceLanguageNativeName:
+    type: string
+    read: language:/nativeName
+    read-only: true
   # Read only. Seen live on 2026-12-01: Roblox refused the upload of the icon for the source
   # language with `You can't update translations for source language`, and its document has no
   # other upload for the source language. A write that is known to be refused is not offered; a
@@ -330,3 +339,14 @@ properties:
         params: { gameId: $id }
         location: /data/[languageCode=$context.language]/imageUrl
         lossy: true
+  # Whether Roblox has approved the icon, from the same list.
+  iconModeration:
+    type: enum
+    read: icons:/data/[languageCode=$context.language]/state
+    read-only: true
+    values:
+      - { name: approved, wire: Approved }
+      - { name: pendingReview, wire: PendingReview }
+      - { name: unavailable, wire: UnAvailable }
+      - { name: rejected, wire: Rejected }
+      - { name: error, wire: Error }

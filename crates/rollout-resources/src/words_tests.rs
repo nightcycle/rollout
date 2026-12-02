@@ -381,7 +381,18 @@ fn the_built_in_events_moderated_visibility_is_the_one_read_only_value() {
             _ => None,
         })
         .sum();
-    assert_eq!(others, 1);
+    // The events a group hosts have the same visibility, with the same one value.
+    let group = kind("groupEvent");
+    let PropertyKind::Enum { values } = &group.property("visibility").unwrap().kind else {
+        panic!("expected an enum");
+    };
+    let read_only: Vec<&str> = values
+        .iter()
+        .filter(|v| v.read_only)
+        .map(|v| v.name.as_str())
+        .collect();
+    assert_eq!(read_only, ["moderated"]);
+    assert_eq!(others, 2);
 }
 
 // ------------------------------------------------------------------------------- part 3

@@ -247,7 +247,9 @@ fn observe_reads_every_property_from_one_asset() {
             "displayName": "Logo",
             "description": "The logo",
             "assetType": "Decal",
-            "creationContext": { "creator": { "userId": "42", "groupId": null } },
+            "creationContext": {
+                "creator": { "userId": "42", "groupId": null, "experienceId": null }
+            },
             "moderationResult": { "moderationState": "Approved" },
             "state": "Archived",
             "isPublished": true
@@ -264,9 +266,15 @@ fn observe_reads_every_property_from_one_asset() {
             ("description".to_owned(), Observed::Known(json!("The logo"))),
             ("creator.user".to_owned(), Observed::Known(json!("42"))),
             ("creator.group".to_owned(), Observed::Absent),
+            ("creator.experience".to_owned(), Observed::Absent),
             ("file".to_owned(), Observed::Known(json!("4"))),
             ("state".to_owned(), Observed::Known(json!("archived"))),
+            ("published".to_owned(), Observed::Known(json!(true))),
             ("moderation".to_owned(), Observed::Known(json!("approved"))),
+            (
+                "revisionTime".to_owned(),
+                Observed::Known(json!("2026-01-01T00:00:00Z"))
+            ),
         ]
     );
 }
@@ -278,8 +286,9 @@ fn only_the_fields_the_spec_marks_nullable_may_be_missing() {
         "main",
         json!({
             "revisionId": "4", "displayName": "Logo", "assetType": "Model",
-            "creationContext": { "creator": { "groupId": "9" } },
-            "moderationResult": { "moderationState": "Reviewing" }, "state": "Active"
+            "creationContext": { "creator": { "groupId": "9", "experienceId": null } },
+            "moderationResult": { "moderationState": "Reviewing" }, "state": "Active",
+            "isPublished": false, "revisionCreateTime": null
         }),
     );
     let mut warnings = Warnings::new();

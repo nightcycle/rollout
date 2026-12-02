@@ -53,3 +53,14 @@ properties:
         location: /location
       - url: item:/imageUrl
         lossy: true
+  # Whether Roblox has approved the image.
+  moderation:
+    type: enum
+    read: item:/state
+    read-only: true
+    values:
+      - { name: approved, wire: Approved }
+      - { name: pendingReview, wire: PendingReview }
+      - { name: unavailable, wire: UnAvailable }
+      - { name: rejected, wire: Rejected }
+      - { name: error, wire: Error }

@@ -125,7 +125,7 @@ Changing the setting does not move existing state. Run `rollout state push --env
 
 ## Sections and properties
 
-Each section holds one kind of resource. There are twenty-four built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip in the sandbox on 2026-12-01 as `verified`; the rest remain `documented` or `probed`.
+Each section holds one kind of resource. There are twenty-six built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip in the sandbox on 2026-12-01 as `verified`; the rest remain `documented` or `probed`.
 
 There are two shapes of section.
 
@@ -197,7 +197,7 @@ For most kinds, rollout finds a resource by state, which records the ID each lab
 - **Renaming a label is a remove plus a create.** If you change `vip` to `vipPass`, plan shows `- passes.vip (remove)` and `+ passes.vipPass (create)`. Apply would take the old pass off sale and make a second one. To rename a label without that, run `rollout state mv passes.vip passes.vipPass --env <name>` and rename it in the file too; see [State](state.md).
 - **Choose labels that are valid names in Luau**, such as `vip` or `fiftyCoins`. Import makes labels in lower camel case from the Roblox name. A label with other characters works, but is awkward in the module that `rollout outputs --format luau` writes.
 
-Some kinds use the label itself as the Roblox ID (`id: label` in their definitions): a config repository under `configs`, a language under `languages`, a translation under `translations`, and the users, groups and group roles who may translate, under `translators`, `translatorGroups` and `translatorGroupRoles`. Use the repository's exact name, such as `InExperienceConfig`, the language code, such as `es`, or the numeric ID of the user, group or role, such as `156`. These are Roblox names, not labels you can freely rename. rollout finds them by that name, whatever state holds: a language, a translation or a translator is looked up in its filtered list, and a config is read by its repository name, with a 404 planning its first publish. `rollout import` reads a config repository you have named in the file. `rollout state bind` accepts only the label itself as the ID for these kinds, and `rollout state mv` refuses them. Because the label is the ID, a label that cannot be one (`alice` under `translators`, which takes a numeric ID) is shown in the plan as a skip with the reason, and nothing is planned for it.
+Some kinds use the label itself as the Roblox ID (`id: label` in their definitions): a config repository under `configs`, a language under `languages`, a locale under `locales`, a translation under `translations`, and the users, groups and group roles who may translate, under `translators`, `translatorGroups` and `translatorGroupRoles`. Use the repository's exact name, such as `InExperienceConfig`, the language or locale code, such as `es` or `es_mx`, or the numeric ID of the user, group or role, such as `156`. These are Roblox names, not labels you can freely rename. rollout finds them by that name, whatever state holds: a language, a locale, a translation or a translator is looked up in its filtered list, and a config is read by its repository name, with a 404 planning its first publish. `rollout import` reads a config repository you have named in the file. `rollout state bind` accepts only the label itself as the ID for these kinds, and `rollout state mv` refuses them. Because the label is the ID, a label that cannot be one (`alice` under `translators`, which takes a numeric ID) is shown in the plan as a skip with the reason, and nothing is planned for it.
 
 ```yaml
 languages:
@@ -208,7 +208,7 @@ translations:
     description: Corre por el puerto.
 ```
 
-The translation's code must be a language the experience supports. The source language belongs to the experience itself: set `experience.sourceLanguage`, and use the start place's `name` and `description` for its text. Do not put the source language under `languages` or `translations`. Both lists exclude it, so naming it there would plan a create on every run. Import preserves language codes exactly. State still records these items when imported, created or first updated, so removing a recorded item from the file is noticed.
+The translation's code must be a language the experience supports. The source language belongs to the experience itself: set `experience.sourceLanguage`, and use the start place's `name` and `description` for its text. Do not put the source language under `languages` or `translations`. Both lists exclude it, so naming it there would plan a create on every run. Roblox lists languages and locales together and tells them apart by type, so a locale goes under `locales`, and a code that is both a language and a locale is one item under each. A locale is not the source language and has no automatic-translation settings in rollout. Import preserves language and locale codes exactly. State still records these items when imported, created or first updated, so removing a recorded item from the file is noticed.
 
 ## Configs and thumbnails
 
@@ -252,6 +252,7 @@ What removal does depends on the kind. This is taken from the `remove` key of ea
 | `notifications` | Calls Roblox to archive the notification, then drops it from state. |
 | `secrets` | Calls Roblox to delete the secret, then drops it from state. |
 | `events` | Calls Roblox to delete the event, then drops it from state. |
+| `groupEvents` | Calls Roblox to delete the event, then drops it from state. The event is gone for good, as with `events`. |
 | `playerAttributes` | Calls Roblox to delete the attribute, then drops it from state. |
 | `serverAttributes` | Calls Roblox to delete the attribute, then drops it from state. |
 | `scoringConfigurations` | Calls Roblox to delete the configuration, then drops it from state. |
@@ -261,11 +262,12 @@ What removal does depends on the kind. This is taken from the `remove` key of ea
 | `assets` | Drops the label from state. The asset stays on Roblox; set its `state: archived` to archive it explicitly. |
 | `configs` | Drops the label from state. The published config and its draft stay on Roblox. |
 | `languages` | Calls Roblox with the cookie to remove the supported language, then drops it from state; seen live for Spanish on 2026-12-01. Whether this also deletes translations is untested: the translation was removed first. |
+| `locales` | Calls Roblox with the cookie to remove the supported locale, then drops it from state. Not tried live: Roblox's document does not say whether this also deletes translations. |
 | `translations` | Sets `name` and `description` to empty strings. Roblox removed the row live on 2026-12-01, but rollout kept its binding and offered removal again. `rollout state unbind translations.<code> --env <name>` clears the binding. |
 
 Where it says delete, the item is gone from Roblox. Read the plan's `-` lines before you answer `yes`.
 
-Once an item is dropped from state, a label with the same name in your file would be a create again for a kind whose ID comes from state. Configs, languages, translations and translators are looked up by their Roblox names or IDs instead.
+Once an item is dropped from state, a label with the same name in your file would be a create again for a kind whose ID comes from state. Configs, languages, locales, translations and translators are looked up by their Roblox names or IDs instead.
 
 ## Which sections can create
 

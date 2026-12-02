@@ -84,6 +84,8 @@ mod words_tests;
 mod write_tests;
 
 #[cfg(test)]
+mod kinds_asset_metadata_tests;
+#[cfg(test)]
 mod kinds_asset_tests;
 #[cfg(test)]
 mod kinds_config_tests;
@@ -92,15 +94,21 @@ mod kinds_dashboard_tests;
 #[cfg(test)]
 mod kinds_events_tests;
 #[cfg(test)]
+mod kinds_group_event_tests;
+#[cfg(test)]
 mod kinds_icon_tests;
 #[cfg(test)]
 mod kinds_l10n_tests;
+#[cfg(test)]
+mod kinds_locale_tests;
 #[cfg(test)]
 mod kinds_media_tests;
 #[cfg(test)]
 mod kinds_ops_tests;
 #[cfg(test)]
 mod kinds_plugin_tests;
+#[cfg(test)]
+mod kinds_report_fields_tests;
 #[cfg(test)]
 mod kinds_translator_tests;
 #[cfg(test)]

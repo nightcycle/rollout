@@ -424,13 +424,15 @@ fn clean_experience() -> RoutedTransport {
         Method::Get,
         "/source-language/games/100",
         200,
-        json!({"languageCode": PRIVATE}),
+        json!({"languageCode": PRIVATE, "name": PRIVATE, "nativeName": PRIVATE}),
     );
     transport.route_json(
         Method::Get,
         "/game-icon/games/100",
         200,
-        json!({"data": [{"languageCode": PRIVATE, "imageId": ITEM_ID}]}),
+        json!({"data": [{
+            "languageCode": PRIVATE, "imageId": ITEM_ID, "imageUrl": PRIVATE, "state": "Approved"
+        }]}),
     );
     transport.route_json(
         Method::Get,
@@ -502,7 +504,7 @@ fn clean_experience_exits_zero_with_exact_text_and_reads_each_source_once() {
     assert!(result.err.is_empty());
     assert_eq!(
         result.out,
-        "rollout check: production (universe 100)\n\nexperience: 25 ok, 17 unset\n\nResult: 0 kinds have fields that do not match (0 missing, 0 unreadable). 0 kinds could not be checked.\n"
+        "rollout check: production (universe 100)\n\nexperience: 28 ok, 17 unset\n\nResult: 0 kinds have fields that do not match (0 missing, 0 unreadable). 0 kinds could not be checked.\n"
     );
     assert_eq!(result.requests.len(), 6);
     assert_eq!(
@@ -1124,9 +1126,10 @@ fn local_state(project: &Project, environment: &str, bindings: &[(&str, &str)]) 
 fn asset_body() -> Value {
     json!({
         "assetType": "Model", "displayName": PRIVATE, "description": null,
-        "creationContext": {"creator": {"userId": PRIVATE, "groupId": null}},
+        "creationContext": {"creator": {"userId": PRIVATE, "groupId": null, "experienceId": null}},
         "revisionId": ITEM_ID, "state": "Active",
         "moderationResult": {"moderationState": "Approved"},
+        "isPublished": true, "revisionCreateTime": "2026-01-01T00:00:00Z",
     })
 }
 
@@ -1179,7 +1182,7 @@ fn state_bound_asset_is_read_by_id_with_exact_text() {
     assert_eq!(result.code, 0, "{}", result.err);
     assert_eq!(
         result.out,
-        "rollout check: production (universe 100)\n\nassets (1 read): 6 ok, 2 unset\n\nResult: 0 kinds have fields that do not match (0 missing, 0 unreadable). 0 kinds could not be checked.\n"
+        "rollout check: production (universe 100)\n\nassets (1 read): 8 ok, 3 unset\n\nResult: 0 kinds have fields that do not match (0 missing, 0 unreadable). 0 kinds could not be checked.\n"
     );
     assert_eq!(result.requests.len(), 1);
     assert!(
@@ -1206,7 +1209,7 @@ fn state_bound_assets_respect_limit_and_environment() {
         assets(&[ITEM_ID, ITEM_ID + 1]),
     );
     assert_eq!(result.code, 0);
-    assert!(result.out.contains("assets (1 of 2 read): 6 ok, 2 unset\n"));
+    assert!(result.out.contains("assets (1 of 2 read): 8 ok, 3 unset\n"));
     assert_eq!(result.requests.len(), 1);
     assert!(
         result.requests[0]
@@ -1255,7 +1258,7 @@ fn missing_state_bound_property_is_a_mismatch() {
     assert!(
         result
             .out
-            .contains("assets (1 read): 5 ok, 2 unset, 1 missing\n")
+            .contains("assets (1 read): 7 ok, 3 unset, 1 missing\n")
     );
     assert!(
         result
@@ -1434,7 +1437,7 @@ fn datastore_state_is_read_once_with_get_and_all_kind_sources_are_in_json() {
     let kinds = report["kinds"].as_array().unwrap();
     assert_eq!(kinds.len(), 3);
     for (kind, source, count) in [
-        ("asset", "state", 6),
+        ("asset", "state", 8),
         ("config", "project", 4),
         ("pass", "list", 6),
     ] {

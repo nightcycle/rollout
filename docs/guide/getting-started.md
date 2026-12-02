@@ -81,6 +81,8 @@ translatorGroupRoles: none
 plugins: none in state (Roblox cannot list these; adopt one with rollout state bind)
 dashboards: none
 icons: none
+locales: none
+groupEvents: none
 
 Files: 2 downloaded
   places.start.file -> assets/places/start/file.rbxl

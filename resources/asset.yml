@@ -186,6 +186,12 @@ properties:
     read: main:/creationContext/creator/groupId
     write: create:/request/creationContext/creator/groupId
     omitted-when-unset: true
+  # The third kind of creator, and like the other two fixed at creation.
+  creator.experience:
+    type: string
+    read: main:/creationContext/creator/experienceId
+    write: create:/request/creationContext/creator/experienceId
+    doubt: "Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience."
   # The spec documents updating content only for Models and Places.
   file:
     type: file
@@ -204,6 +210,13 @@ properties:
     values:
       - { name: active, wire: Active }
       - { name: archived, wire: Archived }
+  # Whether the current revision is published. It is read from `isPublished` and written to
+  # `published`, the document's two fields for it.
+  published:
+    type: boolean
+    read: main:/isPublished
+    write: [create:/request/published, main:/request/published]
+    doubt: "Roblox's document describes `published` as whether to publish the version a request creates, and says to set it to true when a Place's content is updated; it does not say that a request which changes no content publishes the current revision, or that false withdraws it."
   moderation:
     type: enum
     read: main:/moderationResult/moderationState
@@ -212,3 +225,8 @@ properties:
       - { name: reviewing, wire: Reviewing }
       - { name: rejected, wire: Rejected }
       - { name: approved, wire: Approved }
+  # When the current revision was made. Every change to the asset makes a new revision.
+  revisionTime:
+    type: time
+    read: main:/revisionCreateTime
+    read-only: true

@@ -22,6 +22,8 @@ mod cookie_fallback_tests;
 #[cfg(test)]
 mod dashboard_tests;
 #[cfg(test)]
+mod group_event_tests;
+#[cfg(test)]
 mod icon_tests;
 #[cfg(test)]
 mod json_map_tests;
@@ -32,9 +34,13 @@ mod lease_tests;
 #[cfg(test)]
 mod list_failed_tests;
 #[cfg(test)]
+mod locale_tests;
+#[cfg(test)]
 mod order_tests;
 #[cfg(test)]
 mod people_plugin_tests;
+#[cfg(test)]
+mod report_fields_tests;
 #[cfg(test)]
 mod required_tests;
 #[cfg(test)]

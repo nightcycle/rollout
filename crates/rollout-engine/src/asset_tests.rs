@@ -1237,8 +1237,9 @@ fn only_the_assets_update_and_the_places_publish_have_an_identity_and_only_the_a
                         let is_file =
                             matches!(property.kind, rollout_resources::PropertyKind::File { .. });
                         let expected: &[&str] = match definition.kind.as_str() {
-                            // The name and the description change the revision without a file.
-                            "asset" => &["name", "description", "file"],
+                            // The name and the description change the revision without a file, and
+                            // so may publishing it: Roblox's document does not say.
+                            "asset" => &["name", "description", "published", "file"],
                             // Only the file is written to the publish target, so a call to it
                             // always carries the file: nothing is refreshed that was not sent.
                             _ => &["file"],

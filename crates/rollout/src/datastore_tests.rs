@@ -863,6 +863,11 @@ fn script_an_empty_experience(t: &FakeDataStore) {
             "https://apis.roblox.com/analytics-custom-dashboards/v1/universes/100/custom-dashboards",
             json!({"dashboards": []}),
         ),
+        // The events a group hosts come from the same list as the events, and are asked for last.
+        (
+            "https://apis.roblox.com/virtual-events/v3/universes/100/game-events?pageSize=100&endsAfter=1970-01-01T00%3A00%3A00Z",
+            json!({"gameEvents": []}),
+        ),
     ] {
         t.json(Method::Get, url, 200, body);
     }
