@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 20:33
+Last updated: 2026-12-01 20:35
 
 ## Progress
 
@@ -47,12 +47,12 @@ The live results are in `docs/09-verification.md`.
 
 ## In progress
 
-**The first live writes ran on 2026-12-01, with the owner's go-ahead**, all 21 steps, and each step that failed was run again as its fix landed. Every step, and everything the live API contradicted, is in `docs/09-verification.md`, from "First live writes on 2026-12-01" onward. Round 9, the eighth review's findings, was committed at 20:33; CI is running on it.
+**The first live writes ran on 2026-12-01, with the owner's go-ahead**, all 21 steps, and each step that failed was run again as its fix landed. Every step, and everything the live API contradicted, is in `docs/09-verification.md`, from "First live writes on 2026-12-01" onward. Round 9, the eighth review's findings, was committed at 20:33 and checked live at 20:34 (the grace, `import` under a held lock, the list of secrets).
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Live checks of round 9 on the sandbox: the grace before a lock is taken over, `rollout import` under a held lock, the secrets list with none and with one | Claude (director) | M5 | 20:34 |
-| Four pieces of the coverage table that fit the format today (locale memberships, events hosted by a group, the asset's remaining readable metadata, a few reporting fields), briefed | Claude Sonnet | M8 | queued |
+| A ninth reading, of round 9 only, by a reviewer new to the code | Claude Opus | M5 | 20:37 |
+| Four pieces of the coverage table that fit the format today: locale memberships, events hosted by a group, the asset's remaining readable metadata, a few reporting fields | Claude Sonnet | M8 | 20:37 |
 
 ## Next
 

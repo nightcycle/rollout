@@ -611,6 +611,16 @@ At 19:26, with a binary built from `d23fa8f`.
 
 Not run live: a project with local state and none in its data store, which is stopped with instructions. The sandbox's data store has state, and emptying it to try this was not worth the risk to the test's own record. It is covered by tests against a simulated store.
 
+### After round 9, on 2026-12-01
+
+Between 20:33 and 20:35, with a binary built from `d12fcec`.
+
+| What was run | Result |
+|---|---|
+| The list of secrets with none, then with one, and an import with one | **Passed.** Both live sequences end, each having passed through an empty page; the import found the secret; it was removed afterwards. |
+| A lock written by hand, as another run would leave it, expired 30 seconds before | **Passed.** `rollout apply` and `rollout import` both stopped before reading Roblox, naming the owner, when it expired, and when it can be taken over (a minute after); `rollout state unlock` without `--force` refused it. |
+| The same, expired 70 seconds before | **Passed.** The apply took it over, applied, and left no lock behind. |
+
 ## Tests
 
 ### Unit tests
