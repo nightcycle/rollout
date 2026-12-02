@@ -116,6 +116,7 @@ pub fn normalize_desired(
             "expected a list, which Roblox can only add to; found {}",
             found(value)
         )),
+        PropertyKind::Json if property.text_elements => normalize_text_list(value),
         PropertyKind::Json => Ok(canonical_json(value)),
         PropertyKind::Sealed { .. } => normalize_sealed(value),
         PropertyKind::Enum { values } => {
@@ -178,6 +179,37 @@ pub fn normalize_desired(
             other => Err(format!("expected a path; found {}", found(other))),
         },
     }
+}
+
+/// The text of one element of a list of text ("A list of text" in `docs/13`): text is itself, and
+/// a whole number is its decimal digits, which is what YAML makes of an ID written without quotes.
+/// Anything else has no text to be: a fraction, a map, a boolean, a null.
+pub(crate) fn text_element(item: &Value) -> Option<String> {
+    match item {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(_) => whole(item).map(|number| number.to_string()),
+        _ => None,
+    }
+}
+
+/// A list of text as the project wrote it, with each whole number turned into its decimal text. A
+/// value that is not a list, and an element that is not text or a whole number, is refused, the
+/// element by its place in the list.
+fn normalize_text_list(value: &Value) -> Result<Value, String> {
+    let Value::Array(items) = value else {
+        return Err(format!("expected a list of text; found {}", found(value)));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let Some(text) = text_element(item) else {
+            return Err(format!(
+                "element {index}: expected text or a whole number, which is sent as its digits; found {}",
+                found(item)
+            ));
+        };
+        out.push(Value::String(text));
+    }
+    Ok(Value::Array(out))
 }
 
 /// What the project says for a sealed value: `{ env: NAME }`. A literal is refused, and what it

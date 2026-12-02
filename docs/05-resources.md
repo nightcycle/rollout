@@ -113,7 +113,7 @@ Asset delivery is the better source because it serves the asset itself. It is ma
 - **No delete.** Game passes, developer products, badges and assets cannot be deleted. Removing one from the project takes it off sale, disables it or archives it, and drops it from state. Mantle renamed them `zzz_DEPRECATED`; whether to do the same is **Open**.
 - **No create for experiences or places.** A project adopts them by ID.
 - **Purchases.** A create that costs Robux is skipped unless `--allow-purchases` is given, and the plan shows the price first.
-- **Spending.** A write that commits real money (an ad campaign's create, its budget, its automatic reload of credit) is skipped unless `--allow-spending` is given, and the plan lists every amount under `spends money:`. The two flags are independent.
+- **Spending.** A write that commits real money (an ad campaign's create, its budget, its automatic reload of credit, its schedule, its creatives, a resume) is skipped unless `--allow-spending` is given, and the plan lists every amount under `spends money:`. The two flags are independent.
 
 ## Fields rollout does not know yet
 

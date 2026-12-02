@@ -116,7 +116,7 @@ Flags for `plan` and `apply`:
 | `--publish` | Apply | Includes changed place files as live versions. |
 | `--universe <id>` | Apply | Refuses a selected environment with a different universe ID. |
 | `--allow-purchases` | Apply | Permits creates marked as potentially costing Robux: badges and assets. Both definitions request a cost of zero. |
-| `--allow-spending` | Apply | Permits writes that commit real money: creating an ad campaign, resuming one (setting its status to `active`), and changing its budget or its automatic reload of credit. Pausing a campaign needs no flag. Independent of `--allow-purchases`. |
+| `--allow-spending` | Apply | Permits writes that commit real money: creating an ad campaign, resuming one (setting its status to `active`), and changing its budget, its automatic reload of credit, its schedule or its creatives. The name, the video setting, a pause and a removal (which cancels) need no flag. Independent of `--allow-purchases`. |
 | `--detailed-exitcode` | Plan | Exits 2 when the plan has changes, or when a create an earlier run started is still unsettled. Exit 2 means nothing else: a command used wrongly (an unknown flag, a missing value, a bad argument) exits 64 for every command. |
 
 `--strict` is not built and is rejected as an unknown flag.

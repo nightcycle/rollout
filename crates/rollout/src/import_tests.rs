@@ -863,6 +863,7 @@ fn an_empty_result() -> rollout_engine::ImportResult {
         bindings: Vec::new(),
         files: Vec::new(),
         skipped: Vec::new(),
+        notes: Vec::new(),
         warnings: Default::default(),
     }
 }
@@ -1899,6 +1900,7 @@ properties: {}
             bindings,
             files: Vec::new(),
             skipped: vec![skip.clone()],
+            notes: Vec::new(),
             warnings: Default::default(),
         };
         let mut out = Vec::new();
@@ -1937,6 +1939,94 @@ properties: {}
     );
     // With items in state there is nothing more to say about listing, and still no skip.
     assert!(!text.contains("Skipped"), "{text}");
+}
+
+#[test]
+fn the_report_lists_what_import_left_out_and_the_queued_values_it_wrote() {
+    // Round 12, fixes 5 and 7: a value a project cannot set is left out, and the report says so for
+    // each; a value Roblox has queued is written instead of the one it has now, and the report
+    // says that too, as a note, since the property is brought in.
+    use rollout_engine::{Binding, Environment, ImportNote, ImportResult, SkippedImport};
+
+    let definitions: Vec<_> = rollout_resources::builtin()
+        .unwrap()
+        .into_iter()
+        .filter(|definition| definition.kind == "adCampaign")
+        .collect();
+    let environment = Environment {
+        name: "production".to_owned(),
+        universe: "5".to_owned(),
+        branches: Vec::new(),
+        overrides: None,
+    };
+    let result = ImportResult {
+        sections: serde_json::Map::new(),
+        bindings: vec![
+            Binding {
+                address: "adCampaigns.summerSale".to_owned(),
+                id: "555".to_owned(),
+            },
+            Binding {
+                address: "adCampaigns.oldSale".to_owned(),
+                id: "556".to_owned(),
+            },
+        ],
+        files: Vec::new(),
+        skipped: vec![
+            SkippedImport {
+                address: "adCampaigns.summerSale".to_owned(),
+                property: Some("objective".to_owned()),
+                reason: "awareness is set by Roblox and cannot be written; left out of rollout.yml"
+                    .to_owned(),
+            },
+            SkippedImport {
+                address: "adCampaigns.oldSale".to_owned(),
+                property: Some("status".to_owned()),
+                reason: "cancelled is set by Roblox and cannot be written; left out of rollout.yml"
+                    .to_owned(),
+            },
+        ],
+        notes: vec![ImportNote {
+            address: "adCampaigns.summerSale".to_owned(),
+            property: "budget.amountMicros".to_owned(),
+            text: "Roblox has \"5000000\" now and \"3000000\" queued (from 2026-12-03T05:00:00Z); rollout.yml gets the queued value".to_owned(),
+        }],
+        warnings: Default::default(),
+    };
+    let mut out = Vec::new();
+    super::print_report(
+        &super::Report {
+            environment: &environment,
+            definitions: &definitions,
+            result: &result,
+            added: 0,
+            yml_written: false,
+        },
+        &mut out,
+    );
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.contains(
+            "Skipped: 2\n  adCampaigns.summerSale.objective: awareness is set by Roblox and cannot be written; left out of rollout.yml\n  adCampaigns.oldSale.status: cancelled is set by Roblox and cannot be written; left out of rollout.yml\n\nNotes: 1\n  adCampaigns.summerSale.budget.amountMicros: Roblox has \"5000000\" now and \"3000000\" queued (from 2026-12-03T05:00:00Z); rollout.yml gets the queued value\n\n"
+        ),
+        "{text}"
+    );
+    // A run that has nothing to note prints no heading for it.
+    let mut plain = result.clone();
+    plain.notes.clear();
+    let mut out = Vec::new();
+    super::print_report(
+        &super::Report {
+            environment: &environment,
+            definitions: &definitions,
+            result: &plain,
+            added: 0,
+            yml_written: false,
+        },
+        &mut out,
+    );
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains("Notes"), "{text}");
 }
 
 // ------------------------------------------- a second environment (additional import)

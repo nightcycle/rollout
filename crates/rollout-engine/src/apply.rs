@@ -1570,7 +1570,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         .await;
                 }
                 (RemoveDef::Call(_), Some(id)) => {
-                    self.remove_call(definition, id, ctx, &mut result, &mut work)
+                    self.remove_call(definition, id, ctx, &mut result, &mut work, true)
                         .await;
                 }
                 // Roblox has no call to remove it, or a call it is known to refuse: the item is
@@ -1981,7 +1981,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         match &definition.remove {
             RemoveDef::None => {}
             RemoveDef::Call(_) => {
-                self.remove_call(definition, &old_id, ctx, &mut gone, &mut gone_work)
+                // The label stands for the new item now, so the old one is not "still bound".
+                self.remove_call(definition, &old_id, ctx, &mut gone, &mut gone_work, false)
                     .await;
             }
             RemoveDef::Set(values) => {
@@ -2232,7 +2233,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         ))
     }
 
-    /// Remove a resource by calling the operation its definition names for that.
+    /// Remove a resource by calling the operation its definition names for that. `still_bound` says
+    /// that the item is the one state binds the resource's address to, as it is for a removal; the
+    /// old item of a replacement is not, its address stands for the new one.
     async fn remove_call(
         &mut self,
         definition: &Definition,
@@ -2240,6 +2243,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         ctx: &ContextRead,
         result: &mut ResourceResult,
         work: &mut Work,
+        still_bound: bool,
     ) {
         let reads = fresh_reads(definition, "remove");
         let fresh = self.fresh(definition, id, ctx, &reads).await;
@@ -2259,6 +2263,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 return;
             }
         };
+        // What the definition says a 404 means, for a kind whose removal is never "gone" (Roblox
+        // does not delete it).
+        let not_gone = match &definition.remove {
+            RemoveDef::Call(target) => target.not_found_is_not_gone.as_deref(),
+            _ => None,
+        };
         match self.send(&call).await {
             Sent::Made(..) => {
                 work.made += 1;
@@ -2267,6 +2277,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 self.changed.insert(definition.kind.clone());
             }
             Sent::NotMade(reason) => skip(result, work, RESOURCE_REMOVE, reason),
+            // The removal was refused, and the item may still be there: a 404 is a caller that
+            // cannot manage it, or an ID that is wrong, and not the item being gone ("Remove" in
+            // `docs/13`). The resource fails, and state keeps it, so the next run asks again.
+            Sent::Failed(message, Some(404), _) if not_gone.is_some() => {
+                let sentence = not_gone.unwrap_or_default();
+                fail(
+                    result,
+                    work,
+                    not_gone_message(&message, sentence, &result.address, still_bound),
+                );
+            }
             // Nothing is left to remove, so state may forget it. Said aloud, in case the
             // operation's address is what was wrong.
             Sent::Failed(message, Some(404), _) => {
@@ -3156,6 +3177,25 @@ fn skip(result: &mut ResourceResult, work: &mut Work, name: &str, reason: String
         name: name.to_owned(),
         reason,
     });
+}
+
+/// What a removal says when Roblox answers 404 and the definition says a 404 does not mean the item
+/// is gone: what Roblox said, what the definition says the 404 means, and what is left to do. The
+/// sentence is the definition's (`not-found-is-not-gone`), the rest is the same for every kind.
+/// `still_bound`: state still binds the resource's address to the item, so there is a way to forget it.
+fn not_gone_message(error: &str, sentence: &str, address: &str, still_bound: bool) -> String {
+    let said = format!(
+        "{}. {}.",
+        error.trim_end_matches('.'),
+        sentence.trim_end_matches('.')
+    );
+    if still_bound {
+        format!(
+            "{said} {address} is still bound in state, so the next run asks again; if the item is really not there, rollout state unbind {address} forgets it without touching Roblox"
+        )
+    } else {
+        said
+    }
 }
 
 /// Say, in `unconfirmed`, that the kind's list does not show a newly created item.

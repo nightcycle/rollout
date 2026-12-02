@@ -6,7 +6,7 @@ use rollout_lenient::{Lookup, Presence, Reader, Variant, Warning, Warnings};
 use serde_json::Value;
 
 use crate::definition::{Definition, PropertyDef, PropertyKind, ReadRef};
-use crate::desired::{canonical_json, canonical_number};
+use crate::desired::{canonical_json, canonical_number, text_element};
 use crate::instant::parse_instant;
 use std::borrow::Cow;
 
@@ -247,13 +247,16 @@ fn observe_with(
             let mut found = None;
             for reference in &property.read {
                 match read_ref(kind, reference, &mut ctx) {
-                    Lookup::Known(v) => match apply_each(property, reference, v, &mut ctx) {
-                        Some(v) => {
-                            found = Some(v);
-                            break;
+                    Lookup::Known(v) => {
+                        let each = apply_each(property, reference, v, &mut ctx);
+                        match each.and_then(|v| apply_text(property, reference, v, &mut ctx)) {
+                            Some(v) => {
+                                found = Some(v);
+                                break;
+                            }
+                            None => any_unknown = true,
                         }
-                        None => any_unknown = true,
-                    },
+                    }
                     Lookup::Unknown => any_unknown = true,
                     Lookup::Absent => match presence(reference, &ctx) {
                         Some(Presence::Missing) => {
@@ -376,6 +379,38 @@ fn apply_each(
             None
         }
     }
+}
+
+/// The value of a list of text (`text-elements`) as the project writes it: an element Roblox
+/// returns as a whole number is its decimal text, as the project's is turned into when it is
+/// loaded, so that the two compare as equal. `None`, with a warning, when an element is neither text
+/// nor a whole number. A value that is not a list is left as it is, for the comparison to say.
+fn apply_text(
+    property: &PropertyDef,
+    reference: &ReadRef,
+    value: Value,
+    ctx: &mut Ctx<'_>,
+) -> Option<Value> {
+    if !property.text_elements {
+        return Some(value);
+    }
+    let Value::Array(items) = &value else {
+        return Some(value);
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let Some(text) = text_element(item) else {
+            ctx.warnings.push(Warning {
+                context: ctx.context.to_owned(),
+                pointer: format!("{}/{index}", reference.pointer),
+                expected: "text or a whole number".to_owned(),
+                found: crate::definition::describe(item),
+            });
+            return None;
+        };
+        out.push(Value::String(text));
+    }
+    Some(Value::Array(out))
 }
 
 /// A map key as a pointer segment.

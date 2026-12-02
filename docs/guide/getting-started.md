@@ -302,7 +302,7 @@ Before sending each write, apply checks the built body for required fields, incl
 | `--yes` | Skip the question. Needed in scripts and CI, where there is no terminal to ask. |
 | `--publish` | Include changed place files. Without it, a changed place file is skipped with `file - needs --publish`. A published place file becomes the live version of that place. |
 | `--allow-purchases` | Allow creates marked as potentially costing Robux: badges and assets. Both built-in definitions request a cost of zero; the flag does not enable a paid upload. Without it, the create is skipped with `creating this can cost Robux; pass --allow-purchases`. |
-| `--allow-spending` | Allow writes that commit real money: creating an ad campaign, and changing its budget or its automatic reload of credit. Without it, each is skipped with `this spends money; pass --allow-spending`, and the plan lists every amount under `spends money:`. Independent of `--allow-purchases`. |
+| `--allow-spending` | Allow writes that commit real money: creating an ad campaign, resuming one, and changing its budget, its automatic reload of credit, its schedule or its creatives. Without it, each is skipped with `this spends money; pass --allow-spending`, and the plan lists every amount under `spends money:`. Independent of `--allow-purchases`. |
 | `--json` | Print one JSON object on standard output, and the readable report on standard error. Needs `--yes`. |
 | `--universe <id>` | Stop with an error if the chosen environment's universe is not this one. A guard against applying to the wrong experience. |
 | `--env`, `--project` | As for `plan`. |

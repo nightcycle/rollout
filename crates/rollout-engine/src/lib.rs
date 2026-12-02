@@ -84,8 +84,9 @@ pub use doctor::{
     scopes_needed, write_operations_for, write_operations_used,
 };
 pub use import::{
-    Binding, ImportInput, ImportOptions, ImportResult, ImportedFile, SkippedImport, apply_to_state,
-    import, import_in_project, import_staged, merge_into_sections, merge_into_sections_for,
+    Binding, ImportInput, ImportNote, ImportOptions, ImportResult, ImportedFile, SkippedImport,
+    apply_to_state, import, import_in_project, import_staged, merge_into_sections,
+    merge_into_sections_for,
 };
 pub use plan::{
     Action, LiveFile, LockSeen, MoneyChange, Note, OrderPlan, Plan, PlanInput, PlannedUpload,

@@ -718,6 +718,7 @@ fn sample_result() -> ImportResult {
             staged: false,
         }],
         skipped: Vec::new(),
+        notes: Vec::new(),
         warnings: Warnings::new(),
     }
 }
@@ -969,6 +970,7 @@ fn result_of(sections: Value) -> ImportResult {
         bindings: Vec::new(),
         files: Vec::new(),
         skipped: Vec::new(),
+        notes: Vec::new(),
         warnings: Warnings::new(),
     }
 }

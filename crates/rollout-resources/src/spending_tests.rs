@@ -339,9 +339,31 @@ fn the_contract_accepts_money_that_lists_values_of_the_enum() {
     assert!(problems.is_empty(), "{problems:?}");
 }
 
+/// A definition whose `money` on `property` is as given, built by hand: loading refuses one that
+/// names what the property has not got (round 12, fix 4), so the contract's rule, which stays, is
+/// shown on a definition that was not loaded from text.
+fn with_money_set_by_hand(property: &str, money: Money) -> Definition {
+    let mut definition = Definition::from_yaml_str(&with_status("[active]")).unwrap();
+    let (_, found) = definition
+        .properties
+        .iter_mut()
+        .find(|(name, _)| name == property)
+        .unwrap();
+    found.money = money;
+    definition
+}
+
+fn contract_of(definition: &Definition) -> Vec<ContractProblem> {
+    validate(definition, &Spec::embedded().unwrap())
+}
+
 #[test]
 fn the_contract_rejects_a_money_value_that_is_not_a_value_of_the_enum() {
-    let problems = contract(&with_status("[active, resumed]"));
+    let definition = with_money_set_by_hand(
+        "status",
+        Money::To(vec!["active".to_owned(), "resumed".to_owned()]),
+    );
+    let problems = contract_of(&definition);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(problems[0].kind, "bad-write");
     assert_eq!(problems[0].location, "properties.status.money");
@@ -354,17 +376,116 @@ fn the_contract_rejects_a_money_value_that_is_not_a_value_of_the_enum() {
 #[test]
 fn the_contract_rejects_the_list_form_on_a_property_that_is_not_an_enum() {
     // `name` is text: there are no values for a list to name.
-    let text = with(
-        "    read: main:/name\n    write: [create:/name, main:/name]\n",
-        "    read: main:/name\n    money: [active]\n    write: [create:/name, main:/name]\n",
-    );
-    let problems = contract(&text);
+    let definition = with_money_set_by_hand("name", Money::To(vec!["active".to_owned()]));
+    let problems = contract_of(&definition);
     assert_eq!(problems.len(), 1, "{problems:?}");
     assert_eq!(problems[0].kind, "bad-write");
     assert_eq!(problems[0].location, "properties.name.money");
     assert_eq!(
         problems[0].message,
         "a list of values after `money` needs an `enum` property, and `name` is not one"
+    );
+}
+
+// ------------------------------------ the names are checked when a definition is loaded (fix 4)
+
+#[test]
+fn a_money_value_that_is_not_a_value_of_the_enum_fails_the_load_with_the_values_it_may_name() {
+    let (location, message) = parse_err(&with_status("[active, resumed]"));
+    assert_eq!(location, "properties.status.money");
+    assert_eq!(
+        message,
+        "`resumed` is not a value of `status`; its values are active, paused, cancelled"
+    );
+    // The first name that is wrong is the one named.
+    let (_, message) = parse_err(&with_status("[nope, resumed]"));
+    assert!(message.starts_with("`nope` is not a value"), "{message}");
+}
+
+#[test]
+fn the_wire_spelling_of_a_value_fails_the_load_and_says_which_name_to_write() {
+    // `ACTIVE` is what the API calls `active`. Written as the wire value it names no value, and a
+    // guard on a resume that names nothing would hold nothing.
+    let (location, message) = parse_err(&with_status("[ACTIVE]"));
+    assert_eq!(location, "properties.status.money");
+    assert_eq!(
+        message,
+        "`ACTIVE` is not a value of `status`; its values are active, paused, cancelled. `ACTIVE` is how the API spells `active`: `money` names a value as rollout.yml does"
+    );
+}
+
+#[test]
+fn a_list_of_money_values_on_a_property_that_is_not_an_enum_fails_the_load() {
+    let text = with(
+        "    read: main:/name\n    write: [create:/name, main:/name]\n",
+        "    read: main:/name\n    money: [active]\n    write: [create:/name, main:/name]\n",
+    );
+    let (location, message) = parse_err(&text);
+    assert_eq!(location, "properties.name.money");
+    assert_eq!(
+        message,
+        "a list of values after `money` needs an `enum` property, and `name` is not one"
+    );
+}
+
+#[test]
+fn money_that_names_real_values_still_loads() {
+    for money in ["[active]", "[active, paused]", "[cancelled]"] {
+        Definition::from_yaml_str(&with_status(money)).unwrap_or_else(|e| panic!("{money}: {e}"));
+    }
+}
+
+/// A patch file is merged into the definition's text before it is parsed, so the check holds for
+/// what a project's patch makes of a built-in definition.
+#[test]
+fn a_patch_file_that_writes_the_wire_value_in_money_fails_the_load() {
+    let patch = json!({"properties": {"status": {"money": ["ACTIVE"]}}});
+    let error = builtin_with_patches(&[("adCampaign", &patch)]).unwrap_err();
+    match error {
+        DefinitionError::Invalid { location, message } => {
+            assert_eq!(location, "properties.status.money");
+            assert!(
+                message.starts_with("`ACTIVE` is not a value of `status`"),
+                "{message}"
+            );
+        }
+        other => panic!("expected Invalid, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_patch_file_that_restates_the_values_with_other_names_fails_the_load() {
+    // `values` is a list, which a merge patch replaces whole. `money` still says `active`, and
+    // nothing is called that any more: the guard on a resume would silently hold nothing.
+    let patch = json!({"properties": {"status": {"values": [
+        {"name": "running", "wire": "ACTIVE"},
+        {"name": "stopped", "wire": "PAUSED"},
+        {"name": "ended", "wire": "CANCELLED", "read-only": true}
+    ]}}});
+    let error = builtin_with_patches(&[("adCampaign", &patch)]).unwrap_err();
+    match error {
+        DefinitionError::Invalid { location, message } => {
+            assert_eq!(location, "properties.status.money");
+            assert_eq!(
+                message,
+                "`active` is not a value of `status`; its values are running, stopped, ended"
+            );
+        }
+        other => panic!("expected Invalid, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_patch_file_that_names_real_values_loads_and_changes_what_is_held() {
+    let patch = json!({"properties": {"status": {"money": ["active", "paused"]}}});
+    let patched = builtin_with_patches(&[("adCampaign", &patch)])
+        .unwrap()
+        .into_iter()
+        .find(|d| d.kind == "adCampaign")
+        .unwrap();
+    assert_eq!(
+        patched.property("status").unwrap().money,
+        Money::To(vec!["active".to_owned(), "paused".to_owned()])
     );
 }
 

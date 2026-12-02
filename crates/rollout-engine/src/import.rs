@@ -13,15 +13,16 @@ use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
 use rollout_lenient::{Reader, Warning, Warnings};
 use rollout_resources::{
-    Definition, Difference, ImportSource, Observed, ParamContext, PropertyKind, Sources, compare,
-    context_sources, importing_uses_context, labelling_uses_context, listing_uses_context,
-    normalize_desired, observe, reading_uses_context, resolve_params, resolve_pointer,
-    resolve_pointer_for, sources_needed, suggest_label,
+    Definition, Difference, ImportSource, Observed, ParamContext, PropertyDef, PropertyKind,
+    Sources, compare, context_sources, importing_uses_context, labelling_uses_context,
+    listing_uses_context, normalize_desired, observe, observe_scheduled, reading_uses_context,
+    resolve_params, resolve_pointer, resolve_pointer_for, sources_needed, suggest_label,
 };
 use rollout_state::{FileBinding, State};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::apply::show_value;
 use crate::plan::identifying_source;
 use crate::project::{Environment, Project, get_path, leaves_for, remove_path, set_path};
 use crate::reader::{
@@ -68,7 +69,23 @@ pub struct ImportResult {
     pub bindings: Vec<Binding>,
     pub files: Vec<ImportedFile>,
     pub skipped: Vec<SkippedImport>,
+    /// What import did that is worth saying and is not a skip: the value it wrote is not the one
+    /// Roblox reports now. See [`ImportNote`].
+    pub notes: Vec<ImportNote>,
     pub warnings: Warnings,
+}
+
+/// A value import wrote that is not the one Roblox reports now: Roblox has another value queued
+/// for the property, and the project gets that one ("A change Roblox applies later" in
+/// `docs/13`). Unlike a [`SkippedImport`], the property is brought in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportNote {
+    /// `adCampaigns.summerSale`
+    pub address: String,
+    /// `budget.amountMicros`
+    pub property: String,
+    /// What to tell the person, without the address and the property: they come before it.
+    pub text: String,
 }
 
 /// A label and the Roblox ID it stands for.
@@ -231,6 +248,7 @@ async fn import_with<T: Transport, C: Clock>(
         bindings: Vec::new(),
         files: Vec::new(),
         skipped: Vec::new(),
+        notes: Vec::new(),
         warnings: Warnings::new(),
     };
     for definition in input.definitions {
@@ -550,10 +568,34 @@ async fn import_resource<T: Transport, C: Clock>(
                 .await
             }
             _ => {
+                // The value the project gets is the one Roblox has queued for the property, when it
+                // has one: the live value is about to be replaced by it.
+                let (candidate, queued) =
+                    queued_instead(property, sources, resource.address, &name, &known, result);
+                // A value the project could not set is left out, and import says so: a project
+                // that held it would be refused by every later command, and a campaign that is
+                // taken out of such a project to be rid of it is cancelled.
+                let canonical = match normalize_desired(&name, property, &candidate) {
+                    Ok(canonical) => canonical,
+                    Err(message) => {
+                        skip(
+                            result,
+                            resource,
+                            &name,
+                            format!("{message}; left out of rollout.yml"),
+                        );
+                        continue;
+                    }
+                };
                 let is_default = property.default.as_ref().is_some_and(|d| {
-                    compare(property, d, &Observed::Known(known.clone())) == Difference::Same
+                    compare(property, d, &Observed::Known(canonical.clone())) == Difference::Same
                 });
-                (!is_default).then_some(known)
+                if is_default {
+                    None
+                } else {
+                    result.notes.extend(queued);
+                    Some(canonical)
+                }
             }
         };
         if let Some(written) = written {
@@ -569,6 +611,43 @@ fn skip(result: &mut ImportResult, resource: &Resource<'_>, property: &str, reas
         property: Some(property.to_owned()),
         reason,
     });
+}
+
+/// The value import writes for a property that Roblox may apply a change to later, and the note to
+/// make when it is not the one Roblox reports now ("A change Roblox applies later" in `docs/13`).
+/// When Roblox has another value queued for the property, the project gets that one: the live
+/// value is about to be replaced, and a project that held it would plan to put it back once the
+/// queued value had taken effect, which for a budget is a raise, and spends. With nothing queued,
+/// or the live value queued, it is the live value and no note.
+fn queued_instead(
+    property: &PropertyDef,
+    sources: &Sources,
+    address: &str,
+    name: &str,
+    live: &Value,
+    result: &mut ImportResult,
+) -> (Value, Option<ImportNote>) {
+    let Some(queued) = observe_scheduled(property, sources, address, &mut result.warnings) else {
+        return (live.clone(), None);
+    };
+    if compare(property, &queued.value, &Observed::Known(live.clone())) == Difference::Same {
+        return (live.clone(), None);
+    }
+    let when = queued
+        .at
+        .as_deref()
+        .map(|at| format!(" (from {at})"))
+        .unwrap_or_default();
+    let note = ImportNote {
+        address: address.to_owned(),
+        property: name.to_owned(),
+        text: format!(
+            "Roblox has {} now and {} queued{when}; rollout.yml gets the queued value",
+            show_value(live, false),
+            show_value(&queued.value, false)
+        ),
+    };
+    (queued.value, Some(note))
 }
 
 /// Download one file property. Returns the value to write, which is the relative path.

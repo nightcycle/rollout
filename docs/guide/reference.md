@@ -896,13 +896,13 @@ adCreatives:
 
 ## `adCampaigns`
 
-An ad campaign that advertises the experience. It spends real money, so `rollout apply` creates one, or changes its budget, only when it is given `--allow-spending`.
+An ad campaign that advertises the experience. It spends real money, so `rollout apply` starts one, or makes one spend more or sooner, only when it is given `--allow-spending`.
 
 The label is your choice. `rollout import` derives a label from `item` at `/name`, in lower camel case.
 
 `rollout import` can discover items of this kind.
 rollout can create one, but creating it spends money and needs `--allow-spending`.
-Removing one from the project calls Roblox to remove it (`PATCH apis/ads-management/v1/campaigns/{id}`), then drops it from state. Roblox's document says cancelling a campaign is permanent: any other edit to a cancelled campaign is refused, so it cannot be undone.
+Removing one from the project calls Roblox to remove it (`PATCH apis/ads-management/v1/campaigns/{id}`), then drops it from state. Roblox's document says cancelling a campaign is permanent: any other edit to a cancelled campaign is refused, so it cannot be undone. A 404 answer is not taken as the item being gone: the removal fails, and the item stays in state. Roblox's document says a retried cancel succeeds (cancelling a campaign that is already cancelled returns it unchanged), and it has no call that deletes a campaign, so a 404 does not mean the campaign is gone: it means the campaign does not exist or the caller can't manage it. The campaign was not cancelled and may still be spending.
 rollout does not manage the order of items.
 
 ```yaml
@@ -934,11 +934,11 @@ adCampaigns:
 | `billingAccountId` | string |  |  | set at creation only |
 | `budget.type` | enum | `daily`, `lifetime` |  | set at creation only |
 | `budget.amountMicros` | string |  |  | spends money: a change to it needs `--allow-spending`; Roblox may apply a change later: a value it has queued is no change, and the plan says when it takes effect; caution: Roblox's document says a budget increase takes effect at once, and a decrease on a running campaign is applied at the next midnight in the account's time zone. |
-| `schedule.startTime` | time |  |  | in doubt: Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused. |
-| `schedule.durationInDays` | integer |  |  | in doubt: Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused. |
+| `schedule.startTime` | time |  |  | spends money: a change to it needs `--allow-spending`; in doubt: Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused. |
+| `schedule.durationInDays` | integer |  |  | spends money: a change to it needs `--allow-spending`; in doubt: Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused. |
 | `status` | enum | `active`, `paused`, `cancelled` (read-only) |  | spends money: a change to `active` needs `--allow-spending`, and a change to any other value does not; in doubt: The spec does not say a campaign can be created paused, so a status set for a new campaign is an update straight after the create, and Roblox's document says any other edit to a cancelled campaign is refused.; caution: Roblox's document says setting the status to ACTIVE runs or resumes the campaign, which raises its spend, and that only the campaign's owner may do so on another user's campaign. |
 | `autoReloadAdCreditEnabled` | boolean |  |  | spends money: a change to it needs `--allow-spending`; caution: Roblox's document says ad credit is reloaded automatically when it runs low. |
-| `creativeAssetIds` | json |  |  | can only be added to: rollout adds the elements the project lists that Roblox lacks, and never removes one |
+| `creativeAssetIds` | json |  |  | spends money: a change to it needs `--allow-spending`; can only be added to: rollout adds the elements the project lists that Roblox lacks, and never removes one; a list of text: a whole number in it is written as its digits |
 | `targeting` | json |  |  | set at creation only; in doubt: Roblox's update schema lists targeting, but its prose says targeting is fixed after creation and a request that includes it returns 400, so rollout writes it only when the campaign is created.; a whole value: lists and maps are compared and written as one piece |
 | `video.source` | enum | `imageOnly`, `previewVideo` |  | Roblox leaves it out while unset; in doubt: Roblox's document says a request with video returns 400 when the campaign's billing account does not allow it. |
 | `deliveryStatus` | enum | `serving`, `inReview`, `notServing`, `rejected` |  | read-only |

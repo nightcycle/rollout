@@ -1069,11 +1069,13 @@ fn experience_icon_wrong_selection_container_must_be_unknown_with_warning() {
 fn every_builtin_survives_forgiveness_sweep_with_definition_derived_counts() {
     let mut definitions = builtin().expect("built-in definitions parse");
     // The sweep puts a sample list in every `json` property, which an `each` pointer cannot read
-    // entry by entry; what `each` does is tested in `each_tests`, and the sweep treats the read
-    // as the whole value it would be without it.
+    // entry by entry, and which holds a map and a number that a list of text cannot read; what
+    // `each` does is tested in `each_tests` and what `text-elements` does in `text_elements_tests`,
+    // and the sweep treats the read as the whole value it would be without either.
     for definition in &mut definitions {
         for (_, property) in &mut definition.properties {
             property.each = None;
+            property.text_elements = false;
         }
     }
     let mut total = 0;

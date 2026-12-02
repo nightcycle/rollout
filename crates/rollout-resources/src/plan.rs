@@ -997,7 +997,7 @@ pub fn fresh_reads(definition: &Definition, target: &str) -> Vec<ReadRef> {
     let found = match target {
         "create" => definition.create.as_ref(),
         "remove" => match &definition.remove {
-            RemoveDef::Call(target) => Some(target),
+            RemoveDef::Call(target) => Some(&**target),
             RemoveDef::None | RemoveDef::Set(_) => None,
         },
         name => definition

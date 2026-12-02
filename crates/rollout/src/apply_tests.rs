@@ -2140,3 +2140,195 @@ fn the_plan_says_a_resume_spends_money_and_a_pause_does_not() {
         .unwrap();
     assert!(campaign.get("spendsMoney").is_none(), "{campaign}");
 }
+
+// ------------------------------------- the schedule and the creatives are money (round 12, fix 1)
+
+/// A campaign bound to 555 whose project starts it a month sooner than Roblox has it and gives it
+/// no end (the eleventh reading's s1). After a PATCH it reads as the project says.
+fn a_campaign_whose_schedule_changes() -> (Project, RoutedTransport) {
+    let wanted = SUMMER
+        .replace("2027-01-01T00:00:00Z", "2026-12-03T00:00:00Z")
+        .replace("durationInDays: 7", "durationInDays: 0");
+    let p = Project::with(&wanted);
+    p.bind(&[("adCampaigns.summer", "555")]);
+    let body = |start: &str, days: u32| {
+        json!({
+            "id": "555",
+            "name": "Summer Sale",
+            "objective": "PLAYS",
+            "paymentType": "CREDIT_CARD",
+            "billingAccountId": "7",
+            "budget": {"type": "DAILY", "amountMicros": "5000000"},
+            "schedule": {"startTime": start, "durationInDays": days},
+            "status": "ACTIVE",
+            "autoReloadAdCreditEnabled": false,
+            "creativeAssetIds": ["111"],
+            "targeting": {"audienceType": "ALL_PLAYERS"},
+            "video": {"source": "IMAGE_ONLY"},
+            "deliveryStatus": "NOT_SERVING"
+        })
+    };
+    let t = RoutedTransport::new();
+    t.route_json_times(
+        Method::Get,
+        CAMPAIGN_555,
+        200,
+        body("2027-01-01T00:00:00Z", 7),
+        1,
+    );
+    t.route_json(
+        Method::Get,
+        CAMPAIGN_555,
+        200,
+        body("2026-12-03T00:00:00Z", 0),
+    );
+    t.route_json(Method::Patch, CAMPAIGN_555, 200, json!({}));
+    (p, t)
+}
+
+#[test]
+fn a_schedule_that_makes_a_campaign_spend_sooner_is_skipped_without_the_flag_and_the_plan_says_so()
+{
+    let (p, t) = a_campaign_whose_schedule_changes();
+    let result = p.apply(&["--env", "production", "--yes", "--json"], "", &t, &[]);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    // The plan names each change as spending, and counts the campaign once.
+    assert!(
+        result
+            .err
+            .contains("    spends money: schedule.startTime \"2026-12-03T00:00:00Z\"\n"),
+        "{}",
+        result.err
+    );
+    assert!(
+        result
+            .err
+            .contains("    spends money: schedule.durationInDays 0\n"),
+        "{}",
+        result.err
+    );
+    assert!(
+        result.err.contains(
+            "1 resource would commit money; rollout apply skips it unless --allow-spending is given."
+        ),
+        "{}",
+        result.err
+    );
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let plan = value["plan"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(plan["spendsMoney"], json!(true));
+    // Applied without the flag it is skipped, each with the reason, and nothing is sent: `apply`
+    // checked that no request but a GET was made.
+    let applied = value["apply"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(applied["outcome"], "skipped");
+    assert_eq!(
+        applied["skipped"],
+        json!([
+            {"name": "schedule.startTime", "reason": SPENDING_FLAG},
+            {"name": "schedule.durationInDays", "reason": SPENDING_FLAG}
+        ])
+    );
+    assert!(result.requests.iter().all(|r| r.method == Method::Get));
+}
+
+#[test]
+fn the_same_schedule_is_one_patch_with_the_flag() {
+    let (p, t) = a_campaign_whose_schedule_changes();
+    let result = p.apply(
+        &["--env", "production", "--yes", "--allow-spending"],
+        "",
+        &t,
+        &[(Method::Patch, CAMPAIGN_555)],
+    );
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        result.out.contains(
+            "adCampaigns.summer: updated\n    wrote: schedule.startTime, schedule.durationInDays\n"
+        ),
+        "{}",
+        result.out
+    );
+    let patch = result
+        .requests
+        .iter()
+        .find(|r| r.method == Method::Patch)
+        .unwrap();
+    assert_eq!(
+        patch.body,
+        Some(Body::Json(json!({
+            "schedule": {"startTime": "2026-12-03T00:00:00Z", "durationInDays": 0}
+        })))
+    );
+}
+
+// --------------------------------- a cancel answered 404 is not a cancel (round 12, fix 2)
+
+#[test]
+fn a_cancel_answered_404_exits_1_says_what_the_404_means_and_keeps_the_campaign() {
+    // The campaign is taken out of the project, and Roblox answers the cancel with a 404.
+    let p = Project::with("");
+    p.bind(&[("adCampaigns.summer", "555")]);
+    let t = RoutedTransport::new();
+    t.route_json(
+        Method::Patch,
+        CAMPAIGN_555,
+        404,
+        json!({"code": "NOT_FOUND", "message": "Campaign not found"}),
+    );
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[(Method::Patch, CAMPAIGN_555)],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    // The one write was the cancel, and nothing but the status was in it.
+    let cancel = result
+        .requests
+        .iter()
+        .find(|r| r.method == Method::Patch)
+        .unwrap();
+    assert_eq!(
+        cancel.body,
+        Some(Body::Json(json!({"status": "CANCELLED"})))
+    );
+    assert!(
+        result
+            .out
+            .contains("adCampaigns.summer: failed\n    error: "),
+        "{}",
+        result.out
+    );
+    for said in [
+        "HTTP 404",
+        "Campaign not found",
+        "can't manage it",
+        "was not cancelled",
+        "rollout state unbind adCampaigns.summer",
+    ] {
+        assert!(result.out.contains(said), "{said}: {}", result.out);
+    }
+    assert!(
+        result.out.contains(
+            "Apply complete: 0 created, 0 replaced, 0 updated, 0 removed, 0 skipped, 1 failed.\n"
+        ),
+        "{}",
+        result.out
+    );
+    // It is still bound, so the next run asks again.
+    let stored = runtime().block_on(p.store().read()).unwrap().unwrap();
+    assert_eq!(
+        stored.value.resource("adCampaigns.summer").unwrap().id,
+        "555"
+    );
+}

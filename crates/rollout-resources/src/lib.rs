@@ -77,6 +77,8 @@ mod omitted_at_tests;
 #[cfg(test)]
 mod order_tests;
 #[cfg(test)]
+mod remove_404_tests;
+#[cfg(test)]
 mod required_tests;
 #[cfg(test)]
 mod scheduled_tests;
@@ -86,6 +88,8 @@ mod sealed_tests;
 mod spending_tests;
 #[cfg(test)]
 mod tests;
+#[cfg(test)]
+mod text_elements_tests;
 
 #[cfg(test)]
 mod config_tests;

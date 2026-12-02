@@ -560,6 +560,15 @@ fn print_report_for(report: &Report<'_>, additional: bool, out: &mut dyn Write) 
         }
         let _ = writeln!(out);
     }
+    // What import wrote that is not what Roblox reports now. Each property is brought in, so these
+    // are no skips: a value Roblox has queued is written instead of the one it has.
+    if !result.notes.is_empty() {
+        let _ = writeln!(out, "Notes: {}", result.notes.len());
+        for note in &result.notes {
+            let _ = writeln!(out, "  {}.{}: {}", note.address, note.property, note.text);
+        }
+        let _ = writeln!(out);
+    }
     let name = &report.environment.name;
     if additional {
         if report.added > 0 {

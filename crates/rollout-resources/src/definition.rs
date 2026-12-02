@@ -191,6 +191,10 @@ pub struct PropertyDef {
     /// `docs/13`): the project's list is compared as "the live list contains every element it
     /// lists", and a write sends only the elements the live list lacks.
     pub add_only: bool,
+    /// The value is a list of text ("A list of text" in `docs/13`): a whole number the project
+    /// writes in it is turned into its decimal text when the project is loaded, anything else that
+    /// is not text is refused, and what Roblox returns is read the same way.
+    pub text_elements: bool,
     /// Where Roblox reports the value this property is queued to take, when a change to it takes
     /// effect later ("A change Roblox applies later" in `docs/13`). Read from a source the property
     /// reads from.
@@ -432,6 +436,43 @@ fn parse_money(value: Option<&Value>, location: &str) -> Parsed<Money> {
             ),
         ),
     }
+}
+
+/// What is wrong with the names a property's `money` list gives, one message for each wrong name,
+/// or nothing when every name is a value of the property ("A guard on spending" in `docs/13`). A
+/// list of names is about the values of an `enum`: on any other kind of property it has none to
+/// name. The contract check says it of a definition, and loading a definition says it before the
+/// definition is used, patch files applied: a name that names no value would hold nothing, and a
+/// guard on a resume that holds nothing is no guard.
+pub(crate) fn money_name_problems(
+    property_name: &str,
+    kind: &PropertyKind,
+    listed: &[String],
+) -> Vec<String> {
+    let PropertyKind::Enum { values } = kind else {
+        return vec![format!(
+            "a list of values after `money` needs an `enum` property, and `{property_name}` is not one"
+        )];
+    };
+    let known: Vec<&str> = values.iter().map(|value| value.name.as_str()).collect();
+    listed
+        .iter()
+        .filter(|name| !values.iter().any(|value| value.name == **name))
+        .map(|name| {
+            let mut message = format!(
+                "`{name}` is not a value of `{property_name}`; its values are {}",
+                known.join(", ")
+            );
+            // The API's spelling of a value is the usual slip.
+            if let Some(value) = values.iter().find(|value| value.wire == *name) {
+                message.push_str(&format!(
+                    ". `{name}` is how the API spells `{}`: `money` names a value as rollout.yml does",
+                    value.name
+                ));
+            }
+            message
+        })
+        .collect()
 }
 
 /// A mapping being read key by key. `finish` rejects keys nobody asked for.
@@ -1216,15 +1257,16 @@ fn parse_properties(
         }
         out.push((
             name.clone(),
-            parse_property(property, &loc, targets, singleton)?,
+            parse_property(property, (name, &loc), targets, singleton)?,
         ));
     }
     Ok(out)
 }
 
+/// `(name, loc)` is the property's name and where it is in the definition (`properties.<name>`).
 fn parse_property(
     value: &Value,
-    loc: &str,
+    (name, loc): (&str, &str),
     targets: &Targets<'_>,
     singleton: bool,
 ) -> Parsed<PropertyDef> {
@@ -1298,6 +1340,8 @@ fn parse_property(
     let money = parse_money(o.raw("money"), &money_loc)?;
     let add_only_loc = o.at("add-only");
     let add_only = o.boolean("add-only")?.unwrap_or(false);
+    let text_elements_loc = o.at("text-elements");
+    let text_elements = o.boolean("text-elements")?.unwrap_or(false);
     let scheduled_loc = o.at("scheduled");
     let scheduled_value = o.raw("scheduled");
     let scheduled_at_loc = o.at("scheduled-at");
@@ -1492,6 +1536,13 @@ fn parse_property(
             "`money` is about a write, and this property has none",
         );
     }
+    // The names are checked here, once the property's values are known and any patch file has been
+    // merged in: a name that is not a value would turn the guard off without a word.
+    if let Money::To(listed) = &money
+        && let Some(message) = money_name_problems(name, &kind, listed).into_iter().next()
+    {
+        return invalid(money_loc, message);
+    }
     let scheduled = scheduled_value
         .map(|v| read_ref_value(v, &scheduled_loc, true))
         .transpose()?;
@@ -1559,6 +1610,12 @@ fn parse_property(
             );
         }
     }
+    if text_elements && !matches!(kind, PropertyKind::Json) {
+        return invalid(
+            text_elements_loc,
+            "`text-elements` is only allowed on a `json` property",
+        );
+    }
     let sent_with = match sent_with_value {
         None => Vec::new(),
         Some(v) => parse_sent_with(v, &sent_with_loc)?,
@@ -1622,12 +1679,19 @@ fn parse_property(
         sent_with,
         money,
         add_only,
+        text_elements,
         scheduled,
         scheduled_at,
     };
     if let Some(default) = default {
         let default_loc = join(loc, "default");
-        if matches!(property.kind, PropertyKind::Json) {
+        if matches!(property.kind, PropertyKind::Json) && property.text_elements {
+            // A default of a list of text is text too, whatever YAML made of its digits.
+            match normalize_desired("default", &property, &default) {
+                Ok(canonical) => property.default = Some(canonical),
+                Err(message) => return invalid(default_loc, message),
+            }
+        } else if matches!(property.kind, PropertyKind::Json) {
             property.default = Some(canonical_json(&default));
         } else if default.is_null() {
             return invalid(default_loc, "a default must not be null");

@@ -6,6 +6,7 @@ use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{
     Definition, Money, ParamValue, PropertyKind, ReadRef, context_name, example_label_problem,
+    money_name_problems,
 };
 use crate::required::{request_schema, unwritten_required};
 use crate::writes::{
@@ -254,6 +255,7 @@ impl Checker<'_> {
             let loc = format!("properties.{name}");
             self.check_property_writes(name, property);
             self.check_add_only(name, property);
+            self.check_text_elements(name, property);
             self.check_recreate(name, property);
             self.check_sealed(name, property);
             if let Some(at) = &property.omitted_at {
@@ -552,6 +554,93 @@ impl Checker<'_> {
         }
     }
 
+    /// A list of text is a list, and where the spec says what its elements are, they are text: it
+    /// types what the property reads and what it writes ("A list of text" in `docs/13`). A field
+    /// the spec gives no element type for is not checked. An element typed as an enum of text is
+    /// text.
+    fn check_text_elements(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        if !property.text_elements {
+            return;
+        }
+        let loc = format!("properties.{name}");
+        let listy = |kind: &str| {
+            kind.is_empty() || kind.split(" | ").any(|k| k == "array" || k == "unknown")
+        };
+        let texty = |kind: &str| {
+            kind.is_empty()
+                || kind
+                    .split(" | ")
+                    .any(|k| k.starts_with("string") || k.starts_with("enum(") || k == "unknown")
+        };
+        let many = property.read.len() > 1;
+        for (i, reference) in property.read.iter().enumerate() {
+            let here = if many {
+                format!("{loc}.read[{i}]")
+            } else {
+                format!("{loc}.read")
+            };
+            let Some((op, prefix)) = self.target_quiet(reference) else {
+                continue;
+            };
+            let pointer = &reference.pointer;
+            if let Some(Some(kind)) = self.lookup(&op, &prefix, pointer)
+                && !listy(kind)
+            {
+                let message = format!(
+                    "a list of text is a list, and `{pointer}` is {kind} in the response of `{op}`"
+                );
+                self.problem("bad-read", &here, message);
+                continue;
+            }
+            if let Some(Some(kind)) = self.lookup(&op, &prefix, &format!("{pointer}/[]"))
+                && !texty(kind)
+            {
+                let message = format!(
+                    "a list of text has text elements, and the elements of `{pointer}` are {kind} in the response of `{op}`"
+                );
+                self.problem("bad-read", &here, message);
+            }
+        }
+        let many = property.write.len() > 1;
+        for (i, reference) in property.write.iter().enumerate() {
+            let here = if many {
+                format!("{loc}.write[{i}]")
+            } else {
+                format!("{loc}.write")
+            };
+            let Some(op) = self.target_def(&reference.target).map(|t| t.op.clone()) else {
+                continue;
+            };
+            let pointer = &reference.pointer;
+            let (field, elements) = match self.info(&op) {
+                Some(info) => (
+                    info.request.get(&normalize_write_pointer(pointer)).cloned(),
+                    info.request
+                        .get(&normalize_write_pointer(&format!("{pointer}/[]")))
+                        .cloned(),
+                ),
+                None => (None, None),
+            };
+            if let Some(kind) = field
+                && !listy(&kind)
+            {
+                let message = format!(
+                    "a list of text is a list, and `{pointer}` is {kind} in the request of `{op}`"
+                );
+                self.problem("bad-write", &here, message);
+                continue;
+            }
+            if let Some(kind) = elements
+                && !texty(&kind)
+            {
+                let message = format!(
+                    "a list of text has text elements, and the elements of `{pointer}` are {kind} in the request of `{op}`"
+                );
+                self.problem("bad-write", &here, message);
+            }
+        }
+    }
+
     fn check_recreate(&mut self, name: &str, property: &crate::definition::PropertyDef) {
         if !property.recreate {
             return;
@@ -722,6 +811,15 @@ impl Checker<'_> {
         }
         for (loc, target) in targets {
             self.check_op(&target.op, &loc);
+            // The answer to a removal is all this key is about. Loading refuses it anywhere else, so
+            // only a definition built another way gets here with it.
+            if target.not_found_is_not_gone.is_some() && loc != "remove" {
+                self.problem(
+                    "bad-write",
+                    &format!("{loc}.not-found-is-not-gone"),
+                    "`not-found-is-not-gone` is only allowed on `remove`".to_owned(),
+                );
+            }
             let is_update = loc.starts_with("update.");
             // `$value` in a target that sends a body stays a `bad-expression`, as it always was.
             let takes_value = is_update && target.body == BodyKind::None;
@@ -1125,33 +1223,13 @@ impl Checker<'_> {
     fn check_property_writes(&mut self, name: &str, property: &crate::definition::PropertyDef) {
         let loc = format!("properties.{name}");
         // `money: [active]` names values, so the property must have values, and each name must be
-        // one of them ("A guard on spending" in `docs/13`).
+        // one of them ("A guard on spending" in `docs/13`). Loading a definition says the same
+        // (round 12, fix 4), so a definition that was loaded from text has nothing to report here;
+        // the rule stays for one that was built another way.
         if let Money::To(listed) = &property.money {
             let here = format!("{loc}.money");
-            match &property.kind {
-                PropertyKind::Enum { values } => {
-                    for value in listed {
-                        if !values.iter().any(|known| known.name == *value) {
-                            let known: Vec<&str> =
-                                values.iter().map(|known| known.name.as_str()).collect();
-                            self.problem(
-                                "bad-write",
-                                &here,
-                                format!(
-                                    "`{value}` is not a value of `{name}`; its values are {}",
-                                    known.join(", ")
-                                ),
-                            );
-                        }
-                    }
-                }
-                _ => self.problem(
-                    "bad-write",
-                    &here,
-                    format!(
-                        "a list of values after `money` needs an `enum` property, and `{name}` is not one"
-                    ),
-                ),
+            for message in money_name_problems(name, &property.kind, listed) {
+                self.problem("bad-write", &here, message);
             }
         }
         let is_file = matches!(property.kind, PropertyKind::File { .. });

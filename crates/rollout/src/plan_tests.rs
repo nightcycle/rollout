@@ -1454,7 +1454,8 @@ fn the_plan_of_a_campaign_create_says_every_money_property_and_ends_with_the_cou
     ] {
         assert!(out.contains(line), "{line:?} not in {out}");
     }
-    // One line for each money property the create carries, with its value, and no other.
+    // One line for each money property the create carries, with its value, and no other. The
+    // schedule and the creatives are among them since round 12, fix 1.
     let spends: Vec<&str> = out
         .lines()
         .filter(|line| line.contains("spends money:"))
@@ -1463,7 +1464,10 @@ fn the_plan_of_a_campaign_create_says_every_money_property_and_ends_with_the_cou
         spends,
         [
             "    spends money: budget.amountMicros \"5000000\"",
-            "    spends money: autoReloadAdCreditEnabled true"
+            "    spends money: schedule.startTime \"2027-01-01T00:00:00Z\"",
+            "    spends money: schedule.durationInDays 7",
+            "    spends money: autoReloadAdCreditEnabled true",
+            "    spends money: creativeAssetIds [\"111\"]"
         ]
     );
     // What Roblox's document says of the budget is under it, and the plan ends with the count.

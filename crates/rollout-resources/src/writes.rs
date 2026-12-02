@@ -50,6 +50,10 @@ pub struct TargetDef {
     /// One sentence from Roblox's document on what else this call does. Only a `remove` call has
     /// one. Shown, and changes nothing else.
     pub caution: Option<String>,
+    /// Set on a `remove` call only ("`remove`" in `docs/13`): a 404 answer to it does not mean the
+    /// item is gone, so the removal fails and the item stays in state. The sentence says what the
+    /// 404 does mean here. `None`: a 404 is taken as the item already gone.
+    pub not_found_is_not_gone: Option<String>,
 }
 
 /// The call made straight after a write. No property writes into it.
@@ -119,8 +123,9 @@ pub enum RemoveDef {
     None,
     /// Write these property values first, through the update targets, then drop it from state.
     Set(Vec<(String, Value)>),
-    /// Call this operation, then drop the resource from state.
-    Call(TargetDef),
+    /// Call this operation, then drop the resource from state. Boxed: a call is a good deal larger
+    /// than the other two.
+    Call(Box<TargetDef>),
 }
 
 /// The write targets of a definition, as far as the parser of a property needs them.
@@ -360,6 +365,14 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     if caution.is_some() && role != TargetRole::Remove {
         return invalid(caution_loc, "`caution` is only allowed on `remove`");
     }
+    let not_found_loc = o.at("not-found-is-not-gone");
+    let not_found_is_not_gone = o.string("not-found-is-not-gone")?;
+    if not_found_is_not_gone.is_some() && role != TargetRole::Remove {
+        return invalid(
+            not_found_loc,
+            "`not-found-is-not-gone` is only allowed on `remove`",
+        );
+    }
     let mask_loc = o.at("mask");
     let mask = o.string("mask")?;
     if mask.is_some() && !matches!(body, BodyKind::Json | BodyKind::Multipart) {
@@ -421,6 +434,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         whole,
         failed,
         caution,
+        not_found_is_not_gone,
     })
 }
 
@@ -534,11 +548,11 @@ pub(crate) fn parse_remove(
         if map.contains_key("set") {
             return invalid("remove.set", "`set` and `op` cannot be used together");
         }
-        return Ok(RemoveDef::Call(parse_target(
+        return Ok(RemoveDef::Call(Box::new(parse_target(
             value,
             "remove",
             TargetRole::Remove,
-        )?));
+        )?)));
     }
     let mut o = Obj::new(value, "remove")?;
     let set_loc = o.at("set");

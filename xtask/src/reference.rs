@@ -266,11 +266,17 @@ fn lifecycle(definition: &Definition, comments: &Comments) -> Result<String, Str
         RemoveDef::Call(target) => {
             target.op.split_once(' ')
                 .ok_or_else(|| format!("Removal operation has no method and path: {}", target.op))?;
-            let said = format!("Removing one from the project calls Roblox to remove it ({}), then drops it from state.", code(&target.op));
-            match &target.caution {
-                Some(caution) => format!("{said} {caution}"),
-                None => said,
+            let mut said = format!("Removing one from the project calls Roblox to remove it ({}), then drops it from state.", code(&target.op));
+            if let Some(caution) = &target.caution {
+                said.push_str(&format!(" {caution}"));
             }
+            // A 404 is taken as the item gone, unless the definition says it is not.
+            if let Some(sentence) = &target.not_found_is_not_gone {
+                said.push_str(&format!(
+                    " A 404 answer is not taken as the item being gone: the removal fails, and the item stays in state. {sentence}"
+                ));
+            }
+            said
         }
     });
     lines.push(
@@ -361,6 +367,9 @@ fn notes(
     }
     if property.add_only {
         notes.push("can only be added to: rollout adds the elements the project lists that Roblox lacks, and never removes one".to_owned());
+    }
+    if property.text_elements {
+        notes.push("a list of text: a whole number in it is written as its digits".to_owned());
     }
     if property.scheduled.is_some() {
         notes.push("Roblox may apply a change later: a value it has queued is no change, and the plan says when it takes effect".to_owned());

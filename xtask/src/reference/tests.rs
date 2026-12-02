@@ -982,3 +982,67 @@ fn money_that_lists_values_says_which_values_spend() {
         section_text(&always)
     );
 }
+
+const NEVER_DELETED: &str = "# A removable item that Roblox never deletes.
+kind: item
+section: items
+label: { from: item:/name }
+list: { op: GET apis/key, items: /items, id: /id }
+update: { main: { op: GET apis/key, body: json } }
+remove: { op: GET apis/key, body: none, caution: \"Roblox's document says this is permanent.\", not-found-is-not-gone: \"A 404 means the caller cannot manage it.\" }
+properties:
+  name: { type: string, read: item:/name, write: main:/name }
+";
+
+#[test]
+fn a_removal_whose_404_is_not_gone_says_so_after_its_caution() {
+    let definition = Definition::from_yaml_str(NEVER_DELETED).unwrap();
+    let page = render(
+        &[definition],
+        &[Comments::from_text(NEVER_DELETED)],
+        &spec(),
+    )
+    .unwrap();
+    assert!(
+        page.contains(
+            "Removing one from the project calls Roblox to remove it (`GET apis/key`), then drops it from state. Roblox's document says this is permanent. A 404 answer is not taken as the item being gone: the removal fails, and the item stays in state. A 404 means the caller cannot manage it.
+"
+        ),
+        "{page}"
+    );
+    // A removal that does not say so keeps the line it had.
+    let plain = Definition::from_yaml_str(REMOVABLE).unwrap();
+    let page = render(&[plain], &[Comments::from_text(REMOVABLE)], &spec()).unwrap();
+    assert!(!page.contains("404"), "{page}");
+}
+
+const TEXTUAL: &str = "# A kind with lists of text.
+kind: textual
+section: textuals
+label: { from: item:/name }
+list: { op: GET apis/key, items: /items, id: /id }
+update: { main: { op: GET apis/key, body: json } }
+properties:
+  name: { type: string, read: item:/name, write: main:/name }
+  ids: { type: json, text-elements: true, read: item:/ids, write: main:/ids }
+  more: { type: json, text-elements: true, add-only: true, read: item:/more, write: main:/more }
+";
+
+#[test]
+fn a_list_of_text_says_that_a_whole_number_is_written_as_its_digits() {
+    let text = section_text(TEXTUAL);
+    assert!(
+        text.contains(
+            "| `ids` | json |  |  | a list of text: a whole number in it is written as its digits; a whole value: lists and maps are compared and written as one piece |
+"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "| `more` | json |  |  | can only be added to: rollout adds the elements the project lists that Roblox lacks, and never removes one; a list of text: a whole number in it is written as its digits |
+"
+        ),
+        "{text}"
+    );
+}

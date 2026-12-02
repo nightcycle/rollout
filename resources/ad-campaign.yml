@@ -1,9 +1,11 @@
-# An ad campaign that advertises the experience. It spends real money, so `rollout apply` creates one, or changes its budget, only when it is given `--allow-spending`.
+# An ad campaign that advertises the experience. It spends real money, so `rollout apply` starts one, or makes one spend more or sooner, only when it is given `--allow-spending`.
 # The format is documented in docs/13-resource-definitions.md.
 #
 # A campaign spends money (a credit card, an invoice or ad credit), not Robux. `create` says so with
-# `spends-money`, and the budget and the automatic reload of credit are `money`: apply skips a call
-# that carries one unless `--allow-spending` is given. That flag is apart from `--allow-purchases`.
+# `spends-money`, and what makes a campaign spend more or sooner is `money`: the budget, the
+# automatic reload of credit, the schedule, the creatives and a resume. apply skips a call that
+# carries one unless `--allow-spending` is given. That flag is apart from `--allow-purchases`. What
+# needs no flag is the name, the video setting, a pause and a removal (which cancels).
 #
 # A campaign is never replaced: no property is `recreate`, since a second campaign would spend again.
 # What Roblox fixes when a campaign is created (objective, payment type, billing account, budget
@@ -47,8 +49,16 @@ create:
     /targetUniverseId: $experience.id
     /idempotencyKey: $idempotency
 
-# Two calls to one operation, so that what costs nothing is not held up with what does.
+# Three calls to one operation, sent in the order they are written here (`update_targets` sorts a
+# resource's calls by it). `status` is first and alone, so that a pause is sent whatever becomes of
+# the calls after it: one that Roblox refuses, or one that is held for want of the flag, cannot hold
+# a pause up. `main` is what costs nothing, so that it is not held up with what does, and `money`
+# is what commits money, which is held as a whole unless `--allow-spending` is given.
 update:
+  status:
+    op: PATCH apis/ads-management/v1/campaigns/{id}
+    params: { id: $id }
+    body: json
   main:
     op: PATCH apis/ads-management/v1/campaigns/{id}
     params: { id: $id }
@@ -59,12 +69,18 @@ update:
     body: json
 
 # Roblox cannot delete a campaign. Removing one cancels it, and a cancelled campaign stays cancelled.
+# Roblox's document says "Setting CANCELLED on a campaign that is already cancelled returns the
+# campaign unchanged, so a retried cancel succeeds", so a cancel that fails is never one of a
+# campaign that was cancelled before. It gives 404 for a campaign that "does not exist or the caller
+# can't manage it" (GetCampaign; an update's 404 is "Campaign not found"), which is a campaign that
+# may still be running: the removal then fails, and the campaign stays bound.
 remove:
   op: PATCH apis/ads-management/v1/campaigns/{id}
   params: { id: $id }
   body: json
   fixed: { /status: CANCELLED }
   caution: "Roblox's document says cancelling a campaign is permanent: any other edit to a cancelled campaign is refused, so it cannot be undone."
+  not-found-is-not-gone: "Roblox's document says a retried cancel succeeds (cancelling a campaign that is already cancelled returns it unchanged), and it has no call that deletes a campaign, so a 404 does not mean the campaign is gone: it means the campaign does not exist or the caller can't manage it. The campaign was not cancelled and may still be spending."
 
 properties:
   name:
@@ -117,28 +133,38 @@ properties:
     money: true
     write: [create:/budget/amountMicros, money:/budget/amountMicros]
     caution: "Roblox's document says a budget increase takes effect at once, and a decrease on a running campaign is applied at the next midnight in the account's time zone."
+  # Money, whichever way it moves: Roblox's document calls startTime "The time the campaign starts
+  # serving", so a start moved earlier can start a campaign that was waiting for it.
   schedule.startTime:
     type: time
     read: campaign:/schedule/startTime
-    write: [create:/schedule/startTime, main:/schedule/startTime]
+    money: true
+    write: [create:/schedule/startTime, money:/schedule/startTime]
     doubt: "Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused."
-  # Zero is no end date. A lifetime budget needs a positive number of days.
+  # Zero is no end date. A lifetime budget needs a positive number of days. Money, whichever way it
+  # moves: Roblox's document says "Zero means the campaign has no end date and runs until you pause
+  # or cancel it", so a longer run, and no end at all, is more spending.
   schedule.durationInDays:
     type: integer
     read: campaign:/schedule/durationInDays
-    write: [create:/schedule/durationInDays, main:/schedule/durationInDays]
+    money: true
+    write: [create:/schedule/durationInDays, money:/schedule/durationInDays]
     doubt: "Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused."
   # A create does not take a status, so one set for a new campaign is written by an update straight
   # after the create. A cancelled campaign is read, and cannot be written: removing the campaign
   # from the project is what cancels it. Setting `active` runs or resumes a campaign, which spends
   # its budget, so a change to `active` is guarded as the budget is: `money` lists the value, and a
   # change to any other value is not held, since pausing saves money. A create that sets `active` is
-  # covered by the create's own `spends-money`.
+  # covered by the create's own `spends-money`. The status is written by a call of its own, sent
+  # before every other call of the campaign, so that a pause goes out even when another call is
+  # refused or held. A campaign cannot be created paused: between the create and the update that
+  # pauses it a new campaign is active, and a start that is still ahead keeps that from costing
+  # anything.
   status:
     type: enum
     read: campaign:/status
     money: [active]
-    write: main:/status
+    write: status:/status
     values:
       - { name: active, wire: ACTIVE }
       - { name: paused, wire: PAUSED }
@@ -153,12 +179,18 @@ properties:
     write: [create:/autoReloadAdCreditEnabled, money:/autoReloadAdCreditEnabled]
     caution: "Roblox's document says ad credit is reloaded automatically when it runs low."
   # Up to five image asset IDs, as text. An update appends the IDs it names, ignores the ones the
-  # campaign has, and nothing removes one, so the project can only add to the list.
+  # campaign has, and nothing removes one, so the project can only add to the list. The IDs are
+  # decimal text in Roblox's request and response, and YAML reads an unquoted one as a number, so a
+  # whole number the project writes here is turned into its text when the project is loaded. Money:
+  # Roblox's document lists a campaign's ads as "one per creative", so a creative added is an ad
+  # that can serve.
   creativeAssetIds:
     type: json
     add-only: true
+    text-elements: true
     read: campaign:/creativeAssetIds
-    write: [create:/creativeAssetIds, main:/creativeAssetIds]
+    money: true
+    write: [create:/creativeAssetIds, money:/creativeAssetIds]
   # Fixed when the campaign is created. Roblox's response always gives the resolved audienceType
   # (ALL_PLAYERS when none was asked for), so write the targeting as Roblox reads it.
   targeting:
