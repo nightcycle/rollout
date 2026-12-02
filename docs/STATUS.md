@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 11:00
+Last updated: 2026-12-02 11:02
 
 ## Progress
 
@@ -51,10 +51,11 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
+| The rest of matchmaking (`docs/14` section 27): which scoring configuration each place uses, and custom signals as a kind of their own, with the format extensions they need (a map's member read by the item's ID; a list over a map's members); a live check on the sandbox to follow | Claude Sonnet | M8 | 11:02 |
 
 ## Next
 
-1. The rest of `docs/14`'s order, each of which needs the definition format extended first: thumbnails for other languages, place scoring assignments, localization table entries.
+1. The rest of `docs/14`'s order after matchmaking, each of which needs the definition format extended first: localization table entries, homepage-thumbnail uploads, asset history, config revisions, experiments.
 2. The owner's call on a first release (M9), once pull request 2 is merged.
 2. The rest of `docs/14`'s order after the three rows now being built: place scoring assignments, thumbnails for other languages, localization table entries. Live checks stay on the sandbox (decision 32).
 3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
