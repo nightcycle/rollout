@@ -608,6 +608,10 @@ The hourly watcher cannot run until its workflow is on the default branch. At 18
 
 So for this change the watcher would open one issue and one pull request moving the pin. It has still not run on GitHub. Two settings of the repository, read at the same time, will matter when it does: the repository does not let Actions create pull requests (`can_approve_pull_request_reviews` is false), so the pin pull request would fail while the issue is opened; and no repository secrets are set, so the nightly live check will skip itself.
 
+### The watcher on GitHub, on 2026-12-02
+
+The owner merged pull request 1 at 00:06, and the hourly workflow ran from `main` for the first time at 00:48 (scheduled for 00:23; GitHub's scheduler runs late under load). Every step passed. It found the change the hand run above had found, and did what that run said it would: it opened issue 3, `Spec desync: 1 added (creator-docs 47ec857 → b7aed4d)`, labelled `spec-desync` and `opportunity`, saying that no operation or field rollout uses is affected; and, since the contract check passed against the new document, pull request 4, `Spec update: pin creator-docs b7aed4d`, which changes `spec/openapi.json` and `spec/pin.json`. Pull request 4's CI run was started by `github-actions[bot]` and waits as `action_required`: GitHub holds it until a maintainer approves it.
+
 ### After round 8, on 2026-12-01
 
 Between 18:34 and 18:52, with binaries built from `0b449a4` (round 8) and then `69e5f8f` (the pager fix that followed).
