@@ -2614,14 +2614,17 @@ async fn a_renewal_that_returns_after_the_new_lease_ran_out_is_not_followed_by_a
     );
     assert_eq!(transport.sent_after_the_lease(), Vec::new());
     assert_eq!(report.resources[0].outcome, Outcome::Failed, "{report:?}");
+    // Round 9: the renewal returned after the lease it renewed had ended (it took 700 seconds, and
+    // that lease ran to 600), so it is reported as a renewal that landed late.
     assert!(
         report.resources[0]
             .error
             .as_deref()
-            .is_some_and(|e| e.contains("lock was lost")),
+            .is_some_and(|e| e.contains("the lease ended while the lock was being renewed")),
         "{report:?}"
     );
-    // The lock is the other run's, and this run left it alone.
+    // The lock is the other run's, and this run left it alone: the release is conditional on the
+    // record this run wrote, and that is no longer there.
     assert_eq!(memory.read_lock().await.unwrap().unwrap().owner, "other");
 }
 
@@ -4053,14 +4056,27 @@ async fn create_over_a_suspending_clock(
     name: &str,
     first_answer: u16,
 ) -> (Env, ApplyReport, State, FakeClock) {
+    create_over_a_clock_that_wakes_at(name, first_answer, 2000, 0).await
+}
+
+/// As `create_over_a_suspending_clock`: the wall clock reads `wake_wall` after the first wait (the
+/// lease runs to 1600), and a request can last `request_limit` seconds.
+async fn create_over_a_clock_that_wakes_at(
+    name: &str,
+    first_answer: u16,
+    wake_wall: u64,
+    request_limit: u64,
+) -> (Env, ApplyReport, State, FakeClock) {
     let env = Env::new(name);
+    env.transport
+        .set_request_limit(Duration::from_secs(request_limit));
     let defs = [definition("pass")];
     let project = json!({"passes":{"vip":{"name":"VIP"}}});
     let inner = FakeClock::new();
     inner.set_wall(1000);
     let clock = SuspendDuringWait {
         inner: inner.clone(),
-        wall_after_sleep: 2000,
+        wall_after_sleep: wake_wall,
     };
     let client = rollout_client::Client::new(
         Arc::new(rollout_spec::Spec::embedded().unwrap()),
@@ -4125,6 +4141,38 @@ async fn a_429_retry_after_the_wall_clock_passed_the_lease_is_not_dispatched() {
     assert_eq!(report.resources[0].outcome, Outcome::Failed, "{report:?}");
     assert!(state.resource("passes.vip").is_none());
     assert!(!state.is_pending("passes.vip"), "nothing was made");
+}
+
+#[tokio::test]
+async fn a_retry_that_the_wall_clock_places_inside_the_margin_is_not_sent() {
+    // Round 9, fix 7. Every dispatch and retry is held back by one request's time limit on both
+    // clocks. Here the lease runs to wall 1600 and a request can last 60 seconds. The machine wakes
+    // from the wait before the retry at wall 1570 (30 seconds before the lease ends) and the
+    // monotonic clock has hardly moved: a retry sent then could still be in flight when the lease
+    // ends, so it is not sent. Only the wall clock's half of the margin can say so.
+    let (env, report, state, clock) =
+        create_over_a_clock_that_wakes_at("wall-margin", 429, 1570, 60).await;
+    let posts = env
+        .writes()
+        .into_iter()
+        .filter(|r| r.method == Method::Post)
+        .count();
+    assert_eq!(posts, 1, "the retry was sent: {:?}", env.writes());
+    assert!(clock.now() < Duration::from_secs(5), "{:?}", clock.now());
+    assert_eq!(report.resources[0].outcome, Outcome::Failed, "{report:?}");
+    assert!(state.resource("passes.vip").is_none());
+    assert!(!state.is_pending("passes.vip"), "nothing was made");
+    // With the same wake-up and no request in flight to wait for (a limit of zero) the retry is
+    // inside the lease and is sent: the margin is what stops the one above.
+    let (env, report, _, _) =
+        create_over_a_clock_that_wakes_at("wall-no-margin", 429, 1570, 0).await;
+    let posts = env
+        .writes()
+        .into_iter()
+        .filter(|r| r.method == Method::Post)
+        .count();
+    assert_eq!(posts, 2, "{:?}", env.writes());
+    assert_eq!(report.resources[0].outcome, Outcome::Created, "{report:?}");
 }
 
 #[tokio::test]
@@ -4607,4 +4655,277 @@ async fn a_value_roblox_returned_is_still_labelled_roblox() {
         sent[0].1.iter().any(|v| v.from == crate::Origin::Roblox),
         "{sent:?}"
     );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Round 9, fix 4: a list that answers with the first page again is not a list read whole, so it
+// does not confirm a removal.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_list_that_answers_with_the_first_page_again_does_not_confirm_a_removal() {
+    let env = Env::new("remove-first-page-again");
+    let mut translation = definition("translation");
+    if let Some(list) = translation.list.as_mut() {
+        list.page = Some(rollout_resources::PageDef {
+            param: "pageToken".to_owned(),
+            next: "/nextPageToken".to_owned(),
+        });
+    }
+    let defs = [translation];
+    env.route(
+        Method::Get,
+        "source-language/games/100",
+        200,
+        json!({"languageCode":"en"}),
+    );
+    // Page one has French only. Spanish may be on the next page, which the server never gives: it
+    // answers every request with page one and the same cursor.
+    env.route(
+        Method::Get,
+        "name-description/games/100",
+        200,
+        json!({"data":[{"languageCode":"fr","name":"Autre","description":"Autre"}],
+               "nextPageToken": "c1"}),
+    );
+    env.route(
+        Method::Patch,
+        "name-description/games/100",
+        200,
+        json!({"failedOperations":[]}),
+    );
+    let mut state = bound("translations.es", "es");
+    let report = env.apply_unchecked(&defs, json!({}), &mut state).await;
+    assert_ne!(report.resources[0].outcome, Outcome::Removed, "{report:?}");
+    assert!(state.resource("translations.es").is_some(), "{report:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Round 9, fix 6: a create that returns after the lease ended keeps the ID it was answered with.
+// ---------------------------------------------------------------------------------------------
+
+const IN_FLIGHT: &str = "the lease ended while this call was in flight; another run may have planned without seeing it. Run rollout plan.";
+
+/// A create of one pass, whose POST takes 700 seconds on the shared clock (the lease is 600) and is
+/// answered with `answer`. The plan is made, and the apply is run over a memory store.
+async fn a_pass_create_that_returns_late(
+    name: &str,
+    answer: Value,
+) -> (Env, ApplyReport, State, ClockStore) {
+    let env = Env::new(name);
+    let defs = [definition("pass")];
+    let project = json!({"passes":{"vip":{"name":"VIP"}}});
+    env.route(Method::Post, PASS_CREATE, 200, answer);
+    let mut state = State::new();
+    let planned = env.plan(&defs, project.clone(), &state).await;
+    let clock = FakeClock::new();
+    let late = PostTakes {
+        inner: env.transport.clone(),
+        clock: clock.clone(),
+        by: Duration::from_secs(700),
+    };
+    let client = timing_client(late, clock.clone());
+    let store = ClockStore::on(clock);
+    let report = apply_plan(
+        &client,
+        &input(&env, &defs, &project),
+        &planned,
+        &mut state,
+        &mut None,
+        &store,
+    )
+    .await
+    .unwrap();
+    (env, report, state, store)
+}
+
+#[tokio::test]
+async fn a_create_that_returns_late_says_the_id_it_was_answered_with_and_how_to_adopt_it() {
+    let (env, report, state, store) =
+        a_pass_create_that_returns_late("late-create-id", json!({"gamePassId":11})).await;
+    assert_eq!(report.resources[0].outcome, Outcome::Failed, "{report:?}");
+    assert_eq!(
+        report.resources[0].error.as_deref(),
+        Some(format!(
+            "{IN_FLIGHT} Roblox answered with the ID 11; if the item is there, adopt it with rollout state bind passes.vip 11."
+        ).as_str())
+    );
+    // The ID is still not trusted: nothing is bound, nothing is counted as created, and the
+    // pending entry says the item may exist.
+    assert!(state.resource("passes.vip").is_none());
+    assert_eq!(
+        report
+            .resources
+            .iter()
+            .filter(|r| r.outcome == Outcome::Created)
+            .count(),
+        0
+    );
+    let stored = store.inner.read().await.unwrap().unwrap().value;
+    assert!(stored.resource("passes.vip").is_none());
+    assert!(stored.is_pending("passes.vip"), "{:?}", stored.pending);
+    assert_eq!(env.writes().len(), 1);
+}
+
+#[tokio::test]
+async fn a_create_that_returns_late_with_no_id_in_its_answer_says_what_it_always_said() {
+    let (_, report, state, store) =
+        a_pass_create_that_returns_late("late-create-no-id", json!({})).await;
+    assert_eq!(
+        report.resources[0].error.as_deref(),
+        Some(IN_FLIGHT),
+        "{report:?}"
+    );
+    assert!(state.resource("passes.vip").is_none());
+    let stored = store.inner.read().await.unwrap().unwrap().value;
+    assert!(stored.is_pending("passes.vip"));
+}
+
+/// A transport over routes whose every GET of an operation takes `by` on the shared clock.
+#[derive(Clone)]
+struct OperationTakes {
+    inner: RoutedTransport,
+    clock: FakeClock,
+    by: Duration,
+}
+
+impl Transport for OperationTakes {
+    async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        let response = self.inner.send(request).await;
+        if request.method == Method::Get && request.url.contains("operations/") {
+            self.clock.advance(self.by);
+        }
+        response
+    }
+}
+
+#[tokio::test]
+async fn a_create_whose_operation_finishes_late_says_the_id_the_finished_operation_gave() {
+    // An upload answers with an operation, and the asset's ID is in the answer of the finished
+    // operation: after its `wait`. That answer comes back after the lease ended.
+    let env = Env::new("late-create-wait");
+    let defs = [definition("asset")];
+    env.file("model.rbxm", b"model");
+    let project = json!({"assets":{"model":{"name":"Model","description":"d","type":"Model","creator":{"user":"1"},"file":"model.rbxm"}}});
+    env.route(
+        Method::Post,
+        "assets/v1/assets",
+        200,
+        json!({"operationId":"abc","done":false}),
+    );
+    env.route(
+        Method::Get,
+        "operations/abc",
+        200,
+        json!({"done":true,"response":{"assetId":"999"}}),
+    );
+    let mut state = State::new();
+    let planned = env.plan(&defs, project.clone(), &state).await;
+    let clock = FakeClock::new();
+    let late = OperationTakes {
+        inner: env.transport.clone(),
+        clock: clock.clone(),
+        by: Duration::from_secs(700),
+    };
+    let client = timing_client(late, clock.clone());
+    let store = ClockStore::on(clock);
+    let mut options = options();
+    options.allow_purchases = true;
+    let report = apply_plan(
+        &client,
+        &ApplyInput {
+            definitions: &defs,
+            sections: project.as_object().unwrap(),
+            universe: "100",
+            project_dir: &env.dir,
+            options,
+        },
+        &planned,
+        &mut state,
+        &mut None,
+        &store,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.resources[0].outcome, Outcome::Failed, "{report:?}");
+    assert_eq!(
+        report.resources[0].error.as_deref(),
+        Some(format!(
+            "{IN_FLIGHT} Roblox answered with the ID 999; if the item is there, adopt it with rollout state bind assets.model 999."
+        ).as_str())
+    );
+    assert!(state.resource("assets.model").is_none());
+    let stored = store.inner.read().await.unwrap().unwrap().value;
+    assert!(stored.is_pending("assets.model"), "{:?}", stored.pending);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Round 9, fix 1: a create in flight when a renewal lands late keeps its pending entry.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_create_waiting_for_its_operation_when_a_renewal_lands_late_stays_pending() {
+    // An upload's operation is polled, and each poll renews the lock when less than half of a lease
+    // of 200 seconds is left. The renewal that comes then takes 300 seconds: it lands after the
+    // lease it renews (and after the new one) has ended. The run stops, says why, releases the
+    // record it renewed, and the create, which may have been made, stays pending.
+    let env = Env::new("late-renewal-in-a-wait");
+    let defs = [definition("asset")];
+    env.file("model.rbxm", b"model");
+    let project = json!({"assets":{"model":{"name":"Model","description":"d","type":"Model","creator":{"user":"1"},"file":"model.rbxm"}}});
+    env.route(
+        Method::Post,
+        "assets/v1/assets",
+        200,
+        json!({"operationId":"abc","done":false}),
+    );
+    env.route(
+        Method::Get,
+        "operations/abc",
+        200,
+        json!({"operationId":"abc","done":false}),
+    );
+    let mut state = State::new();
+    let planned = env.plan(&defs, project.clone(), &state).await;
+    let clock = FakeClock::new();
+    let memory = Arc::new(MemoryStore::new());
+    let client = timing_client(env.transport.clone(), clock.clone());
+    let mut store = LeaseStore::new(memory.clone(), clock.clone());
+    store.renew_advance = 300;
+    let mut options = options();
+    options.allow_purchases = true;
+    options.lock_seconds = 200;
+    let report = apply_plan(
+        &client,
+        &ApplyInput {
+            definitions: &defs,
+            sections: project.as_object().unwrap(),
+            universe: "100",
+            project_dir: &env.dir,
+            options,
+        },
+        &planned,
+        &mut state,
+        &mut None,
+        &store,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.resources[0].outcome, Outcome::Failed, "{report:?}");
+    assert_eq!(
+        report.resources[0].error.as_deref(),
+        Some(
+            "the lease ended while the lock was being renewed; another run may have planned in the gap. Nothing was sent. Run rollout plan."
+        ),
+        "{report:?}"
+    );
+    // Nothing is bound, and the create may have been made, so it stays pending: what was saved
+    // before the create is what is stored, and the run saved nothing after the late renewal.
+    assert!(state.resource("assets.model").is_none());
+    assert!(state.is_pending("assets.model"));
+    let stored = memory.read().await.unwrap().unwrap().value;
+    assert!(stored.is_pending("assets.model"), "{:?}", stored.pending);
+    // The renewal replaced this run's own record, so the run released it.
+    assert_eq!(memory.read_lock().await.unwrap(), None);
+    assert_eq!(env.writes().len(), 1, "{:?}", env.writes());
 }

@@ -49,6 +49,20 @@ pub struct ApplyArgs {
     rewrite: Vec<String>,
 }
 
+/// What `rollout apply` says, after `error: `, of a lock another run holds when it looks at the lock
+/// before reading Roblox. `rollout import` says the same.
+pub(crate) fn another_apply_is_running(
+    env: &str,
+    holder: &str,
+    expires_at: u64,
+    now: u64,
+) -> String {
+    format!(
+        "another apply is running on {env} (owner {holder}, {}). Wait for it to finish and run again.",
+        crate::state::lock_ends(expires_at, now, "until")
+    )
+}
+
 pub(crate) fn now_unix_secs() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -142,9 +156,8 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         Err(EngineError::Locked { holder, expires_at }) => {
             let _ = writeln!(
                 err,
-                "error: another apply is running on {} (owner {holder}, until {}). Wait for it to finish and run again.",
-                context.environment.name,
-                rfc3339_utc(expires_at)
+                "error: {}",
+                another_apply_is_running(&context.environment.name, &holder, expires_at, now())
             );
             return 1;
         }
@@ -261,8 +274,8 @@ pub(crate) async fn run<T: Transport, C: Clock>(
                 EngineError::Locked { holder, expires_at } => {
                     let _ = writeln!(
                         err,
-                        "error: another apply holds the lock on {environment} (owner {holder}, expires {}). If that run is dead, run rollout state unlock --env {environment} --force.",
-                        rfc3339_utc(*expires_at)
+                        "error: {}",
+                        crate::state::lock_held_message(environment, holder, *expires_at, now)
                     );
                 }
                 EngineError::State { message } => {

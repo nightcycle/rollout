@@ -630,6 +630,7 @@ async fn read_state<T: Transport, C: Clock>(
                 StoreError::Conflict { .. } => "the state version changed".to_owned(),
                 StoreError::Locked { .. } => "state is locked".to_owned(),
                 StoreError::LockDamaged(_) => "the lock record is damaged".to_owned(),
+                StoreError::LockMoved { .. } => "the lock changed".to_owned(),
             };
             Err(format!("cannot read state: {reason}"))
         }
@@ -780,12 +781,8 @@ async fn check_kind<T: Transport, C: Clock>(
                 EngineError::List { message, .. } => message,
                 other => other.to_string(),
             };
-            // The pager's repeated-cursor error contains a server-provided value.
-            let reason = if reason.starts_with("the page cursor `") {
-                "the page cursor came back twice".to_owned()
-            } else {
-                reason
-            };
+            // The pager's messages carry no text of the server's own (not its cursor), so what it
+            // says is what is shown.
             report.reason = Some(format!("could not be listed: {reason}"));
             return report;
         }

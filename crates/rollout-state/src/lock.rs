@@ -2,7 +2,7 @@ use std::hash::{BuildHasher, Hasher, RandomState};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::store::{LockRecord, StateStore, StoreError};
+use crate::store::{LockRecord, SendLimit, StateStore, StoreError};
 
 const MAX_RACE_ATTEMPTS: usize = 3;
 
@@ -45,7 +45,9 @@ pub fn new_lock_owner(now: u64) -> String {
 ///   answer was lost, say), never another run. The refresh
 ///   never shortens the expiry, so a repeated request cannot turn a lease into a shorter one.
 ///   Renewing a lease on purpose is [`renew_lock`].
-/// - A lock whose `expires_at` is at or before `now`: take it over.
+/// - Another run's lock that `now` is at least [`LOCK_GRACE_SECONDS`](crate::LOCK_GRACE_SECONDS)
+///   past the `expires_at` of: take it over. A lock past its expiry by less than that is still held: a run judges another run's
+///   lease by its own clock, and the holder may still be sending.
 /// - Anything else: [`StoreError::Locked`].
 ///
 /// Taking over, and replacing a lock of the same owner, is one [`StateStore::replace_lock`] call
@@ -63,6 +65,36 @@ pub async fn acquire_lock<S: StateStore>(
     ttl_seconds: u64,
     note: Option<&str>,
 ) -> Result<LockRecord, StoreError> {
+    acquire_lock_over(store, owner, now, ttl_seconds, note, None).await
+}
+
+/// The lock record a plan saw expired: who held it and when its lease ended (Unix seconds).
+/// [`acquire_lock_over`] takes the lock over only while that is still the record.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeenLock<'a> {
+    pub owner: &'a str,
+    pub expires_at: u64,
+}
+
+/// As [`acquire_lock`], for a run that planned while it saw an expired lock (`over`): the lock is
+/// taken only over exactly that record, the same owner and the same expiry. A plan that saw the
+/// lock expired was made without seeing what a run did under that lock if it was renewed, released
+/// or taken over since (the holder's clock and this one may differ), so anything else is
+/// [`StoreError::LockMoved`], whether the lock is now another's and live, free, or the same owner's
+/// with another expiry, and nothing is taken. With `None` the lock is taken as [`acquire_lock`]
+/// says.
+pub async fn acquire_lock_over<S: StateStore>(
+    store: &S,
+    owner: &str,
+    now: u64,
+    ttl_seconds: u64,
+    note: Option<&str>,
+    over: Option<SeenLock<'_>>,
+) -> Result<LockRecord, StoreError> {
+    let moved = |seen: SeenLock<'_>| StoreError::LockMoved {
+        owner: seen.owner.to_owned(),
+        expires_at: seen.expires_at,
+    };
     let desired = LockRecord {
         owner: owner.to_owned(),
         acquired_at: now,
@@ -73,7 +105,12 @@ pub async fn acquire_lock<S: StateStore>(
     for _ in 0..MAX_RACE_ATTEMPTS {
         match store.read_lock().await? {
             Some(existing) => {
-                if existing.owner != owner && existing.expires_at > now {
+                if let Some(seen) = over
+                    && (existing.owner != seen.owner || existing.expires_at != seen.expires_at)
+                {
+                    return Err(moved(seen));
+                }
+                if existing.owner != owner && !existing.can_be_taken_over(now) {
                     return Err(StoreError::Locked { holder: existing });
                 }
                 let replacement = if existing.owner == owner && existing.expires_at > now {
@@ -91,6 +128,10 @@ pub async fn acquire_lock<S: StateStore>(
                 // lock (reported as the holder), or it is gone, or it is expired again.
             }
             None => {
+                // The record the plan saw is gone: released, or removed by hand.
+                if let Some(seen) = over {
+                    return Err(moved(seen));
+                }
                 if store.create_lock(&desired).await? {
                     return Ok(desired);
                 }
@@ -133,7 +174,21 @@ pub async fn renew_lock<S: StateStore>(
     now: u64,
     seconds: u64,
 ) -> Result<bool, StoreError> {
-    let Some(existing) = store.read_lock().await? else {
+    renew_lock_by(store, owner, now, seconds, &SendLimit::default()).await
+}
+
+/// As [`renew_lock`], for a run whose lease is about to end: neither request of the renewal (the
+/// read of the lock and its replacement) is sent, or sent again, at or after `limit`
+/// ([`SendLimit`]), so a renewal is not begun, or carried on by retries, past the lease it renews.
+/// A call that cannot be sent in time fails, and the run counts the lock lost.
+pub async fn renew_lock_by<S: StateStore>(
+    store: &S,
+    owner: &str,
+    now: u64,
+    seconds: u64,
+    limit: &SendLimit,
+) -> Result<bool, StoreError> {
+    let Some(existing) = store.read_lock_by(limit).await? else {
         return Ok(false);
     };
     if existing.owner != owner {
@@ -143,5 +198,5 @@ pub async fn renew_lock<S: StateStore>(
         expires_at: now.saturating_add(seconds),
         ..existing.clone()
     };
-    store.replace_lock(&renewed, &existing).await
+    store.replace_lock_by(&renewed, &existing, limit).await
 }

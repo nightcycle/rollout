@@ -433,6 +433,58 @@ fn a_lock_held_by_another_run_stops_apply_before_roblox_is_read() {
 }
 
 #[test]
+fn a_lock_that_ran_out_a_moment_ago_still_stops_apply_and_says_when_it_can_be_taken_over() {
+    // Round 9, fix 3: the lock ran out 30 seconds ago. The run that holds it may have a clock
+    // behind this one's and still be sending, so it is held for a grace of 60 seconds more.
+    let p = Project::with(
+        "experience:
+  visibility: public
+",
+    );
+    runtime()
+        .block_on(acquire_lock(&p.store(), "other-run", NOW - 630, 600, None))
+        .unwrap();
+    let result = p.apply(&["--env", "production", "--yes"], "", &transport(), &[]);
+    assert_eq!(result.code, 1);
+    assert_eq!(
+        result.err.lines().last().unwrap(),
+        format!(
+            "error: another apply is running on production (owner other-run, expired at {}; it can be taken over at {}). Wait for it to finish and run again.",
+            crate::import::rfc3339_utc(NOW - 30),
+            crate::import::rfc3339_utc(NOW + 30)
+        )
+    );
+    assert!(result.requests.is_empty(), "{:?}", result.requests);
+    assert_eq!(
+        runtime()
+            .block_on(p.store().read_lock())
+            .unwrap()
+            .unwrap()
+            .owner,
+        "other-run"
+    );
+}
+
+#[test]
+fn a_lock_that_ran_out_a_minute_ago_is_taken_over() {
+    let p = Project::with(
+        "experience:
+  visibility: public
+",
+    );
+    runtime()
+        .block_on(acquire_lock(&p.store(), "dead-run", NOW - 660, 600, None))
+        .unwrap();
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &transport(),
+        &[(Method::Patch, PATCH)],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+}
+
+#[test]
 fn a_lock_that_has_expired_does_not_refuse_apply() {
     let p = Project::with(
         "experience:

@@ -951,3 +951,101 @@ async fn a_list_read_only_in_part_is_not_proof_that_a_named_secret_is_absent() {
         );
     }
 }
+
+// ------------------------------------------------------------------ round 9: a list that never ends
+
+/// Ten secrets that are not the project's, with a cursor: the spec's default page size.
+fn first_page(next: Value) -> Value {
+    let rows: Vec<Value> = (1..=10)
+        .map(|n| json!({"id": format!("OTHER{n}"), "domain": "x.example", "key_id": "key-0"}))
+        .collect();
+    json!({"secrets": rows, "nextPageCursor": next})
+}
+
+#[tokio::test]
+async fn a_cursor_answered_with_the_first_page_again_plans_no_create_for_a_named_secret() {
+    // The server ignores the cursor (a renamed parameter, say): every request gets page one and the
+    // same next cursor, and the project's secret is on a page it never gives. That is not a list
+    // read whole, so the secret is not taken to be absent, and nothing is created.
+    let env = Env::new("first-page-again");
+    env.route(Method::Get, "/secrets", 200, first_page(json!("c1")));
+    let lookup = variables(&[("DISCORD", PLAINTEXT)]);
+    let planned = run_plan(&env, &project(Some("discord.com")), &lookup, &[])
+        .await
+        .unwrap();
+    assert_ne!(planned.resources[0].action, Action::Create, "{planned:?}");
+    assert!(
+        planned.resources[0]
+            .skipped
+            .iter()
+            .any(|s| s.reason.contains("never reached an empty page")),
+        "{planned:?}"
+    );
+    assert!(env.writes().is_empty());
+}
+
+#[tokio::test]
+async fn an_import_reports_a_list_that_never_ends_as_one_it_could_not_read() {
+    let env = Env::new("import-first-page-again");
+    env.route(Method::Get, "/secrets", 200, first_page(json!("c1")));
+    let imported = import_secrets(&env).await;
+    assert!(
+        imported.sections.get("secrets").is_none(),
+        "{:?}",
+        imported.sections
+    );
+    let skipped: Vec<_> = imported
+        .skipped
+        .iter()
+        .filter(|s| s.address == "secrets" && s.property.is_none())
+        .collect();
+    assert_eq!(skipped.len(), 1, "{:?}", imported.skipped);
+    assert_eq!(
+        skipped[0].reason,
+        "could not be listed: the page cursor came back with nothing new and the list never reached an empty page; it does not end"
+    );
+}
+
+#[tokio::test]
+async fn the_live_sequences_still_plan_normally() {
+    // With one secret: the secret and a cursor; an empty page and another cursor; the first page
+    // again. With none: every page is empty and has the same cursor. Both end at the first cursor
+    // that comes back, through an empty page, and the secret that is listed is found.
+    let secret = |id: &str| json!({"id": id, "domain": "discord.com", "key_id": "key-1"});
+    let env = Env::new("live-one");
+    env.route(
+        Method::Get,
+        "cursor=c3",
+        200,
+        json!({"secrets": [secret("DISCORD_WEBHOOK")], "nextPageCursor": "c1"}),
+    );
+    env.route(
+        Method::Get,
+        "cursor=c1",
+        200,
+        json!({"secrets": [], "nextPageCursor": "c3"}),
+    );
+    env.route(
+        Method::Get,
+        "/secrets",
+        200,
+        json!({"secrets": [secret("DISCORD_WEBHOOK")], "nextPageCursor": "c1"}),
+    );
+    let lookup = variables(&[("DISCORD", PLAINTEXT)]);
+    let planned = run_plan(&env, &project(Some("discord.com")), &lookup, &[])
+        .await
+        .unwrap();
+    assert_eq!(planned.resources[0].action, Action::None, "{planned:?}");
+
+    let env = Env::new("live-none");
+    env.route(
+        Method::Get,
+        "/secrets",
+        200,
+        json!({"secrets": [], "nextPageCursor": "C"}),
+    );
+    let planned = run_plan(&env, &project(Some("discord.com")), &lookup, &[])
+        .await
+        .unwrap();
+    assert_eq!(planned.resources[0].action, Action::Create, "{planned:?}");
+}

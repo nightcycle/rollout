@@ -434,7 +434,8 @@ fn unlock_removes_expired_lock() {
     let store = project.store("production");
     let rt = runtime();
 
-    // Boundary check: expires_at == now is treated as expired.
+    // Boundary check: a lock counts as expired once the grace (60 seconds) has passed since its
+    // expiry, so now == expires_at + 60 is expired.
     let at_boundary = LockRecord {
         owner: "alice@dev".to_owned(),
         acquired_at: DEC_2026 - 300,
@@ -442,7 +443,7 @@ fn unlock_removes_expired_lock() {
         note: None,
     };
     assert!(rt.block_on(store.create_lock(&at_boundary)).unwrap());
-    let result = project.state_at("unlock", &["--env", "production"], DEC_2026);
+    let result = project.state_at("unlock", &["--env", "production"], DEC_2026 + 60);
     assert_eq!(result.code, 0, "{}", result.err);
     assert!(
         result.out.contains("removed expired lock on production"),
@@ -1774,4 +1775,110 @@ fn from_and_yes_belong_to_push() {
     let lone = project.state("push", &["--yes", "--env", "production"]);
     assert_eq!(lone.code, 1);
     assert!(lone.err.contains("push --from"), "{}", lone.err);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Round 9, fix 3: a lock past its expiry is held until a grace of sixty seconds has passed.
+// ---------------------------------------------------------------------------------------------
+
+/// A lock that ran out at `DEC_2026` (2026-12-01T10:00:00Z) in the production folder.
+fn lock_that_ran_out(project: &Project) -> LockRecord {
+    let lock = LockRecord {
+        owner: "ci-runner".to_owned(),
+        acquired_at: DEC_2026 - 600,
+        expires_at: DEC_2026,
+        note: None,
+    };
+    assert!(
+        runtime()
+            .block_on(project.store("production").create_lock(&lock))
+            .unwrap()
+    );
+    lock
+}
+
+const WITHIN_THE_GRACE: &str =
+    "expired at 2026-12-01T10:00:00Z; it can be taken over at 2026-12-01T10:01:00Z";
+
+#[test]
+fn unlock_leaves_a_lock_within_the_grace_and_says_when_it_can_be_taken_over() {
+    let project = Project::with_yml(BASE);
+    let lock = lock_that_ran_out(&project);
+    let store = project.store("production");
+    for past in [0, 1, 30, 59] {
+        let result = project.state_at("unlock", &["--env", "production"], DEC_2026 + past);
+        assert_eq!(result.code, 1, "{past}: {}", result.err);
+        assert!(result.out.is_empty(), "{past}: {}", result.out);
+        assert!(result.err.contains("ci-runner"), "{past}: {}", result.err);
+        assert!(
+            result.err.contains(WITHIN_THE_GRACE),
+            "{past}: {}",
+            result.err
+        );
+        assert!(result.err.contains("--force"), "{past}: {}", result.err);
+        assert_eq!(
+            runtime().block_on(store.read_lock()).unwrap(),
+            Some(lock.clone()),
+            "{past}"
+        );
+    }
+    // Sixty seconds past the expiry it goes through, as an expired lock always has.
+    let result = project.state_at("unlock", &["--env", "production"], DEC_2026 + 60);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains("removed expired lock on production"),
+        "{}",
+        result.out
+    );
+    assert_eq!(runtime().block_on(store.read_lock()).unwrap(), None);
+}
+
+#[test]
+fn unlock_with_force_ignores_the_grace() {
+    let project = Project::with_yml(BASE);
+    lock_that_ran_out(&project);
+    let result = project.state_at("unlock", &["--env", "production", "--force"], DEC_2026 + 30);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains("removed lock on production") && result.out.contains("ci-runner"),
+        "{}",
+        result.out
+    );
+    assert_eq!(
+        runtime()
+            .block_on(project.store("production").read_lock())
+            .unwrap(),
+        None
+    );
+}
+
+#[test]
+fn a_command_that_takes_the_lock_says_when_a_lock_within_the_grace_can_be_taken_over() {
+    let project = Project::with_yml(BASE);
+    let lock = lock_that_ran_out(&project);
+    let result = project.state_at(
+        "bind",
+        &["passes.vip", "123", "--env", "production"],
+        DEC_2026 + 30,
+    );
+    assert_eq!(result.code, 1);
+    assert_eq!(
+        result.problems(),
+        format!(
+            "error: another apply holds the lock on production (owner ci-runner, {WITHIN_THE_GRACE}). If that run is dead, run rollout state unlock --env production --force.\n"
+        )
+    );
+    assert_eq!(
+        runtime()
+            .block_on(project.store("production").read_lock())
+            .unwrap(),
+        Some(lock)
+    );
+    // After the grace the lock is taken over, and the binding is made.
+    let result = project.state_at(
+        "bind",
+        &["passes.vip", "123", "--env", "production"],
+        DEC_2026 + 60,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
 }

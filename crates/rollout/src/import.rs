@@ -10,12 +10,12 @@ use rollout_engine::import::{
     AdditionalImport, import_additional, import_overrides, is_additional_import,
 };
 use rollout_engine::{
-    AuthMode, Environment, ImportInput, ImportOptions, ImportResult, ImportedFile, Project,
-    apply_to_state, leaves_for, merge_into_sections_for,
+    AuthMode, Environment, ImportInput, ImportOptions, ImportResult, ImportedFile, LockSeen,
+    Project, apply_to_state, leaves_for, merge_into_sections_for, see_lock,
 };
 use rollout_http::{Clock, Transport};
 use rollout_resources::Definition;
-use rollout_state::{StateStore, StoreError};
+use rollout_state::{SeenLock, StateStore, StoreError, acquire_lock_over, release_lock};
 use serde_json::Map;
 
 use crate::api::print_warnings;
@@ -40,18 +40,23 @@ pub struct ImportArgs {
     overwrite_files: bool,
 }
 
+/// How long import holds the state lock for its two writes, in seconds. It writes a file and saves
+/// state, which takes no time; the lock is released as soon as they are done.
+const LOCK_SECONDS: u64 = 600;
+
 pub(crate) async fn run<T: Transport, C: Clock>(
     args: ImportArgs,
     credentials: Credentials,
     transport: T,
     clock: C,
+    now: &dyn Fn() -> u64,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
     if crate::bad_universe(args.universe.as_deref(), err) {
         return crate::EXIT_USAGE;
     }
-    match run_inner(args, credentials, transport, clock, out, err).await {
+    match run_inner(args, credentials, transport, clock, now, out, err).await {
         Ok(()) => 0,
         Err(message) => {
             let _ = writeln!(err, "error: {message}");
@@ -65,6 +70,7 @@ async fn run_inner<T: Transport, C: Clock>(
     credentials: Credentials,
     transport: T,
     clock: C,
+    now: &dyn Fn() -> u64,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> Result<(), String> {
@@ -87,6 +93,29 @@ async fn run_inner<T: Transport, C: Clock>(
         err,
     )
     .await?;
+
+    // Import writes state and the project file, so it is a writer like the others: it looks at the
+    // lock before it reads Roblox, as `rollout apply` does, and stops if another run holds it. An
+    // apply that is running would find its next save of state refused once import had saved. The
+    // state was read above, so a run that saves state after this sees its lock here, or has moved
+    // the state, which import's save then refuses.
+    let seen = see_lock(&context.client, &context.store).await;
+    let name = context.environment.name.clone();
+    match &seen {
+        LockSeen::Held { owner, expires_at } => {
+            return Err(crate::apply::another_apply_is_running(
+                &name,
+                owner,
+                *expires_at,
+                now(),
+            ));
+        }
+        LockSeen::Damaged => return Err(crate::state::lock_damaged_message(&name)),
+        LockSeen::Unreadable(reason) => {
+            return Err(format!("could not read the state lock: {reason}"));
+        }
+        LockSeen::Free | LockSeen::Expired { .. } => {}
+    }
 
     let input = ImportInput {
         definitions: &context.definitions,
@@ -145,18 +174,105 @@ async fn run_inner<T: Transport, C: Clock>(
         (result, added)
     };
     let write_yml = project_is_new || environment_is_new || !added.is_empty();
+
+    // The lock is taken for the writes, and for nothing before them: Roblox is read without it. If
+    // the lock was seen expired, it is taken over only as the record that was seen. Nothing has been
+    // written yet, so a lock that is not to be had stops the import with nothing changed.
+    let owner = rollout_state::new_lock_owner(now());
+    let over = match &seen {
+        LockSeen::Expired { owner, expires_at } => Some(SeenLock {
+            owner,
+            expires_at: *expires_at,
+        }),
+        _ => None,
+    };
+    if let Err(error) = acquire_lock_over(
+        &context.store,
+        &owner,
+        now(),
+        LOCK_SECONDS,
+        Some("import"),
+        over,
+    )
+    .await
+    {
+        return Err(match error {
+            StoreError::Locked { holder } => {
+                crate::state::lock_held_message(&name, &holder.owner, holder.expires_at, now())
+            }
+            StoreError::LockMoved { owner, expires_at } => format!(
+                "the state lock changed after this import began (it was {owner}'s, expired at {}). Nothing was written. Run rollout import again.",
+                rfc3339_utc(expires_at)
+            ),
+            StoreError::LockDamaged(_) => crate::state::lock_damaged_message(&name),
+            other => format!("could not take the state lock: {other}"),
+        });
+    }
+
+    // Both writes are made under the lock, and the lock is released whichever way they end.
+    let written = write_under_the_lock(
+        &mut context,
+        &project,
+        &args.project,
+        &result,
+        write_yml,
+        &name,
+    )
+    .await;
+    match release_lock(&context.store, &owner).await {
+        Ok(true) => {}
+        Ok(false) => {
+            let _ = writeln!(
+                err,
+                "warning: the state lock was no longer held by this import when it ended"
+            );
+        }
+        Err(error) => {
+            let _ = writeln!(
+                err,
+                "warning: could not release the state lock: {error}. If it stays, run rollout state unlock --env {name} --force"
+            );
+        }
+    }
+    written?;
+
+    print_report_for(
+        &Report {
+            environment: &context.environment,
+            definitions: &context.definitions,
+            result: &result,
+            added: added.len(),
+            yml_written: write_yml,
+        },
+        additional,
+        out,
+    );
+    print_warnings(&result.warnings, err);
+    Ok(())
+}
+
+/// Write `rollout.yml` when it changes, and save the state, under the lock the caller holds. The
+/// save is conditional on the version of the state that was read, so a save that was made since is
+/// not overwritten.
+async fn write_under_the_lock<T: Transport, C: Clock>(
+    context: &mut crate::context::Context<T, C>,
+    project: &Project,
+    project_dir: &Path,
+    result: &ImportResult,
+    write_yml: bool,
+    name: &str,
+) -> Result<(), String> {
     if write_yml {
         let text = project.to_yaml_string().map_err(|e| e.to_string())?;
-        write_atomically(&args.project.join("rollout.yml"), &text)
+        write_atomically(&project_dir.join("rollout.yml"), &text)
             .map_err(|e| format!("cannot write rollout.yml: {e}"))?;
     }
 
-    apply_to_state(&mut context.state, &result);
+    apply_to_state(&mut context.state, result);
     context.state.stamp(
         &format!("rollout {}", env!("CARGO_PKG_VERSION")),
         &now_rfc3339(),
     );
-    let name = context.environment.name.clone();
     let written = context
         .store
         .write(&context.state, context.state_version.as_deref())
@@ -176,19 +292,6 @@ async fn run_inner<T: Transport, C: Clock>(
         };
         return Err(format!("{cause} ({yml}; state for {name} was not written)"));
     }
-
-    print_report_for(
-        &Report {
-            environment: &context.environment,
-            definitions: &context.definitions,
-            result: &result,
-            added: added.len(),
-            yml_written: write_yml,
-        },
-        additional,
-        out,
-    );
-    print_warnings(&result.warnings, err);
     Ok(())
 }
 
@@ -421,29 +524,7 @@ fn now_rfc3339() -> String {
 
 /// Seconds since the Unix epoch as an RFC 3339 UTC timestamp.
 pub(crate) fn rfc3339_utc(seconds: u64) -> String {
-    let days = i64::try_from(seconds / 86_400).unwrap_or(0);
-    let rest = seconds % 86_400;
-    // Days since 1970-01-01 to a civil date (Howard Hinnant's algorithm).
-    let z = days + 719_468;
-    let era = z.div_euclid(146_097);
-    let day_of_era = z.rem_euclid(146_097);
-    let year_of_era =
-        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
-    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
-    let month_index = (5 * day_of_year + 2) / 153;
-    let day = day_of_year - (153 * month_index + 2) / 5 + 1;
-    let month = if month_index < 10 {
-        month_index + 3
-    } else {
-        month_index - 9
-    };
-    let year = year_of_era + era * 400 + i64::from(month <= 2);
-    format!(
-        "{year:04}-{month:02}-{day:02}T{:02}:{:02}:{:02}Z",
-        rest / 3_600,
-        rest % 3_600 / 60,
-        rest % 60
-    )
+    rollout_state::rfc3339_utc(seconds)
 }
 
 #[cfg(test)]

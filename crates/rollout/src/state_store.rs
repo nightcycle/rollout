@@ -4,7 +4,8 @@
 use rollout_engine::doctor::STATE_STORE_ADVICE;
 use rollout_http::{Clock, Transport};
 use rollout_state::{
-    DataStoreBackend, FileStore, LockRecord, Revision, State, StateStore, StoreError, Versioned,
+    DataStoreBackend, FileStore, LockRecord, Revision, SendLimit, State, StateStore, StoreError,
+    Versioned,
 };
 
 pub(crate) enum ProjectStore<T: Transport, C: Clock> {
@@ -95,6 +96,45 @@ impl<T: Transport, C: Clock> StateStore for ProjectStore<T, C> {
         match self {
             Self::Local(store) => store.read_version(version).await,
             Self::DataStore(store) => store.read_version(version).await.map_err(explain_refusal),
+        }
+    }
+
+    // The three calls a run holds to its lease. They are forwarded, not left to the defaults: a
+    // default would drop the limit, and the data store would send what it was never to send.
+    async fn write_by(
+        &self,
+        state: &State,
+        expected: Option<&str>,
+        limit: &SendLimit,
+    ) -> Result<String, StoreError> {
+        match self {
+            Self::Local(store) => store.write_by(state, expected, limit).await,
+            Self::DataStore(store) => store
+                .write_by(state, expected, limit)
+                .await
+                .map_err(explain_refusal),
+        }
+    }
+
+    async fn read_lock_by(&self, limit: &SendLimit) -> Result<Option<LockRecord>, StoreError> {
+        match self {
+            Self::Local(store) => store.read_lock_by(limit).await,
+            Self::DataStore(store) => store.read_lock_by(limit).await.map_err(explain_refusal),
+        }
+    }
+
+    async fn replace_lock_by(
+        &self,
+        lock: &LockRecord,
+        expected: &LockRecord,
+        limit: &SendLimit,
+    ) -> Result<bool, StoreError> {
+        match self {
+            Self::Local(store) => store.replace_lock_by(lock, expected, limit).await,
+            Self::DataStore(store) => store
+                .replace_lock_by(lock, expected, limit)
+                .await
+                .map_err(explain_refusal),
         }
     }
 }

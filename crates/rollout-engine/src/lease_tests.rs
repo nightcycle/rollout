@@ -9,7 +9,7 @@ use std::time::Duration;
 
 use rollout_http::testing::{FakeClock, RoutedTransport};
 use rollout_http::{
-    HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
+    Clock, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
 };
 use rollout_state::{
     LockRecord, MemoryStore, Revision, State, StateStore, StoreError, Versioned, acquire_lock,
@@ -553,4 +553,850 @@ async fn a_settings_write_that_returns_after_the_lease_ended_is_not_a_success() 
         "{experience:?}"
     );
     assert_eq!(env.writes().len(), 1);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Round 9, fix 1: a renewal that lands after the lease it renews has ended is a lost lock.
+// ---------------------------------------------------------------------------------------------
+
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+
+use rollout_resources::Definition;
+
+use crate::plan::Plan;
+
+const RENEWED_LATE: &str = "the lease ended while the lock was being renewed; another run may have planned in the gap. Nothing was sent. Run rollout plan.";
+
+/// The experience's badges `1` and `2`, named A0 and B0 on Roblox; a PATCH of either is answered.
+fn badge_env(name: &str) -> Env {
+    let env = Env::new(name);
+    for (id, live) in [(1u64, "A0"), (2, "B0")] {
+        env.transport.inner.route_json(
+            Method::Get,
+            &format!("badges.roblox.com/v1/badges/{id}"),
+            200,
+            json!({"id": id, "name": live, "description": "", "enabled": true}),
+        );
+        env.transport.inner.route_json(
+            Method::Patch,
+            &format!("legacy-badges/v1/badges/{id}"),
+            200,
+            json!({}),
+        );
+    }
+    env
+}
+
+fn bound_badges() -> State {
+    let mut state = State::new();
+    state.bind("badges.one", "1");
+    state.bind("badges.two", "2");
+    state
+}
+
+fn client_over(env: &Env) -> rollout_client::Client<SlowTransport, FakeClock> {
+    rollout_client::Client::new(
+        Arc::new(rollout_spec::Spec::embedded().unwrap()),
+        Sender::new(
+            env.transport.clone(),
+            env.clock.clone(),
+            RetryPolicy::default(),
+        ),
+        rollout_client::Credentials {
+            api_key: Some(rollout_client::Secret::new(KEY)),
+            cookie: Some(rollout_client::Secret::new(COOKIE)),
+        },
+    )
+}
+
+fn options_of(owner: &'static str, now: u64) -> ApplyOptions<'static> {
+    ApplyOptions {
+        lock_owner: owner,
+        ..options(now, 600)
+    }
+}
+
+/// Run B: another job, with its own project, that reads the state, then the lock, then Roblox.
+struct RunB<'a> {
+    defs: &'a [Definition],
+    project: &'a Value,
+    client: &'a rollout_client::Client<SlowTransport, FakeClock>,
+}
+
+/// A memory store whose first renewal by run A is slow: the monotonic clock moves on by `mono_by`
+/// seconds and the wall clock by `wall_by` before it lands (a machine that sleeps through it moves
+/// only the wall clock). While it is outstanding, run B (when there is one) plans, in the command line's
+/// order: state, then the lock, then Roblox. Every other call goes straight through.
+struct GapStore<'a> {
+    inner: MemoryStore,
+    env: &'a Env,
+    b: Option<RunB<'a>>,
+    mono_by: u64,
+    wall_by: u64,
+    /// While the renewal is outstanding another run takes the lock, so the renewal is refused.
+    thief: bool,
+    armed: AtomicBool,
+    /// What B made of its look: its plan, and the state and version it read first.
+    planned_b: Mutex<Option<(Plan, State, String)>>,
+    renewals: AtomicUsize,
+}
+
+impl<'a> GapStore<'a> {
+    fn new(env: &'a Env, mono_by: u64, wall_by: u64) -> Self {
+        Self {
+            inner: MemoryStore::new(),
+            env,
+            b: None,
+            mono_by,
+            wall_by,
+            thief: false,
+            armed: AtomicBool::new(true),
+            planned_b: Mutex::new(None),
+            renewals: AtomicUsize::new(0),
+        }
+    }
+
+    fn with_b(mut self, b: RunB<'a>) -> Self {
+        self.b = Some(b);
+        self
+    }
+}
+
+impl StateStore for GapStore<'_> {
+    async fn read(&self) -> Result<Option<Versioned<State>>, StoreError> {
+        self.inner.read().await
+    }
+
+    async fn write(&self, state: &State, expected: Option<&str>) -> Result<String, StoreError> {
+        self.inner.write(state, expected).await
+    }
+
+    async fn read_lock(&self) -> Result<Option<LockRecord>, StoreError> {
+        self.inner.read_lock().await
+    }
+
+    async fn create_lock(&self, lock: &LockRecord) -> Result<bool, StoreError> {
+        self.inner.create_lock(lock).await
+    }
+
+    async fn replace_lock(
+        &self,
+        lock: &LockRecord,
+        expected: &LockRecord,
+    ) -> Result<bool, StoreError> {
+        if lock.owner == "A" && expected.owner == "A" {
+            self.renewals.fetch_add(1, Ordering::SeqCst);
+            if self.armed.swap(false, Ordering::SeqCst) {
+                // Writes after A's first one are quick again.
+                self.env.transport.write_seconds.store(0, Ordering::SeqCst);
+                self.env.clock.advance(Duration::from_secs(self.mono_by));
+                let wall = self.env.clock.wall_secs().unwrap_or(0) + self.wall_by;
+                self.env.clock.set_wall(wall);
+                if self.thief {
+                    self.inner.delete_lock().await?;
+                    let taken = LockRecord {
+                        owner: "other".to_owned(),
+                        acquired_at: wall,
+                        expires_at: wall + 600,
+                        note: None,
+                    };
+                    assert!(self.inner.create_lock(&taken).await?);
+                }
+                if let Some(b) = &self.b {
+                    // A's record has not been replaced yet, and by the clock it has run out.
+                    let snapshot = self.inner.read().await?.expect("state was saved");
+                    // B runs on a thread of its own, with a runtime of its own: a plan's
+                    // environment lookup (`Sealing`) is not `Send`, so it cannot be awaited
+                    // inside a store call.
+                    let planned = std::thread::scope(|scope| {
+                        scope
+                            .spawn(|| {
+                                tokio::runtime::Builder::new_current_thread()
+                                    .enable_all()
+                                    .build()
+                                    .unwrap()
+                                    .block_on(plan_for_apply(
+                                        b.client,
+                                        &PlanInput {
+                                            definitions: b.defs,
+                                            sections: b.project.as_object().unwrap(),
+                                            state: &snapshot.value,
+                                            universe: "100",
+                                            project_dir: &self.env.dir,
+                                        },
+                                        &self.inner,
+                                        &Sealing::none(),
+                                    ))
+                            })
+                            .join()
+                            .unwrap()
+                    })
+                    .expect("B plans");
+                    *self.planned_b.lock().unwrap() =
+                        Some((planned, snapshot.value, snapshot.version));
+                }
+            }
+        }
+        self.inner.replace_lock(lock, expected).await
+    }
+
+    async fn remove_lock(&self, expected: &LockRecord) -> Result<bool, StoreError> {
+        self.inner.remove_lock(expected).await
+    }
+
+    async fn delete_lock(&self) -> Result<(), StoreError> {
+        self.inner.delete_lock().await
+    }
+
+    async fn history(&self) -> Result<Vec<Revision>, StoreError> {
+        self.inner.history().await
+    }
+
+    async fn read_version(&self, version: &str) -> Result<Option<State>, StoreError> {
+        self.inner.read_version(version).await
+    }
+}
+
+/// What run A does in each test: its project says badge one is A1 and badge two is B1; its first
+/// write takes 400 seconds, which leaves 199 of the 600 of its lease, so it renews before the next.
+struct RunA<'a> {
+    env: &'a Env,
+    defs: [Definition; 1],
+    project: Value,
+    client: rollout_client::Client<SlowTransport, FakeClock>,
+}
+
+impl<'a> RunA<'a> {
+    fn new(env: &'a Env) -> Self {
+        env.transport.limit.store(60, Ordering::SeqCst);
+        env.transport.write_seconds.store(400, Ordering::SeqCst);
+        env.transport.wall_after_write.store(1400, Ordering::SeqCst);
+        Self {
+            env,
+            defs: [definition("badge")],
+            project: json!({"badges": {"one": {"name": "A1"}, "two": {"name": "B1"}}}),
+            client: client_over(env),
+        }
+    }
+
+    async fn apply(&self, store: &GapStore<'_>) -> crate::apply::ApplyReport {
+        let mut state = bound_badges();
+        let first = store.inner.write(&state, None).await.unwrap();
+        let mut version = Some(first);
+        apply_with(
+            &self.client,
+            &ApplyInput {
+                definitions: &self.defs,
+                sections: self.project.as_object().unwrap(),
+                universe: "100",
+                project_dir: &self.env.dir,
+                options: options_of("A", 1000),
+            },
+            &mut state,
+            &mut version,
+            store,
+            &Sealing::none(),
+        )
+        .await
+        .unwrap()
+    }
+}
+
+#[tokio::test]
+async fn a_renewal_that_lands_after_the_lease_ended_is_a_lost_lock_and_nothing_more_is_sent() {
+    // The eighth review's scenario. Run A wants badge one to be A1 and badge two B1; its lock runs
+    // from 1000 to 1600. Its first write takes 400 seconds, so 199 seconds of lease are left and A
+    // renews. The renewal takes 300 seconds more. At 1700 run B (which wants badge two to stay B0)
+    // reads the lock, sees it expired, and plans "badge two unchanged". The renewal then lands.
+    let env = badge_env("late-renewal");
+    let a = RunA::new(&env);
+    let b_defs = [definition("badge")];
+    let b_project = json!({"badges": {"one": {"name": "A2"}, "two": {"name": "B0"}}});
+    let b_client = client_over(&env);
+    let store = GapStore::new(&env, 300, 300).with_b(RunB {
+        defs: &b_defs,
+        project: &b_project,
+        client: &b_client,
+    });
+    let report = a.apply(&store).await;
+
+    // B did look in the gap, and saw A's lock as expired, as the review's B did.
+    let (planned_b, _, _) = store.planned_b.lock().unwrap().take().expect("B planned");
+    assert!(
+        matches!(&planned_b.lock, Some(LockSeen::Expired { owner, expires_at: 1600 }) if owner == "A"),
+        "{:?}",
+        planned_b.lock
+    );
+    // A sent nothing after the renewal: badge one was written, badge two was not.
+    let writes = env.writes();
+    assert_eq!(writes.len(), 1, "A went on writing: {writes:?}");
+    assert!(writes[0].url.ends_with("/v1/badges/1"), "{writes:?}");
+    assert!(!report.succeeded(), "{report:?}");
+    let two = report
+        .resources
+        .iter()
+        .find(|r| r.address == "badges.two")
+        .unwrap();
+    assert_eq!(two.outcome, Outcome::Failed, "{two:?}");
+    assert_eq!(two.error.as_deref(), Some(RENEWED_LATE), "{two:?}");
+    // The run still owned the record it had just renewed, so it released it.
+    assert_eq!(store.inner.read_lock().await.unwrap(), None);
+    assert!(
+        env.transport.inner.unmatched().is_empty(),
+        "{:?}",
+        env.transport.inner.unmatched()
+    );
+}
+
+#[tokio::test]
+async fn a_renewal_that_lands_late_on_either_clock_alone_is_a_lost_lock() {
+    // The monotonic clock alone (it moves 300 seconds, the wall clock is read as it was), and the
+    // wall clock alone (a machine that slept through the renewal: the wall clock moves 300 seconds
+    // and the monotonic clock hardly moves). Each clock ends the lease it renews on its own.
+    for (label, mono_by, wall_by) in [("monotonic", 300, 0), ("wall", 0, 300)] {
+        let env = badge_env(&format!("late-renewal-{label}"));
+        let a = RunA::new(&env);
+        let store = GapStore::new(&env, mono_by, wall_by);
+        let report = a.apply(&store).await;
+        assert_eq!(env.writes().len(), 1, "{label}: {:?}", env.writes());
+        let two = report
+            .resources
+            .iter()
+            .find(|r| r.address == "badges.two")
+            .unwrap();
+        assert_eq!(two.outcome, Outcome::Failed, "{label}: {two:?}");
+        assert_eq!(two.error.as_deref(), Some(RENEWED_LATE), "{label}: {two:?}");
+        assert_eq!(store.inner.read_lock().await.unwrap(), None, "{label}");
+    }
+}
+
+#[tokio::test]
+async fn a_renewal_that_returns_inside_the_lease_goes_on_as_before() {
+    // The same run, with a renewal that takes 30 seconds: it returns at 430 on the monotonic clock
+    // and 1430 on the wall clock, inside the lease it renews (to 599 and 1599). A writes badge two.
+    let env = badge_env("renewal-in-time");
+    let a = RunA::new(&env);
+    let store = GapStore::new(&env, 30, 30);
+    let report = a.apply(&store).await;
+    assert!(report.succeeded(), "{report:?}");
+    assert_eq!(env.writes().len(), 2, "{:?}", env.writes());
+    // The lock was held to the end and is released as it always was.
+    assert_eq!(store.inner.read_lock().await.unwrap(), None);
+    assert!(report.warnings.iter().all(|w| w.context != "state lock"));
+}
+
+#[tokio::test]
+async fn a_renewal_that_is_refused_is_a_lost_lock_as_before() {
+    // Another run holds the lock when A's renewal reaches the store: the renewal is refused. A
+    // stops before its next write and leaves the lock, which is not its own, alone.
+    let env = badge_env("renewal-refused");
+    let a = RunA::new(&env);
+    let mut store = GapStore::new(&env, 5, 5);
+    store.thief = true;
+    let report = a.apply(&store).await;
+    assert_eq!(env.writes().len(), 1, "{:?}", env.writes());
+    assert!(!report.succeeded(), "{report:?}");
+    let two = report
+        .resources
+        .iter()
+        .find(|r| r.address == "badges.two")
+        .unwrap();
+    assert_eq!(two.outcome, Outcome::Failed, "{two:?}");
+    assert_eq!(
+        two.error.as_deref(),
+        Some(
+            "the state lock was lost, so another run may be writing; apply stopped before its next write"
+        ),
+        "{two:?}"
+    );
+    assert_eq!(
+        store.inner.read_lock().await.unwrap().unwrap().owner,
+        "other"
+    );
+    assert!(
+        report
+            .warnings
+            .iter()
+            .any(|w| w.found.contains("the lock was lost during the run")),
+        "{:?}",
+        report.warnings
+    );
+}
+
+/// A memory store that notes the limit each bounded call was given, and which call it was.
+struct LimitStore {
+    inner: MemoryStore,
+    seen: Mutex<Vec<(&'static str, rollout_state::SendLimit)>>,
+}
+
+impl LimitStore {
+    fn new() -> Self {
+        Self {
+            inner: MemoryStore::new(),
+            seen: Mutex::new(Vec::new()),
+        }
+    }
+
+    fn note(&self, call: &'static str, limit: &rollout_state::SendLimit) {
+        self.seen.lock().unwrap().push((call, *limit));
+    }
+
+    fn seen(&self) -> Vec<(&'static str, rollout_state::SendLimit)> {
+        self.seen.lock().unwrap().clone()
+    }
+}
+
+impl StateStore for LimitStore {
+    async fn read(&self) -> Result<Option<Versioned<State>>, StoreError> {
+        self.inner.read().await
+    }
+
+    async fn write(&self, state: &State, expected: Option<&str>) -> Result<String, StoreError> {
+        self.inner.write(state, expected).await
+    }
+
+    async fn read_lock(&self) -> Result<Option<LockRecord>, StoreError> {
+        self.inner.read_lock().await
+    }
+
+    async fn create_lock(&self, lock: &LockRecord) -> Result<bool, StoreError> {
+        self.inner.create_lock(lock).await
+    }
+
+    async fn replace_lock(
+        &self,
+        lock: &LockRecord,
+        expected: &LockRecord,
+    ) -> Result<bool, StoreError> {
+        self.inner.replace_lock(lock, expected).await
+    }
+
+    async fn remove_lock(&self, expected: &LockRecord) -> Result<bool, StoreError> {
+        self.inner.remove_lock(expected).await
+    }
+
+    async fn delete_lock(&self) -> Result<(), StoreError> {
+        self.inner.delete_lock().await
+    }
+
+    async fn history(&self) -> Result<Vec<Revision>, StoreError> {
+        self.inner.history().await
+    }
+
+    async fn read_version(&self, version: &str) -> Result<Option<State>, StoreError> {
+        self.inner.read_version(version).await
+    }
+
+    async fn write_by(
+        &self,
+        state: &State,
+        expected: Option<&str>,
+        limit: &rollout_state::SendLimit,
+    ) -> Result<String, StoreError> {
+        self.note("write", limit);
+        self.inner.write(state, expected).await
+    }
+
+    async fn read_lock_by(
+        &self,
+        limit: &rollout_state::SendLimit,
+    ) -> Result<Option<LockRecord>, StoreError> {
+        self.note("read_lock", limit);
+        self.inner.read_lock().await
+    }
+
+    async fn replace_lock_by(
+        &self,
+        lock: &LockRecord,
+        expected: &LockRecord,
+        limit: &rollout_state::SendLimit,
+    ) -> Result<bool, StoreError> {
+        self.note("replace_lock", limit);
+        self.inner.replace_lock(lock, expected).await
+    }
+}
+
+/// Run A over a `LimitStore`: its first write takes 400 seconds on both clocks, which leaves 199
+/// of its 600, so it renews before the next. The lease runs to second 599 on the client's clock
+/// (the second the clocks' rounding can hide is taken off) and to Unix second 1599 on the wall.
+async fn run_a_over_a_limit_store(name: &str) -> (LimitStore, crate::apply::ApplyReport) {
+    let env = badge_env(name);
+    let a = RunA::new(&env);
+    let store = LimitStore::new();
+    let mut state = bound_badges();
+    let first = store.inner.write(&state, None).await.unwrap();
+    let mut version = Some(first);
+    let report = apply_with(
+        &a.client,
+        &ApplyInput {
+            definitions: &a.defs,
+            sections: a.project.as_object().unwrap(),
+            universe: "100",
+            project_dir: &env.dir,
+            options: options_of("A", 1000),
+        },
+        &mut state,
+        &mut version,
+        &store,
+        &Sealing::none(),
+    )
+    .await
+    .unwrap();
+    (store, report)
+}
+
+#[tokio::test]
+async fn a_renewal_carries_the_old_leases_end_as_its_limit_on_both_clocks() {
+    let (store, report) = run_a_over_a_limit_store("renewal-limit").await;
+    assert!(report.succeeded(), "{report:?}");
+    let end = rollout_state::SendLimit {
+        monotonic: Some(Duration::from_secs(599)),
+        wall: Some(1599),
+    };
+    let renewal: Vec<_> = store
+        .seen()
+        .into_iter()
+        .filter(|(call, _)| *call != "write")
+        .collect();
+    assert_eq!(
+        renewal,
+        vec![("read_lock", end), ("replace_lock", end)],
+        "the renewal's two calls carry the end of the lease they renew"
+    );
+}
+
+#[tokio::test]
+async fn the_save_of_state_carries_the_leases_end_as_its_limit_on_both_clocks() {
+    let (store, report) = run_a_over_a_limit_store("save-limit").await;
+    assert!(report.succeeded(), "{report:?}");
+    let end = rollout_state::SendLimit {
+        monotonic: Some(Duration::from_secs(599)),
+        wall: Some(1599),
+    };
+    let saves: Vec<_> = store
+        .seen()
+        .into_iter()
+        .filter(|(call, _)| *call == "write")
+        .collect();
+    assert_eq!(
+        saves,
+        vec![("write", end)],
+        "the save before the first write carries the end of the lease"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// Round 9, fix 2: a plan that saw an expired lock is carried out only over that same record.
+// ---------------------------------------------------------------------------------------------
+
+use rollout_state::renew_lock;
+
+/// What a run says when the lock it was to take over is not the record its plan saw. A's lock ran
+/// from 100 to 700, which is `1970-01-01T00:11:40Z`.
+const LOCK_MOVED: &str = "the state lock changed after this plan was made (it was A's, expired at 1970-01-01T00:11:40Z). Nothing was sent. Run again.";
+
+/// A plan for the experience made while A's lock, which ran out at 700, is in the store, so that it
+/// records the lock as expired. The wall clock reads 1000.
+async fn plan_over_an_expired_lock(
+    env: &Env,
+    store: &MemoryStore,
+    defs: &[Definition],
+    project: &Value,
+    state: &State,
+) -> Plan {
+    acquire_lock(store, "A", 100, 600, None).await.unwrap();
+    let planned = plan_for_apply(
+        &env.client,
+        &plan_input(env, defs, project, state),
+        store,
+        &Sealing::none(),
+    )
+    .await
+    .unwrap();
+    assert!(
+        matches!(&planned.lock, Some(LockSeen::Expired { owner, expires_at: 700 }) if owner == "A"),
+        "{:?}",
+        planned.lock
+    );
+    planned
+}
+
+#[tokio::test]
+async fn a_plan_that_saw_an_expired_lock_is_refused_when_that_record_was_renewed_and_released() {
+    // A was alive after all: it renewed its lock, finished and released it, between the plan and
+    // the apply. The record the plan saw is gone, and a run may have written without the plan
+    // seeing it.
+    let env = Env::new("moved-renewed-released");
+    let defs = [definition("experience")];
+    let store = MemoryStore::new();
+    let project = project();
+    let mut state = State::new();
+    let planned = plan_over_an_expired_lock(&env, &store, &defs, &project, &state).await;
+    assert!(renew_lock(&store, "A", 990, 600).await.unwrap());
+    assert!(release_lock(&store, "A").await.unwrap());
+    let error = apply_plan(
+        &env.client,
+        &input(&env, &defs, &project, 1000, 600),
+        &planned,
+        &mut state,
+        &mut None,
+        &store,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&error, EngineError::State { message } if message == LOCK_MOVED),
+        "{error}"
+    );
+    assert!(env.writes().is_empty(), "{:?}", env.writes());
+    // Nothing was taken, and nothing was saved.
+    assert_eq!(store.read_lock().await.unwrap(), None);
+    assert!(store.read().await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_plan_that_saw_an_expired_lock_is_refused_when_another_run_took_that_record_over() {
+    for released in [true, false] {
+        // Run C took over A's record, as a run may once the grace has passed. It has finished and
+        // released the lock (and so has changed what the plan read), or it is still at work.
+        let env = Env::new(&format!("moved-taken-over-{released}"));
+        let defs = [definition("experience")];
+        let store = MemoryStore::new();
+        let project = project();
+        let mut state = State::new();
+        let planned = plan_over_an_expired_lock(&env, &store, &defs, &project, &state).await;
+        acquire_lock(&store, "C", 1000, 600, Some("apply"))
+            .await
+            .unwrap();
+        if released {
+            assert!(release_lock(&store, "C").await.unwrap());
+        }
+        let error = apply_plan(
+            &env.client,
+            &input(&env, &defs, &project, 1000, 600),
+            &planned,
+            &mut state,
+            &mut None,
+            &store,
+        )
+        .await
+        .unwrap_err();
+        assert!(
+            matches!(&error, EngineError::State { message } if message == LOCK_MOVED),
+            "{released}: {error}"
+        );
+        assert!(env.writes().is_empty(), "{released}: {:?}", env.writes());
+        // Whatever C holds is left as it is.
+        assert_eq!(
+            store
+                .read_lock()
+                .await
+                .unwrap()
+                .map(|lock| lock.owner)
+                .as_deref(),
+            if released { None } else { Some("C") },
+            "{released}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_plan_that_saw_an_expired_lock_takes_over_that_record_and_goes_on() {
+    // The plain case: the record the plan saw is still there. It is taken over, the plan is carried
+    // out, and the lock is released at the end.
+    let env = Env::new("moved-not");
+    let defs = [definition("experience")];
+    let store = MemoryStore::new();
+    let project = project();
+    let mut state = State::new();
+    let planned = plan_over_an_expired_lock(&env, &store, &defs, &project, &state).await;
+    let report = apply_plan(
+        &env.client,
+        &input(&env, &defs, &project, 1000, 600),
+        &planned,
+        &mut state,
+        &mut None,
+        &store,
+    )
+    .await
+    .unwrap();
+    assert!(report.succeeded(), "{report:?}");
+    assert_eq!(env.writes().len(), 1);
+    assert_eq!(store.read_lock().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_plan_that_saw_the_lock_free_goes_on_as_before_even_if_a_lock_is_expired_by_then() {
+    // A plan that saw no lock is covered by the save before the first write and the version check,
+    // so what is in the store when the lock is taken does not matter: an expired record is taken.
+    let env = Env::new("moved-free");
+    let defs = [definition("experience")];
+    let store = MemoryStore::new();
+    let project = project();
+    let mut state = State::new();
+    let planned = plan_for_apply(
+        &env.client,
+        &plan_input(&env, &defs, &project, &state),
+        &store,
+        &Sealing::none(),
+    )
+    .await
+    .unwrap();
+    assert_eq!(planned.lock, Some(LockSeen::Free));
+    acquire_lock(&store, "A", 100, 600, None).await.unwrap();
+    let report = apply_plan(
+        &env.client,
+        &input(&env, &defs, &project, 1000, 600),
+        &planned,
+        &mut state,
+        &mut None,
+        &store,
+    )
+    .await
+    .unwrap();
+    assert!(report.succeeded(), "{report:?}");
+    assert_eq!(env.writes().len(), 1);
+}
+
+#[tokio::test]
+async fn a_plan_made_in_the_gap_of_a_late_renewal_is_not_carried_out() {
+    // The eighth review's scenario to its end. Run B planned at 1700, while run A's slow renewal
+    // was outstanding, and saw A's lock as expired (it ran to 1600). A's renewal landed late, and A
+    // stopped and released the record it had renewed. B is then asked to apply: the record its plan
+    // saw is gone, so B is refused, and nothing it would have sent is sent.
+    let env = badge_env("gap-b-refused");
+    let a = RunA::new(&env);
+    let b_defs = [definition("badge")];
+    let b_project = json!({"badges": {"one": {"name": "A2"}, "two": {"name": "B0"}}});
+    let b_client = client_over(&env);
+    let store = GapStore::new(&env, 300, 300).with_b(RunB {
+        defs: &b_defs,
+        project: &b_project,
+        client: &b_client,
+    });
+    let report = a.apply(&store).await;
+    assert_eq!(env.writes().len(), 1, "{report:?}");
+    let (planned_b, mut state_b, version_b) =
+        store.planned_b.lock().unwrap().take().expect("B planned");
+    let error = apply_plan(
+        &b_client,
+        &ApplyInput {
+            definitions: &b_defs,
+            sections: b_project.as_object().unwrap(),
+            universe: "100",
+            project_dir: &env.dir,
+            options: options_of("B", env.clock.wall_secs().unwrap()),
+        },
+        &planned_b,
+        &mut state_b,
+        &mut Some(version_b),
+        &store,
+    )
+    .await
+    .unwrap_err();
+    assert!(
+        matches!(&error, EngineError::State { message }
+            if message.starts_with("the state lock changed after this plan was made (it was A's, expired at ")),
+        "{error}"
+    );
+    // Nothing was sent after A's one write.
+    assert_eq!(env.writes().len(), 1, "{:?}", env.writes());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Round 9, fix 3: a lock counts as expired only once the grace after its expiry has passed.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_lock_within_the_grace_is_seen_by_a_plan_as_held_and_after_it_as_expired() {
+    // A's lock runs to 700; the plan's clock reads 700 plus `past`.
+    for (past, held) in [
+        (0u64, true),
+        (30, true),
+        (59, true),
+        (60, false),
+        (300, false),
+    ] {
+        let env = Env::new(&format!("grace-plan-{past}"));
+        env.clock.set_wall(700 + past);
+        let defs = [definition("experience")];
+        let store = MemoryStore::new();
+        acquire_lock(&store, "A", 100, 600, None).await.unwrap();
+        let project = project();
+        let state = State::new();
+        let planned = plan_guarded(
+            &env.client,
+            &plan_input(&env, &defs, &project, &state),
+            &store,
+            &Sealing::none(),
+        )
+        .await
+        .unwrap();
+        let expected = if held {
+            LockSeen::Held {
+                owner: "A".to_owned(),
+                expires_at: 700,
+            }
+        } else {
+            LockSeen::Expired {
+                owner: "A".to_owned(),
+                expires_at: 700,
+            }
+        };
+        assert_eq!(planned.lock, Some(expected), "{past} seconds past");
+        // A plan to be applied is refused while the lock is held, before Roblox is read.
+        let requests = env.requests();
+        let for_apply = plan_for_apply(
+            &env.client,
+            &plan_input(&env, &defs, &project, &state),
+            &store,
+            &Sealing::none(),
+        )
+        .await;
+        match (held, &for_apply) {
+            (true, Err(EngineError::Locked { holder, expires_at })) => {
+                assert_eq!((holder.as_str(), *expires_at), ("A", 700), "{past}");
+                assert_eq!(env.requests(), requests, "{past}: Roblox was read");
+            }
+            (false, Ok(_)) => {}
+            (_, other) => panic!("{past} seconds past: {:?}", other.as_ref().map(|_| ())),
+        }
+    }
+}
+
+#[tokio::test]
+async fn apply_does_not_take_over_a_lock_within_the_grace_and_does_after_it() {
+    for (past, taken) in [(30u64, false), (59, false), (60, true)] {
+        let env = Env::new(&format!("grace-apply-{past}"));
+        env.clock.set_wall(700 + past);
+        let defs = [definition("experience")];
+        let store = MemoryStore::new();
+        acquire_lock(&store, "A", 100, 600, None).await.unwrap();
+        let project = project();
+        let mut state = State::new();
+        let result = apply_with(
+            &env.client,
+            &input(&env, &defs, &project, 700 + past, 600),
+            &mut state,
+            &mut None,
+            &store,
+            &Sealing::none(),
+        )
+        .await;
+        if taken {
+            let report = result.unwrap();
+            assert!(report.succeeded(), "{past}: {report:?}");
+            assert_eq!(env.writes().len(), 1, "{past}");
+            assert_eq!(store.read_lock().await.unwrap(), None, "{past}");
+        } else {
+            assert!(
+                matches!(&result, Err(EngineError::Locked { holder, expires_at: 700 }) if holder == "A"),
+                "{past}: {:?}",
+                result.map(|_| ())
+            );
+            assert_eq!(env.requests(), 0, "{past}: Roblox was read");
+            assert_eq!(store.read_lock().await.unwrap().unwrap().owner, "A");
+        }
+    }
 }

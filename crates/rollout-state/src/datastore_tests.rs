@@ -1169,3 +1169,214 @@ async fn a_lock_entry_holding_a_value_that_is_not_a_lock_is_damaged_and_blocks_t
         );
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Round 9, fix 1: a run whose lease ends holds the calls of its renewal and of its save to it.
+// ---------------------------------------------------------------------------------------------
+
+use rollout_http::testing::FakeClock as LimitClock;
+use rollout_http::{Clock, HttpRequest, HttpResponse, Transport, TransportError};
+
+use crate::SendLimit;
+
+fn limited_backend(
+    policy: RetryPolicy,
+) -> (
+    DataStoreBackend<FakeTransport, LimitClock>,
+    FakeTransport,
+    LimitClock,
+) {
+    let transport = FakeTransport::new();
+    let clock = LimitClock::new();
+    clock.set_wall(1000);
+    let sender = Sender::new(transport.clone(), clock.clone(), policy);
+    let credentials = Credentials {
+        api_key: Some(Secret::new(FAKE_API_KEY)),
+        cookie: None,
+    };
+    let client = Arc::new(Client::new(embedded_spec(), sender, credentials));
+    (
+        DataStoreBackend::new(client, UNIVERSE, DataStoreNames::default()),
+        transport,
+        clock,
+    )
+}
+
+/// Limits the clock at 0 (monotonic) and 1000 (wall) has already reached: a request is late.
+fn past_limits() -> [SendLimit; 2] {
+    [
+        SendLimit {
+            monotonic: Some(Duration::ZERO),
+            wall: None,
+        },
+        SendLimit {
+            monotonic: None,
+            wall: Some(1000),
+        },
+    ]
+}
+
+#[tokio::test]
+async fn a_call_made_at_or_after_its_limit_sends_nothing_and_says_why() {
+    for limit in past_limits() {
+        let (backend, transport, _) = limited_backend(test_policy());
+        let state = sample_state(1);
+        let errors = [
+            backend.read_lock_by(&limit).await.unwrap_err(),
+            backend
+                .replace_lock_by(&renewed_lock(), &held_lock(), &limit)
+                .await
+                .unwrap_err(),
+            backend.write_by(&state, None, &limit).await.unwrap_err(),
+            backend
+                .write_by(&state, Some("e1"), &limit)
+                .await
+                .unwrap_err(),
+        ];
+        for error in errors {
+            assert!(
+                matches!(&error, StoreError::Io(text) if text.contains("the time allowed ran out")),
+                "{limit:?}: {error:?}"
+            );
+        }
+        assert!(
+            transport.requests().is_empty(),
+            "{limit:?}: a request was sent past the limit: {:?}",
+            transport.requests()
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_call_inside_its_limit_is_made_as_it_was() {
+    let (backend, transport, _) = limited_backend(test_policy());
+    let limit = SendLimit {
+        monotonic: Some(Duration::from_secs(599)),
+        wall: Some(1599),
+    };
+    transport.push_json(200, lock_response("alice", "lock-v7", 1300));
+    transport.push_json(200, lock_response("alice", "lock-v7", 1300));
+    transport.push_json(200, lock_response("alice", "lock-v8", 1900));
+    transport.push_json(200, json!({"etag": "state-v2", "value": {}}));
+    assert_eq!(
+        backend.read_lock_by(&limit).await.unwrap(),
+        Some(held_lock())
+    );
+    assert!(
+        backend
+            .replace_lock_by(&renewed_lock(), &held_lock(), &limit)
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        backend
+            .write_by(&sample_state(2), Some("state-v1"), &limit)
+            .await
+            .unwrap(),
+        "state-v2"
+    );
+    assert_eq!(transport.requests().len(), 4);
+}
+
+/// A transport that lets `seconds` pass on the clock for each request it answers.
+#[derive(Clone)]
+struct Ticking {
+    inner: FakeTransport,
+    clock: LimitClock,
+    seconds: u64,
+}
+
+impl Transport for Ticking {
+    async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        let answer = self.inner.send(request).await;
+        self.clock.advance(Duration::from_secs(self.seconds));
+        answer
+    }
+}
+
+#[tokio::test]
+async fn a_request_the_call_makes_after_its_first_is_held_to_the_limit_too() {
+    // The write meets a conflict, and a conflict is followed by a read of the entry's version. That
+    // read is a request of the same call, and it is not sent past the limit either: the first
+    // request ends at second 10, the limit was 5.
+    let transport = FakeTransport::new();
+    let clock = LimitClock::new();
+    let ticking = Ticking {
+        inner: transport.clone(),
+        clock: clock.clone(),
+        seconds: 10,
+    };
+    let sender = Sender::new(ticking, clock.clone(), test_policy());
+    let client = Arc::new(Client::new(
+        embedded_spec(),
+        sender,
+        Credentials {
+            api_key: Some(Secret::new(FAKE_API_KEY)),
+            cookie: None,
+        },
+    ));
+    let backend = DataStoreBackend::new(client, UNIVERSE, DataStoreNames::default());
+    transport.push_json(409, json!({"message": "the entry changed"}));
+    transport.push_json(200, json!({"etag": "state-v9", "value": {}}));
+    let limit = SendLimit {
+        monotonic: Some(Duration::from_secs(5)),
+        wall: None,
+    };
+    let error = backend
+        .write_by(&sample_state(2), Some("state-v1"), &limit)
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            StoreError::Conflict { expected: Some(expected), found: None } if expected == "state-v1"
+        ),
+        "{error:?}"
+    );
+    assert_eq!(
+        transport.requests().len(),
+        1,
+        "the read of the version was sent past the limit"
+    );
+}
+
+fn rate_limited() -> (u16, Vec<(String, String)>, Vec<u8>) {
+    (
+        429,
+        vec![
+            ("content-type".to_owned(), "application/json".to_owned()),
+            ("retry-after".to_owned(), "120".to_owned()),
+        ],
+        br#"{"message":"slow down"}"#.to_vec(),
+    )
+}
+
+#[tokio::test]
+async fn a_renewal_is_not_retried_past_its_limit() {
+    // The lock entry answers 429 and asks for 120 seconds. The lease ends in 100: the sender does
+    // not wait for a retry that could not be sent in time.
+    let (bounded, transport, clock) = limited_backend(RetryPolicy::default());
+    let (status, headers, body) = rate_limited();
+    transport.push_response(status, headers, body);
+    transport.push_json(200, lock_response("alice", "lock-v7", 1300));
+    let limit = SendLimit {
+        monotonic: Some(Duration::from_secs(100)),
+        wall: Some(1100),
+    };
+    let error = bounded.read_lock_by(&limit).await.unwrap_err();
+    assert!(
+        matches!(&error, StoreError::Io(text) if text.contains("the time allowed ran out")),
+        "{error:?}"
+    );
+    assert_eq!(transport.requests().len(), 1, "a retry was sent");
+    assert!(clock.now() < Duration::from_secs(100), "{:?}", clock.now());
+
+    // The same answers with no limit: the call waits the 120 seconds and asks again.
+    let (free, transport, clock) = limited_backend(RetryPolicy::default());
+    let (status, headers, body) = rate_limited();
+    transport.push_response(status, headers, body);
+    transport.push_json(200, lock_response("alice", "lock-v7", 1300));
+    assert_eq!(free.read_lock().await.unwrap(), Some(held_lock()));
+    assert_eq!(transport.requests().len(), 2);
+    assert!(clock.now() >= Duration::from_secs(120), "{:?}", clock.now());
+}

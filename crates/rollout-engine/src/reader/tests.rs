@@ -123,7 +123,7 @@ async fn list_stops_on_a_repeated_cursor() {
     .unwrap_err();
     assert!(
         matches!(&err, EngineError::List { kind, message }
-        if kind == "pass" && message.contains("twice")),
+        if kind == "pass" && message.contains("rows not listed before")),
         "{err}"
     );
 }
@@ -523,17 +523,129 @@ async fn a_list_that_goes_round_is_read_once_and_ends_where_it_began() {
     assert_eq!(transport.requests().len(), 4);
 }
 
-/// Two rows of one list can share an ID and still be two rows: among the translators a user and
-/// a group can. Only a row that is the same in every field is the row already listed.
+/// A secret list with the pointers that tell two rows of one ID apart: a row whose `/kind` is
+/// `deleted` is not an item (`except`), and only rows whose `/scope` is `game` are (`where`).
+fn secret_with(filters: &[(&str, &str)], except: &[(&str, &str)]) -> rollout_resources::Definition {
+    let mut definition = definition("secret");
+    if let Some(list) = definition.list.as_mut() {
+        list.filters = filters
+            .iter()
+            .map(|(p, v)| ((*p).to_owned(), json!(v)))
+            .collect();
+        list.except = except
+            .iter()
+            .map(|(p, v)| ((*p).to_owned(), json!(v)))
+            .collect();
+    }
+    definition
+}
+
+async fn read_rows(
+    client: &crate::testing::TestClient,
+    definition: &rollout_resources::Definition,
+) -> Result<ListRead, EngineError> {
+    list_read(
+        client,
+        definition,
+        &CONTEXT,
+        &ContextRead::default(),
+        &mut Warnings::new(),
+    )
+    .await
+}
+
+/// Two rows of one list can share an ID and still be two rows: among the translators a user and a
+/// group can. What tells them apart is the field at a `where` or `except` pointer. Only a row with
+/// the same ID and the same values at those pointers is the row already listed.
 #[tokio::test]
-async fn two_rows_with_one_id_that_differ_elsewhere_are_both_listed() {
+async fn two_rows_with_one_id_and_different_except_values_are_both_listed() {
     let (client, transport) = client();
     transport.push_json(
         200,
-        json!({"secrets": [{"id": "7", "domain": "a.example"}, {"id": "7", "domain": "b.example"}], "nextPageCursor": null}),
+        json!({"secrets": [{"id": "7", "kind": "a"}, {"id": "7", "kind": "b"}], "nextPageCursor": null}),
+    );
+    let read = read_rows(&client, &secret_with(&[], &[("/kind", "deleted")]))
+        .await
+        .unwrap();
+    assert_eq!(read.items.len(), 2, "{read:?}");
+    assert_eq!(read.row_ids, ["7", "7"]);
+}
+
+#[tokio::test]
+async fn two_rows_with_one_id_and_different_where_values_are_both_listed() {
+    // A user and a group with one ID: both are rows of the list, and only the user is an item.
+    let (client, transport) = client();
+    transport.push_json(
+        200,
+        json!({"secrets": [{"id": "7", "scope": "game"}, {"id": "7", "scope": "group"}], "nextPageCursor": null}),
+    );
+    let read = read_rows(&client, &secret_with(&[("/scope", "game")], &[]))
+        .await
+        .unwrap();
+    assert_eq!(read.row_ids, ["7", "7"], "both rows were listed: {read:?}");
+    assert_eq!(read.items.len(), 1, "{read:?}");
+    assert_eq!(read.items[0].item["scope"], "game");
+}
+
+/// What Roblox returns of one row can change between two pages of one read (a secret updated
+/// meanwhile). It is still the same item, listed once, with the values it had when first listed.
+#[tokio::test]
+async fn a_row_that_changed_in_another_field_between_two_pages_is_listed_once() {
+    // At the point the list comes round, through an empty page.
+    let (client, transport) = client();
+    transport.push_json(
+        200,
+        json!({"secrets": [{"id": "S1", "domain": "a.example"}], "nextPageCursor": "c1"}),
+    );
+    transport.push_json(200, secret_page(&[], json!("c3")));
+    transport.push_json(
+        200,
+        json!({"secrets": [{"id": "S1", "domain": "b.example"}], "nextPageCursor": "c1"}),
     );
     let items = list_secrets(&client).await.unwrap();
-    assert_eq!(items.len(), 2);
+    assert_eq!(items.len(), 1, "{items:?}");
+    assert_eq!(items[0].item["domain"], "a.example");
+    assert_eq!(transport.requests().len(), 3);
+
+    // In the middle of a list.
+    let (client, transport) = crate::testing::client();
+    transport.push_json(
+        200,
+        json!({"secrets": [{"id": "S1", "domain": "a.example"}, {"id": "S2"}], "nextPageCursor": "c1"}),
+    );
+    transport.push_json(
+        200,
+        json!({"secrets": [{"id": "S1", "domain": "b.example"}, {"id": "S3"}], "nextPageCursor": null}),
+    );
+    let items = list_secrets(&client).await.unwrap();
+    let ids: Vec<&str> = items.iter().map(|i| i.id.as_str()).collect();
+    assert_eq!(ids, ["S1", "S2", "S3"]);
+}
+
+/// A row with no usable ID is compared whole, as it always was.
+#[tokio::test]
+async fn a_row_with_no_usable_id_is_compared_whole() {
+    let (client, transport) = client();
+    transport.push_json(
+        200,
+        json!({"secrets": [{"id": {"x": 1}, "a": 1}, {"id": {"x": 1}, "a": 1}, {"id": {"x": 1}, "a": 2}], "nextPageCursor": null}),
+    );
+    let mut warnings = Warnings::new();
+    let read = list_read(
+        &client,
+        &definition("secret"),
+        &CONTEXT,
+        &ContextRead::default(),
+        &mut warnings,
+    )
+    .await
+    .unwrap();
+    // Two of the three rows are the same row, so two are read, and each says twice that its ID
+    // cannot be used (what was found, and that the item is skipped).
+    assert!(!read.items_whole);
+    assert!(read.row_ids.is_empty());
+    assert_eq!(read.items.len(), 0);
+    assert_eq!(warnings.len(), 4, "{warnings:?}");
 }
 
 /// A row Roblox returns twice under cursors not seen before is one item, and the list goes on.
@@ -561,9 +673,119 @@ async fn a_cursor_that_comes_back_with_items_is_still_a_loop() {
     transport.push_json(200, secret_page(&["S2"], json!("same")));
     let err = list_secrets(&client).await.unwrap_err();
     assert!(
-        matches!(&err, EngineError::List { message, .. } if message.contains("twice")),
+        matches!(&err, EngineError::List { message, .. }
+            if message == "the page cursor came back with rows not listed before; the list does not end"),
         "{err}"
     );
+    assert!(
+        !err.to_string().contains("same"),
+        "the cursor's own text: {err}"
+    );
+}
+
+// Round 9, fix 4: a list ends at a cursor already seen only when it came round through its end,
+// an empty page. Roblox's list of secrets was seen to do that; a server that ignores the cursor and
+// answers with the first page again does not, and calling its list whole would be calling a short
+// list whole.
+
+const NEVER_EMPTY: &str = "the page cursor came back with nothing new and the list never reached an empty page; it does not end";
+
+/// Ten secrets: the spec's default page size.
+fn ten(prefix: &str) -> Vec<String> {
+    (1..=10).map(|n| format!("{prefix}{n}")).collect()
+}
+
+fn page_of(ids: &[String], next: Value) -> Value {
+    let ids: Vec<&str> = ids.iter().map(String::as_str).collect();
+    secret_page(&ids, next)
+}
+
+#[tokio::test]
+async fn the_first_page_again_under_the_same_cursor_fails_the_list_and_says_why() {
+    // The server ignored the cursor: every request gets page one and the same next cursor.
+    let (client, transport) = client();
+    let first = page_of(&ten("OTHER"), json!("SECRET-CURSOR-TEXT"));
+    transport.push_json(200, first.clone());
+    transport.push_json(200, first);
+    let err = list_secrets(&client).await.unwrap_err();
+    assert!(
+        matches!(&err, EngineError::List { kind, message } if kind == "secret" && message == NEVER_EMPTY),
+        "{err}"
+    );
+    // The message does not carry the cursor's own text, which Roblox chose.
+    assert!(!err.to_string().contains("SECRET-CURSOR-TEXT"), "{err}");
+    assert_eq!(transport.requests().len(), 2);
+
+    // `list_read`, which removals and named items use, fails the same way: it proves no absence.
+    let (client, transport) = crate::testing::client();
+    let first = page_of(&ten("OTHER"), json!("c1"));
+    transport.push_json(200, first.clone());
+    transport.push_json(200, first);
+    let read = read_rows(&client, &definition("secret")).await;
+    assert!(
+        matches!(&read, Err(EngineError::List { message, .. }) if message == NEVER_EMPTY),
+        "{read:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_cursor_that_comes_back_with_new_rows_says_so_and_not_that_nothing_was_new() {
+    let (client, transport) = client();
+    transport.push_json(200, page_of(&ten("A"), json!("SECRET-CURSOR-TEXT")));
+    transport.push_json(200, page_of(&ten("B"), json!("SECRET-CURSOR-TEXT")));
+    let err = list_secrets(&client).await.unwrap_err();
+    assert!(
+        matches!(&err, EngineError::List { message, .. }
+            if message == "the page cursor came back with rows not listed before; the list does not end"),
+        "{err}"
+    );
+    assert!(!err.to_string().contains("SECRET-CURSOR-TEXT"), "{err}");
+}
+
+#[tokio::test]
+async fn a_page_without_the_list_field_is_an_empty_page_for_the_end_of_a_list() {
+    // Roblox leaves an empty list out. A page that has no rows because it has no list field is the
+    // page the list comes round through.
+    let (client, transport) = client();
+    transport.push_json(200, secret_page(&["S1"], json!("c1")));
+    transport.push_json(200, json!({"nextPageCursor": "c3"}));
+    transport.push_json(200, secret_page(&["S1"], json!("c1")));
+    let items = list_secrets(&client).await.unwrap();
+    assert_eq!(items.len(), 1);
+    assert_eq!(transport.requests().len(), 3);
+}
+
+#[tokio::test]
+async fn an_empty_page_from_before_the_cursor_was_followed_is_not_the_end_of_the_list() {
+    // The first page is empty and brings a cursor, which is followed (as it should be). The list
+    // then answers every request with the same rows: it came round without an empty page, so it
+    // does not end, and an empty page long since passed does not say it does.
+    let (client, transport) = client();
+    transport.push_json(200, secret_page(&[], json!("c1")));
+    transport.push_json(200, secret_page(&["S1"], json!("c2")));
+    transport.push_json(200, secret_page(&["S1"], json!("c2")));
+    let err = list_secrets(&client).await.unwrap_err();
+    assert!(
+        matches!(&err, EngineError::List { message, .. } if message == NEVER_EMPTY),
+        "{err}"
+    );
+}
+
+#[tokio::test]
+async fn a_list_that_goes_round_through_an_empty_page_ends_whatever_the_rows_looked_like_before() {
+    // Rows of one page that Roblox returns changed when the list comes round are still the rows
+    // already listed, so the list ends and does not call that a loop.
+    let (client, transport) = client();
+    transport.push_json(
+        200,
+        json!({"secrets": [{"id": "S1", "domain": "a.example", "updateTime": "t1"}], "nextPageCursor": "c1"}),
+    );
+    transport.push_json(200, secret_page(&[], json!("c3")));
+    transport.push_json(
+        200,
+        json!({"secrets": [{"id": "S1", "domain": "b.example", "updateTime": "t2"}], "nextPageCursor": "c1"}),
+    );
+    assert_eq!(list_secrets(&client).await.unwrap().len(), 1);
 }
 
 #[tokio::test]

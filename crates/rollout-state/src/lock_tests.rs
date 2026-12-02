@@ -400,3 +400,184 @@ async fn a_live_lock_of_the_same_owner_is_refreshed_and_never_shortened() {
     assert_eq!(longer.expires_at, 2100);
     assert_eq!(store.read_lock().await.unwrap(), Some(longer));
 }
+
+// ---------------------------------------------------------------------------------------------
+// Round 9, fix 2: a lock that a plan saw expired is taken over only as that same record.
+// ---------------------------------------------------------------------------------------------
+
+use crate::{SeenLock, acquire_lock_over};
+
+#[tokio::test]
+async fn an_expired_lock_is_taken_over_when_it_is_the_record_that_was_seen() {
+    let store = MemoryStore::new();
+    acquire_lock(&store, "A", 100, 600, Some("apply"))
+        .await
+        .unwrap(); // to 700
+    let seen = SeenLock {
+        owner: "A",
+        expires_at: 700,
+    };
+    let taken = acquire_lock_over(&store, "B", 1000, 600, None, Some(seen))
+        .await
+        .unwrap();
+    assert_eq!((taken.owner.as_str(), taken.expires_at), ("B", 1600));
+    assert_eq!(store.read_lock().await.unwrap(), Some(taken));
+}
+
+#[tokio::test]
+async fn a_lock_that_is_not_the_record_that_was_seen_is_not_taken_and_nothing_is_changed() {
+    let seen = SeenLock {
+        owner: "A",
+        expires_at: 700,
+    };
+    // Renewed (the same owner, another expiry, and long over by the time B asks).
+    let store = MemoryStore::new();
+    acquire_lock(&store, "A", 100, 600, None).await.unwrap();
+    assert!(renew_lock(&store, "A", 150, 600).await.unwrap()); // to 750
+    let before = store.read_lock().await.unwrap();
+    let error = acquire_lock_over(&store, "B", 1000, 600, None, Some(seen))
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        StoreError::LockMoved {
+            owner: "A".to_owned(),
+            expires_at: 700
+        }
+    );
+    assert_eq!(store.read_lock().await.unwrap(), before);
+
+    // Another run's record, itself expired.
+    let store = MemoryStore::new();
+    acquire_lock(&store, "C", 100, 600, None).await.unwrap();
+    assert!(matches!(
+        acquire_lock_over(&store, "B", 1000, 600, None, Some(seen)).await,
+        Err(StoreError::LockMoved { .. })
+    ));
+    assert_eq!(store.read_lock().await.unwrap().unwrap().owner, "C");
+
+    // Another run's record that is live.
+    let store = MemoryStore::new();
+    acquire_lock(&store, "C", 990, 600, None).await.unwrap();
+    assert!(matches!(
+        acquire_lock_over(&store, "B", 1000, 600, None, Some(seen)).await,
+        Err(StoreError::LockMoved { .. })
+    ));
+
+    // Released: no record at all. A plain acquire would create the lock; this one does not.
+    let store = MemoryStore::new();
+    acquire_lock(&store, "A", 100, 600, None).await.unwrap();
+    assert!(release_lock(&store, "A").await.unwrap());
+    assert!(matches!(
+        acquire_lock_over(&store, "B", 1000, 600, None, Some(seen)).await,
+        Err(StoreError::LockMoved { .. })
+    ));
+    assert_eq!(store.read_lock().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn with_nothing_seen_the_lock_is_taken_as_acquire_lock_takes_it() {
+    let store = MemoryStore::new();
+    let free = acquire_lock_over(&store, "A", 100, 600, None, None)
+        .await
+        .unwrap();
+    assert_eq!(free.owner, "A");
+    let over_expired = acquire_lock_over(&store, "B", 1000, 600, None, None)
+        .await
+        .unwrap();
+    assert_eq!(over_expired.owner, "B");
+    assert!(matches!(
+        acquire_lock_over(&store, "C", 1000, 600, None, None).await,
+        Err(StoreError::Locked { .. })
+    ));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Round 9, fix 3: a lock past its expiry is still held until a grace has passed.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_lock_past_its_expiry_is_taken_over_only_once_sixty_seconds_have_passed() {
+    // A's lock runs to 700. How far past it B's clock reads decides whether B may take it: the
+    // clock of the run that holds it may be behind B's, and it may still be sending.
+    for (past, taken) in [
+        (0u64, false),
+        (1, false),
+        (30, false),
+        (59, false),
+        (60, true),
+        (61, true),
+        (3600, true),
+    ] {
+        let store = MemoryStore::new();
+        acquire_lock(&store, "A", 100, 600, None).await.unwrap();
+        let result = acquire_lock(&store, "B", 700 + past, 600, None).await;
+        match (taken, result) {
+            (true, Ok(lock)) => assert_eq!(lock.owner, "B", "{past}"),
+            (false, Err(StoreError::Locked { holder })) => {
+                assert_eq!(
+                    (holder.owner.as_str(), holder.expires_at),
+                    ("A", 700),
+                    "{past}"
+                );
+            }
+            (_, other) => panic!("{past} seconds past the expiry: {other:?}"),
+        }
+        // Whoever was refused changed nothing.
+        let held = store.read_lock().await.unwrap().unwrap();
+        assert_eq!(held.owner, if taken { "B" } else { "A" }, "{past}");
+    }
+}
+
+#[tokio::test]
+async fn a_holder_that_asks_again_inside_the_grace_is_its_own_run_and_is_not_held_off() {
+    // A holder's own view of its lease is unchanged: the grace is for another run's judgement.
+    let store = MemoryStore::new();
+    acquire_lock(&store, "A", 100, 600, None).await.unwrap(); // to 700
+    let again = acquire_lock(&store, "A", 730, 600, None).await.unwrap();
+    assert_eq!((again.owner.as_str(), again.expires_at), ("A", 1330));
+}
+
+#[tokio::test]
+async fn a_lock_a_plan_saw_expired_is_held_too_until_the_grace_has_passed() {
+    // The record is the one that was seen, but this run's clock has not reached the grace.
+    let store = MemoryStore::new();
+    acquire_lock(&store, "A", 100, 600, None).await.unwrap();
+    let seen = SeenLock {
+        owner: "A",
+        expires_at: 700,
+    };
+    assert!(matches!(
+        acquire_lock_over(&store, "B", 730, 600, None, Some(seen)).await,
+        Err(StoreError::Locked { .. })
+    ));
+    assert_eq!(
+        acquire_lock_over(&store, "B", 760, 600, None, Some(seen))
+            .await
+            .unwrap()
+            .owner,
+        "B"
+    );
+}
+
+#[test]
+fn the_grace_is_one_minute_and_every_judgement_of_a_lock_uses_it() {
+    assert_eq!(crate::LOCK_GRACE_SECONDS, 60);
+    let lock = LockRecord {
+        owner: "A".to_owned(),
+        acquired_at: 100,
+        expires_at: 700,
+        note: None,
+    };
+    assert_eq!(lock.takeover_at(), 760);
+    assert!(!lock.can_be_taken_over(700));
+    assert!(!lock.can_be_taken_over(759));
+    assert!(lock.can_be_taken_over(760));
+    // A lock that never expires does not overflow into one that has.
+    let forever = LockRecord {
+        expires_at: u64::MAX,
+        ..lock
+    };
+    assert_eq!(forever.takeover_at(), u64::MAX);
+    assert!(!forever.can_be_taken_over(u64::MAX - 1));
+}

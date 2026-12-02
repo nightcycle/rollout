@@ -21,7 +21,8 @@ use rollout_resources::{
     writing_uses_context,
 };
 use rollout_state::{
-    FileBinding, State, StateStore, StoreError, acquire_lock, release_lock, renew_lock,
+    FileBinding, SeenLock, SendLimit, State, StateStore, StoreError, acquire_lock_over,
+    release_lock, renew_lock_by, rfc3339_utc,
 };
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
@@ -62,6 +63,10 @@ const REMOVAL_NOT_CONFIRMED: &str =
     "the list could not be read in full, so the removal is not confirmed";
 const LOCK_LOST: &str =
     "the state lock was lost, so another run may be writing; apply stopped before its next write";
+/// What a run says when a renewal of its lock came back after the lease it renewed had ended: the
+/// run still owns the record it renewed, and releases it, but another run may have looked at the
+/// lock in the gap, seen it expired, and planned.
+const RENEWED_LATE: &str = "the lease ended while the lock was being renewed; another run may have planned in the gap. Nothing was sent. Run rollout plan.";
 /// What a run says when a call ran out of the time its lease allowed, and the lease itself still
 /// holds: nothing more is sent to Roblox, but the state is still saved.
 const OUT_OF_TIME: &str = "the time allowed for the call ran out (the lock's lease is too near its end for another attempt), so apply stopped before its next write; the lock was not lost";
@@ -426,12 +431,23 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
     // The lease is counted from here, before the lock is asked for, so that nothing that takes
     // time after this (the lock, the check of the state, any read) is left out of it.
     let locked_at = client.clock_now();
-    match acquire_lock(
+    // A plan that saw the lock expired is carried out only over that same record: if it was
+    // renewed, released or taken by another run since, a run may have written without the plan
+    // seeing it (the holder's clock and this one may differ).
+    let over = match &planned.lock {
+        Some(LockSeen::Expired { owner, expires_at }) => Some(SeenLock {
+            owner,
+            expires_at: *expires_at,
+        }),
+        _ => None,
+    };
+    match acquire_lock_over(
         store,
         options.lock_owner,
         options.now,
         options.lock_seconds,
         None,
+        over,
     )
     .await
     {
@@ -440,6 +456,14 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
             return Err(EngineError::Locked {
                 holder: holder.owner,
                 expires_at: holder.expires_at,
+            });
+        }
+        Err(StoreError::LockMoved { owner, expires_at }) => {
+            return Err(EngineError::State {
+                message: format!(
+                    "the state lock changed after this plan was made (it was {owner}'s, expired at {}). Nothing was sent. Run again.",
+                    rfc3339_utc(expires_at)
+                ),
             });
         }
         Err(other) => {
@@ -483,6 +507,8 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         ),
         expires_at: options.now.saturating_add(options.lock_seconds),
         lock_lost: false,
+        renewed_late: false,
+        late_create_id: None,
         out_of_time: false,
         unsaved_creates: Vec::new(),
         expected: Vec::new(),
@@ -496,6 +522,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         mut warnings,
         saves,
         lock_lost,
+        renewed_late,
         out_of_time,
         ..
     } = applier;
@@ -505,8 +532,10 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         ));
     }
 
-    // A lock someone else holds is not this run's to release.
-    if lock_lost {
+    // A lock someone else holds is not this run's to release. A lock whose renewal landed late is
+    // still this run's record, so it is released (as every release is, only if it is still the
+    // record this run wrote).
+    if lock_lost && !renewed_late {
         warnings.push(lock_warning(
             "the lock was lost during the run; it was left as it is",
         ));
@@ -705,9 +734,16 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     /// The lock's expiry as the lock record stands, in Unix seconds: the lease on the wall clock.
     expires_at: u64,
     /// The lock is lost: the lease ran out by the clock, or a renewal found the lock gone or
-    /// someone else's, or came back after the lease it asked for had ended. Nothing more is
-    /// written, to Roblox or to state.
+    /// someone else's, or came back after the lease it asked for, or the lease it renewed, had
+    /// ended. Nothing more is written, to Roblox or to state.
     lock_lost: bool,
+    /// The lock is lost because a renewal landed after the lease it renewed had ended. Unlike
+    /// any other lost lock, the record in the store is then this run's own (the renewal replaced
+    /// it), so the run releases it.
+    renewed_late: bool,
+    /// The ID a create's answer carried when the answer came back after the lease had ended: it is
+    /// not trusted and not bound, but whoever adopts the item is told it, by the create's message.
+    late_create_id: Option<String>,
     /// A call ran out of the time the lease allowed (`SendError::TooLate`), and the lease itself
     /// had not ended. Nothing more is sent to Roblox, but the lock is still held, so state is
     /// still saved and the lock released.
@@ -765,14 +801,37 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         };
         let wall = read.max(counted);
         let expires_at = wall.saturating_add(options.lock_seconds);
-        match renew_lock(self.store, options.lock_owner, wall, options.lock_seconds).await {
+        // The renewal is held to the lease it renews, as any dispatch is: a store that sends
+        // requests sends none, and retries none, at or after its end, on either clock. A renewal
+        // that cannot be sent in time fails, and the lock is counted lost.
+        let limit = self.store_limit(now);
+        match renew_lock_by(
+            self.store,
+            options.lock_owner,
+            wall,
+            options.lock_seconds,
+            &limit,
+        )
+        .await
+        {
             Ok(true) => {
+                let after = self.client.clock_now();
+                // The renewal landed (it replaced this run's own record), but it may have taken
+                // longer than the lease it renews. Judged by the clocks as they are now, and by the
+                // lease as it stood before the renewal, that lease may be over: another run may
+                // then have read the lock in the gap, seen it expired, and planned, and what this
+                // run has done since is not in its plan. Nothing more is sent or saved. The record
+                // is this run's own, so it is released at the end.
+                if after >= self.deadline(after) {
+                    self.lock_lost = true;
+                    self.renewed_late = true;
+                    return false;
+                }
                 let end = lease_end(now, wall, expires_at);
                 self.expires_at = expires_at;
                 // The renewal counts from the time it was asked for, and it may have taken
                 // longer than the lease it asked for: judged by the clocks as they are now, that
                 // lease may be over, and another run may already hold the lock.
-                let after = self.client.clock_now();
                 if after >= end.min(self.wall_deadline(after)) {
                     self.lock_lost = true;
                     return false;
@@ -784,6 +843,26 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 self.lock_lost = true;
                 false
             }
+        }
+    }
+
+    /// What a run says when its lock is lost: the renewal that landed late has a message of its
+    /// own, because the lease had ended while it was in flight.
+    fn lost_message(&self) -> &'static str {
+        if self.renewed_late {
+            RENEWED_LATE
+        } else {
+            LOCK_LOST
+        }
+    }
+
+    /// The limit a call to the state store carries: the end of the lease as it stands, on both
+    /// clocks, with the second the clocks' rounding can hide taken off, as for any dispatch. The
+    /// store sends no request, and retries none, at or after it.
+    fn store_limit(&self, now: Duration) -> SendLimit {
+        SendLimit {
+            monotonic: Some(self.deadline(now)),
+            wall: Some(self.expires_at.saturating_sub(WALL_ROUNDING.as_secs())),
         }
     }
 
@@ -1046,7 +1125,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let mut written = vec![false; planned.orders.len()];
         self.read_contexts(planned).await;
         if !self.record_pending(planned).await? {
-            stop_run(planned, 0, &mut out, LOCK_LOST);
+            stop_run(planned, 0, &mut out, self.lost_message());
             return Ok((out, orders));
         }
         for (index, rp) in planned.resources.iter().enumerate() {
@@ -1054,7 +1133,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 out.push(unchanged(rp));
             } else if !self.keep_lock().await {
                 // Stop here: this resource and every one after it are left alone.
-                stop_run(planned, index, &mut out, LOCK_LOST);
+                stop_run(planned, index, &mut out, self.lost_message());
                 return Ok((out, orders));
             } else if self.out_of_time {
                 // A call ran out of time and the lock is still held: nothing more is sent, but
@@ -1105,14 +1184,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         // A save is a write like any other: it is made only under a lease that has not run out.
         if !self.keep_lock().await {
             return Err(EngineError::State {
-                message: format!("{LOCK_LOST}{}", self.orphans()),
+                message: format!("{}{}", self.lost_message(), self.orphans()),
             });
         }
         let options = &self.input.options;
         self.state.stamp(options.written_by, options.written_at);
+        // A store that sends requests sends none, and retries none, past the end of the lease.
+        let limit = self.store_limit(self.client.clock_now());
         match self
             .store
-            .write(&*self.state, self.version.as_deref())
+            .write_by(&*self.state, self.version.as_deref(), &limit)
             .await
         {
             Ok(new_version) => {
@@ -1527,10 +1608,18 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 if fate == Fate::Unknown {
                     self.unknown_outcome.insert(rp.address.clone());
                 }
+                // A create that came back after the lease ended is not trusted, but the ID in its
+                // answer is what whoever adopts the item would otherwise have to find.
+                let adopt = self.late_create_id.take().map_or_else(String::new, |id| {
+                    format!(
+                        " Roblox answered with the ID {id}; if the item is there, adopt it with rollout state bind {} {id}.",
+                        rp.address
+                    )
+                });
                 fail(
                     result,
                     work,
-                    format!("{message}{}", rotated_key_hint(definition, &call)),
+                    format!("{message}{adopt}{}", rotated_key_hint(definition, &call)),
                 );
                 return Ok(());
             }
@@ -2092,6 +2181,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
     /// Make one write call, unless a rule says it must not be made.
     async fn send(&mut self, call: &WriteCall) -> Sent {
+        self.late_create_id = None;
         let options = &self.input.options;
         if matches!(call.body, WriteBody::Raw { .. }) && !options.publish {
             return Sent::NotMade(PUBLISH_REASON.to_owned());
@@ -2114,7 +2204,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             );
         }
         if !self.keep_lock().await {
-            return Sent::Failed(LOCK_LOST.to_owned(), None, Fate::NotSent);
+            return Sent::Failed(self.lost_message().to_owned(), None, Fate::NotSent);
         }
         if self.out_of_time {
             return Sent::Failed(OUT_OF_TIME.to_owned(), None, Fate::NotSent);
@@ -2134,15 +2224,19 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         // Every write is held to the lease down to the request: see `dispatch_by`.
         let held = match self.dispatch_by() {
             Dispatch::Go(held) => held,
-            Dispatch::Lost => return Sent::Failed(LOCK_LOST.to_owned(), None, Fate::NotSent),
+            Dispatch::Lost => {
+                return Sent::Failed(self.lost_message().to_owned(), None, Fate::NotSent);
+            }
             Dispatch::TooShort => {
                 return Sent::Failed(OUT_OF_TIME.to_owned(), None, Fate::NotSent);
             }
         };
         match self.client.call(&call.op, &call.params, body, &held).await {
-            Ok(_) if self.lease_ended() => {
+            Ok(outcome) if self.lease_ended() => {
                 // It was dispatched in time and came back too late: what it says is not trusted,
-                // and what it did is not known.
+                // and what it did is not known. The ID it names, if a create's answer names one,
+                // is kept for the message.
+                self.note_late_create_id(call, &outcome);
                 Sent::Failed(LEASE_ENDED_IN_FLIGHT.to_owned(), None, Fate::Unknown)
             }
             Ok(outcome) => {
@@ -2150,7 +2244,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 // are read from the response of the finished operation.
                 let outcome = match &call.wait {
                     Some(wait) => match self.wait_for(call, wait, outcome).await {
-                        Ok(_) if self.lease_ended() => {
+                        Ok(finished) if self.lease_ended() => {
+                            self.note_late_create_id(call, &finished);
                             return Sent::Failed(
                                 LEASE_ENDED_IN_FLIGHT.to_owned(),
                                 None,
@@ -2207,7 +2302,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     Fate::NotSent
                 };
                 let reason = if self.too_late() {
-                    LOCK_LOST
+                    self.lost_message()
                 } else {
                     OUT_OF_TIME
                 };
@@ -2231,6 +2326,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 };
                 Sent::Failed(error.to_string(), status, fate)
             }
+        }
+    }
+
+    /// Keep the ID a create's answer carries at the create's `id` pointer (after its `wait`, when
+    /// the call has one), for the message of a create whose answer came back too late to be trusted.
+    /// The ID is not bound, and nothing is counted as created.
+    fn note_late_create_id(&mut self, call: &WriteCall, outcome: &CallOutcome) {
+        if let (Some(pointer), Some(body)) = (&call.id_pointer, &outcome.json) {
+            self.late_create_id = Reader::new(body, call.op.clone(), &mut self.warnings)
+                .id(pointer)
+                .known();
         }
     }
 
@@ -2305,7 +2411,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 ));
             }
             if !self.keep_lock().await {
-                return Err(LOCK_LOST.to_owned());
+                return Err(self.lost_message().to_owned());
             }
             if self.out_of_time {
                 return Err(OUT_OF_TIME.to_owned());
@@ -2313,7 +2419,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             // A progress call is a request like the others: held to the lease.
             let held = match self.dispatch_by() {
                 Dispatch::Go(held) => held,
-                Dispatch::Lost => return Err(LOCK_LOST.to_owned()),
+                Dispatch::Lost => return Err(self.lost_message().to_owned()),
                 Dispatch::TooShort => return Err(OUT_OF_TIME.to_owned()),
             };
             self.client.sleep(Duration::from_secs(delay)).await;
@@ -2333,7 +2439,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 }
                 Err(error) if error.ran_out_of_time().is_some() => {
                     let reason = if self.too_late() {
-                        LOCK_LOST
+                        self.lost_message()
                     } else {
                         OUT_OF_TIME
                     };

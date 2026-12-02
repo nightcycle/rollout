@@ -887,14 +887,22 @@ fn transport_failures_and_repeated_cursor_never_print_private_details() {
     );
     let result = project.run(&["--universe", "100", "--kind", "pass"], transport);
     assert_eq!(result.code, 0);
-    assert!(result.out.contains("the page cursor came back twice"));
+    assert!(
+        result.out.contains(
+            "the page cursor came back with rows not listed before; the list does not end"
+        ),
+        "{}",
+        result.out
+    );
     assert!(!result.out.contains(PRIVATE) && !result.err.contains(PRIVATE));
 }
 
-/// A list that goes round, as Roblox's list of secrets does: the same page under the same cursor
-/// again brings nothing new, so the list is whole and there is no error.
+/// The first page again under the same cursor is not a list that went round: no empty page came on
+/// the way, so what is on the pages the server never gives is not known. `check` says that the list
+/// could not be read, and does not print the cursor (round 9, fix 4; the round 8 test of this name
+/// asserted the opposite and called the list whole).
 #[test]
-fn a_list_that_only_repeats_itself_is_read_once() {
+fn a_list_that_only_repeats_itself_is_unreadable() {
     let project = Project::new();
     let transport = RoutedTransport::new();
     transport.route_json(
@@ -910,9 +918,17 @@ fn a_list_that_only_repeats_itself_is_read_once() {
         pass_body(),
     );
     let result = project.run(&["--universe", "100", "--kind", "pass"], transport);
-    assert_eq!(result.code, 0);
-    assert!(!result.out.contains("came back twice"), "{}", result.out);
-    assert!(result.out.contains("passes (1 read)"), "{}", result.out);
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert!(
+        result.out.contains(
+            "could not be listed: the page cursor came back with nothing new and the list never reached an empty page; it does not end"
+        ),
+        "{}",
+        result.out
+    );
+    // The kind is not read from a list that is not known to be whole, and the cursor is not shown.
+    assert!(!result.out.contains("passes (1 read)"), "{}", result.out);
+    assert!(!result.out.contains(PRIVATE) && !result.err.contains(PRIVATE));
 }
 
 #[test]

@@ -871,11 +871,15 @@ fn script_an_empty_experience(t: &FakeDataStore) {
 #[test]
 fn datastore_import_writes_only_remote_state_and_preserves_the_setting() {
     let project = remote_project("");
-    // Key-only import skips calls requiring the unavailable localization scopes.
+    // Key-only import skips calls requiring the unavailable localization scopes. It reads the state,
+    // then the lock, then Roblox; and it takes the lock for its save of state and releases it.
     let t = FakeDataStore::default();
     t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
     script_an_empty_experience(&t);
+    t.acquire();
     t.expect(Method::Post, "?id=state");
+    t.release();
     let result = run(&project, &["import", "--no-files"], &t);
     assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
     announced(&result);
@@ -889,6 +893,72 @@ fn datastore_import_writes_only_remote_state_and_preserves_the_setting() {
         Some(rollout_engine::project::StateBackend::DataStore)
     );
     assert!(!parsed.sections.contains_key("state"));
+}
+
+#[test]
+fn datastore_import_reads_state_then_lock_and_stops_at_a_held_lock_before_reading_roblox() {
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    t.seed(&sample(7));
+    t.0.lock().unwrap().lock = Some(json!({
+        "owner": "other-run",
+        "acquiredAt": NOW,
+        "expiresAt": NOW + 600,
+        "note": null
+    }));
+    // Nothing else is scripted: a read of Roblox after the lock would be an unexpected request.
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    let before = std::fs::read_to_string(project.0.join("rollout.yml")).unwrap();
+    let result = run(&project, &["import", "--no-files"], &t);
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert!(
+        result
+            .err
+            .contains("error: another apply is running on production (owner other-run, until "),
+        "{}",
+        result.err
+    );
+    assert!(result.err.contains("Wait for it to finish and run again."));
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert_eq!(
+        std::fs::read_to_string(project.0.join("rollout.yml")).unwrap(),
+        before
+    );
+    assert_eq!(t.state().unwrap().serial, 7);
+    t.done();
+}
+
+#[test]
+fn datastore_import_that_fails_to_save_still_releases_the_lock() {
+    // The order of the store's calls: state, lock (a look), Roblox, then the lock is taken, the
+    // save is refused (another writer that does not respect the lock got there first), and the lock
+    // is released all the same.
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    t.seed(&State::new());
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    script_an_empty_experience(&t);
+    t.acquire();
+    t.step(Method::Patch, &format!("{ROOT}/state"), Reply::Conflict);
+    // After a conflict the backend asks for the version that is there now.
+    t.expect(Method::Get, "/state");
+    t.release();
+    let result = run(&project, &["import", "--no-files"], &t);
+    assert_eq!(
+        result.code, 1,
+        "{}
+{}",
+        result.out, result.err
+    );
+    assert!(
+        result.err.contains("another run changed the state"),
+        "{}",
+        result.err
+    );
+    assert!(t.0.lock().unwrap().lock.is_none(), "the lock was left held");
+    t.done();
 }
 
 fn remote_backend(t: &FakeDataStore) -> DataStoreBackend<FakeDataStore, FakeClock> {
@@ -1064,8 +1134,9 @@ fn datastore_rollback_and_unlock_use_the_remote_store() {
     assert_eq!(t.state().unwrap().resources, first.resources);
     assert_eq!(t.state().unwrap().serial, 10);
     t.0.lock().unwrap().lock =
-        Some(json!({"owner": "dead", "acquiredAt": NOW-20, "expiresAt": NOW-1}));
-    // The expired lock is read, then removed only if it is still the one read.
+        Some(json!({"owner": "dead", "acquiredAt": NOW-100, "expiresAt": NOW-61}));
+    // The expired lock (past its expiry by more than the grace) is read, then removed only if it
+    // is still the one read.
     t.release();
     let result = run(&project, &["state", "unlock"], &t);
     assert_eq!(result.code, 0, "{}", result.err);
@@ -1758,8 +1829,11 @@ fn a_first_import_into_an_empty_folder_makes_a_project_that_says_nothing_of_stat
     let project = Project::new();
     let t = FakeDataStore::default();
     t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
     script_an_empty_experience(&t);
+    t.acquire();
     t.expect(Method::Post, "?id=state");
+    t.release();
     // The key alone, as the other import tests here have it: what only a cookie reads is skipped.
     let result = run_with(
         &project,
@@ -1790,10 +1864,13 @@ fn an_import_that_writes_the_file_again_keeps_the_state_setting_it_found() {
         let t = FakeDataStore::default();
         if setting == "datastore" {
             t.expect(Method::Get, "/state");
+            t.expect(Method::Get, "/lock");
         }
         script_an_empty_experience(&t);
         if setting == "datastore" {
+            t.acquire();
             t.expect(Method::Post, "?id=state");
+            t.release();
         }
         let result = run(&project, &["import", "--no-files"], &t);
         assert_eq!(result.code, 0, "{setting}: {}\n{}", result.out, result.err);

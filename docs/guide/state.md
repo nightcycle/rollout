@@ -294,11 +294,13 @@ rollout state unlock --env production
 ```
 
 - With no lock: `no lock on production`.
-- With an expired lock, it removes it: `removed expired lock on production (held by ..., expired at ...)`.
-- With a lock that has not expired, it refuses and says who holds it, until when, and to pass `--force` if that run is really dead. Use `--force` only when you are sure no other apply is running.
+- With a lock that expired at least a minute ago, it removes it: `removed expired lock on production (held by ..., expired at ...)`.
+- With a lock that has not expired, or that expired less than a minute ago, it refuses and says who holds it, until when (or, once it has run out, `(expired at ...; it can be taken over at ...)`), and to pass `--force` if that run is really dead. Use `--force` only when you are sure no other apply is running; it ignores the minute.
 - With a lock record that cannot be read (a crash left it half written, or something else wrote there), it says `the lock record for production is damaged; run rollout state unlock --env production --force` and exits 1; with `--force` it removes the record and says so. Every command that takes the lock says the same of such a record.
 
-A plan or an apply reads the lock before it reads Roblox. While another apply holds it, `rollout apply` stops before reading anything: `another apply is running on production (owner ..., until ...). Wait for it to finish and run again.`; `rollout plan` goes on and warns once that the plan may be out of date before it is read. The line `Some changes may have been made before this error` is printed only when the run sent a request that was not a GET.
+A plan, an apply or an import reads the lock before it reads Roblox. While another apply holds it, `rollout apply` and `rollout import` stop before reading anything: `another apply is running on production (owner ..., until ...). Wait for it to finish and run again.`; `rollout plan` goes on and warns once that the plan may be out of date before it is read. The line `Some changes may have been made before this error` is printed only when the run sent a request that was not a GET. `rollout import` writes state, so it takes the lock too, for its writes, and releases it however they end.
+
+A lock counts as expired only once the clock of the run that wants it reads at least a minute past its expiry. The runs that compare the time are on different machines, and the holder stops sending by its own clock, so the minute is room for the two to differ. Until then the lock is held, for a takeover, for a plan's look at it and for `unlock` without `--force`, and the message says when it can be taken over. The clocks of the machines that run rollout for one environment must agree to within that minute.
 
 The file `state.lock` in a local state folder must not be deleted, renamed or replaced while a run is going: the system lock is on that file.
 

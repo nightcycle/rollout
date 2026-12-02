@@ -11,6 +11,7 @@ mod memory;
 mod mv;
 mod rollback;
 mod store;
+mod time;
 
 #[cfg(test)]
 mod bind_tests;
@@ -35,10 +36,16 @@ pub use file::FileStore;
 pub use format::{
     FORMAT, FileBinding, LoadWarning, PendingCreate, ResourceState, State, StateError,
 };
-pub use lock::{acquire_lock, new_lock_owner, release_lock, renew_lock};
+pub use lock::{
+    SeenLock, acquire_lock, acquire_lock_over, new_lock_owner, release_lock, renew_lock,
+    renew_lock_by,
+};
 pub use memory::MemoryStore;
 pub use mv::{MoveError, Moved, move_binding};
 pub use rollback::{
     RollbackError, RollbackOptions, RolledBack, restore, restore_shown, rollback, rollback_shown,
 };
-pub use store::{LockRecord, Revision, StateStore, StoreError, Versioned};
+pub use store::{
+    LOCK_GRACE_SECONDS, LockRecord, Revision, SendLimit, StateStore, StoreError, Versioned,
+};
+pub use time::rfc3339_utc;

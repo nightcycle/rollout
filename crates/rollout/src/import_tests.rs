@@ -423,6 +423,43 @@ impl Dir {
     fn import(&self, args: &[&str], router: &Router) -> Outcome {
         self.run("import", args, router)
     }
+
+    /// As `import`, with the clock's wall time and the time the command is given both `now`, as the
+    /// tests of a lock that has run out need.
+    fn import_at(&self, args: &[&str], router: &Router, now: u64) -> Outcome {
+        let dir = self.0.to_str().unwrap();
+        let mut argv = vec!["rollout", "import", "--project", dir];
+        argv.extend_from_slice(args);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let clock = FakeClock::new();
+        clock.set_wall(now);
+        let code = runtime().block_on(crate::run_with_input_and_patches(
+            argv.into_iter().map(str::to_owned),
+            &lookup,
+            router.clone(),
+            clock,
+            &mut std::io::empty(),
+            &mut out,
+            &mut err,
+            None,
+            &|| now,
+        ));
+        Outcome {
+            code,
+            out: String::from_utf8_lossy(&out).into_owned(),
+            err: String::from_utf8_lossy(&err).into_owned(),
+        }
+    }
+
+    /// The store of the production environment's state folder, which holds its lock.
+    fn store(&self) -> FileStore {
+        FileStore::new(self.state_dir("production"))
+    }
+
+    /// The lock on the production environment as it stands.
+    fn lock(&self) -> Option<rollout_state::LockRecord> {
+        runtime().block_on(self.store().read_lock()).unwrap()
+    }
 }
 
 impl Drop for Dir {
@@ -728,6 +765,45 @@ badges: skipped
 }
 
 #[test]
+fn a_list_that_answers_with_the_first_page_again_is_reported_as_one_that_could_not_be_listed() {
+    // Round 9, fix 4: the server ignores the cursor, so the list never reaches an empty page and
+    // is not known to be whole. Import leaves that kind out, as it does a list it cannot read, and
+    // says so; it does not call page one the whole list.
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    router.0.lock().unwrap().routes.insert(
+        0,
+        Route {
+            needle: "universes/100/game-passes/creator".to_owned(),
+            status: 200,
+            body: serde_json::to_vec(
+                &json!({"gamePasses": [{"gamePassId": 555}], "nextPageToken": "SECRET-CURSOR-TEXT"}),
+            )
+            .unwrap(),
+        },
+    );
+    let result = dir.import(&["--env", "production", "--universe", "100"], &router);
+    ok(&result);
+    assert!(result.out.contains("passes: skipped"), "{}", result.out);
+    assert!(
+        result.out.contains(
+            "  passes: could not be listed: the page cursor came back with nothing new and the list never reached an empty page; it does not end"
+        ),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("SECRET-CURSOR-TEXT"), "{}", result.out);
+    let project = rollout_engine::Project::from_yaml_str(&dir.yml().unwrap()).unwrap();
+    assert!(project.sections.get("passes").is_none());
+    assert!(
+        dir.state("production")
+            .unwrap()
+            .resource("passes.vip")
+            .is_none()
+    );
+}
+
+#[test]
 fn a_state_conflict_is_reported_and_says_what_was_written() {
     let dir = Dir::local();
     let router = scenario("100", "VIP");
@@ -757,6 +833,207 @@ fn a_state_conflict_is_reported_and_says_what_was_written() {
     assert!(dir.yml().is_some());
     // The other run's state is intact.
     assert_eq!(dir.state("production").unwrap().written_by, "another run");
+}
+
+// ---------------------------------------------------------- the lock
+
+/// The time the tests of the lock say it is.
+const NOW: u64 = 1_800_000_000;
+
+#[test]
+fn an_import_stops_before_reading_roblox_when_another_run_holds_the_lock() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    runtime()
+        .block_on(rollout_state::acquire_lock(
+            &dir.store(),
+            "other-run",
+            NOW,
+            600,
+            Some("apply"),
+        ))
+        .unwrap();
+    let before = dir.yml();
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert_eq!(
+        result.err.lines().last().unwrap(),
+        format!(
+            "error: another apply is running on production (owner other-run, until {}). Wait for it to finish and run again.",
+            rfc3339_utc(NOW + 600)
+        )
+    );
+    // Nothing was read from Roblox, and nothing was written: the file, the state and the lock are
+    // as they were.
+    assert!(router.requests().is_empty(), "{:?}", router.urls());
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert_eq!(dir.yml(), before);
+    assert!(dir.state("production").is_none());
+    assert_eq!(dir.lock().unwrap().owner, "other-run");
+}
+
+#[test]
+fn an_import_says_a_damaged_lock_record_is_damaged_and_reads_nothing() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    std::fs::create_dir_all(dir.state_dir("production")).unwrap();
+    std::fs::write(dir.state_dir("production").join("lock.json"), "").unwrap();
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 1);
+    assert_eq!(
+        result.err.lines().last().unwrap(),
+        "error: the lock record for production is damaged; run rollout state unlock --env production --force"
+    );
+    assert!(router.requests().is_empty());
+    assert!(dir.state("production").is_none());
+}
+
+#[test]
+fn an_import_takes_the_lock_for_its_save_and_releases_it() {
+    // While the import is reading Roblox it holds no lock (another run's apply can still start, and
+    // the import is then stopped where it takes the lock). It holds it for its two writes, and is
+    // not holding it when it ends.
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    ok(&result);
+    assert!(dir.state("production").is_some());
+    assert_eq!(dir.lock(), None);
+    // A second import, which changes nothing in the project, goes the same way: it saves state
+    // (the serial moves) under the lock, and releases it.
+    let again = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    ok(&again);
+    assert!(
+        again.out.contains("rollout.yml was left untouched"),
+        "{}",
+        again.out
+    );
+    assert_eq!(dir.state("production").unwrap().serial, 2);
+    assert_eq!(dir.lock(), None);
+    // `--no-files` is no different.
+    let quiet = dir.import_at(
+        &["--env", "production", "--universe", "100", "--no-files"],
+        &router,
+        NOW,
+    );
+    ok(&quiet);
+    assert_eq!(dir.lock(), None);
+}
+
+#[test]
+fn an_import_that_fails_to_save_its_state_releases_the_lock() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    // Another run saves state after this one has read it, without taking the lock.
+    let state_dir = dir.state_dir("production");
+    router.on_first_request(move || {
+        let mut other = State::new();
+        other.bind("experience", "100");
+        other.stamp("another run", "2026-12-01T09:00:00Z");
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::write(state_dir.join("state.json"), other.to_json_string()).unwrap();
+    });
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains("another run changed the state"),
+        "{}",
+        result.err
+    );
+    assert_eq!(dir.lock(), None, "the lock was left held");
+}
+
+#[test]
+fn an_import_that_cannot_write_its_file_releases_the_lock() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    // The file is written by way of `rollout.yml.tmp`: a folder in its place cannot be written to.
+    std::fs::create_dir_all(dir.path("rollout.yml.tmp")).unwrap();
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains("cannot write rollout.yml"),
+        "{}",
+        result.err
+    );
+    assert!(dir.state("production").is_none());
+    assert_eq!(dir.lock(), None, "the lock was left held");
+}
+
+#[test]
+fn a_lock_that_ran_out_less_than_a_minute_ago_stops_an_import_and_an_older_one_is_taken_over() {
+    // The grace of round 9, fix 3, for this command: 30 seconds past the expiry the lock is held.
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    runtime()
+        .block_on(rollout_state::acquire_lock(
+            &dir.store(),
+            "slow-run",
+            NOW - 630,
+            600,
+            None,
+        ))
+        .unwrap();
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 1);
+    assert_eq!(
+        result.err.lines().last().unwrap(),
+        format!(
+            "error: another apply is running on production (owner slow-run, expired at {}; it can be taken over at {}). Wait for it to finish and run again.",
+            rfc3339_utc(NOW - 30),
+            rfc3339_utc(NOW + 30)
+        )
+    );
+    assert!(router.requests().is_empty());
+    // A minute and more past it, the lock is taken over, and released with the rest.
+    let result = dir.import_at(
+        &["--env", "production", "--universe", "100"],
+        &router,
+        NOW + 30,
+    );
+    ok(&result);
+    assert!(dir.state("production").is_some());
+    assert_eq!(dir.lock(), None);
+}
+
+#[test]
+fn a_lock_that_changed_after_the_import_looked_at_it_is_not_taken_over() {
+    // The lock had run out (past the grace) when import looked: it is taken over only as that same
+    // record. Its holder was alive after all, and renewed it while import was reading Roblox.
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    runtime()
+        .block_on(rollout_state::acquire_lock(
+            &dir.store(),
+            "slow-run",
+            NOW - 1000,
+            600,
+            None,
+        ))
+        .unwrap();
+    let lock_file = dir.state_dir("production").join("lock.json");
+    router.on_first_request(move || {
+        let renewed = rollout_state::LockRecord {
+            owner: "slow-run".to_owned(),
+            acquired_at: NOW - 1000,
+            expires_at: NOW - 200,
+            note: None,
+        };
+        std::fs::write(lock_file, serde_json::to_string(&renewed).unwrap()).unwrap();
+    });
+    let before = dir.yml();
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert_eq!(
+        result.err.lines().last().unwrap(),
+        format!(
+            "error: the state lock changed after this import began (it was slow-run's, expired at {}). Nothing was written. Run rollout import again.",
+            rfc3339_utc(NOW - 400)
+        )
+    );
+    assert_eq!(dir.yml(), before);
+    assert!(dir.state("production").is_none());
+    assert_eq!(dir.lock().unwrap().expires_at, NOW - 200);
 }
 
 // ---------------------------------------------------------- existing projects

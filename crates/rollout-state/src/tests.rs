@@ -587,19 +587,26 @@ async fn acquire_lock_same_owner_extends_expiry() {
 #[tokio::test]
 async fn acquire_lock_takes_over_expired_and_boundary_locks() {
     let store = MemoryStore::new();
-    acquire_lock(&store, "alice", 100, 60, None).await.unwrap();
+    let first = acquire_lock(&store, "alice", 100, 60, None).await.unwrap();
 
-    // Boundary: expires_at == now (160 == 160) can be taken over.
-    let taken_boundary = acquire_lock(&store, "bob", 160, 30, Some("boundary"))
+    // Round 9: a lock counts as expired only once the grace (60 seconds) has passed since its
+    // expiry. One second short of it (160 + 60 - 1) the lock is still held.
+    let err = acquire_lock(&store, "bob", 219, 30, None)
+        .await
+        .unwrap_err();
+    assert_eq!(err, StoreError::Locked { holder: first });
+
+    // Boundary: now == expires_at + the grace (160 + 60 == 220) can be taken over.
+    let taken_boundary = acquire_lock(&store, "bob", 220, 30, Some("boundary"))
         .await
         .unwrap();
     assert_eq!(taken_boundary.owner, "bob");
-    assert_eq!(taken_boundary.expires_at, 190);
+    assert_eq!(taken_boundary.expires_at, 250);
 
-    // Strictly past expiry: expires_at < now (190 < 250) can be taken over.
-    let taken_past = acquire_lock(&store, "carol", 250, 45, None).await.unwrap();
+    // Strictly past the grace: 250 + 60 < 311 can be taken over.
+    let taken_past = acquire_lock(&store, "carol", 311, 45, None).await.unwrap();
     assert_eq!(taken_past.owner, "carol");
-    assert_eq!(taken_past.expires_at, 295);
+    assert_eq!(taken_past.expires_at, 356);
     assert_eq!(store.read_lock().await.unwrap(), Some(taken_past));
 }
 

@@ -44,7 +44,7 @@ rollout reads `.env` from the folder you run it in, or a parent folder. A variab
 
 ## 3. Import your experience
 
-`rollout import` reads an existing experience and writes a project from it. It changes none of the experience's resources: the one thing it writes to Roblox is rollout's own state, in the experience's data store (more on that below). In your project folder:
+`rollout import` reads an existing experience and writes a project from it. It changes none of the experience's resources: the one thing it writes to Roblox is rollout's own state, in the experience's data store, and the lock it holds while it saves that state (more on that below). In your project folder:
 
 ```
 rollout import --env production --universe 5678901234

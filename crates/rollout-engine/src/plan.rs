@@ -65,10 +65,11 @@ pub struct Plan {
 pub enum LockSeen {
     /// No lock.
     Free,
-    /// A lock whose time had passed on the wall clock. It is ignored, as `acquire_lock` ignores it.
+    /// A lock whose time had passed on the wall clock by more than the grace. It is ignored, as
+    /// `acquire_lock` ignores it.
     Expired { owner: String, expires_at: u64 },
-    /// A lock another run holds, until `expires_at` (Unix seconds). A wall clock that cannot be
-    /// read counts every lock as held.
+    /// A lock another run holds, until `expires_at` (Unix seconds), or one that ran out less than
+    /// the grace ago. A wall clock that cannot be read counts every lock as held.
     Held { owner: String, expires_at: u64 },
     /// A lock record that cannot be read as one. Only a person can say whether it is held.
     Damaged,
@@ -1287,7 +1288,10 @@ pub async fn plan<T: Transport, C: Clock>(
 /// caller has read the state before this, and reads Roblox after it: a run that is applying takes
 /// the lock before its first save and holds it past its last write, so a plan made in that order
 /// either sees its save in the state, or sees its lock here. Reads the lock; takes nothing. A lock
-/// is expired only when the wall clock can be read and has reached its time.
+/// is expired only when the wall clock can be read and has reached its time plus the grace
+/// ([`rollout_state::LOCK_GRACE_SECONDS`]): a lock past its expiry by less than that is held, as
+/// it is for a takeover, because the run that holds it judges its lease by a clock that may be
+/// behind this one's.
 pub async fn see_lock<T: Transport, C: Clock, S: StateStore>(
     client: &Client<T, C>,
     store: &S,
@@ -1295,7 +1299,7 @@ pub async fn see_lock<T: Transport, C: Clock, S: StateStore>(
     match store.read_lock().await {
         Ok(None) => LockSeen::Free,
         Ok(Some(lock)) => match client.wall_secs() {
-            Some(wall) if lock.expires_at <= wall => LockSeen::Expired {
+            Some(wall) if lock.can_be_taken_over(wall) => LockSeen::Expired {
                 owner: lock.owner,
                 expires_at: lock.expires_at,
             },

@@ -2,18 +2,18 @@
 //!
 //! Everything here is read-only: it only issues `GET`-style operations named by a definition.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
 use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use rollout_resources::{
-    ContextValues, Definition, FreshValue, ParamContext, PropertyDef, ReadRef, SourceDef, Sources,
-    context_sources, list_filters_resolve, list_item_matches, read_failure, resolve_context,
-    resolve_params, resolve_pointer,
+    ContextValues, Definition, FreshValue, ListDef, ParamContext, PropertyDef, ReadRef, SourceDef,
+    Sources, context_sources, list_filters_resolve, list_item_matches, read_failure,
+    resolve_context, resolve_params, resolve_pointer,
 };
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 /// The most pages `list_items` follows before it gives up.
 const MAX_PAGES: usize = 1_000;
@@ -340,8 +340,9 @@ pub async fn read_context_full<T: Transport, C: Clock>(
     }
 }
 
-/// Every existing item of a kind, following pages until the cursor is absent or empty.
-/// Stops with an error after 1,000 pages, or if a cursor repeats.
+/// Every existing item of a kind, following pages until the cursor is absent or empty. Stops with
+/// an error after 1,000 pages, or when a cursor comes back and the list has not come round through
+/// an empty page (see [`list_read`]).
 pub async fn list_items<T: Transport, C: Clock>(
     client: &Client<T, C>,
     definition: &Definition,
@@ -401,7 +402,43 @@ impl ListRead {
     }
 }
 
+/// What a page cursor that comes back says when the list is not at its end: the page brought rows
+/// not listed before, so the list goes on without end. No cursor text: Roblox chose it.
+const CURSOR_BROUGHT_ROWS: &str =
+    "the page cursor came back with rows not listed before; the list does not end";
+/// What a page cursor that comes back says when it brought nothing new and no page of the way round
+/// was empty: a server that ignores the cursor and answers with a page it already gave.
+const CURSOR_NEVER_EMPTY: &str = "the page cursor came back with nothing new and the list never reached an empty page; it does not end";
+
+/// What identifies a row among the rows of one read: its ID and the values it has at the list's
+/// `where` and `except` pointers. Two rows of one list can share an ID and still be two rows (a
+/// user and a group among the translators), and those pointers are what tell them apart. Any other
+/// field can change between two pages of one read, and the row is still the one already listed. A
+/// row with no usable ID is compared whole.
+fn row_identity(list: &ListDef, row: &Value, context: &str) -> String {
+    let id = Reader::new(row, context.to_owned(), &mut Warnings::new()).id(&list.id);
+    match id {
+        Lookup::Known(id) => {
+            let at_pointers: Vec<&Value> = list
+                .filters
+                .iter()
+                .chain(list.except.iter())
+                .map(|(pointer, _)| row.pointer(pointer).unwrap_or(&Value::Null))
+                .collect();
+            format!("id:{}", json!([id, at_pointers]))
+        }
+        _ => format!("row:{row}"),
+    }
+}
+
 /// As [`list_items`], and also what the unfiltered rows were and whether the read was complete.
+///
+/// A list ends at a missing, null or empty cursor. It also ends at a cursor that was already used
+/// or returned in this read, but only if nothing new came with it and the pages since that cursor
+/// was first followed include one with no rows: the list came round through its end. That is the
+/// end actually seen live for Roblox's list of secrets. A server that ignores the cursor and
+/// answers with a page it already gave comes round without an empty page, and calling its list whole
+/// would be calling a short list whole, so that is a loop and the list fails.
 pub async fn list_read<T: Transport, C: Clock>(
     client: &Client<T, C>,
     definition: &Definition,
@@ -439,10 +476,15 @@ pub async fn list_read<T: Transport, C: Clock>(
     let mut complete = true;
     let mut items_whole = true;
     let mut seen_cursors: BTreeSet<String> = BTreeSet::new();
-    // Every row so far, as Roblox returned it, so that a row returned a second time is not listed
-    // twice and a page of rows already listed is known to have brought nothing new. The whole row
-    // is compared, not its ID: two rows of one list can share an ID (a user and a group among
-    // the translators).
+    // For each cursor, how many pages had been read when it was first followed: the page it asked
+    // for is the one at that number. With `page_was_empty`, this says whether the way round to a
+    // cursor that comes back passed through an empty page.
+    let mut followed_at: BTreeMap<String, usize> = BTreeMap::new();
+    // Whether each page read so far had no rows (a missing list field counts: Roblox leaves an
+    // empty list out).
+    let mut page_was_empty: Vec<bool> = Vec::new();
+    // What identifies every row so far (see `row_identity`), so that a row returned a second time
+    // is not listed twice and a page of rows already listed is known to have brought nothing new.
     let mut seen_rows: BTreeSet<String> = BTreeSet::new();
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_PAGES {
@@ -462,10 +504,11 @@ pub async fn list_read<T: Transport, C: Clock>(
         let array = Reader::new(&body, read_context.clone(), warnings).array(&items_pointer);
         // Whether this page listed a row that was not already listed.
         let mut page_brought_something = false;
+        page_was_empty.push(!matches!(&array, Lookup::Known(rows) if !rows.is_empty()));
         match array {
             Lookup::Known(array) => {
                 for item in array {
-                    if !seen_rows.insert(item.to_string()) {
+                    if !seen_rows.insert(row_identity(list, item, &read_context)) {
                         // The same row again: it is the item already listed.
                         continue;
                     }
@@ -547,24 +590,34 @@ pub async fn list_read<T: Transport, C: Clock>(
         };
         if !seen_cursors.insert(next.clone()) {
             // Asking again with a cursor already used or returned in this read can only return
-            // what was already returned. So when the page that brought such a cursor listed
-            // nothing that was not already listed, the list has been read to its end and has
-            // come round. Roblox's list of secrets goes round: followed by hand on 2026-12-01,
-            // the page after the last is empty, and its cursor leads back to the first page.
-            // A page that brought something new under a cursor already seen is a loop with no
-            // end. A page that brought nothing under a cursor not seen before is followed.
-            if !page_brought_something {
-                return Ok(ListRead {
-                    items,
-                    row_ids,
-                    complete,
-                    items_whole,
-                });
+            // what was already returned. When the page that brought such a cursor listed nothing
+            // that was not already listed, and the way round to it passed through an empty page,
+            // the list has been read to its end and has come round. Roblox's list of secrets goes
+            // round: followed by hand on 2026-12-01, the page after the last is empty, and its
+            // cursor leads back to the first page (with no secrets, every page is empty and has
+            // the same cursor). Without an empty page it is not that: a server that ignores the
+            // cursor answers with the first page again and the same cursor, and what is on the
+            // pages it never gives is not known. A page that brought something new under a
+            // cursor already seen is a loop with no end. A page that brought nothing under a
+            // cursor not seen before is followed.
+            if page_brought_something {
+                return Err(list_error(CURSOR_BROUGHT_ROWS.to_owned()));
             }
-            return Err(list_error(format!(
-                "the page cursor `{next}` came back twice"
-            )));
+            let from = followed_at.get(&next).copied().unwrap_or(0);
+            let came_round_through_an_empty_page = page_was_empty
+                .get(from..)
+                .is_some_and(|pages| pages.iter().any(|empty| *empty));
+            if !came_round_through_an_empty_page {
+                return Err(list_error(CURSOR_NEVER_EMPTY.to_owned()));
+            }
+            return Ok(ListRead {
+                items,
+                row_ids,
+                complete,
+                items_whole,
+            });
         }
+        followed_at.insert(next.clone(), page_was_empty.len());
         cursor = Some(next);
     }
     Err(list_error(format!("more than {MAX_PAGES} pages; stopped")))

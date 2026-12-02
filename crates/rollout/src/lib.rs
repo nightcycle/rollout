@@ -328,6 +328,7 @@ async fn run_command<T: Transport, C: Clock>(
                 Credentials::from_lookup(env),
                 transport,
                 clock,
+                now,
                 out,
                 err,
             )

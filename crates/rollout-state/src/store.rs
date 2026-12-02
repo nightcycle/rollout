@@ -1,5 +1,6 @@
 use std::fmt;
 use std::future::Future;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 
@@ -12,6 +13,14 @@ pub struct Versioned<T> {
     pub version: String,
 }
 
+/// How long past a lock's expiry another run's clock must read before the lock counts as expired:
+/// to be taken over, to be seen by a plan as free of a live run, and to be removed by
+/// `rollout state unlock` without `--force`. A run judges another run's lease by its own clock, and
+/// the holder stops sending by its own, so a taker whose clock is ahead could otherwise take the
+/// lock, or plan, while the holder is still at work. One constant, used wherever a lock is judged
+/// expired; there is no setting for it. A holder's own view of its lease is unchanged.
+pub const LOCK_GRACE_SECONDS: u64 = 60;
+
 /// Information recorded when a run holds the state lock.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -23,6 +32,21 @@ pub struct LockRecord {
     pub expires_at: u64,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub note: Option<String>,
+}
+
+impl LockRecord {
+    /// The Unix second from which another run may treat this lock as expired: its expiry and the
+    /// grace ([`LOCK_GRACE_SECONDS`]) after it.
+    pub fn takeover_at(&self) -> u64 {
+        self.expires_at.saturating_add(LOCK_GRACE_SECONDS)
+    }
+
+    /// Whether a run whose clock reads `now` (Unix seconds) may treat this lock as expired: take it
+    /// over, plan as if it were not there, or remove it without `--force`. Until then it is held,
+    /// even though its expiry has passed.
+    pub fn can_be_taken_over(&self, now: u64) -> bool {
+        now >= self.takeover_at()
+    }
 }
 
 impl fmt::Display for LockRecord {
@@ -54,6 +78,11 @@ pub enum StoreError {
     /// The lock is held by someone else and has not expired.
     #[error("state is locked by {holder}")]
     Locked { holder: LockRecord },
+    /// A run was to take over the expired lock it had seen (held by `owner`, its lease ended at
+    /// `expires_at`), and the lock is no longer that record: it was renewed, released, or taken by
+    /// another run. Nothing was taken.
+    #[error("the lock is no longer the record that was seen (it was {owner}'s, to {expires_at})")]
+    LockMoved { owner: String, expires_at: u64 },
     #[error("corrupt state storage: {0}")]
     Corrupt(String),
     /// The stored lock record cannot be read as a lock (a crash left it half written, or
@@ -65,6 +94,21 @@ pub enum StoreError {
     Io(String),
     #[error(transparent)]
     State(#[from] StateError),
+}
+
+/// The latest a request of a store may still be sent, for a caller that holds its calls to a lease
+/// (`docs/06`). Both times are on the clocks of the client a data store sends through, which is the
+/// client the caller measures its lease on: a monotonic time, as [`CallOptions::dispatch_by`] says,
+/// and a Unix second on the wall clock. A request is not sent, or sent again after a retry wait, at
+/// or after either. A request already sent is not interrupted. The default has no limit.
+///
+/// [`CallOptions::dispatch_by`]: rollout_client::CallOptions::dispatch_by
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct SendLimit {
+    /// A time on the client's monotonic clock (`Client::clock_now`).
+    pub monotonic: Option<Duration>,
+    /// A Unix second on the client's wall clock (`Client::wall_secs`).
+    pub wall: Option<u64>,
 }
 
 /// Where state is kept. Every method is one storage operation; none of them contains policy.
@@ -120,4 +164,38 @@ pub trait StateStore: Send + Sync {
         &self,
         version: &str,
     ) -> impl Future<Output = Result<Option<State>, StoreError>> + Send;
+
+    /// As [`StateStore::write`], for a caller whose lease ends: a store that sends requests
+    /// (the data store) sends none, and retries none, at or after `limit`, and the call then fails.
+    /// A store that sends nothing over a network ignores it, as the default does.
+    fn write_by(
+        &self,
+        state: &State,
+        expected: Option<&str>,
+        limit: &SendLimit,
+    ) -> impl Future<Output = Result<String, StoreError>> + Send {
+        let _ = limit;
+        self.write(state, expected)
+    }
+
+    /// As [`StateStore::read_lock`], held to `limit` as [`StateStore::write_by`] is.
+    fn read_lock_by(
+        &self,
+        limit: &SendLimit,
+    ) -> impl Future<Output = Result<Option<LockRecord>, StoreError>> + Send {
+        let _ = limit;
+        self.read_lock()
+    }
+
+    /// As [`StateStore::replace_lock`], held to `limit` as [`StateStore::write_by`] is: every
+    /// request the replacement makes is.
+    fn replace_lock_by(
+        &self,
+        lock: &LockRecord,
+        expected: &LockRecord,
+        limit: &SendLimit,
+    ) -> impl Future<Output = Result<bool, StoreError>> + Send {
+        let _ = limit;
+        self.replace_lock(lock, expected)
+    }
 }

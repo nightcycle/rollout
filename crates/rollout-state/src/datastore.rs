@@ -5,7 +5,7 @@ use rollout_http::{Clock, Transport};
 use serde_json::{Map, Value, json};
 
 use crate::format::{State, StateError};
-use crate::store::{LockRecord, Revision, StateStore, StoreError, Versioned};
+use crate::store::{LockRecord, Revision, SendLimit, StateStore, StoreError, Versioned};
 
 const OP_GET_ENTRY: &str =
     "GET apis/cloud/v2/universes/{universe_id}/data-stores/{data_store_id}/entries/{entry_id}";
@@ -28,6 +28,18 @@ pub const DATA_STORE_OPERATIONS: [&str; 5] = [
 ];
 
 const MAX_HISTORY_PAGES: usize = 20;
+
+/// The options of every call this backend makes: its own bookkeeping, not a change to the
+/// experience, held to `limit`. A call whose limit is past is not sent, and a retry that could not
+/// be sent before it is not waited for.
+fn bookkeeping(limit: &SendLimit) -> CallOptions {
+    CallOptions {
+        bookkeeping: true,
+        dispatch_by: limit.monotonic,
+        dispatch_by_wall: limit.wall,
+        ..CallOptions::default()
+    }
+}
 
 /// What a non-success response to a write means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -143,19 +155,12 @@ impl<T: Transport, C: Clock> DataStoreBackend<T, C> {
     /// no entry.
     async fn read_lock_entry(
         &self,
+        limit: &SendLimit,
     ) -> Result<Option<(Option<LockRecord>, Option<String>)>, StoreError> {
         let params = self.entry_params(&self.names.lock_entry);
         let outcome = match self
             .client
-            .call(
-                OP_GET_ENTRY,
-                &params,
-                CallBody::None,
-                &CallOptions {
-                    bookkeeping: true,
-                    ..CallOptions::default()
-                },
-            )
+            .call(OP_GET_ENTRY, &params, CallBody::None, &bookkeeping(limit))
             .await
         {
             Ok(outcome) => outcome,
@@ -178,20 +183,17 @@ impl<T: Transport, C: Clock> DataStoreBackend<T, C> {
     }
 
     /// Update the lock entry to `value` if its version is still `etag`. `false` when it is not.
-    async fn update_lock_entry(&self, etag: &str, value: Value) -> Result<bool, StoreError> {
+    async fn update_lock_entry(
+        &self,
+        etag: &str,
+        value: Value,
+        limit: &SendLimit,
+    ) -> Result<bool, StoreError> {
         let params = self.entry_params(&self.names.lock_entry);
         let body = CallBody::Json(json!({ "etag": etag, "value": value }));
         match self
             .client
-            .call(
-                OP_UPDATE_ENTRY,
-                &params,
-                body,
-                &CallOptions {
-                    bookkeeping: true,
-                    ..CallOptions::default()
-                },
-            )
+            .call(OP_UPDATE_ENTRY, &params, body, &bookkeeping(limit))
             .await
         {
             Ok(_) => Ok(true),
@@ -214,19 +216,11 @@ impl<T: Transport, C: Clock> DataStoreBackend<T, C> {
         }
     }
 
-    async fn fetch_current_etag(&self) -> Option<String> {
+    async fn fetch_current_etag(&self, limit: &SendLimit) -> Option<String> {
         let params = self.entry_params(&self.names.state_entry);
         let outcome = self
             .client
-            .call(
-                OP_GET_ENTRY,
-                &params,
-                CallBody::None,
-                &CallOptions {
-                    bookkeeping: true,
-                    ..CallOptions::default()
-                },
-            )
+            .call(OP_GET_ENTRY, &params, CallBody::None, &bookkeeping(limit))
             .await
             .ok()?;
         let obj = outcome.json.as_ref()?.as_object()?;
@@ -243,10 +237,7 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                 OP_GET_ENTRY,
                 &params,
                 CallBody::None,
-                &CallOptions {
-                    bookkeeping: true,
-                    ..CallOptions::default()
-                },
+                &bookkeeping(&SendLimit::default()),
             )
             .await
         {
@@ -262,6 +253,15 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
     }
 
     async fn write(&self, state: &State, expected: Option<&str>) -> Result<String, StoreError> {
+        self.write_by(state, expected, &SendLimit::default()).await
+    }
+
+    async fn write_by(
+        &self,
+        state: &State,
+        expected: Option<&str>,
+        limit: &SendLimit,
+    ) -> Result<String, StoreError> {
         let state_value = state.to_value();
 
         match expected {
@@ -270,15 +270,7 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                 let body = CallBody::Json(json!({ "value": state_value }));
                 let outcome = match self
                     .client
-                    .call(
-                        OP_CREATE_ENTRY,
-                        &params,
-                        body,
-                        &CallOptions {
-                            bookkeeping: true,
-                            ..CallOptions::default()
-                        },
-                    )
+                    .call(OP_CREATE_ENTRY, &params, body, &bookkeeping(limit))
                     .await
                 {
                     Ok(outcome) => outcome,
@@ -292,7 +284,7 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                             && classify_write_failure(*status, code.as_deref(), message)
                                 == WriteFailure::Conflict
                         {
-                            let found = self.fetch_current_etag().await;
+                            let found = self.fetch_current_etag(limit).await;
                             return Err(StoreError::Conflict {
                                 expected: None,
                                 found,
@@ -309,15 +301,7 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                 let body = CallBody::Json(json!({ "etag": etag, "value": state_value }));
                 let outcome = match self
                     .client
-                    .call(
-                        OP_UPDATE_ENTRY,
-                        &params,
-                        body,
-                        &CallOptions {
-                            bookkeeping: true,
-                            ..CallOptions::default()
-                        },
-                    )
+                    .call(OP_UPDATE_ENTRY, &params, body, &bookkeeping(limit))
                     .await
                 {
                     Ok(outcome) => outcome,
@@ -331,7 +315,7 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                         {
                             match classify_write_failure(*status, code.as_deref(), message) {
                                 WriteFailure::Conflict => {
-                                    let found = self.fetch_current_etag().await;
+                                    let found = self.fetch_current_etag(limit).await;
                                     return Err(StoreError::Conflict {
                                         expected: Some(etag.to_owned()),
                                         found,
@@ -356,23 +340,23 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
     }
 
     async fn read_lock(&self) -> Result<Option<LockRecord>, StoreError> {
-        Ok(self.read_lock_entry().await?.and_then(|(lock, _)| lock))
+        self.read_lock_by(&SendLimit::default()).await
+    }
+
+    async fn read_lock_by(&self, limit: &SendLimit) -> Result<Option<LockRecord>, StoreError> {
+        Ok(self
+            .read_lock_entry(limit)
+            .await?
+            .and_then(|(lock, _)| lock))
     }
 
     async fn create_lock(&self, lock: &LockRecord) -> Result<bool, StoreError> {
         let params = self.create_params(&self.names.lock_entry);
         let body = CallBody::Json(json!({ "value": lock_to_value(lock) }));
+        let limit = SendLimit::default();
         match self
             .client
-            .call(
-                OP_CREATE_ENTRY,
-                &params,
-                body,
-                &CallOptions {
-                    bookkeeping: true,
-                    ..CallOptions::default()
-                },
-            )
+            .call(OP_CREATE_ENTRY, &params, body, &bookkeeping(&limit))
             .await
         {
             Ok(_) => Ok(true),
@@ -388,9 +372,10 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                 {
                     // The entry exists. If what it holds is a released lock, there is no lock,
                     // and this one is made by updating that entry on the version just read.
-                    return match self.read_lock_entry().await? {
+                    return match self.read_lock_entry(&limit).await? {
                         Some((None, Some(etag))) => {
-                            self.update_lock_entry(&etag, lock_to_value(lock)).await
+                            self.update_lock_entry(&etag, lock_to_value(lock), &limit)
+                                .await
                         }
                         Some((None, None)) => Err(no_lock_etag()),
                         _ => Ok(false),
@@ -406,7 +391,17 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
         lock: &LockRecord,
         expected: &LockRecord,
     ) -> Result<bool, StoreError> {
-        let Some((Some(stored), etag)) = self.read_lock_entry().await? else {
+        self.replace_lock_by(lock, expected, &SendLimit::default())
+            .await
+    }
+
+    async fn replace_lock_by(
+        &self,
+        lock: &LockRecord,
+        expected: &LockRecord,
+        limit: &SendLimit,
+    ) -> Result<bool, StoreError> {
+        let Some((Some(stored), etag)) = self.read_lock_entry(limit).await? else {
             return Ok(false);
         };
         if stored != *expected {
@@ -415,11 +410,13 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
         let etag = etag.ok_or_else(no_lock_etag)?;
         // The update is conditional on the version just read, so a lock that changed in between
         // is not overwritten.
-        self.update_lock_entry(&etag, lock_to_value(lock)).await
+        self.update_lock_entry(&etag, lock_to_value(lock), limit)
+            .await
     }
 
     async fn remove_lock(&self, expected: &LockRecord) -> Result<bool, StoreError> {
-        let Some((Some(stored), etag)) = self.read_lock_entry().await? else {
+        let limit = SendLimit::default();
+        let Some((Some(stored), etag)) = self.read_lock_entry(&limit).await? else {
             return Ok(false);
         };
         if stored != *expected {
@@ -430,7 +427,8 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
         // version just read, with a record that says it was released. A lock that changed in
         // between is not touched. Reading that record gives no lock, and creating a lock takes
         // the entry over the same way.
-        self.update_lock_entry(&etag, released_lock_value()).await
+        self.update_lock_entry(&etag, released_lock_value(), &limit)
+            .await
     }
 
     async fn delete_lock(&self) -> Result<(), StoreError> {
@@ -441,10 +439,7 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                 OP_DELETE_ENTRY,
                 &params,
                 CallBody::None,
-                &CallOptions {
-                    bookkeeping: true,
-                    ..CallOptions::default()
-                },
+                &bookkeeping(&SendLimit::default()),
             )
             .await
         {
@@ -469,10 +464,7 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                     OP_LIST_REVISIONS,
                     &params,
                     CallBody::None,
-                    &CallOptions {
-                        bookkeeping: true,
-                        ..CallOptions::default()
-                    },
+                    &bookkeeping(&SendLimit::default()),
                 )
                 .await
             {
@@ -544,10 +536,7 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
                 OP_GET_ENTRY,
                 &params,
                 CallBody::None,
-                &CallOptions {
-                    bookkeeping: true,
-                    ..CallOptions::default()
-                },
+                &bookkeeping(&SendLimit::default()),
             )
             .await
         {

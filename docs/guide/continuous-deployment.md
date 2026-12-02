@@ -76,6 +76,8 @@ state: local
 
 Commit `.rollout/state/<env>/state.json` and its `history/` folder so a fresh checkout has the bindings. Keep the temporary `lock.json` and the empty `state.lock` out of version control. If you used init, adjust the `.rollout/` rule it added to `.gitignore` so these state files can be tracked.
 
+A CI runner that starts fresh keeps nothing from one job to the next. With `state: local` and no state folder committed or restored, a job starts with no bindings, and its plan offers to create second copies of the passes, products and badges the first job made. Roblox cannot delete most of those. Local state in CI is safe only where the next job gets the state folder the last one left; where it cannot, keep state in the experience (the default, above).
+
 Every apply that changes bindings or file records produces state changes to commit. The job must commit and push them back, including changes saved before a partial failure, and the next deploy must start with that latest state. An apply with no changes, or only ordinary property updates, need not change state.
 
 This is awkward: CI needs repository write permission, has to handle a branch moving while it runs, and must preserve state even when deployment fails. A cancelled job can lose state that was saved only in its checkout. Separate checkouts also have separate local locks, so those locks do not coordinate jobs. Arrange serialization outside rollout if you choose this option.
@@ -187,16 +189,22 @@ Leave `--publish` and `--allow-purchases` out of a default job. The first includ
 
 ### Locks and interrupted runs
 
-Run one deploy at a time per environment: rollout rejects a second writer while an unexpired lock is held in the same state store. A held lock gives exit 1 and an error shaped like this:
+Run one deploy at a time per environment: rollout rejects a second writer while a lock is held in the same state store, and a lock stays held for a minute after it expires (see "Clocks" below). A held lock gives exit 1 and an error shaped like this:
 
 ```
-error: another apply holds the lock on staging (owner other-run, expires 2027-01-15T08:10:00Z). If that run is dead, run rollout state unlock --env staging.
+error: another apply holds the lock on staging (owner other-run, expires 2027-01-15T08:10:00Z). If that run is dead, run rollout state unlock --env staging --force.
 Some changes may have been made before this error. Run rollout plan to see where things stand.
 ```
 
-The lock lasts ten minutes, and apply renews it as it runs: when less than half of it remains, before each resource and before each wait for an operation. A renewal replaces the lock in one step, so there is never a moment with no lock for another run to take. The lease is counted on the monotonic clock and on the wall clock, and it ends when either says so, so a run whose machine was suspended past the lease does not wake up and write. A run that finds its lock gone or taken by someone else stops before its next write, leaves that lock alone, and reports that another run may be writing. Keep CI concurrency control as well, including for long jobs; the example does not cancel a running deploy when a newer push arrives.
+Once the lock has run out, and until a minute after, the message says when it can be taken over: `(owner other-run, expired at 2027-01-15T08:10:00Z; it can be taken over at 2027-01-15T08:11:00Z)`.
+
+The lock lasts ten minutes, and apply renews it as it runs: when less than half of it remains, before each resource and before each wait for an operation. A renewal replaces the lock in one step, so there is never a moment with no lock for another run to take. The lease is counted on the monotonic clock and on the wall clock, and it ends when either says so, so a run whose machine was suspended past the lease does not wake up and write. A run that finds its lock gone or taken by someone else stops before its next write, leaves that lock alone, and reports that another run may be writing. A renewal is held to the lease it renews: rollout does not send it, or retry it, after that lease ends. If a renewal that was sent comes back after the old lease had ended (a slow answer, a rate limit), another run may have read the lock in the gap, seen it expired, and planned. The run then stops, sends nothing more, releases the lock record it had just renewed, and says `the lease ended while the lock was being renewed; another run may have planned in the gap. Nothing was sent. Run rollout plan.` Keep CI concurrency control as well, including for long jobs; the example does not cancel a running deploy when a newer push arrives.
 
 The lock cannot recall a request Roblox has already been sent, and Roblox may act on one after rollout gave it up. rollout sends nothing that the lease could not outlast (a write goes out only while more than one request's time limit, 60 seconds, remains), and it does not trust a call that comes back after the lease ended, but a run whose lease has expired can still have a request in flight. So run one rollout job at a time for an environment, with your CI system's own concurrency control (the `concurrency` group in the workflow below). The lock is the backstop, not the scheduler.
+
+**Clocks.** The lock compares times that were read on different machines: the expiry the holder wrote, and the clock of the run that wants the lock. A run takes over a lock, or plans over one, only when its own clock reads at least 60 seconds past the lock's expiry, and `rollout state unlock` without `--force` waits the same minute. So the clocks of your runners, and of any machine where someone runs rollout by hand, must agree to within that minute. A clock that runs more than a minute ahead of the holder's can take the lock while the holder is still sending.
+
+**One concurrency group for every writer.** The group must hold every writer for an environment, not only the deploy job: the deploy job, any other workflow that applies, `rollout import`, the `rollout state` commands that write (`bind`, `unbind`, `mv`, `rollback`, `push` and `pull`), and a person running rollout by hand, who should do so when no job is running or queued. An import or a state command that is not in the group can make a running apply's next save of state fail, and the apply then stops. Each of these takes the lock for its writes and stops if another run holds it, but that is the backstop: the group is what keeps them apart.
 
 A killed run can leave its lock behind. Once you know the run has stopped:
 
@@ -204,7 +212,7 @@ A killed run can leave its lock behind. Once you know the run has stopped:
 rollout state unlock --env staging
 ```
 
-With no lock this succeeds and says so. It removes an expired lock, but refuses a live one with exit 1. Only when the holder is dead, remove a lock that has not expired:
+With no lock this succeeds and says so. It removes a lock that expired at least a minute ago, but refuses a live one, or one that expired less than a minute ago, with exit 1. Only when the holder is dead, remove a lock that is still held:
 
 ```
 rollout state unlock --env staging --force

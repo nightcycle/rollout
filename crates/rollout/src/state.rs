@@ -498,6 +498,30 @@ async fn run_history(
     Ok(())
 }
 
+/// What a message says of when a lock that someone holds ends. While its lease runs it is
+/// `<live> <time>`, with the word the message has always used (`until`, or `expires`). Once the
+/// lease has run out and the grace has not ([`rollout_state::LOCK_GRACE_SECONDS`]), the lock is
+/// still held, and the message says when it can be taken over.
+pub(crate) fn lock_ends(expires_at: u64, now: u64, live: &str) -> String {
+    if now >= expires_at {
+        format!(
+            "expired at {}; it can be taken over at {}",
+            rfc3339_utc(expires_at),
+            rfc3339_utc(expires_at.saturating_add(rollout_state::LOCK_GRACE_SECONDS))
+        )
+    } else {
+        format!("{live} {}", rfc3339_utc(expires_at))
+    }
+}
+
+/// What is said, after `error: `, of a lock another run holds, for a command that wanted it.
+pub(crate) fn lock_held_message(env: &str, owner: &str, expires_at: u64, now: u64) -> String {
+    format!(
+        "another apply holds the lock on {env} (owner {owner}, {}). If that run is dead, run rollout state unlock --env {env} --force.",
+        lock_ends(expires_at, now, "expires")
+    )
+}
+
 /// What is said of a lock record that cannot be read, and what to do about it.
 pub(crate) fn lock_damaged_message(env: &str) -> String {
     format!("the lock record for {env} is damaged; run rollout state unlock --env {env} --force")
@@ -536,7 +560,9 @@ async fn run_unlock(
         Some(text) if !text.is_empty() => format!(" ({text})"),
         _ => String::new(),
     };
-    if lock.expires_at <= now {
+    // A lock that ran out less than the grace ago is still held: the run that holds it judges its
+    // lease by a clock that may be behind this one's.
+    if lock.can_be_taken_over(now) {
         // Only the lock that was read: if it was taken over meanwhile, that is not removed.
         let removed = store
             .remove_lock(&lock)
@@ -554,9 +580,14 @@ async fn run_unlock(
         );
         return Ok(());
     }
+    let ends = if now >= lock.expires_at {
+        format!("({})", lock_ends(lock.expires_at, now, "until"))
+    } else {
+        format!("until {expires}")
+    };
     if !args.force {
         return Err(format!(
-            "state for {env} is locked by {}{note} until {expires}; pass --force if that run is really dead",
+            "state for {env} is locked by {}{note} {ends}; pass --force if that run is really dead",
             lock.owner
         ));
     }
@@ -566,8 +597,13 @@ async fn run_unlock(
         .map_err(|error| error.to_string())?;
     let _ = writeln!(
         out,
-        "removed lock on {env} (was held by {}{note} until {expires})",
-        lock.owner
+        "removed lock on {env} (was held by {}{note} {})",
+        lock.owner,
+        if now >= lock.expires_at {
+            format!("until {expires}, which had passed")
+        } else {
+            format!("until {expires}")
+        }
     );
     Ok(())
 }
@@ -752,9 +788,8 @@ async fn run_rollback(
         Err(RollbackError::Store(StoreError::Locked { holder })) => {
             let _ = writeln!(
                 err,
-                "error: another apply holds the lock on {env} (owner {}, expires {}). If that run is dead, run rollout state unlock --env {env} --force.",
-                holder.owner,
-                rfc3339_utc(holder.expires_at)
+                "error: {}",
+                lock_held_message(env, &holder.owner, holder.expires_at, now)
             );
             1
         }
@@ -905,9 +940,8 @@ async fn run_restore(
         Err(RollbackError::Store(StoreError::Locked { holder })) => {
             let _ = writeln!(
                 err,
-                "error: another apply holds the lock on {env} (owner {}, expires {}). If that run is dead, run rollout state unlock --env {env} --force.",
-                holder.owner,
-                rfc3339_utc(holder.expires_at)
+                "error: {}",
+                lock_held_message(env, &holder.owner, holder.expires_at, now)
             );
             1
         }
@@ -1001,9 +1035,8 @@ async fn run_mv(
         Err(MoveError::Store(StoreError::Locked { holder })) => {
             let _ = writeln!(
                 err,
-                "error: another apply holds the lock on {env} (owner {}, expires {}). If that run is dead, run rollout state unlock --env {env} --force.",
-                holder.owner,
-                rfc3339_utc(holder.expires_at)
+                "error: {}",
+                lock_held_message(env, &holder.owner, holder.expires_at, now)
             );
             1
         }
@@ -1042,14 +1075,13 @@ fn write_options<'a>(
 }
 
 /// Say why a bind or an unbind did not happen. Always exit code 1.
-fn report_bind_error(error: BindError, env: &str, err: &mut dyn Write) -> i32 {
+fn report_bind_error(error: BindError, env: &str, now: u64, err: &mut dyn Write) -> i32 {
     match error {
         BindError::Store(StoreError::Locked { holder }) => {
             let _ = writeln!(
                 err,
-                "error: another apply holds the lock on {env} (owner {}, expires {}). If that run is dead, run rollout state unlock --env {env} --force.",
-                holder.owner,
-                rfc3339_utc(holder.expires_at)
+                "error: {}",
+                lock_held_message(env, &holder.owner, holder.expires_at, now)
             );
         }
         BindError::Store(StoreError::LockDamaged(_)) => {
@@ -1107,7 +1139,7 @@ async fn run_bind(
             }
             0
         }
-        Err(error) => report_bind_error(error, env, err),
+        Err(error) => report_bind_error(error, env, now, err),
     }
 }
 
@@ -1140,7 +1172,7 @@ async fn run_unbind(
             );
             0
         }
-        Err(error) => report_bind_error(error, env, err),
+        Err(error) => report_bind_error(error, env, now, err),
     }
 }
 
