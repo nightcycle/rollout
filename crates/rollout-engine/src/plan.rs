@@ -158,6 +158,14 @@ pub struct ResourcePlan {
     /// confirms an upload only by a change from the identity read here. Not part of the JSON
     /// output.
     pub uploads: Vec<PlannedUpload>,
+    /// The properties marked `money` that the project sets and whose live value is unknown: the
+    /// campaign could not be read, or its field is missing from what Roblox returned, so that
+    /// what the project asks cannot be judged ("A guard on spending" in `docs/13`). Each is a
+    /// skip too, with the same reason, and nothing is sent for it; but a change that commits
+    /// money and cannot be judged is not one to pass over, so apply fails the resource, and the
+    /// run with it. Empty for every other kind of skip, and for a replacement, which writes every
+    /// value the project sets whatever was there. In the JSON output only when there is one.
+    pub unjudged: Vec<Skipped>,
 }
 
 /// One local file a plan saw, and what Roblox had for it.
@@ -230,6 +238,51 @@ pub struct Note {
     pub text: String,
 }
 
+/// The names as a list in a sentence: `a`, `a and b`, `a, b and c`.
+pub(crate) fn name_list<S: AsRef<str>>(names: &[S]) -> String {
+    match names.split_last() {
+        Some((last, [])) => last.as_ref().to_owned(),
+        Some((last, rest)) => format!(
+            "{} and {}",
+            rest.iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<_>>()
+                .join(", "),
+            last.as_ref()
+        ),
+        None => String::new(),
+    }
+}
+
+impl ResourcePlan {
+    /// The reason apply fails this resource for what it could not judge, when it could not judge
+    /// something that commits money (`ResourcePlan::unjudged`): each property and why, and what
+    /// was done about it. `None` when nothing was left unjudged.
+    pub fn unjudged_message(&self) -> Option<String> {
+        if self.unjudged.is_empty() {
+            return None;
+        }
+        // The properties that could not be read for one reason are named together: a campaign that
+        // cannot be read at all has every one of them unread for the same reason.
+        let mut groups: Vec<(&str, Vec<&str>)> = Vec::new();
+        for skipped in &self.unjudged {
+            let reason = skipped.reason.trim_end_matches('.');
+            match groups.iter_mut().find(|(found, _)| *found == reason) {
+                Some((_, names)) => names.push(&skipped.name),
+                None => groups.push((reason, vec![&skipped.name])),
+            }
+        }
+        let what: Vec<String> = groups
+            .iter()
+            .map(|(reason, names)| format!("{} ({reason})", name_list(names)))
+            .collect();
+        Some(format!(
+            "a change that commits money could not be judged, and nothing was sent for it: {}. rollout writes only what it can read, and does not let a change that commits money pass unjudged",
+            what.join("; ")
+        ))
+    }
+}
+
 impl Plan {
     /// Whether any resource would be created, replaced, updated or removed, or any section's
     /// order written.
@@ -238,13 +291,23 @@ impl Plan {
             || self.orders.iter().any(OrderPlan::is_change)
     }
 
+    /// How many resources have a property marked `money` that the project sets and whose live
+    /// value is unknown (`ResourcePlan::unjudged`). Nothing is sent for it, and `rollout apply`
+    /// fails the resource, and ends in failure, whether or not the plan has changes.
+    pub fn unjudged_resources(&self) -> usize {
+        self.resources
+            .iter()
+            .filter(|resource| !resource.unjudged.is_empty())
+            .count()
+    }
+
     /// A stable shape another program can read.
     pub fn to_json(&self) -> Value {
         let resources: Vec<Value> = self
             .resources
             .iter()
             .map(|r| {
-                json!({
+                let mut resource = json!({
                     "address": r.address,
                     "kind": r.kind,
                     "id": r.id,
@@ -264,7 +327,18 @@ impl Plan {
                         "name": n.name,
                         "text": n.text,
                     })).collect::<Vec<_>>(),
-                })
+                });
+                // Only when there is one, as `spendsMoney` is: a resource that could judge
+                // everything has no such key.
+                if !r.unjudged.is_empty() {
+                    resource["unjudged"] = Value::Array(
+                        r.unjudged
+                            .iter()
+                            .map(|s| json!({"name": s.name, "reason": s.reason}))
+                            .collect(),
+                    );
+                }
+                resource
             })
             .collect();
         let orders: Vec<Value> = self
@@ -342,7 +416,7 @@ pub fn money_changes<'a>(
     let commits = |name: &str, to: &Value| {
         definition
             .property(name)
-            .is_some_and(|p| p.money.commits(to))
+            .is_some_and(|p| p.commits_money(to))
     };
     match resource.action {
         Action::Create | Action::Update => resource
@@ -783,6 +857,8 @@ async fn plan_existing<T: Transport, C: Clock>(
     let mut changes = Vec::new();
     let mut skipped = Vec::new();
     let mut notes: Vec<Note> = Vec::new();
+    // What the project sets that commits money and whose live value is unknown.
+    let mut unjudged: Vec<Skipped> = Vec::new();
     for (name, value) in desired {
         let Some(property) = definition.property(name) else {
             continue;
@@ -864,10 +940,20 @@ async fn plan_existing<T: Transport, C: Clock>(
                     }),
                 }
             }
-            Difference::Unknown => skipped.push(Skipped {
-                name: name.clone(),
-                reason: unknown_reason(property, &sources),
-            }),
+            Difference::Unknown => {
+                let unread = Skipped {
+                    name: name.clone(),
+                    reason: unknown_reason(property, &sources),
+                };
+                // A property the project sets that commits money, whose live value cannot be
+                // read, is not written (read before write), and is not passed over either: it
+                // fails the resource, so that the run does not pass while a campaign the project
+                // says is paused (or cut) keeps spending.
+                if property.money.is_marked() {
+                    unjudged.push(unread.clone());
+                }
+                skipped.push(unread);
+            }
         }
     }
     // What the plan read of each file's identity, for the upload to be told from the old file. A
@@ -927,6 +1013,11 @@ async fn plan_existing<T: Transport, C: Clock>(
     let replacing = changes
         .iter()
         .any(|c| definition.property(&c.name).is_some_and(|p| p.recreate));
+    if replacing {
+        // A replacement writes every value the project sets to a new item, whatever the old one
+        // had, so what could not be read of the old one judges nothing.
+        unjudged.clear();
+    }
     if !replacing {
         // A changed property that no update target writes, in an item that is not being
         // replaced, cannot be changed by an update: say so here instead of offering a change
@@ -1023,6 +1114,7 @@ async fn plan_existing<T: Transport, C: Clock>(
         defaulted,
         sent_with: Vec::new(),
         uploads,
+        unjudged,
     };
     plan.sent_with = sent_values(definition, &plan);
     Ok(Existing { plan, gone })
@@ -1049,7 +1141,7 @@ fn update_targets_for(definition: &Definition, change: &PropertyChange) -> Vec<S
         .write_when
         .iter()
         .filter(|(key, _)| key_text(key) == key_text(&change.to))
-        .map(|(_, target)| target.clone());
+        .map(|(_, reference)| reference.target.clone());
     let mut targets: Vec<String> = Vec::new();
     for name in named.chain(chosen) {
         if definition.update.iter().any(|(n, _)| *n == name) && !targets.contains(&name) {
@@ -1221,6 +1313,7 @@ fn skipped_resource(
         defaulted: Vec::new(),
         sent_with: Vec::new(),
         uploads: Vec::new(),
+        unjudged: Vec::new(),
     }
 }
 
@@ -1382,6 +1475,7 @@ fn plan_create<T: Transport, C: Clock>(
         defaulted: Vec::new(),
         sent_with: Vec::new(),
         uploads,
+        unjudged: Vec::new(),
     })
 }
 
@@ -1866,6 +1960,7 @@ pub async fn plan_with<T: Transport, C: Clock>(
                 defaulted: Vec::new(),
                 sent_with: Vec::new(),
                 uploads: Vec::new(),
+                unjudged: Vec::new(),
             });
         }
         // No create, and no replacement, is made in a section while an entry whose label is gone
@@ -2035,6 +2130,7 @@ async fn plan_named<T: Transport, C: Clock>(
         defaulted: Vec::new(),
         sent_with: Vec::new(),
         uploads: Vec::new(),
+        unjudged: Vec::new(),
     })
 }
 

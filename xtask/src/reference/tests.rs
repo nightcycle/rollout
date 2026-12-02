@@ -983,6 +983,34 @@ fn money_that_lists_values_says_which_values_spend() {
     );
 }
 
+#[test]
+fn a_value_that_chooses_a_call_that_goes_last_says_so_with_the_definitions_sentence() {
+    // `status: active` chooses `resume`, which goes after every other call of the item; `paused`
+    // chooses `stop`, which does not (round 14, fix 1). The page says so of the value that waits,
+    // and says nothing of the one that does not.
+    let waits = CAMPAIGN.replace(
+        "update: { main: { op: GET apis/key, body: json } }\nproperties:\n",
+        "update:\n  stop: { op: GET apis/key, body: json }\n  main: { op: GET apis/key, body: json }\n  resume: { op: GET apis/key, body: json, after-all: \"resuming first would spend on the old values\" }\nproperties:\n  status: { type: enum, read: main:/status, money: [active], write-when: { paused: 'stop:/status', active: 'resume:/status' }, values: [{ name: active, wire: ACTIVE }, { name: paused, wire: PAUSED }] }\n",
+    );
+    let text = section_text(&waits);
+    assert!(
+        text.contains(
+            "| `status` | enum | `active`, `paused` |  | spends money: a change to `active` needs `--allow-spending`, and a change to any other value does not; a change to `active` is sent after every other change to the item, and only if each was made: resuming first would spend on the old values |\n"
+        ),
+        "{text}"
+    );
+    // A kind with no call that goes last says nothing of the sort.
+    let nothing = waits.replace(
+        ", after-all: \"resuming first would spend on the old values\"",
+        "",
+    );
+    assert!(
+        !section_text(&nothing).contains("is sent after every other change"),
+        "{}",
+        section_text(&nothing)
+    );
+}
+
 const NEVER_DELETED: &str = "# A removable item that Roblox never deletes.
 kind: item
 section: items

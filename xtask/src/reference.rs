@@ -365,6 +365,21 @@ fn notes(
                 .join(" or ")
         )),
     }
+    // A value that chooses a call that goes after every other call of the item (`after-all`) says
+    // so, with what the definition says going first would do.
+    for (key, write) in &property.write_when {
+        let held = definition
+            .update
+            .iter()
+            .find(|(name, _)| *name == write.target)
+            .and_then(|(_, target)| target.after_all.as_deref());
+        if let Some(why) = held {
+            notes.push(format!(
+                "a change to {} is sent after every other change to the item, and only if each was made: {why}",
+                code(&yaml_value(key))
+            ));
+        }
+    }
     if property.add_only {
         notes.push("can only be added to: rollout adds the elements the project lists that Roblox lacks, and never removes one".to_owned());
     }

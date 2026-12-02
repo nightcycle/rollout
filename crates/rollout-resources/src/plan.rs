@@ -634,7 +634,7 @@ fn entries_for<'a>(
                     definition: property,
                     pointer: &reference.pointer,
                     value: wire_value(property, desired),
-                    commits_money: property.money.commits(desired),
+                    commits_money: property.commits_money(desired),
                 });
             }
         }
@@ -645,7 +645,23 @@ fn entries_for<'a>(
                     definition: property,
                     pointer: &reference.pointer,
                     value: Value::Bool(flag_on(desired, member)),
-                    commits_money: property.money.commits(desired),
+                    commits_money: property.commits_money(desired),
+                });
+            }
+        }
+        // A `write-when` entry that names a field writes the value there, when this value is the
+        // one that chose the call. One that names none is the call itself, and writes no field.
+        for (key, reference) in &property.write_when {
+            if reference.target == name
+                && !reference.pointer.is_empty()
+                && matches_key(key, desired)
+            {
+                out.push(Entry {
+                    property: property_name,
+                    definition: property,
+                    pointer: &reference.pointer,
+                    value: wire_value(property, desired),
+                    commits_money: property.commits_money(desired),
                 });
             }
         }
@@ -1385,9 +1401,10 @@ fn matches_key(key: &Value, desired: &Value) -> bool {
 }
 
 /// The calls that write these properties to an existing resource: one per update target that at
-/// least one of them writes to, and the calls a property's value chooses with `write-when`, all in
-/// the order the targets appear under `update` in the definition. Properties that no call carries
-/// are returned as the second value.
+/// least one of them writes to, and the calls a property's value chooses with `write-when`, in
+/// the order the targets appear under `update` in the definition, except that a target marked
+/// `after-all` goes after every other one ("A call that goes last" in `docs/13`). Properties that
+/// no call carries are returned as the second value.
 pub fn plan_update(
     definition: &Definition,
     changed: &[(String, Value)],
@@ -1401,9 +1418,13 @@ pub fn plan_update(
     Ok((calls, left))
 }
 
-/// The update targets that would be called to write these properties, in the order they appear
-/// under `update`, and the properties that no call carries. A target is called when a property
-/// writes to it, or when a property's value chooses it with `write-when`.
+/// The update targets that would be called to write these properties, in the order they are called,
+/// and the properties that no call carries. A target is called when a property writes to it, or
+/// when a property's value chooses it with `write-when`.
+///
+/// The order is the order the targets appear under `update`, so that the author of a definition
+/// controls it by where each target is written, except that a target marked `after-all` goes after
+/// every one that is not, in the order they are written ("A call that goes last" in `docs/13`).
 ///
 /// Apply makes the calls one at a time with `plan_update_target`, so it can read what a call needs
 /// afresh immediately before making it.
@@ -1426,13 +1447,14 @@ pub fn update_targets(
         let Some((_, desired)) = changed.iter().find(|(n, _)| n == property_name) else {
             continue;
         };
-        let Some((_, target_name)) = property
+        let Some((_, chosen)) = property
             .write_when
             .iter()
             .find(|(key, _)| matches_key(key, desired))
         else {
             continue;
         };
+        let target_name = &chosen.target;
         carried.push(property_name);
         if targets.contains(target_name) {
             continue;
@@ -1445,13 +1467,14 @@ pub fn update_targets(
         targets.push(target_name.clone());
     }
     // However a call was chosen, it runs where its target stands under `update`, so the author of
-    // a definition controls the order by where each target is written.
+    // a definition controls the order by where each target is written. A target that goes after
+    // all the others stands after them wherever it is written.
     targets.sort_by_key(|name| {
-        definition
-            .update
-            .iter()
-            .position(|(n, _)| n == name)
-            .unwrap_or(usize::MAX)
+        let at = definition.update.iter().position(|(n, _)| n == name);
+        let last = at
+            .and_then(|at| definition.update.get(at))
+            .is_some_and(|(_, target)| target.after_all.is_some());
+        (last, at.unwrap_or(usize::MAX))
     });
     let left = definition
         .properties
@@ -1507,12 +1530,12 @@ pub fn plan_update_target(
         let chosen = property
             .write_when
             .iter()
-            .any(|(key, target_name)| target_name == name && matches_key(key, desired));
+            .any(|(key, reference)| reference.target == name && matches_key(key, desired));
         if chosen && !call.properties.contains(property_name) {
             call.properties.push(property_name.clone());
         }
         // A property whose value chooses the call is carried by it, whichever value chose it.
-        if chosen && property.money.commits(desired) {
+        if chosen && property.commits_money(desired) {
             call.spends_money = true;
         }
     }

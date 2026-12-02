@@ -51,19 +51,26 @@ create:
     /targetUniverseId: $experience.id
     /idempotencyKey: $idempotency
 
-# Four calls to one operation, sent in the order they are written here (`update_targets` sorts a
-# resource's calls by it). A call that fails ends the resource's calls, and a call goes as a whole,
-# so what Roblox refuses in one call refuses all of it, and holds up every call after it.
-#   `status` is first and alone, so that a pause is sent whatever becomes of the calls after it:
-#   one that Roblox refuses, or one that is held for want of the flag, cannot hold a pause up.
+# Five calls to one operation, sent in the order they are written here (`update_targets` sorts a
+# resource's calls by it), except that `resume` goes after all of them. A call that fails ends the
+# resource's calls, and a call goes as a whole, so what Roblox refuses in one call refuses all of
+# it, and holds up every call after it.
+#   `status` is first and alone, and it is a pause (see `status` below), so that a pause is sent
+#   whatever becomes of the calls after it: one that Roblox refuses, or one that is held for want
+#   of the flag, cannot hold a pause up.
 #   `budget` is next and alone: the budget and the automatic reload of credit, which a person
 #   changes to stop spending. Roblox allows a schedule change only before a campaign starts and
 #   refuses it after, so with the schedule in the same call it refused a budget cut as well, on
 #   every run, while the campaign spent. The schedule is in a call after it.
 #   `main` is what costs nothing, so that it is not held up with what does.
 #   `money` is the rest of what commits money: the schedule and the creatives.
-# Each of `budget` and `money` carries only `money` properties, and is held as a whole unless
-# `--allow-spending` is given.
+#   `resume` is a resume, last and alone. `after-all` makes it go after every other call of the
+#   campaign, and only if each of them was made: resumed first, a budget cut would reach a
+#   campaign that is running, which Roblox applies at the next midnight, and one that Roblox
+#   refuses (or one that is held) would leave the campaign running on the old values, on every
+#   run. A call that was not made holds the resume, and the report says which.
+# Each of `budget`, `money` and `resume` carries only what commits money, and is held as a whole
+# unless `--allow-spending` is given.
 update:
   status:
     op: PATCH apis/ads-management/v1/campaigns/{id}
@@ -81,6 +88,11 @@ update:
     op: PATCH apis/ads-management/v1/campaigns/{id}
     params: { id: $id }
     body: json
+  resume:
+    op: PATCH apis/ads-management/v1/campaigns/{id}
+    params: { id: $id }
+    body: json
+    after-all: resuming first would spend on the old values
 
 # Roblox cannot delete a campaign. Removing one cancels it, and a cancelled campaign stays cancelled.
 # Roblox's document says "Setting CANCELLED on a campaign that is already cancelled returns the
@@ -169,16 +181,20 @@ properties:
   # from the project is what cancels it. Setting `active` runs or resumes a campaign, which spends
   # its budget, so a change to `active` is guarded as the budget is: `money` lists the value, and a
   # change to any other value is not held, since pausing saves money. A create that sets `active` is
-  # covered by the create's own `spends-money`. The status is written by a call of its own, sent
-  # before every other call of the campaign, so that a pause goes out even when another call is
-  # refused or held. A campaign cannot be created paused: between the create and the update that
-  # pauses it a new campaign is active, and a start that is still ahead keeps that from costing
-  # anything.
+  # covered by the create's own `spends-money`. The value chooses the call (`write-when`): a pause is
+  # written by `status`, which is sent before every other call of the campaign, so that a pause goes
+  # out even when another call is refused or held, and a resume is written by `resume`, which is sent
+  # after every other call of the campaign and only if each was made, so that it never runs a
+  # campaign on values that were to change with it. A campaign cannot be created paused: between the
+  # create and the update that pauses it a new campaign is active, and a start that is still ahead
+  # keeps that from costing anything.
   status:
     type: enum
     read: campaign:/status
     money: [active]
-    write: status:/status
+    write-when:
+      paused: status:/status
+      active: resume:/status
     values:
       - { name: active, wire: ACTIVE }
       - { name: paused, wire: PAUSED }

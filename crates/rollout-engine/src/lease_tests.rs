@@ -1401,3 +1401,113 @@ async fn apply_does_not_take_over_a_lock_within_the_grace_and_does_after_it() {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Round 14, fix 1: a lease that ends between two calls of a campaign stops the run before the
+// resume, which goes after every other call.
+// ---------------------------------------------------------------------------------------------
+
+/// Campaign 555 as Roblox reads it, paused, with `budget` the amount of its budget.
+fn paused_campaign(budget: &str) -> Value {
+    json!({
+        "id": "555",
+        "name": "Summer Sale",
+        "objective": "PLAYS",
+        "paymentType": "CREDIT_CARD",
+        "billingAccountId": "7",
+        "budget": {"type": "DAILY", "amountMicros": budget},
+        "schedule": {"startTime": "2026-11-01T00:00:00Z", "durationInDays": 0},
+        "status": "PAUSED",
+        "autoReloadAdCreditEnabled": false,
+        "creativeAssetIds": ["111"],
+        "targeting": {"audienceType": "ALL_PLAYERS", "devices": ["PHONE"]},
+        "video": {"source": "IMAGE_ONLY"},
+        "deliveryStatus": "NOT_SERVING"
+    })
+}
+
+#[tokio::test]
+async fn a_lease_that_ends_between_a_budget_cut_and_the_resume_stops_the_run_before_the_resume() {
+    // The project resumes a paused campaign and cuts its budget, and the run is given the flag. The
+    // cut goes first. It takes 400 seconds, which leaves 199 of the 600 of the lease, so the run
+    // renews before the resume; the renewal takes 300 seconds more and lands after the lease ended.
+    // That is a lost lock, and nothing more is sent: the resume, which would have been the second
+    // call, is not. Sent first, as it was before this round, it would have gone out and the cut
+    // would not.
+    let env = Env::new("resume-after-lease");
+    env.transport.limit.store(60, Ordering::SeqCst);
+    env.transport.write_seconds.store(400, Ordering::SeqCst);
+    env.transport.wall_after_write.store(1400, Ordering::SeqCst);
+    let url = "ads-management/v1/campaigns/555";
+    env.transport
+        .inner
+        .route_json_times(Method::Get, url, 200, paused_campaign("5000000"), 1);
+    env.transport
+        .inner
+        .route_json(Method::Get, url, 200, paused_campaign("5000000"));
+    env.transport
+        .inner
+        .route_json(Method::Patch, url, 200, json!({}));
+    let defs = [definition("adCampaign")];
+    let project = json!({"adCampaigns": {"summer": {
+        "name": "Summer Sale",
+        "objective": "plays",
+        "paymentType": "creditCard",
+        "billingAccountId": "7",
+        "budget": {"type": "daily", "amountMicros": "3000000"},
+        "schedule": {"startTime": "2026-11-01T00:00:00Z", "durationInDays": 0},
+        "status": "active",
+        "autoReloadAdCreditEnabled": false,
+        "creativeAssetIds": ["111"],
+        "targeting": {"audienceType": "ALL_PLAYERS", "devices": ["PHONE"]},
+        "video": {"source": "imageOnly"}
+    }}});
+    let client = client_over(&env);
+    let store = GapStore::new(&env, 300, 300);
+    let mut state = State::new();
+    state.bind("adCampaigns.summer", "555");
+    let first = store.inner.write(&state, None).await.unwrap();
+    let mut version = Some(first);
+    let report = apply_with(
+        &client,
+        &ApplyInput {
+            definitions: &defs,
+            sections: project.as_object().unwrap(),
+            universe: "100",
+            project_dir: &env.dir,
+            options: ApplyOptions {
+                allow_spending: true,
+                ..options_of("A", 1000)
+            },
+        },
+        &mut state,
+        &mut version,
+        &store,
+        &Sealing::none(),
+    )
+    .await
+    .unwrap();
+
+    // One write went out, and it was the cut.
+    let writes = env.writes();
+    assert_eq!(writes.len(), 1, "{writes:?}");
+    assert_eq!(
+        writes[0].body,
+        Some(rollout_http::Body::Json(
+            json!({"budget": {"amountMicros": "3000000"}})
+        )),
+        "{writes:?}"
+    );
+    assert!(!report.succeeded(), "{report:?}");
+    let campaign = &report.resources[0];
+    assert_eq!(campaign.outcome, Outcome::Failed, "{campaign:?}");
+    assert_eq!(campaign.written, ["budget.amountMicros"], "{campaign:?}");
+    let error = campaign.error.as_deref().unwrap();
+    assert!(
+        error.contains("the lease ended while the lock was being renewed")
+            && error.contains("Calls for this resource were sent before that"),
+        "{error}"
+    );
+    // The run still owned the record it had renewed, so it released it.
+    assert_eq!(store.inner.read_lock().await.unwrap(), None);
+}

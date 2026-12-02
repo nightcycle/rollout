@@ -17,6 +17,18 @@ pub enum BodyKind {
     None,
 }
 
+impl BodyKind {
+    /// The word a definition writes for it: `json`, `multipart`, `raw` or `none`.
+    pub fn name(self) -> &'static str {
+        match self {
+            BodyKind::Json => "json",
+            BodyKind::Multipart => "multipart",
+            BodyKind::Raw => "raw",
+            BodyKind::None => "none",
+        }
+    }
+}
+
 /// One write call: `create`, or one entry of `update`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TargetDef {
@@ -44,6 +56,11 @@ pub struct TargetDef {
     /// The call replaces everything this target can write, so every property written to it is
     /// sent each time. Only update targets have it.
     pub whole: bool,
+    /// Set on an update target only ("A call that goes last" in `docs/13`): the call goes after
+    /// every other call the resource makes in the run, wherever the target is written under
+    /// `update`, and is made only if each of them was made. The text says what going before them
+    /// would do; a call that is held says it. `None`: the call goes where its target is written.
+    pub after_all: Option<String>,
     /// Pointer, in the response (after `wait`, if there is one), to a failure the call reports
     /// inside a success ("A failure inside a success" in `docs/13`).
     pub failed: Option<String>,
@@ -144,6 +161,11 @@ impl Targets<'_> {
                 .find(|(n, _)| n == name)
                 .map(|(_, t)| t.body)
         }
+    }
+
+    /// The update target of this name, when the definition has one.
+    pub(crate) fn update_target(&self, name: &str) -> Option<&TargetDef> {
+        self.update.iter().find(|(n, _)| n == name).map(|(_, t)| t)
     }
 }
 
@@ -404,6 +426,14 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
             "`whole` and `mask` cannot be used together: a mask says the call is partial",
         );
     }
+    let after_all_loc = o.at("after-all");
+    let after_all = o.string("after-all")?;
+    if after_all.is_some() && role != TargetRole::Update {
+        return invalid(
+            after_all_loc,
+            "`after-all` is only allowed on an update target",
+        );
+    }
     let fixed_loc = o.at("fixed");
     let fixed_value = o.raw("fixed");
     let failed = parse_failed(&mut o)?;
@@ -432,6 +462,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         wait,
         then,
         whole,
+        after_all,
         failed,
         caution,
         not_found_is_not_gone,
@@ -647,7 +678,52 @@ fn when_key(text: &str) -> Value {
     Value::String(text.to_owned())
 }
 
-pub(crate) fn parse_write_when(value: &Value, loc: &str) -> Parsed<Vec<(Value, String)>> {
+/// What is wrong with writing a property's value at `pointer` of the body of `target` when the
+/// value chooses the call (`write-when: { value: target:/pointer }`, "A property's `write`" in
+/// `docs/13`), or `None`. The call is one whose body is built field by field, and whatever else the
+/// definition says of such a call must not need to know which properties a call carries: a `mask`
+/// and a `whole` target bring the properties that share a field along, which only a `write`, which
+/// does not depend on the value, can say.
+pub(crate) fn when_pointer_problem(target: &TargetDef, pointer: &str) -> Option<String> {
+    if target.body != BodyKind::Json {
+        return Some(format!(
+            "`write-when` writes a value into a field of a `json` body, and this target has `body: {}`",
+            target.body.name()
+        ));
+    }
+    if target.mask.is_some() {
+        return Some(
+            "`write-when` cannot write into a target with a `mask`: what shares a field is written together, and only `write` says what that is"
+                .to_owned(),
+        );
+    }
+    if target.whole {
+        return Some(
+            "`write-when` cannot write into a `whole` target, which carries every property written to it on every call"
+                .to_owned(),
+        );
+    }
+    if pointer == WHOLE_BODY {
+        return Some("`write-when` writes a value at a field, not as the whole body".to_owned());
+    }
+    if segments(pointer).iter().any(|segment| is_position(segment)) {
+        return Some(
+            "`write-when` writes a value at a field of an object, not at a position in a list"
+                .to_owned(),
+        );
+    }
+    None
+}
+
+/// The `write-when` key of a property: a map from a value to the call it chooses. An entry is a
+/// target's name, for a target with `body: none` (the call itself is the write), or `target:/pointer`,
+/// for a `json` body, where the property's value is written at the pointer, as `write` writes it,
+/// but only when the value is the entry's. The entry's `pointer` is empty in the first form.
+pub(crate) fn parse_write_when(
+    value: &Value,
+    loc: &str,
+    targets: &Targets<'_>,
+) -> Parsed<Vec<(Value, WriteRef)>> {
     let Value::Object(map) = value else {
         return invalid(
             loc,
@@ -664,8 +740,30 @@ pub(crate) fn parse_write_when(value: &Value, loc: &str) -> Parsed<Vec<(Value, S
             Value::String(name) if name == "remove" => {
                 return invalid(here, "`remove` is reserved and cannot be selected");
             }
+            // `target:/pointer`: a target's name has no colon, so this is the form with a field.
+            Value::String(text) if text.contains(':') => {
+                let reference = parse_write_ref(target, &here, targets)?;
+                if reference.pointer.is_empty() {
+                    return invalid(
+                        here,
+                        "expected a target name, or `target:/pointer` with a field after the colon",
+                    );
+                }
+                if let Some(call) = targets.update_target(&reference.target)
+                    && let Some(problem) = when_pointer_problem(call, &reference.pointer)
+                {
+                    return invalid(here, problem);
+                }
+                out.push((when_key(key), reference));
+            }
             Value::String(name) if !name.is_empty() => {
-                out.push((when_key(key), name.clone()));
+                out.push((
+                    when_key(key),
+                    WriteRef {
+                        target: name.clone(),
+                        pointer: String::new(),
+                    },
+                ));
             }
             other => {
                 return invalid(
@@ -864,6 +962,15 @@ pub(crate) fn check_bodies(
                     .iter()
                     .chain(property.flag_writes.iter().map(|(_, r)| r))
                     .filter(|r| r.target == target)
+                    .map(|r| r.pointer.as_str()),
+            );
+            // A `write-when` entry that names a field writes there when its value is chosen.
+            out.extend(
+                property
+                    .write_when
+                    .iter()
+                    .map(|(_, r)| r)
+                    .filter(|r| r.target == target && !r.pointer.is_empty())
                     .map(|r| r.pointer.as_str()),
             );
         }

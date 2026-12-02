@@ -2502,3 +2502,193 @@ fn a_cancel_answered_404_exits_1_says_what_the_404_means_and_keeps_the_campaign(
         "555"
     );
 }
+
+// ------------------------- a change that cannot be judged fails the run (round 14, fix 3)
+
+/// A campaign bound to 555 whose project says it is paused (and says the rest as Roblox has it),
+/// and whose read Roblox answers with `status` and `answer`. Every PATCH would be accepted, so a
+/// request that should not be made is seen by the test as a write it did not expect.
+fn a_campaign_whose_read_answers(status: u16, answer: Value) -> (Project, RoutedTransport) {
+    let p = Project::with(&format!("{SUMMER}    status: paused\n"));
+    p.bind(&[("adCampaigns.summer", "555")]);
+    let t = RoutedTransport::new();
+    t.route_json(Method::Get, CAMPAIGN_555, status, answer);
+    t.route_json(Method::Patch, CAMPAIGN_555, 200, json!({}));
+    (p, t)
+}
+
+/// What Roblox reads for campaign 555, with every field the kind reads, as the project says it
+/// but for the status, which is `ACTIVE`.
+fn the_running_campaign() -> Value {
+    json!({
+        "id": "555",
+        "name": "Summer Sale",
+        "objective": "PLAYS",
+        "paymentType": "CREDIT_CARD",
+        "billingAccountId": "7",
+        "budget": {"type": "DAILY", "amountMicros": "5000000"},
+        "schedule": {"startTime": "2027-01-01T00:00:00Z", "durationInDays": 7},
+        "status": "ACTIVE",
+        "autoReloadAdCreditEnabled": false,
+        "creativeAssetIds": ["111"],
+        "targeting": {"audienceType": "ALL_PLAYERS"},
+        "video": {"source": "IMAGE_ONLY"},
+        "deliveryStatus": "SERVING"
+    })
+}
+
+#[test]
+fn a_pause_that_cannot_be_read_fails_the_run_says_why_and_sends_nothing() {
+    // The twelfth reading's r1: the campaign the project says is paused cannot be judged, so
+    // nothing is sent, and the run used to pass (exit 0) while the campaign kept spending.
+    let mut without_status = the_running_campaign();
+    without_status.as_object_mut().unwrap().remove("status");
+    for (label, status, answer) in [
+        ("status missing", 200, without_status),
+        ("read fails", 500, json!({"message": "internal"})),
+    ] {
+        let (p, t) = a_campaign_whose_read_answers(status, answer);
+        // `apply` checks that no request but a GET was made.
+        let result = p.apply(&["--env", "production", "--yes"], "", &t, &[]);
+        assert_eq!(result.code, 1, "{label}: {}\n{}", result.out, result.err);
+        // The plan the person sees says it, beside the skip, and so does the end of the run.
+        assert!(
+            result.out.contains("    ? status: skipped ("),
+            "{label}: {}",
+            result.out
+        );
+        // When only the status is missing it is the one named; when nothing can be read, every
+        // property that commits money is, in one line.
+        let said = if status == 200 {
+            "    ! status commits money and could not be judged: nothing is sent for it, and rollout apply fails this resource\n"
+        } else {
+            "    ! budget.amountMicros, schedule.startTime, schedule.durationInDays, creativeAssetIds and status commit money and could not be judged: nothing is sent for them, and rollout apply fails this resource\n"
+        };
+        assert!(result.out.contains(said), "{label}: {}", result.out);
+        assert!(
+            result.out.contains(
+                "1 resource(s) with a change that commits money could not be judged: see above. Nothing was sent for them, and the run fails.\n"
+            ),
+            "{label}: {}",
+            result.out
+        );
+        assert!(result.requests.iter().all(|r| r.method == Method::Get));
+    }
+}
+
+#[test]
+fn a_pause_that_cannot_be_read_fails_the_json_run_too_and_the_plan_says_which() {
+    let (p, t) = a_campaign_whose_read_answers(500, json!({"message": "internal"}));
+    let result = p.apply(&["--env", "production", "--yes", "--json"], "", &t, &[]);
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let campaign = value["plan"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    let unjudged: Vec<&str> = campaign["unjudged"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["name"].as_str().unwrap())
+        .collect();
+    assert!(unjudged.contains(&"status"), "{campaign}");
+    assert!(result.err.contains("could not be judged"), "{}", result.err);
+}
+
+#[test]
+fn a_property_that_commits_no_money_and_cannot_be_read_is_skipped_and_the_run_passes() {
+    // Every other kind of skip keeps its exit code: the name is unreadable, the project does not
+    // pause anything, and the run exits 0 as it always did.
+    let mut without_name = the_running_campaign();
+    without_name.as_object_mut().unwrap().remove("name");
+    let p = Project::with(SUMMER);
+    p.bind(&[("adCampaigns.summer", "555")]);
+    let t = RoutedTransport::new();
+    t.route_json(Method::Get, CAMPAIGN_555, 200, without_name);
+    let result = p.apply(&["--env", "production", "--yes"], "", &t, &[]);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        result.out.contains("    ? name: skipped ("),
+        "{}",
+        result.out
+    );
+    assert!(
+        !result.out.contains("could not be judged"),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn a_pause_that_can_be_read_is_sent_and_the_run_passes_as_before() {
+    let (p, t) = a_campaign_whose_status_changes("active", "paused");
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[(Method::Patch, CAMPAIGN_555)],
+    );
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        !result.out.contains("could not be judged"),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn a_campaign_that_cannot_be_judged_fails_the_run_though_another_resource_is_applied() {
+    // The experience has a change to apply, so the plan has changes and the run goes on: the
+    // visibility is written, and the campaign, whose read fails, is reported as failed with the
+    // reason, so that the run exits 1 all the same.
+    let p = Project::with(&format!(
+        "experience:\n  visibility: public\n{SUMMER}    status: paused\n"
+    ));
+    p.bind(&[("adCampaigns.summer", "555")]);
+    let t = transport();
+    t.route_json(
+        Method::Get,
+        CAMPAIGN_555,
+        500,
+        json!({"message": "internal"}),
+    );
+    t.route_json(Method::Patch, CAMPAIGN_555, 200, json!({}));
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[(Method::Patch, PATCH)],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .contains("experience: updated\n    wrote: visibility\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result
+            .out
+            .contains("adCampaigns.summer: failed\n    skipped: "),
+        "{}",
+        result.out
+    );
+    assert!(
+        result
+            .out
+            .contains("    error: a change that commits money could not be judged, and nothing was sent for it: budget.amountMicros, schedule.startTime, schedule.durationInDays, creativeAssetIds and status (HTTP 500: internal). rollout writes only what it can read, and does not let a change that commits money pass unjudged\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains(
+            "Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 1 failed.\n"
+        ),
+        "{}",
+        result.out
+    );
+}

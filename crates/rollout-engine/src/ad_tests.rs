@@ -1540,8 +1540,12 @@ async fn a_pause_is_sent_when_the_schedule_beside_it_is_held_for_want_of_the_fla
     )]);
 }
 
+/// Round 14, fix 1. This was `a_resume_with_the_flag_and_a_new_name_is_two_calls_with_the_status_first`,
+/// which pinned that the resume goes before the name. A pause goes first, as it did; a resume goes
+/// last, after every other call of the campaign (the twelfth reading's finding 1), so the name is
+/// sent, and the resume after it.
 #[tokio::test]
-async fn a_resume_with_the_flag_and_a_new_name_is_two_calls_with_the_status_first() {
+async fn a_resume_with_the_flag_and_a_new_name_is_two_calls_with_the_resume_last() {
     let wanted = with(summer(), &["name"], json!("Autumn Sale"));
     let env = Env::new();
     env.campaign_reads(paused(), with(live(), &["name"], json!("Autumn Sale")));
@@ -1550,18 +1554,18 @@ async fn a_resume_with_the_flag_and_a_new_name_is_two_calls_with_the_status_firs
     let applied = run_apply(&env, &[campaign_kind()], project(wanted), bound(), true).await;
     let r = result(&applied, "adCampaigns.summer");
     assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
-    assert_eq!(r.written, ["status", "name"]);
+    assert_eq!(r.written, ["name", "status"]);
     assert!(r.skipped.is_empty() && r.unconfirmed.is_empty(), "{r:?}");
     env.assert_writes(&[
         (
             Method::Patch,
             &format!("{CAMPAIGNS}/555"),
-            json!({"status": "ACTIVE"}),
+            json!({"name": "Autumn Sale"}),
         ),
         (
             Method::Patch,
             &format!("{CAMPAIGNS}/555"),
-            json!({"name": "Autumn Sale"}),
+            json!({"status": "ACTIVE"}),
         ),
     ]);
 }

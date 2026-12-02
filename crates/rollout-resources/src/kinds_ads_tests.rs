@@ -216,8 +216,11 @@ fn a_campaign_is_created_by_one_call_that_spends_money_with_a_key_and_the_experi
     assert!(d.update.iter().all(|(_, t)| !t.spends_money));
 }
 
+/// Round 14, fix 1. This was `a_campaign_is_updated_by_patch_in_four_calls_the_status_first_and_the_budget_next`:
+/// the resume was written by the status call, so a resume went first. It has a call of its own now,
+/// which goes after every other.
 #[test]
-fn a_campaign_is_updated_by_patch_in_four_calls_the_status_first_and_the_budget_next() {
+fn a_campaign_is_updated_by_patch_in_five_calls_the_status_first_and_the_resume_after_all() {
     let d = campaign();
     let updates: Vec<(&str, &str, BodyKind, bool)> = d
         .update
@@ -230,19 +233,57 @@ fn a_campaign_is_updated_by_patch_in_four_calls_the_status_first_and_the_budget_
     // automatic reload of credit come straight after it (round 13, fix 6): a person cuts them to
     // stop spending, and a schedule change that Roblox refuses (it allows one only before the
     // campaign starts) used to refuse the cut in the same call, on every run, while the campaign
-    // spent. What costs nothing comes next, and the schedule and the creatives last.
+    // spent. What costs nothing comes next, and the schedule and the creatives after it. The resume
+    // is written last, and says it goes after every other call all the same: `after-all`.
     assert_eq!(
         updates,
         [
             ("status", CAMPAIGN_UPDATE, BodyKind::Json, false),
             ("budget", CAMPAIGN_UPDATE, BodyKind::Json, false),
             ("main", CAMPAIGN_UPDATE, BodyKind::Json, false),
-            ("money", CAMPAIGN_UPDATE, BodyKind::Json, false)
+            ("money", CAMPAIGN_UPDATE, BodyKind::Json, false),
+            ("resume", CAMPAIGN_UPDATE, BodyKind::Json, false)
         ]
     );
     for (_, target) in &d.update {
         assert!(!target.whole && target.fixed.is_empty() && target.wait.is_none());
     }
+    // Only the resume goes after the others, and it says what going first would do.
+    let after_all: Vec<(&str, &str)> = d
+        .update
+        .iter()
+        .filter_map(|(n, t)| t.after_all.as_deref().map(|why| (n.as_str(), why)))
+        .collect();
+    assert_eq!(
+        after_all,
+        [("resume", "resuming first would spend on the old values")]
+    );
+}
+
+/// Round 14, fix 1: the value of the status chooses the call. A pause is written by `status`, a
+/// resume by `resume`, each at `/status` of its body, and nothing else writes the status.
+#[test]
+fn the_status_chooses_between_a_pause_and_a_resume_by_its_value() {
+    let d = campaign();
+    let status = d.property("status").unwrap();
+    assert!(status.write.is_empty());
+    let chosen: Vec<(Value, &str, &str)> = status
+        .write_when
+        .iter()
+        .map(|(key, to)| (key.clone(), to.target.as_str(), to.pointer.as_str()))
+        .collect();
+    assert_eq!(
+        chosen,
+        [
+            (json!("paused"), "status", "/status"),
+            (json!("active"), "resume", "/status")
+        ]
+    );
+    assert_eq!(status.write_targets(), ["status", "resume"]);
+    // What commits money is the value the list names, whichever call it chooses.
+    assert_eq!(status.money, Money::To(vec!["active".to_owned()]));
+    // The definition satisfies the contract with all of it.
+    assert_eq!(validate(&d, &Spec::embedded().unwrap()), []);
 }
 
 #[test]
@@ -404,8 +445,12 @@ fn what_is_fixed_when_a_campaign_is_created_is_written_to_the_create_alone() {
         assert_eq!(p.write_targets(), ["create"], "{name}");
         assert!(!p.read.is_empty(), "{name}");
     }
-    // A status is not taken by a create, and is written by an update of its own.
-    assert_eq!(d.property("status").unwrap().write_targets(), ["status"]);
+    // A status is not taken by a create, and is written by an update of its own: a pause by one, a
+    // resume by another.
+    assert_eq!(
+        d.property("status").unwrap().write_targets(),
+        ["status", "resume"]
+    );
     // What an update can change without committing money goes through `main`...
     for name in ["name", "video.source"] {
         let p = d.property(name).unwrap();
@@ -643,8 +688,8 @@ fn the_budget_the_reload_and_the_resuming_say_what_else_a_change_does() {
     assert!(status.contains("ACTIVE"), "{status}");
     assert!(status.contains("resumes the campaign"), "{status}");
     let property = d.property("status").unwrap();
-    assert!(property.money.commits(&json!("active")));
-    assert!(!property.money.commits(&json!("paused")));
+    assert!(property.commits_money(&json!("active")));
+    assert!(!property.commits_money(&json!("paused")));
 }
 
 #[test]
@@ -841,8 +886,11 @@ fn a_budget_alone_is_one_call_that_spends_money_and_carries_nothing_else() {
     );
 }
 
+/// Round 14, fix 1. This was `a_resume_is_a_call_of_its_own_that_spends_and_a_pause_is_one_that_does_not`,
+/// which pinned the resume before the rename. It is still a call of its own, held on its own, and
+/// it goes after the rename now.
 #[test]
-fn a_resume_is_a_call_of_its_own_that_spends_and_a_pause_is_one_that_does_not() {
+fn a_resume_is_a_call_of_its_own_that_spends_and_goes_last_and_a_pause_is_one_that_does_not() {
     let d = campaign();
     let (calls, left) = plan_update(
         &d,
@@ -855,14 +903,55 @@ fn a_resume_is_a_call_of_its_own_that_spends_and_a_pause_is_one_that_does_not() 
         .iter()
         .map(|c| (c.target.as_str(), c.spends_money, json_body(c).clone()))
         .collect();
-    // The resume is held on its own: the rename beside it is not held with it.
+    // The resume is held on its own: the rename beside it is not held with it, and goes first.
     assert_eq!(
         shown,
         [
-            ("status", true, json!({"status": "ACTIVE"})),
+            ("main", false, json!({"name": "Autumn Sale"})),
+            ("resume", true, json!({"status": "ACTIVE"})),
+        ]
+    );
+    // A pause beside the same rename goes first, and is not held.
+    let (calls, left) = plan_update(
+        &d,
+        &desired(&[("name", json!("Autumn Sale")), ("status", json!("paused"))]),
+        &context(),
+    )
+    .unwrap();
+    assert!(left.is_empty());
+    let shown: Vec<(&str, bool, Value)> = calls
+        .iter()
+        .map(|c| (c.target.as_str(), c.spends_money, json_body(c).clone()))
+        .collect();
+    assert_eq!(
+        shown,
+        [
+            ("status", false, json!({"status": "PAUSED"})),
             ("main", false, json!({"name": "Autumn Sale"})),
         ]
     );
+    // Every kind of change at once: the pause is first, and so would a resume be last.
+    let everything = |status: &str| {
+        let (calls, _) = plan_update(
+            &d,
+            &desired(&[
+                ("creativeAssetIds", json!(["222"])),
+                ("schedule.durationInDays", json!(14)),
+                ("name", json!("Autumn Sale")),
+                ("autoReloadAdCreditEnabled", json!(true)),
+                ("budget.amountMicros", json!("3000000")),
+                ("status", json!(status)),
+            ]),
+            &context(),
+        )
+        .unwrap();
+        calls
+            .iter()
+            .map(|c| c.target.clone())
+            .collect::<Vec<String>>()
+    };
+    assert_eq!(everything("paused"), ["status", "budget", "main", "money"]);
+    assert_eq!(everything("active"), ["budget", "main", "money", "resume"]);
 }
 
 // ------------------------------------------------------------------ creative

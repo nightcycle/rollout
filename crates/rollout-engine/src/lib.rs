@@ -54,6 +54,8 @@ mod report_fields_tests;
 #[cfg(test)]
 mod required_tests;
 #[cfg(test)]
+mod resume_tests;
+#[cfg(test)]
 mod review_tests;
 #[cfg(test)]
 mod scheduled_tests;

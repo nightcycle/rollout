@@ -171,8 +171,11 @@ pub struct PropertyDef {
     pub verified: Verified,
     /// Where the value is written; empty when the property is not written.
     pub write: Vec<WriteRef>,
-    /// For a property whose value selects the call: value to target name, in file order.
-    pub write_when: Vec<(Value, String)>,
+    /// For a property whose value selects the call: value to the call it chooses, in file order.
+    /// An entry's `pointer` is empty when the call itself is the write (a target with `body:
+    /// none`), and is where the value goes in the call's `json` body otherwise, when this value is
+    /// the one that chose it ("A property's `write`" in `docs/13`).
+    pub write_when: Vec<(Value, WriteRef)>,
     /// For `flags`: member name to where its boolean is written.
     pub flag_writes: Vec<(String, WriteRef)>,
     /// Roblox cannot change this property of an existing item, so a change replaces the item.
@@ -219,18 +222,6 @@ pub enum Money {
 }
 
 impl Money {
-    /// Whether a change of the property to `to` (the project's value, as `normalize_desired` makes
-    /// it: an enum's value is its name) commits money.
-    pub fn commits(&self, to: &Value) -> bool {
-        match self {
-            Money::No => false,
-            Money::Always => true,
-            Money::To(names) => to
-                .as_str()
-                .is_some_and(|text| names.iter().any(|name| name == text)),
-        }
-    }
-
     /// Whether the property is marked at all, `true` or a list.
     pub fn is_marked(&self) -> bool {
         !matches!(self, Money::No)
@@ -333,6 +324,35 @@ impl PropertyDef {
         !self.write.is_empty() || !self.write_when.is_empty() || !self.flag_writes.is_empty()
     }
 
+    /// Whether a change of this property to `to` (the project's value, as `normalize_desired` makes
+    /// it: an enum's value is its name) commits money ("A guard on spending" in `docs/13`).
+    ///
+    /// A property marked `money: true` always does. One marked with a list of values does when the
+    /// wire value the change would send is the wire value of a value the list names: what is judged
+    /// is what is sent, and not the name the project gave it, since two values of an enum may
+    /// share a wire value in a definition that was built another way (loading refuses one). The
+    /// wire values are compared without regard to case, as a read compares them. A list on a
+    /// property that is not an enum (the contract check refuses one) cannot be judged, and a guard
+    /// that cannot judge holds.
+    pub fn commits_money(&self, to: &Value) -> bool {
+        match &self.money {
+            Money::No => false,
+            Money::Always => true,
+            Money::To(names) => {
+                let PropertyKind::Enum { values } = &self.kind else {
+                    return true;
+                };
+                let Value::String(sent) = crate::plan::wire_value(self, to) else {
+                    return false;
+                };
+                values
+                    .iter()
+                    .filter(|value| names.contains(&value.name))
+                    .any(|value| value.wire.eq_ignore_ascii_case(&sent))
+            }
+        }
+    }
+
     /// The names of the write targets this property writes to, a `write-when` choice included.
     pub fn write_targets(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
@@ -340,8 +360,8 @@ impl PropertyDef {
             .write
             .iter()
             .chain(self.flag_writes.iter().map(|(_, r)| r))
-            .map(|r| r.target.as_str())
-            .chain(self.write_when.iter().map(|(_, t)| t.as_str()));
+            .chain(self.write_when.iter().map(|(_, r)| r))
+            .map(|r| r.target.as_str());
         for name in names {
             if !out.contains(&name) {
                 out.push(name);
@@ -1491,7 +1511,7 @@ fn parse_property(
         }
     }
     let write_when = match write_when_value {
-        Some(v) => parse_write_when(v, &write_when_loc)?,
+        Some(v) => parse_write_when(v, &write_when_loc, targets)?,
         None => Vec::new(),
     };
     if read_only && recreate {
@@ -1792,7 +1812,39 @@ fn parse_enum_values(value: &Value, loc: &str) -> Parsed<Vec<EnumValue>> {
             read_only,
         });
     }
+    // A wire value is all that tells two values apart once they are sent or read, so two values of
+    // one enum may not share one. A read compares wire values without regard to case, so a value
+    // whose wire value differs only in case is the same wire value.
+    for (i, later) in out.iter().enumerate() {
+        if let Some(earlier) = out[..i]
+            .iter()
+            .find(|earlier| earlier.wire.eq_ignore_ascii_case(&later.wire))
+        {
+            return invalid(
+                format!("{loc}[{i}].wire"),
+                shared_wire_message(earlier, later),
+            );
+        }
+    }
     Ok(out)
+}
+
+/// What is said of two values of one enum that share a wire value, with the names of both.
+fn shared_wire_message(earlier: &EnumValue, later: &EnumValue) -> String {
+    let said = if earlier.wire == later.wire {
+        format!(
+            "`{}` and `{}` share the wire value `{}`",
+            earlier.name, later.name, later.wire
+        )
+    } else {
+        format!(
+            "`{}` and `{}` share a wire value, as `{}` and `{}` read without regard to case",
+            earlier.name, later.name, earlier.wire, later.wire
+        )
+    };
+    format!(
+        "{said}; a wire value names one value of an enum, since it is all that tells two values apart"
+    )
 }
 
 type Members = (Vec<(String, ReadRef)>, Vec<(String, WriteRef)>);

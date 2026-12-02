@@ -30,7 +30,8 @@ pub struct PlanArgs {
     /// Print JSON on stdout.
     #[arg(long)]
     json: bool,
-    /// Exit 2 when the plan has changes, or a create an earlier run started is still unsettled.
+    /// Exit 2 when the plan has changes, when a create an earlier run started is still unsettled,
+    /// or when a property that commits money could not be judged (apply fails that resource).
     #[arg(long)]
     detailed_exitcode: bool,
     /// Send a sealed value again, as <section>.<label>.<property>, such as secrets.DISCORD.value.
@@ -166,8 +167,14 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         );
     }
     // A create that an earlier run started and never recorded is held back, so it is not a change
-    // to apply; but it is something to settle, and a plan that has it is not a clean one.
-    if args.detailed_exitcode && (plan.has_changes() || !plan.pending_creates().is_empty()) {
+    // to apply; but it is something to settle, and a plan that has it is not a clean one. Nor is
+    // one with a property that commits money whose live value could not be read: it is not a
+    // change either, and apply fails the resource for it, so a plan job must not pass over it.
+    if args.detailed_exitcode
+        && (plan.has_changes()
+            || !plan.pending_creates().is_empty()
+            || plan.unjudged_resources() > 0)
+    {
         2
     } else {
         0
@@ -303,7 +310,7 @@ pub(crate) fn undocumented_properties(definitions: &[Definition], spec: &Spec) -
                 property
                     .write_when
                     .iter()
-                    .filter_map(|(_, target)| target_op(target)),
+                    .filter_map(|(_, write)| target_op(&write.target)),
             );
             ops.extend(
                 property
@@ -689,6 +696,21 @@ fn print_resource(
     for skipped in &resource.skipped {
         let _ = writeln!(out, "    ? {}: skipped ({})", skipped.name, skipped.reason);
     }
+    // A property that commits money and could not be read is not written, and is not passed over:
+    // apply fails the resource for it, and says so here first.
+    if !resource.unjudged.is_empty() {
+        let names: Vec<&str> = resource.unjudged.iter().map(|u| u.name.as_str()).collect();
+        let (verb, them) = if names.len() == 1 {
+            ("commits", "it")
+        } else {
+            ("commit", "them")
+        };
+        let _ = writeln!(
+            out,
+            "    ! {} {verb} money and could not be judged: nothing is sent for {them}, and rollout apply fails this resource",
+            name_list(&names)
+        );
+    }
     // What is worth saying of a property that is not a change.
     for note in &resource.notes {
         let _ = writeln!(out, "    note: {}: {}", note.name, note.text);
@@ -717,6 +739,15 @@ fn print_order(order: &OrderPlan, out: &mut dyn Write) {
         line.push_str(&format!("  ({note})"));
     }
     let _ = writeln!(out, "{line}");
+}
+
+/// The names as a list in a sentence: `a`, `a and b`, `a, b and c`.
+fn name_list(names: &[&str]) -> String {
+    match names.split_last() {
+        Some((last, [])) => (*last).to_owned(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
 }
 
 /// A sealed value as the plan shows it: the variable it comes from, never the value.
@@ -833,6 +864,7 @@ mod json_tests {
                 defaulted: vec![],
                 sent_with: vec![],
                 uploads: vec![],
+                unjudged: vec![],
             }],
             orders: vec![],
             warnings: Default::default(),
@@ -883,6 +915,7 @@ mod json_tests {
                 defaulted: vec![],
                 sent_with: vec![],
                 uploads: vec![],
+                unjudged: vec![],
             }],
             orders: vec![],
             warnings: Default::default(),
@@ -955,6 +988,7 @@ mod order_text_tests {
             defaulted: vec![],
             sent_with: vec![],
             uploads: vec![],
+            unjudged: vec![],
         }
     }
 
@@ -1142,6 +1176,7 @@ mod doubt_tests {
             defaulted: vec![],
             sent_with: vec![],
             uploads: vec![],
+            unjudged: vec![],
         }
     }
 
@@ -1320,6 +1355,7 @@ mod caution_tests {
             defaulted: vec![],
             sent_with: vec![],
             uploads: vec![],
+            unjudged: vec![],
         }
     }
 
@@ -1515,6 +1551,7 @@ mod sent_with_tests {
             defaulted: vec![],
             sent_with: vec![],
             uploads: vec![],
+            unjudged: vec![],
         };
         // What the planner does: it works out what each change sends along.
         if let Some(definition) = definitions().iter().find(|d| d.kind == plan.kind) {
@@ -1683,6 +1720,7 @@ mod spending_tests {
             defaulted: vec![],
             sent_with: vec![],
             uploads: vec![],
+            unjudged: vec![],
         }
     }
 
@@ -1929,6 +1967,7 @@ mod notes_tests {
             defaulted: vec![],
             sent_with: vec![],
             uploads: vec![],
+            unjudged: vec![],
         }
     }
 

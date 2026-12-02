@@ -1563,3 +1563,99 @@ fn a_creative_taken_out_of_the_project_is_planned_as_an_archive_with_its_caution
         "rollout plan: production (universe 100)\n\n- adCreatives.1234567890 (remove)\n    caution: Roblox's document says archiving a creative returns 409 if an enabled ad uses the asset; pause or archive that ad first.\n\nPlan: 1 to remove.\n"
     );
 }
+
+#[test]
+fn a_change_that_commits_money_and_could_not_be_judged_is_a_change_for_detailed_exitcode() {
+    // Round 14, follow-up. The project says the campaign is paused, and Roblox's answer has no
+    // `status`: nothing can be sent for it, and `rollout apply` fails the resource and exits 1. A
+    // plan job that asks for a detailed exit code must not read it as clean, as it does not read a
+    // create an earlier run started and never recorded. Without the flag the plan completes as it
+    // always did.
+    let project = Project::with_yml(&project_text(
+        "adCampaigns:\n  summer:\n    name: Summer Sale\n    status: paused\n",
+    ));
+    project.write_state("production", &[("adCampaigns.summer", "555")]);
+    let without_status = || {
+        let transport = FakeTransport::new();
+        transport.push_json(
+            200,
+            json!({"id": "555", "name": "Summer Sale", "state": "ACTIVE"}),
+        );
+        transport
+    };
+    let plain = project.plan(&["--env", "production"], without_status());
+    assert_eq!(plain.code, 0, "{}\n{}", plain.out, plain.err);
+    assert_eq!(
+        plain.out,
+        "rollout plan: production (universe 100)\n\n~ adCampaigns.summer\n    ? status: skipped (the live value could not be read)\n    ! status commits money and could not be judged: nothing is sent for it, and rollout apply fails this resource\n\nPlan: no changes. 1 property skipped.\n"
+    );
+    let detailed = project.plan(
+        &["--env", "production", "--detailed-exitcode"],
+        without_status(),
+    );
+    assert_eq!(detailed.code, 2, "{}\n{}", detailed.out, detailed.err);
+    assert_eq!(detailed.out, plain.out);
+    // The same in the JSON form, which names it under the resource.
+    let json = project.plan(
+        &["--env", "production", "--json", "--detailed-exitcode"],
+        without_status(),
+    );
+    assert_eq!(json.code, 2, "{}\n{}", json.out, json.err);
+    let value: Value = serde_json::from_str(&json.out).unwrap();
+    let campaign = value["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(
+        campaign["unjudged"],
+        json!([{"name": "status", "reason": "the live value could not be read"}])
+    );
+}
+
+#[test]
+fn what_can_be_judged_or_commits_no_money_is_as_clean_for_detailed_exitcode_as_it_was() {
+    let project = Project::with_yml(&project_text(
+        "adCampaigns:\n  summer:\n    name: Summer Sale\n    status: paused\n",
+    ));
+    project.write_state("production", &[("adCampaigns.summer", "555")]);
+    let answered = |body: Value| {
+        let transport = FakeTransport::new();
+        transport.push_json(200, body);
+        transport
+    };
+    // A name that cannot be read is skipped, as ever, and commits no money: exit 0.
+    let no_name = project.plan(
+        &["--env", "production", "--detailed-exitcode"],
+        answered(json!({"id": "555", "status": "PAUSED"})),
+    );
+    assert_eq!(no_name.code, 0, "{}\n{}", no_name.out, no_name.err);
+    assert!(
+        no_name.out.contains("    ? name: skipped ("),
+        "{}",
+        no_name.out
+    );
+    assert!(
+        !no_name.out.contains("could not be judged"),
+        "{}",
+        no_name.out
+    );
+    // A campaign that can be read, and has nothing to change: exit 0.
+    let same = project.plan(
+        &["--env", "production", "--detailed-exitcode"],
+        answered(json!({"id": "555", "name": "Summer Sale", "status": "PAUSED"})),
+    );
+    assert_eq!(same.code, 0, "{}\n{}", same.out, same.err);
+    assert_eq!(
+        same.out,
+        "rollout plan: production (universe 100)\n\nPlan: no changes.\n"
+    );
+    // A pause that can be judged is a change: exit 2, as it was.
+    let pause = project.plan(
+        &["--env", "production", "--detailed-exitcode"],
+        answered(json!({"id": "555", "name": "Summer Sale", "status": "ACTIVE"})),
+    );
+    assert_eq!(pause.code, 2, "{}\n{}", pause.out, pause.err);
+    assert!(!pause.out.contains("could not be judged"), "{}", pause.out);
+}

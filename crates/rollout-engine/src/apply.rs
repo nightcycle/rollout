@@ -30,7 +30,7 @@ use sha2::{Digest, Sha256};
 use crate::companions::{Known, together, unread_names};
 use crate::plan::{
     Action, LiveFile, LockSeen, Note, OrderPlan, Plan, PlanInput, PlannedUpload, ResourcePlan,
-    Skipped, plan_for_apply, scheduled_text,
+    Skipped, name_list, plan_for_apply, scheduled_text,
 };
 use crate::reader::{
     ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items, list_read,
@@ -308,13 +308,26 @@ fn unchanged(rp: &ResourcePlan) -> ResourceResult {
     }
 }
 
+/// The result for a resource the plan has nothing to do for: unchanged, unless something that
+/// commits money was left unjudged because its live value could not be read
+/// (`ResourcePlan::unjudged`). Nothing was sent for that, and it is not passed over: the resource
+/// fails, with the reason, so that the run does.
+fn nothing_to_do(rp: &ResourcePlan) -> ResourceResult {
+    let mut result = unchanged(rp);
+    if let Some(message) = rp.unjudged_message() {
+        result.outcome = Outcome::Failed;
+        result.error = Some(message);
+    }
+    result
+}
+
 /// The results for `planned.resources[from..]` of a run that must stop because its lock is lost:
 /// the first resource that had a change fails, and every one after it is skipped, so nothing more
 /// is written. `reason` says why the run stops.
 fn stop_run(planned: &Plan, from: usize, out: &mut Vec<ResourceResult>, reason: &str) {
     let mut first = true;
     for rp in planned.resources.iter().skip(from) {
-        let mut result = unchanged(rp);
+        let mut result = nothing_to_do(rp);
         if rp.action != Action::None {
             if first {
                 first = false;
@@ -426,7 +439,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
 ) -> Result<ApplyReport, EngineError> {
     if !planned.has_changes() {
         return Ok(ApplyReport {
-            resources: planned.resources.iter().map(unchanged).collect(),
+            resources: planned.resources.iter().map(nothing_to_do).collect(),
             orders: Vec::new(),
             warnings: planned.warnings.clone(),
             state_saves: 0,
@@ -806,6 +819,10 @@ struct Work {
     /// What the plan read for each changed property before anything was written; `None` when the
     /// property was not set on Roblox.
     before: Vec<(String, Option<Value>)>,
+    /// The properties marked `money` that the project sets and whose live value could not be read
+    /// (`ResourcePlan::unjudged`). They are not changes, and nothing is sent for them, but a call
+    /// that goes after every other call waits for them too.
+    unjudged: Vec<String>,
 }
 
 impl Work {
@@ -1304,7 +1321,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .flatten();
             self.take_in_hand(&rp.address, replaces);
             if rp.action == Action::None {
-                out.push(unchanged(rp));
+                out.push(nothing_to_do(rp));
             } else if !self.keep_lock().await {
                 // Stop here: this resource and every one after it are left alone.
                 stop_run(planned, index, &mut out, &self.lost_message());
@@ -1484,6 +1501,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .iter()
                 .map(|c| (c.name.clone(), c.from.clone()))
                 .collect(),
+            unjudged: rp.unjudged.iter().map(|s| s.name.clone()).collect(),
             ..Work::default()
         };
         let input = self.input;
@@ -1630,6 +1648,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             self.finish_files(definition, &mut result, &mut work);
             self.confirm(definition, &id, ctx, &mut result, &mut work)
                 .await;
+        }
+
+        // A change that commits money and could not be judged was not written, and is not passed
+        // over: the resource fails for it, whatever else it did, so that the run does.
+        if let Some(message) = rp.unjudged_message() {
+            fail_also(&mut result, &mut work, message);
         }
 
         // A removal by setting values is evidenced by reading them back: while they are not as
@@ -2078,6 +2102,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// change, a property left over from a create, a value that removes an item. `known` says
     /// where their values come from. A property whose companions cannot be found is skipped, and
     /// the rest are written.
+    ///
+    /// The calls go in the order `update_targets` gives, and a call that fails ends them. A call
+    /// whose target is marked `after-all` goes after every other and is made only if each of them
+    /// was: when a change was not made (refused, held for want of a flag or a credential, or
+    /// stopped by a failure), or a property that commits money could not be judged (it is not a
+    /// change, and nothing is sent for it), the call is held, and says which, so that it never
+    /// takes effect beside values it was to change with ("A call that goes last" in `docs/13`).
     #[allow(clippy::too_many_arguments)]
     async fn update_calls(
         &mut self,
@@ -2089,6 +2120,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         result: &mut ResourceResult,
         work: &mut Work,
     ) {
+        // The properties whose change was not made, in the order that was found out.
+        let mut unmade: Vec<String> = Vec::new();
+        // The properties that commit money whose live value could not be read: not changes, and
+        // never made, so a call that goes last waits for them as for a change that was not made.
+        let unjudged = work.unjudged.clone();
         let mut values: Vec<(String, Value)> = Vec::new();
         for (name, value) in wanted {
             match together(definition, name, value, known) {
@@ -2099,7 +2135,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         }
                     }
                 }
-                Err(refused) => skip(result, work, name, refused.reason),
+                Err(refused) => {
+                    skip(result, work, name, refused.reason);
+                    note_unmade(&mut unmade, std::slice::from_ref(name));
+                }
             }
         }
         for (n, v) in &values {
@@ -2143,16 +2182,34 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             context: &ctx.values,
             fresh: &stand_ins,
         };
+        // What each call carries, as far as the probe could tell: a call that is held before it is
+        // built is reported by its properties, and so is one that a stop keeps from being made.
+        let mut carries: Vec<(String, Vec<String>)> = Vec::new();
         for name in &targets {
-            if let Err(message) = plan_update_target(definition, values, name, &probe) {
-                fail(result, work, message);
-                return;
+            match plan_update_target(definition, values, name, &probe) {
+                Ok(call) => carries.push((name.clone(), call.properties)),
+                Err(message) => {
+                    fail(result, work, message);
+                    return;
+                }
             }
         }
         for name in left {
             skip(result, work, &name, CANNOT_WRITE_REASON.to_owned());
+            note_unmade(&mut unmade, std::slice::from_ref(&name));
         }
-        for name in &targets {
+        let calls = Calls {
+            definition,
+            targets: &targets,
+            carries: &carries,
+        };
+        for (at, name) in targets.iter().enumerate() {
+            // A call that goes after every other is made only if each of them was.
+            if calls.waits(name).is_some() && !(unmade.is_empty() && unjudged.is_empty()) {
+                calls.hold(std::slice::from_ref(name), &unmade, &unjudged, result, work);
+                note_unmade(&mut unmade, calls.carried_by(name));
+                continue;
+            }
             // What the call quotes from the item is read now, not taken from the plan.
             let reads = fresh_reads(definition, name);
             let fresh = self.fresh(definition, id, ctx, &reads).await;
@@ -2169,10 +2226,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 Err(Unsealable::Skip { property, reason }) => {
                     skip(result, work, &property, reason);
                     work.blocked = true;
+                    note_unmade(&mut unmade, calls.carried_by(name));
                     continue;
                 }
                 Err(Unsealable::Fail(message)) => {
                     fail(result, work, message);
+                    calls.stopped_at(at, &mut unmade, &unjudged, result, work);
                     return;
                 }
             };
@@ -2180,6 +2239,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 Ok(call) => call,
                 Err(message) => {
                     fail(result, work, message);
+                    calls.stopped_at(at, &mut unmade, &unjudged, result, work);
                     return;
                 }
             };
@@ -2189,6 +2249,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     if let Err(message) = self.follow_up(definition, id, ctx, &call, &outcome).await
                     {
                         fail(result, work, message);
+                        calls.stopped_at(at, &mut unmade, &unjudged, result, work);
                         return;
                     }
                     work.made += 1;
@@ -2201,6 +2262,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         skip(result, work, property, reason.clone());
                     }
                     work.blocked = true;
+                    note_unmade(&mut unmade, &call.properties);
                 }
                 Sent::Failed(message, _, _) => {
                     fail(
@@ -2208,6 +2270,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         work,
                         format!("{message}{}", rotated_key_hint(definition, &call)),
                     );
+                    calls.stopped_at(at, &mut unmade, &unjudged, result, work);
                     return;
                 }
             }
@@ -3221,6 +3284,108 @@ fn skip(result: &mut ResourceResult, work: &mut Work, name: &str, reason: String
     });
 }
 
+/// Remember that these properties were not written, each once, in the order it was found out.
+fn note_unmade(unmade: &mut Vec<String>, names: &[String]) {
+    for name in names {
+        if !unmade.contains(name) {
+            unmade.push(name.clone());
+        }
+    }
+}
+
+/// Why a call that goes after every other call of its resource was held: which changes were not
+/// made, which properties that commit money could not be judged, and what the definition says
+/// that going before them would do (`after-all`). Each of the first two is named only when there is
+/// one: `the change to a was not made, b could not be judged, and <why>`.
+fn waiting_reason(unmade: &[String], unjudged: &[String], why: &str) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if !unmade.is_empty() {
+        let (noun, verb) = if unmade.len() == 1 {
+            ("change", "was")
+        } else {
+            ("changes", "were")
+        };
+        parts.push(format!(
+            "the {noun} to {} {verb} not made",
+            name_list(unmade)
+        ));
+    }
+    if !unjudged.is_empty() {
+        parts.push(format!("{} could not be judged", name_list(unjudged)));
+    }
+    parts.push(format!("and {why}"));
+    parts.join(", ")
+}
+
+/// The calls of one update, as far as holding one back needs them: which targets are called, in the
+/// order they are made, and which properties each carries.
+struct Calls<'a> {
+    definition: &'a Definition,
+    targets: &'a [String],
+    carries: &'a [(String, Vec<String>)],
+}
+
+impl Calls<'_> {
+    /// What going before the other calls would do, when the call to `target` goes after all of
+    /// them (`after-all`); `None` for a call that goes where its target is written.
+    fn waits(&self, target: &str) -> Option<&str> {
+        self.definition
+            .update
+            .iter()
+            .find(|(name, _)| name == target)
+            .and_then(|(_, found)| found.after_all.as_deref())
+    }
+
+    /// The properties the call to `target` carries.
+    fn carried_by(&self, target: &str) -> &[String] {
+        self.carries
+            .iter()
+            .find(|(name, _)| name == target)
+            .map_or(&[], |(_, properties)| properties.as_slice())
+    }
+
+    /// Hold each of these calls that goes after every other, with the reason that `unmade` were
+    /// not made and that `unjudged` could not be judged. Each property it carries is skipped, as a
+    /// call that is not made always is.
+    fn hold(
+        &self,
+        which: &[String],
+        unmade: &[String],
+        unjudged: &[String],
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        for target in which {
+            let Some(why) = self.waits(target) else {
+                continue;
+            };
+            let reason = waiting_reason(unmade, unjudged, why);
+            for property in self.carried_by(target) {
+                skip(result, work, property, reason.clone());
+            }
+        }
+    }
+
+    /// The call at `at` ended the calls of the resource (it failed, or could not be built): it
+    /// was not made, and no call after it is, so each that goes after every other is held, and says
+    /// so.
+    fn stopped_at(
+        &self,
+        at: usize,
+        unmade: &mut Vec<String>,
+        unjudged: &[String],
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        if let Some(target) = self.targets.get(at) {
+            note_unmade(unmade, self.carried_by(target));
+        }
+        if let Some(later) = self.targets.get(at + 1..) {
+            self.hold(later, unmade, unjudged, result, work);
+        }
+    }
+}
+
 /// What a removal says when Roblox answers 404 and the definition says a 404 does not mean the item
 /// is gone: what Roblox said, what the definition says the 404 means, and what is left to do. The
 /// sentence is the definition's (`not-found-is-not-gone`), the rest is the same for every kind.
@@ -3260,6 +3425,16 @@ fn unconfirmed(result: &mut ResourceResult, name: &str, reason: String) {
 fn fail(result: &mut ResourceResult, work: &mut Work, message: String) {
     work.failed = true;
     result.error = Some(message);
+}
+
+/// Fail the resource for one more reason, keeping the error it has already: that first, then this
+/// reason after a semicolon. A resource with no error yet is simply failed.
+fn fail_also(result: &mut ResourceResult, work: &mut Work, message: String) {
+    work.failed = true;
+    result.error = Some(match result.error.take() {
+        Some(earlier) => format!("{}; {message}", earlier.trim_end_matches('.')),
+        None => message,
+    });
 }
 
 /// Fail the resource for one more reason, keeping the error it has already: the earlier error

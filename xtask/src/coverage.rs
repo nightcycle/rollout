@@ -166,7 +166,7 @@ pub(super) fn write_targets(property: &PropertyDef) -> Vec<&str> {
             property
                 .write_when
                 .iter()
-                .map(|(_, target)| target.as_str()),
+                .map(|(_, write)| write.target.as_str()),
         )
         .chain(
             property

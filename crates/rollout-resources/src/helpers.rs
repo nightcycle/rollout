@@ -330,7 +330,7 @@ pub fn writing_uses_context(
                         .iter()
                         .chain(p.flag_writes.iter().map(|(_, r)| r))
                         .any(|r| r.target == *target_name)
-                        || p.write_when.iter().any(|(_, t)| t == target_name)
+                        || p.write_when.iter().any(|(_, r)| r.target == *target_name)
                 })
     })
 }

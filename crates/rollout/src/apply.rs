@@ -197,12 +197,16 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     // nothing to apply for it, and it is not settled. A job that ends green over it is a job
     // nobody looks at, so a run that finds any ends in failure, whatever else it does.
     let waiting = planned.pending_creates().len();
+    // A change that commits money and could not be judged was not sent, and is not passed over
+    // either: a plan with nothing to apply still ends in failure for it.
+    let unjudged = planned.unjudged_resources();
     if !planned.has_changes() {
         if args.json {
             print_json(plan_value, None, waiting, out);
         }
         say_creates_wait(waiting, if args.json { err } else { out });
-        return i32::from(waiting > 0);
+        say_unjudged(unjudged, if args.json { err } else { out });
+        return i32::from(waiting > 0 || unjudged > 0);
     }
 
     if !args.yes && !input_is_terminal {
@@ -323,6 +327,18 @@ fn say_creates_wait(count: usize, out: &mut dyn Write) {
         let _ = writeln!(
             out,
             "{count} create(s) started by an earlier run need settling: see above."
+        );
+    }
+}
+
+/// The last line of an apply that found `count` resources with a change that commits money whose
+/// live value could not be read (`Plan::unjudged_resources`): the plan above names each. Nothing is
+/// said for none.
+fn say_unjudged(count: usize, out: &mut dyn Write) {
+    if count > 0 {
+        let _ = writeln!(
+            out,
+            "{count} resource(s) with a change that commits money could not be judged: see above. Nothing was sent for them, and the run fails."
         );
     }
 }

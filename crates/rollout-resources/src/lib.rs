@@ -49,6 +49,8 @@ pub use writes::{
 #[cfg(test)]
 mod add_only_tests;
 #[cfg(test)]
+mod after_all_tests;
+#[cfg(test)]
 mod asset_tests;
 #[cfg(test)]
 mod builtin_tests;
@@ -95,6 +97,8 @@ mod text_elements_tests;
 mod config_tests;
 #[cfg(test)]
 mod value_body_tests;
+#[cfg(test)]
+mod wire_money_tests;
 #[cfg(test)]
 mod words_tests;
 #[cfg(test)]

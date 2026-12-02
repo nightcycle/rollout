@@ -11,7 +11,7 @@ use crate::definition::{
 use crate::required::{request_schema, unwritten_required};
 use crate::writes::{
     BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WHOLE_BODY, WaitDef, WriteRef,
-    is_position, segments,
+    is_position, segments, when_pointer_problem,
 };
 
 /// One thing wrong between a definition and the spec.
@@ -361,6 +361,15 @@ impl Checker<'_> {
                             .iter()
                             .chain(property.flag_writes.iter().map(|(_, r)| r))
                             .filter(|r| r.target == name)
+                            .map(|r| segments(&r.pointer)),
+                    );
+                    // A field a `write-when` entry writes is written by the target too.
+                    paths.extend(
+                        property
+                            .write_when
+                            .iter()
+                            .map(|(_, r)| r)
+                            .filter(|r| r.target == name && !r.pointer.is_empty())
                             .map(|r| segments(&r.pointer)),
                     );
                 }
@@ -821,6 +830,15 @@ impl Checker<'_> {
                 );
             }
             let is_update = loc.starts_with("update.");
+            // Going after every other call is about the calls of an update. Loading refuses the key
+            // anywhere else, so only a definition built another way gets here with it.
+            if target.after_all.is_some() && !is_update {
+                self.problem(
+                    "bad-write",
+                    &format!("{loc}.after-all"),
+                    "`after-all` is only allowed on an update target".to_owned(),
+                );
+            }
             // `$value` in a target that sends a body stays a `bad-expression`, as it always was.
             let takes_value = is_update && target.body == BodyKind::None;
             self.check_params(&target.op, &target.params, &loc, takes_value);
@@ -1176,7 +1194,7 @@ impl Checker<'_> {
             .definition
             .properties
             .iter()
-            .any(|(_, p)| p.write_when.iter().any(|(_, t)| t == name));
+            .any(|(_, p)| p.write_when.iter().any(|(_, r)| r.target == name));
         if selected {
             self.problem(
                 "bad-write",
@@ -1274,8 +1292,12 @@ impl Checker<'_> {
             let here = format!("{loc}.members.{member}.write");
             self.check_write(reference, &here, property.undocumented, false);
         }
-        for (i, (_, target)) in property.write_when.iter().enumerate() {
+        for (i, (_, reference)) in property.write_when.iter().enumerate() {
             let here = format!("{loc}.write-when[{i}]");
+            let target = &reference.target;
+            // An entry that names a field writes the value there, as `write` does, when its value
+            // is the one chosen; one that names none is the call itself.
+            let names_a_field = !reference.pointer.is_empty();
             match self.target_def(target) {
                 None if target == "create" => self.problem(
                     "bad-write",
@@ -1287,6 +1309,13 @@ impl Checker<'_> {
                     &here,
                     format!("there is no update target `{target}`"),
                 ),
+                Some(t) if names_a_field => {
+                    // Loading refuses these too, so only a definition built another way has one.
+                    match when_pointer_problem(t, &reference.pointer) {
+                        Some(message) => self.problem("bad-write", &here, message),
+                        None => self.check_write(reference, &here, property.undocumented, false),
+                    }
+                }
                 Some(t) if t.body != BodyKind::None => self.problem(
                     "bad-write",
                     &here,

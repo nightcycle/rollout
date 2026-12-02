@@ -552,19 +552,53 @@ fn a_list_of_money_values_is_about_a_write_like_any_money() {
     );
 }
 
+/// Round 14, fix 2. This was `Money::commits`, which compared the project's value, by name, with the
+/// names the list gives. A change is judged by the wire value it would send now, which takes the
+/// property's values to say (`PropertyDef::commits_money`).
 #[test]
 fn a_change_commits_money_only_to_a_value_the_list_names() {
-    let resume = Money::To(vec!["active".to_owned()]);
-    assert!(resume.commits(&json!("active")));
-    assert!(!resume.commits(&json!("paused")));
-    // Only a name is compared: nothing else is a value of an enum.
-    assert!(!resume.commits(&json!("ACTIVE")));
-    assert!(!resume.commits(&json!(true)));
-    assert!(!resume.commits(&Value::Null));
+    let definition = Definition::from_yaml_str(&with_status("[active]")).unwrap();
+    let resume = definition.property("status").unwrap();
+    assert!(resume.commits_money(&json!("active")));
+    assert!(!resume.commits_money(&json!("paused")));
+    // A value that is not a name is judged by what it would send: nothing in the enum is called
+    // `ACTIVE`, so it is sent as it is, and that is the wire value of the value the list names.
+    assert!(resume.commits_money(&json!("ACTIVE")));
+    assert!(!resume.commits_money(&json!("CANCELLED")));
+    assert!(!resume.commits_money(&json!(true)));
+    assert!(!resume.commits_money(&Value::Null));
     // `true` is every value, and no mark none.
-    assert!(Money::Always.commits(&json!("paused")));
-    assert!(Money::Always.commits(&Value::Null));
-    assert!(!Money::No.commits(&json!("active")));
+    let always = Definition::from_yaml_str(&with_status("true")).unwrap();
+    let always = always.property("status").unwrap();
+    assert!(always.commits_money(&json!("paused")));
+    assert!(always.commits_money(&Value::Null));
+    let never = Definition::from_yaml_str(&with_status("false")).unwrap();
+    assert!(
+        !never
+            .property("status")
+            .unwrap()
+            .commits_money(&json!("active"))
+    );
+}
+
+/// The list may name more than one value, and a value that is not listed does not commit money.
+#[test]
+fn a_list_of_two_values_commits_money_to_each_and_to_no_other() {
+    let definition = Definition::from_yaml_str(&with_status("[active, cancelled]")).unwrap();
+    let status = definition.property("status").unwrap();
+    assert!(status.commits_money(&json!("active")));
+    assert!(status.commits_money(&json!("cancelled")));
+    assert!(!status.commits_money(&json!("paused")));
+}
+
+/// A list of names on a property that is not an enum cannot be judged, and a guard that cannot
+/// judge holds. Loading refuses such a definition, so this one is built by hand.
+#[test]
+fn a_list_of_values_on_a_property_with_no_values_holds_the_change() {
+    let definition = with_money_set_by_hand("name", Money::To(vec!["active".to_owned()]));
+    let name = definition.property("name").unwrap();
+    assert!(name.commits_money(&json!("Autumn")));
+    assert!(name.commits_money(&json!("active")));
 }
 
 #[test]

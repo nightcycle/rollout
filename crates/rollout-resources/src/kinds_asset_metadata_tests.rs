@@ -379,11 +379,16 @@ fn nothing_else_about_the_kind_changed() {
         assert_eq!(property.omitted_when_unset, omitted, "{name}");
         assert_eq!(property.verified, verified, "{name}");
     }
+    // Both choose a call that is the write itself: no field is named.
+    let chooses = |target: &str| WriteRef {
+        target: target.to_owned(),
+        pointer: String::new(),
+    };
     assert_eq!(
         d.property("state").unwrap().write_when,
         [
-            (json!("archived"), "archive".to_owned()),
-            (json!("active"), "restore".to_owned())
+            (json!("archived"), chooses("archive")),
+            (json!("active"), chooses("restore"))
         ]
     );
     assert!(d.property("moderation").unwrap().read_only);
