@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 21:14
+Last updated: 2026-12-01 21:26
 
 ## Progress
 
@@ -52,7 +52,6 @@ The live results are in `docs/09-verification.md`.
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
 | Round 10, the ninth review's findings: `import` checks under the lock that state has not moved before it writes anything; a late renewal says what was sent; a pending create makes `apply` fail so CI notices. Briefed; starts when the definitions work lands, since both touch the binary's tests | Claude Sonnet | M5 | queued |
-| Four pieces of the coverage table that fit the format today: locale memberships, events hosted by a group, the asset's remaining readable metadata, a few reporting fields | Claude Sonnet | M8 | 20:37 |
 
 ## Next
 
@@ -121,6 +120,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-01 21:26 | Claude (director) | The ninth review recorded; round 10 started. Four definitions committed (26 kinds) and run read-only, and one write tried live. | **Take the `locale` kind out**: Roblox refuses to add a locale ("A language type provided is not allowed", not a documented error), adding a language brings its locales by itself, and the list the kind reads shows none. And mark `assets.creator.experience` as left out by Roblox when the creator is a user (`omitted-when-unset` with its pointer): `rollout check` reports it missing. Both wait for round 10 to land, since it is editing the same tree. |
 | 2026-12-01 19:20 | Claude (director) | The eighth review, by a Claude Opus agent new to the code: the first to judge the engine fit for unattended use, in one arrangement. Round 9 briefed from it. | A reviewer that has not seen the code and is not told the builder's conclusions found two real faults, one in the director's own change of an hour before: keep the reviewer unanchored, and give it each new commit to attack. **Never put a source snapshot under the target directory it is built into**: cargo then records source paths relative to the target directory, and a later snapshot beside it can be built against the earlier one's libraries without a word. The director's exports live outside `target/`, which is safe. |
 | 2026-12-01 18:53 | Claude (director) | Round 8, and a pager fix the live check forced. The eighth reading started, by a Claude reviewer. | **Do not write a rule from half an observation.** The director followed the list of secrets by hand while it was empty, assumed what it did with one secret, and briefed a rule and a test from the assumption; the worker said it had not verified the third page, and the live run failed. When a rule rests on what Roblox does, follow the real thing in every state the rule covers, and put the sequence seen into the test. A row of a list is not identified by its ID alone (translators: a user and a group can share one). With a worker's edits in the tree, check a change on a clean export with only that change applied, and commit only its files. |
 | 2026-12-01 18:19 | Claude (director) | The watcher's report run by hand on a real change to Roblox's document. The nightly check made safe for a public repository. The survey in `docs/14` brought up to date. | `docs/14`'s "Suggested order" is the list of definitions to build next, and none needs an undocumented call. It still names `list.page.last: empty` in two places, which round 8 replaces: correct them when round 8 lands. Anything a workflow uploads or posts is public here, and secret masking covers logs only: scrub it. Codex's `-o` report file is empty when a run ends on an error; its last message is in the log after the last line that is just `codex`. |

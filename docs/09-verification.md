@@ -633,6 +633,20 @@ Between 20:33 and 20:35, with a binary built from `d12fcec`.
 | A lock written by hand, as another run would leave it, expired 30 seconds before | **Passed.** `rollout apply` and `rollout import` both stopped before reading Roblox, naming the owner, when it expired, and when it can be taken over (a minute after); `rollout state unlock` without `--force` refused it. |
 | The same, expired 70 seconds before | **Passed.** The apply took it over, applied, and left no lock behind. |
 
+### The four new definitions, on 2026-12-01
+
+Between 21:24 and 21:26, with a binary built from `0a5ac6f`.
+
+| What was run | Result |
+|---|---|
+| `rollout import` and `rollout check`, read-only | `locales: none`, `groupEvents: none`; the new read-only properties are left out of `rollout.yml`, as read-only properties are. **One field is missing, not unset**: an asset made by a user has no `experienceId` in `creationContext.creator` (the first live upload showed the same: only `userId`). `assets.creator.experience` needs to say Roblox leaves it out. |
+| A locale, `es_mx`, added | **Refused by Roblox**: `HTTP 400: A language type provided is not allowed.` That error is not among the call's documented ones. |
+| The same with Spanish added as a language first | Spanish was added; the locale was refused again. **Adding Spanish added its locales by itself**: the newer list (v2) then showed `es_es` and `es_mx` as Spanish's child locales, as it shows `en_us` and `en_gb` for English. The older list, which the `locale` kind reads, shows only rows of type Language. Spanish was then removed. |
+
+So on this evidence a locale is not something an experience adds: it comes with its language, the list the `locale` kind reads never shows one, and Roblox refuses to add one. The `locale` kind can neither see nor create anything. To be taken out, with the finding recorded where the survey and the definitions can see it.
+
+Not run: an event hosted by a group (it needs a group the test account can host events for), and publishing an asset (the sandbox's only asset is an archived image).
+
 ## Tests
 
 ### Unit tests
