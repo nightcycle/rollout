@@ -452,6 +452,26 @@ Its judgement: **fit for unattended use with state in a data store and one job a
 
 Its judgement: **fit for unattended use with state in a data store and one job at a time**, on the ninth reading's conditions and one more: settle a started create with `state bind` or `unbind` before renaming or removing its label. Not fit for jobs that overlap; nothing here changes that. All four are in round 11.
 
+**The eleventh reading** (received by 01:37 on 2026-12-02), of round 11 (`7035a59`) and of the ad campaigns (`8ab7e04`), by a fourth Claude Opus agent new to the code, and the first reading of the guard on spending. It judged two of the tenth reading's findings fixed and two partly fixed (findings 8 and 10 below are what remains of them), ran 21 counterfactuals, and found the guard on spending incomplete. Each finding was reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | A campaign's schedule is not guarded. Without `--allow-spending`, a run can move a campaign's start earlier, or make it run with no end (`durationInDays: 0`), and the plan names no spending. Adding a creative to a campaign that serves nothing can start it the same way. |
+| 2 | A cancel answered 404 is taken as done, and the campaign is forgotten. Roblox's document gives 404 for a campaign the caller cannot manage, and a campaign is never deleted, so it may still be spending. |
+| 3 | A pause shares its call with the name, the schedule, the creatives and the video setting, so a refusal of any of them refuses the pause too, on every run. |
+| 4 | A patch file can switch off the guard on a resume: the names in `money: [...]` are checked by the contract check, which `plan` and `apply` do not run. |
+| 5 | Import writes values a project cannot hold (an objective that Roblox reports and the API does not create, a cancelled status), and every later command then refuses the project. Taking the campaign out of `rollout.yml`, the quick way out, cancels it. |
+| 6 | Creative IDs written as numbers never settle: Roblox returns text, and the comparison does not equate the two. |
+| 7 | Lesser: import writes the budget that a queued cut is about to replace, so after midnight the plan offers to raise it back. |
+| 8 | The command the plan prints to settle a create whose label was renamed (`state bind` under the old label) makes the next apply create the item again under the new label, and remove the first. |
+| 9 | `rollout import` settles a started create without a word, by binding its address, and that lifts the hold. |
+| 10 | Files an import moved into the project stay when the write of `rollout.yml` or of state then fails, and the run after it drops their properties. |
+| 11 | Low, patch files only: a replacement in a section that waits is not held. |
+
+Minor: `apply --json` says `"succeeded": true` while the run exits 1 for an unsettled create; the rule for a killed import's folder matches any `.rollout/import-<digits>...` folder; with `--overwrite-files`, a move that fails midway does not put back what it overwrote; and for a replacement that was started and whose label is gone, the run removes the old item and still advises binding to it.
+
+Its judgement on the engine: **still fit for unattended use with state in a data store and one job at a time**, on the earlier conditions, with one changed: when a started create's label was renamed, adopt the item under the new label (`state bind`, then `state mv`), and do not run import while an entry is unsettled. Not fit for jobs that overlap; nothing here changes that. **On ad campaigns: not yet fit to manage from CI.** A job never given `--allow-spending` can make a campaign spend (findings 1 and 4), and a job given it can leave a campaign spending that the project says is paused or gone (findings 2 and 3). Nothing about campaigns has run against Roblox. All of it is in round 12.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
