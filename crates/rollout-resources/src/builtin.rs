@@ -3,7 +3,7 @@
 use crate::definition::{Definition, DefinitionError};
 
 /// Each built-in file as `(kind, text)`, in the order `builtin` returns them.
-const FILES: [(&str, &str); 25] = [
+const FILES: [(&str, &str); 27] = [
     (
         "experience",
         include_str!(concat!(
@@ -179,9 +179,25 @@ const FILES: [(&str, &str); 25] = [
             "/../../resources/group-event.yml"
         )),
     ),
+    // The creatives come before the campaigns that name them, so that one run registers a creative
+    // before it creates the campaign that uses it.
+    (
+        "adCreative",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/ad-creative.yml"
+        )),
+    ),
+    (
+        "adCampaign",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/ad-campaign.yml"
+        )),
+    ),
 ];
 
-/// The five built-in definitions: experience, place, pass, product, badge.
+/// The built-in definitions, in the order they are applied.
 pub fn builtin() -> Result<Vec<Definition>, DefinitionError> {
     builtin_with_patches(&[])
 }

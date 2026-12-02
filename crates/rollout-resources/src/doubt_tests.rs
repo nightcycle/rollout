@@ -103,12 +103,23 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     let experience = "Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience.";
     let published = "Roblox's document describes `published` as whether to publish the version a request creates, and says to set it to true when a Place's content is updated; it does not say that a request which changes no content publishes the current revision, or that false withdraws it.";
     let group = "Roblox's document says a create without groupId is hosted by the authenticated user, and gives for a create the error `Caller lacks permission or quota is exhausted`; it does not say what permission in the group the caller needs, or whether an API key can host an event for a group.";
+    // The five of an ad campaign are from the document too, and none has been tried: the test
+    // account has no ad account.
+    let schedule = "Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused.";
+    let status = "The spec does not say a campaign can be created paused, so a status set for a new campaign is an update straight after the create, and Roblox's document says any other edit to a cancelled campaign is refused.";
+    let targeting = "Roblox's update schema lists targeting, but its prose says targeting is fixed after creation and a request that includes it returns 400, so rollout writes it only when the campaign is created.";
+    let video = "Roblox's document says a request with video returns 400 when the campaign's billing account does not allow it.";
     let expected = [
         ("asset", "file", file),
         ("scoringConfiguration", "customSignalWeights", custom),
         ("asset", "creator.experience", experience),
         ("asset", "published", published),
         ("groupEvent", "groupId", group),
+        ("adCampaign", "schedule.startTime", schedule),
+        ("adCampaign", "schedule.durationInDays", schedule),
+        ("adCampaign", "status", status),
+        ("adCampaign", "targeting", targeting),
+        ("adCampaign", "video.source", video),
     ];
     for (kind, property, sentence) in expected {
         let definition = builtin_definition(kind).unwrap().unwrap();
@@ -143,14 +154,14 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
         }
     }
     // What is left: the asset's file, and the scoring configuration's custom weights, seen only
-    // empty, and three that the document alone puts in doubt: an asset's creator experience and
-    // its publication, and the group that hosts an event. A secret's domain has a caution
-    // instead: it is sent with the value.
+    // empty, three that the document alone puts in doubt: an asset's creator experience and
+    // its publication, and the group that hosts an event, and the five of an ad campaign. A
+    // secret's domain has a caution instead: it is sent with the value.
     let count: usize = builtin()
         .unwrap()
         .iter()
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    assert_eq!(count, 5);
+    assert_eq!(count, 10);
 }

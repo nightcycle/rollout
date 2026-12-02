@@ -1,0 +1,186 @@
+# An ad campaign that advertises the experience. It spends real money, so `rollout apply` creates one, or changes its budget, only when it is given `--allow-spending`.
+# The format is documented in docs/13-resource-definitions.md.
+#
+# A campaign spends money (a credit card, an invoice or ad credit), not Robux. `create` says so with
+# `spends-money`, and the budget and the automatic reload of credit are `money`: apply skips a call
+# that carries one unless `--allow-spending` is given. That flag is apart from `--allow-purchases`.
+#
+# A campaign is never replaced: no property is `recreate`, since a second campaign would spend again.
+# What Roblox fixes when a campaign is created (objective, payment type, billing account, budget
+# type, targeting) is written by `create` alone, so a change to one is a skip that says so.
+#
+# Scopes: ad.campaign:read and ad.campaign:write, which Roblox offers to an API key but not to one
+# owned by a group.
+#
+# Ads within a campaign (pausing one ad, say) are left out. This kind manages the campaign, its
+# budget, its schedule and its creatives, and not the ads Roblox makes from them.
+kind: adCampaign
+section: adCampaigns
+parent: experience
+
+label:
+  from: item:/name
+
+# The campaigns of this experience, whichever billing account owns them. The experience is one
+# repeated parameter, and a comma-separated list would be refused. A page can come back short or
+# empty while more remain, so a page token is followed whatever the page holds.
+list:
+  op: GET apis/ads-management/v1/campaigns
+  params: { targetUniverseIds: $experience.id, maxPageSize: 100 }
+  items: /campaigns
+  id: /id
+  page: { param: pageToken, next: /nextPageToken }
+
+read:
+  campaign:
+    op: GET apis/ads-management/v1/campaigns/{id}
+    params: { id: $id }
+
+# A new campaign comes back in review (or not serving, with the reason SCHEDULED, when its start is in
+# the future). The key makes a create that is sent twice one campaign: it is made from the request.
+create:
+  op: POST apis/ads-management/v1/campaigns
+  body: json
+  id: /id
+  spends-money: true
+  fixed:
+    /targetUniverseId: $experience.id
+    /idempotencyKey: $idempotency
+
+# Two calls to one operation, so that what costs nothing is not held up with what does.
+update:
+  main:
+    op: PATCH apis/ads-management/v1/campaigns/{id}
+    params: { id: $id }
+    body: json
+  money:
+    op: PATCH apis/ads-management/v1/campaigns/{id}
+    params: { id: $id }
+    body: json
+
+# Roblox cannot delete a campaign. Removing one cancels it, and a cancelled campaign stays cancelled.
+remove:
+  op: PATCH apis/ads-management/v1/campaigns/{id}
+  params: { id: $id }
+  body: json
+  fixed: { /status: CANCELLED }
+  caution: "Roblox's document says cancelling a campaign is permanent: any other edit to a cancelled campaign is refused, so it cannot be undone."
+
+properties:
+  name:
+    type: string
+    read: campaign:/name
+    write: [create:/name, main:/name]
+  # Fixed when the campaign is created. Roblox reports objectives that the API does not create too.
+  objective:
+    type: enum
+    read: campaign:/objective
+    write: create:/objective
+    values:
+      - { name: plays, wire: PLAYS }
+      - { name: engagement, wire: ENGAGEMENT }
+      - { name: robuxSpend, wire: ROBUX_SPEND }
+      - { name: awareness, wire: AWARENESS, read-only: true }
+      - { name: reach, wire: REACH, read-only: true }
+      - { name: videoViews, wire: VIDEO_VIEWS, read-only: true }
+      - { name: highValueAction, wire: HIGH_VALUE_ACTION, read-only: true }
+  # Fixed when the campaign is created. A group's billing account accepts only adsCredit.
+  paymentType:
+    type: enum
+    read: campaign:/paymentType
+    write: create:/paymentType
+    values:
+      - { name: creditCard, wire: CREDIT_CARD }
+      - { name: adsCredit, wire: ADS_CREDIT }
+      - { name: invoice, wire: INVOICE }
+  # Fixed when the campaign is created. Left out, the campaign is made in the caller's own account.
+  billingAccountId:
+    type: string
+    read: campaign:/billingAccountId
+    write: create:/billingAccountId
+  # Fixed when the campaign is created.
+  budget.type:
+    type: enum
+    read: campaign:/budget/type
+    write: create:/budget/type
+    values:
+      - { name: daily, wire: DAILY }
+      - { name: lifetime, wire: LIFETIME }
+  # Micro-USD, as text: "5000000" is five dollars. A decrease on a running campaign is applied
+  # by Roblox at the next midnight in the account's time zone, and until then the read still shows
+  # the old amount, with the new one queued.
+  budget.amountMicros:
+    type: string
+    read: campaign:/budget/amountMicros
+    scheduled: campaign:/budget/scheduledAmountMicros
+    scheduled-at: campaign:/budget/scheduledEffectiveTime
+    money: true
+    write: [create:/budget/amountMicros, money:/budget/amountMicros]
+    caution: "Roblox's document says a budget increase takes effect at once, and a decrease on a running campaign is applied at the next midnight in the account's time zone."
+  schedule.startTime:
+    type: time
+    read: campaign:/schedule/startTime
+    write: [create:/schedule/startTime, main:/schedule/startTime]
+    doubt: "Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused."
+  # Zero is no end date. A lifetime budget needs a positive number of days.
+  schedule.durationInDays:
+    type: integer
+    read: campaign:/schedule/durationInDays
+    write: [create:/schedule/durationInDays, main:/schedule/durationInDays]
+    doubt: "Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused."
+  # A create does not take a status, so one set for a new campaign is written by an update straight
+  # after the create. A cancelled campaign is read, and cannot be written: removing the campaign
+  # from the project is what cancels it. Setting `active` runs or resumes a campaign, which spends
+  # its budget, but `money` guards a change to a property whichever way it goes, and pausing saves
+  # money, so the guard on spending does not cover this one: the caution is what the plan shows.
+  status:
+    type: enum
+    read: campaign:/status
+    write: main:/status
+    values:
+      - { name: active, wire: ACTIVE }
+      - { name: paused, wire: PAUSED }
+      - { name: cancelled, wire: CANCELLED, read-only: true }
+    doubt: "The spec does not say a campaign can be created paused, so a status set for a new campaign is an update straight after the create, and Roblox's document says any other edit to a cancelled campaign is refused."
+    caution: "Roblox's document says setting the status to ACTIVE runs or resumes the campaign, which raises its spend, and that only the campaign's owner may do so on another user's campaign."
+  # Roblox reloads ad credit by itself when it runs low.
+  autoReloadAdCreditEnabled:
+    type: boolean
+    read: campaign:/autoReloadAdCreditEnabled
+    money: true
+    write: [create:/autoReloadAdCreditEnabled, money:/autoReloadAdCreditEnabled]
+    caution: "Roblox's document says ad credit is reloaded automatically when it runs low."
+  # Up to five image asset IDs, as text. An update appends the IDs it names, ignores the ones the
+  # campaign has, and nothing removes one, so the project can only add to the list.
+  creativeAssetIds:
+    type: json
+    add-only: true
+    read: campaign:/creativeAssetIds
+    write: [create:/creativeAssetIds, main:/creativeAssetIds]
+  # Fixed when the campaign is created. Roblox's response always gives the resolved audienceType
+  # (ALL_PLAYERS when none was asked for), so write the targeting as Roblox reads it.
+  targeting:
+    type: json
+    read: campaign:/targeting
+    write: create:/targeting
+    doubt: "Roblox's update schema lists targeting, but its prose says targeting is fixed after creation and a request that includes it returns 400, so rollout writes it only when the campaign is created."
+  # Roblox leaves the video setting out of a campaign made before it existed.
+  video.source:
+    type: enum
+    read: campaign:/video/source
+    omitted-when-unset: true
+    write: [create:/video/source, main:/video/source]
+    values:
+      - { name: imageOnly, wire: IMAGE_ONLY }
+      - { name: previewVideo, wire: PREVIEW_VIDEO }
+    doubt: "Roblox's document says a request with video returns 400 when the campaign's billing account does not allow it."
+  # Whether the campaign is serving, in review, not serving or rejected.
+  deliveryStatus:
+    type: enum
+    read: campaign:/deliveryStatus
+    read-only: true
+    values:
+      - { name: serving, wire: SERVING }
+      - { name: inReview, wire: IN_REVIEW }
+      - { name: notServing, wire: NOT_SERVING }
+      - { name: rejected, wire: REJECTED }

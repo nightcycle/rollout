@@ -255,6 +255,78 @@ purchases:
     );
 }
 
+const CAMPAIGN: &str = "# A campaign-like item.
+kind: campaign
+section: campaigns
+label: { from: item:/name }
+list: { op: GET apis/key, items: /items, id: /id }
+read: { main: { op: GET apis/key } }
+create: { op: GET apis/key, body: json, id: /id, spends-money: true }
+update: { main: { op: GET apis/key, body: json } }
+properties:
+  name: { type: string, read: main:/name, write: [create:/name, main:/name] }
+  budget: { type: string, read: main:/budget, scheduled: main:/pending, scheduled-at: main:/when, money: true, write: [create:/budget, main:/budget] }
+  ids: { type: json, add-only: true, read: main:/ids, write: [create:/ids, main:/ids] }
+";
+
+#[test]
+fn spending_add_only_lists_and_scheduled_changes_are_exact() {
+    assert_eq!(section_text(CAMPAIGN), "## `campaigns`
+
+A campaign-like item.
+
+The label is your choice. `rollout import` derives a label from `item` at `/name`, in lower camel case.
+
+`rollout import` can discover items of this kind.
+rollout can create one, but creating it spends money and needs `--allow-spending`.
+Removing one from the project only drops it from state.
+rollout does not manage the order of items.
+
+```yaml
+campaigns:
+  example:
+    name: \"...\"
+    budget: \"...\"
+    ids: []
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `budget` | string |  |  | spends money: a change to it needs `--allow-spending`; Roblox may apply a change later: a value it has queued is no change, and the plan says when it takes effect |
+| `ids` | json |  |  | can only be added to: rollout adds the elements the project lists that Roblox lacks, and never removes one |
+");
+}
+
+#[test]
+fn a_create_that_costs_robux_and_spends_money_names_both_flags() {
+    let both = CAMPAIGN.replace(
+        "spends-money: true",
+        "spends-money: true, costs-robux: true",
+    );
+    let text = section_text(&both);
+    assert!(
+        text.contains("rollout can create one, but creating it can cost Robux and needs `--allow-purchases`, and it spends money and needs `--allow-spending`.
+"),
+        "{text}"
+    );
+}
+
+#[test]
+fn the_example_of_an_add_only_list_is_a_list_whatever_its_default() {
+    let definition = Definition::from_yaml_str(CAMPAIGN).unwrap();
+    let comments = Comments::from_text(CAMPAIGN);
+    let yaml = example(&definition, &comments).unwrap();
+    assert!(
+        yaml.contains(
+            "    ids: []
+"
+        ),
+        "{yaml}"
+    );
+    assert_example(&definition, &yaml);
+}
+
 #[test]
 fn whole_json_values_and_written_together_companions_are_exact() {
     assert_eq!(section_text(WHOLE), "\

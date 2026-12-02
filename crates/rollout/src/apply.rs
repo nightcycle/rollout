@@ -16,8 +16,8 @@ use crate::api::print_warnings;
 use crate::context::{Loaded, load_context, no_environment_message};
 use crate::import::rfc3339_utc;
 use crate::plan::{
-    add_cautions, add_doubts, add_sent_with_doubts, engine_message, error_code, plan_json,
-    print_text, undocumented_properties,
+    add_cautions, add_doubts, add_sent_with_doubts, add_spending, engine_message, error_code,
+    plan_json, print_text, undocumented_properties,
 };
 
 #[derive(Debug, Args)]
@@ -40,6 +40,10 @@ pub struct ApplyArgs {
     /// Permit creates marked as potentially costing Robux.
     #[arg(long)]
     allow_purchases: bool,
+    /// Permit creates and changes that commit money, such as an ad campaign's budget. Separate
+    /// from --allow-purchases, which is for Robux.
+    #[arg(long)]
+    allow_spending: bool,
     /// Print one JSON object on stdout. Requires --yes.
     #[arg(long)]
     json: bool,
@@ -180,6 +184,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     add_doubts(&mut plan_value, &planned, &context.definitions);
     add_cautions(&mut plan_value, &planned, &context.definitions);
     add_sent_with_doubts(&mut plan_value, &planned, &context.definitions);
+    add_spending(&mut plan_value, &planned, &context.definitions);
     print_text(
         &planned,
         environment,
@@ -242,6 +247,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         project_dir: &context.dir,
         options: ApplyOptions {
             allow_purchases: args.allow_purchases,
+            allow_spending: args.allow_spending,
             publish: args.publish,
             written_by: &written_by,
             written_at: &written_at,
@@ -354,6 +360,9 @@ pub(crate) fn print_report(report: &ApplyReport, out: &mut dyn Write) {
         }
         for property in &resource.skipped {
             let _ = writeln!(out, "    skipped: {} - {}", property.name, property.reason);
+        }
+        for note in &resource.notes {
+            let _ = writeln!(out, "    note: {} - {}", note.name, note.text);
         }
         if let Some(error) = &resource.error {
             let _ = writeln!(out, "    error: {error}");

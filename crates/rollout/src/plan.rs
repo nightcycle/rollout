@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use clap::Args;
 use rollout_client::Credentials;
 use rollout_engine::{
-    Action, EngineError, LockSeen, OrderPlan, Origin, Plan, PlanInput, ResourcePlan, Sealing,
-    SentWith,
+    Action, EngineError, LockSeen, MoneyChange, OrderPlan, Origin, Plan, PlanInput, ResourcePlan,
+    Sealing, SentWith,
 };
 use rollout_http::{Clock, Transport};
 use rollout_resources::{Definition, PropertyKind, RemoveDef, sealed_variable};
@@ -146,6 +146,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         add_doubts(&mut value, &plan, &context.definitions);
         add_cautions(&mut value, &plan, &context.definitions);
         add_sent_with_doubts(&mut value, &plan, &context.definitions);
+        add_spending(&mut value, &plan, &context.definitions);
         let text = serde_json::to_string_pretty(&value).unwrap_or_default();
         let _ = writeln!(out, "{text}");
     } else {
@@ -452,6 +453,47 @@ pub(crate) fn add_sent_with_doubts(value: &mut Value, plan: &Plan, definitions: 
     }
 }
 
+/// Whether carrying out a resource's plan would commit money, by its kind's definition.
+fn commits_money(resource: &ResourcePlan, definitions: &[Definition]) -> bool {
+    definitions
+        .iter()
+        .find(|d| d.kind == resource.kind)
+        .is_some_and(|definition| rollout_engine::spends_money(definition, resource))
+}
+
+/// Adds `"spendsMoney": true` to each resource in the `--json` form whose plan would commit money
+/// ("A guard on spending" in `docs/13`). A resource that commits none has no such key.
+pub(crate) fn add_spending(value: &mut Value, plan: &Plan, definitions: &[Definition]) {
+    for (resource, planned) in plan.resources.iter().enumerate() {
+        if !commits_money(planned, definitions) {
+            continue;
+        }
+        if let Some(entry) = value.get_mut("resources").and_then(|r| r.get_mut(resource)) {
+            entry["spendsMoney"] = json!(true);
+        }
+    }
+}
+
+/// The last line of a plan that commits money: how many resources it is, and what apply does about
+/// them. `None` when the plan commits none.
+fn money_line(plan: &Plan, definitions: &[Definition]) -> Option<String> {
+    let count = plan
+        .resources
+        .iter()
+        .filter(|resource| commits_money(resource, definitions))
+        .count();
+    match count {
+        0 => None,
+        1 => Some(
+            "1 resource would commit money; rollout apply skips it unless --allow-spending is given."
+                .to_owned(),
+        ),
+        n => Some(format!(
+            "{n} resources would commit money; rollout apply skips them unless --allow-spending is given."
+        )),
+    }
+}
+
 const DOUBT_NOTE: &str =
     "Some of these writes are in doubt and have not been tried against Roblox; each says why.";
 
@@ -491,7 +533,10 @@ pub(crate) fn print_text(
     );
     let _ = writeln!(out);
     for resource in &plan.resources {
-        if resource.action == Action::None && resource.skipped.is_empty() {
+        if resource.action == Action::None
+            && resource.skipped.is_empty()
+            && resource.notes.is_empty()
+        {
             continue;
         }
         print_resource(resource, definitions, undocumented, out);
@@ -507,6 +552,9 @@ pub(crate) fn print_text(
     }
     if any_doubt(plan, definitions) {
         let _ = writeln!(out, "{DOUBT_NOTE}");
+    }
+    if let Some(line) = money_line(plan, definitions) {
+        let _ = writeln!(out, "{line}");
     }
 }
 
@@ -608,8 +656,29 @@ fn print_resource(
             let _ = writeln!(out, "        caution: {caution}");
         }
     }
+    if let Some(definition) = definition
+        && rollout_engine::spends_money(definition, resource)
+    {
+        let money = rollout_engine::money_changes(definition, resource);
+        for MoneyChange { name, value } in &money {
+            let kind = definition.property(name).map(|p| &p.kind);
+            let _ = writeln!(
+                out,
+                "    spends money: {name} {}",
+                show_whole_value(value, kind)
+            );
+        }
+        // The create commits money by its own mark, with no money property among what it carries.
+        if money.is_empty() {
+            let _ = writeln!(out, "    spends money: creating this commits money");
+        }
+    }
     for skipped in &resource.skipped {
         let _ = writeln!(out, "    ? {}: skipped ({})", skipped.name, skipped.reason);
+    }
+    // What is worth saying of a property that is not a change.
+    for note in &resource.notes {
+        let _ = writeln!(out, "    note: {}: {}", note.name, note.text);
     }
 }
 
@@ -745,6 +814,7 @@ mod json_tests {
                     note: None,
                 }],
                 skipped: vec![],
+                notes: vec![],
                 desired: vec![],
                 live: vec![],
                 defaulted: vec![],
@@ -793,6 +863,7 @@ mod json_tests {
                     name: "(create)".to_owned(),
                     reason: reason.to_owned(),
                 }],
+                notes: vec![],
                 desired: vec![],
                 live: vec![],
                 defaulted: vec![],
@@ -863,6 +934,7 @@ mod order_text_tests {
                 note: Some("the local file changed".to_owned()),
             }],
             skipped: vec![],
+            notes: vec![],
             desired: vec![],
             live: vec![],
             defaulted: vec![],
@@ -1044,6 +1116,7 @@ mod doubt_tests {
             action,
             changes,
             skipped: vec![],
+            notes: vec![],
             desired: vec![],
             live: vec![],
             defaulted: vec![],
@@ -1220,6 +1293,7 @@ mod caution_tests {
             action,
             changes,
             skipped: vec![],
+            notes: vec![],
             desired: vec![],
             live: vec![],
             defaulted: vec![],
@@ -1413,6 +1487,7 @@ mod sent_with_tests {
             action: Action::Update,
             changes,
             skipped: vec![],
+            notes: vec![],
             desired: own(desired),
             live: own(live),
             defaulted: vec![],
@@ -1540,6 +1615,388 @@ mod sent_with_tests {
         assert_eq!(
             value["resources"][0]["changes"][0]["sentWith"],
             json!([{"name": "socialLinks.discord.uri", "value": "https://discord.gg/abc", "from": "project"}])
+        );
+    }
+}
+
+#[cfg(test)]
+mod spending_tests {
+    use rollout_engine::PropertyChange;
+
+    use super::*;
+
+    /// A kind whose create commits money by its own key, and two of whose properties are money.
+    const SPEND: &str = "kind: spend\nsection: spends\nparent: experience\nlabel: { from: 'item:/name' }\nlist: { op: GET x/ID, items: /campaigns, id: /id }\nread:\n  main: { op: GET x/ID }\ncreate: { op: POST x/ID, body: json, id: /id, spends-money: true }\nupdate:\n  main: { op: PATCH x/ID, body: json }\nproperties:\n  name: { type: string, read: 'main:/name', write: ['create:/name', 'main:/name'] }\n  budget.amountMicros: { type: string, read: 'main:/budget/amountMicros', money: true, write: ['create:/budget/amountMicros', 'main:/budget/amountMicros'] }\n  autoReloadAdCreditEnabled: { type: boolean, read: 'main:/autoReload', money: true, write: ['create:/autoReload', 'main:/autoReload'] }\n";
+
+    /// The same kind with a create that says nothing about money.
+    fn quiet() -> String {
+        SPEND.replace(", spends-money: true", "")
+    }
+
+    fn definitions() -> Vec<Definition> {
+        vec![Definition::from_yaml_str(SPEND).unwrap()]
+    }
+
+    fn change(name: &str, from: Option<Value>, to: Value) -> PropertyChange {
+        PropertyChange {
+            name: name.to_owned(),
+            from,
+            to,
+            note: None,
+        }
+    }
+
+    fn resource(address: &str, action: Action, changes: Vec<PropertyChange>) -> ResourcePlan {
+        ResourcePlan {
+            address: address.to_owned(),
+            kind: "spend".to_owned(),
+            id: Some("10".to_owned()),
+            action,
+            changes,
+            skipped: vec![],
+            notes: vec![],
+            desired: vec![],
+            live: vec![],
+            defaulted: vec![],
+            sent_with: vec![],
+            uploads: vec![],
+        }
+    }
+
+    fn plan_of(resources: Vec<ResourcePlan>) -> Plan {
+        Plan {
+            universe: "100".to_owned(),
+            resources,
+            orders: vec![],
+            warnings: Default::default(),
+            contexts: Vec::new(),
+            lock: None,
+        }
+    }
+
+    fn text_with(plan: &Plan, definitions: &[Definition]) -> String {
+        let mut output = Vec::new();
+        print_text(
+            plan,
+            "production",
+            definitions,
+            &Undocumented::new(),
+            &mut output,
+        );
+        String::from_utf8(output).unwrap()
+    }
+
+    fn text(plan: &Plan) -> String {
+        text_with(plan, &definitions())
+    }
+
+    fn json_of(plan: &Plan, definitions: &[Definition]) -> Value {
+        let mut value = plan_json(plan, "production", &Undocumented::new());
+        add_spending(&mut value, plan, definitions);
+        value
+    }
+
+    const HEAD: &str = "rollout plan: production (universe 100)\n\n";
+    const ONE: &str =
+        "1 resource would commit money; rollout apply skips it unless --allow-spending is given.\n";
+
+    fn summer() -> ResourcePlan {
+        resource(
+            "spends.summer",
+            Action::Create,
+            vec![
+                change("name", None, json!("Summer")),
+                change("budget.amountMicros", None, json!("5000000")),
+                change("autoReloadAdCreditEnabled", None, json!(true)),
+            ],
+        )
+    }
+
+    #[test]
+    fn a_create_says_every_money_property_it_carries_with_its_value() {
+        assert_eq!(
+            text(&plan_of(vec![summer()])),
+            format!(
+                "{HEAD}+ spends.summer (create)\n    name: Summer\n    budget.amountMicros: \"5000000\"\n    autoReloadAdCreditEnabled: true\n    spends money: budget.amountMicros \"5000000\"\n    spends money: autoReloadAdCreditEnabled true\n\nPlan: 1 to create.\n{ONE}"
+            )
+        );
+    }
+
+    #[test]
+    fn an_update_says_only_the_money_property_it_changes() {
+        let update = resource(
+            "spends.summer",
+            Action::Update,
+            vec![
+                change("name", Some(json!("Summer")), json!("Autumn")),
+                change(
+                    "budget.amountMicros",
+                    Some(json!("5000000")),
+                    json!("7000000"),
+                ),
+            ],
+        );
+        assert_eq!(
+            text(&plan_of(vec![update])),
+            format!(
+                "{HEAD}~ spends.summer\n    name: Summer \u{2192} Autumn\n    budget.amountMicros: \"5000000\" \u{2192} \"7000000\"\n    spends money: budget.amountMicros \"7000000\"\n\nPlan: 1 to update.\n{ONE}"
+            )
+        );
+    }
+
+    #[test]
+    fn a_change_that_commits_no_money_says_nothing_of_it() {
+        let update = resource(
+            "spends.summer",
+            Action::Update,
+            vec![change("name", Some(json!("Summer")), json!("Autumn"))],
+        );
+        let shown = text(&plan_of(vec![update]));
+        assert_eq!(
+            shown,
+            format!(
+                "{HEAD}~ spends.summer\n    name: Summer \u{2192} Autumn\n\nPlan: 1 to update.\n"
+            )
+        );
+        assert!(!shown.contains("money"), "{shown}");
+    }
+
+    #[test]
+    fn a_create_the_definition_marks_says_so_even_with_no_money_property_in_it() {
+        let create = resource(
+            "spends.summer",
+            Action::Create,
+            vec![change("name", None, json!("Summer"))],
+        );
+        assert_eq!(
+            text(&plan_of(vec![create])),
+            format!(
+                "{HEAD}+ spends.summer (create)\n    name: Summer\n    spends money: creating this commits money\n\nPlan: 1 to create.\n{ONE}"
+            )
+        );
+    }
+
+    #[test]
+    fn a_create_with_no_mark_and_no_money_property_commits_nothing() {
+        let definitions = vec![Definition::from_yaml_str(&quiet()).unwrap()];
+        let create = resource(
+            "spends.summer",
+            Action::Create,
+            vec![change("name", None, json!("Summer"))],
+        );
+        let shown = text_with(&plan_of(vec![create]), &definitions);
+        assert!(!shown.contains("money"), "{shown}");
+    }
+
+    #[test]
+    fn a_replacement_commits_money_as_a_create_does() {
+        let mut replace = resource(
+            "spends.summer",
+            Action::Replace,
+            vec![change("name", Some(json!("Summer")), json!("Autumn"))],
+        );
+        // The new item is made from everything the project sets, the budget among it, though only
+        // the name changed.
+        replace.desired = vec![
+            ("name".to_owned(), json!("Autumn")),
+            ("budget.amountMicros".to_owned(), json!("6000000")),
+        ];
+        let shown = text(&plan_of(vec![replace]));
+        assert!(
+            shown.contains("    spends money: budget.amountMicros \"6000000\"\n"),
+            "{shown}"
+        );
+        assert!(shown.ends_with(ONE), "{shown}");
+    }
+
+    #[test]
+    fn a_removal_and_a_resource_with_no_change_commit_nothing() {
+        let removal = resource("spends.old", Action::Remove, vec![]);
+        let mut skipped = resource("spends.held", Action::None, vec![]);
+        skipped.skipped = vec![rollout_engine::Skipped {
+            name: "(create)".to_owned(),
+            reason: "Roblox requires objective, which the project does not set".to_owned(),
+        }];
+        let plan = plan_of(vec![removal, skipped]);
+        let shown = text(&plan);
+        assert!(!shown.contains("money"), "{shown}");
+        let value = json_of(&plan, &definitions());
+        for entry in value["resources"].as_array().unwrap() {
+            assert!(entry.get("spendsMoney").is_none(), "{entry}");
+        }
+    }
+
+    #[test]
+    fn the_last_line_counts_the_resources_that_would_commit_money() {
+        let mut other = summer();
+        other.address = "spends.autumn".to_owned();
+        let free = resource(
+            "spends.winter",
+            Action::Update,
+            vec![change("name", Some(json!("A")), json!("B"))],
+        );
+        let shown = text(&plan_of(vec![summer(), free, other]));
+        assert!(
+            shown.ends_with(
+                "2 resources would commit money; rollout apply skips them unless --allow-spending is given.\n"
+            ),
+            "{shown}"
+        );
+        // One line, and only that one.
+        assert_eq!(shown.matches("would commit money").count(), 1, "{shown}");
+    }
+
+    #[test]
+    fn the_money_line_comes_after_the_notes_that_follow_the_summary() {
+        // A property in doubt adds its own note after the summary: the money line is still last.
+        let with_doubt = SPEND.replace(
+            "money: true, write: ['create:/autoReload', 'main:/autoReload']",
+            "money: true, doubt: 'It may be refused.', write: ['create:/autoReload', 'main:/autoReload']",
+        );
+        let definitions = vec![Definition::from_yaml_str(&with_doubt).unwrap()];
+        let shown = text_with(&plan_of(vec![summer()]), &definitions);
+        assert!(
+            shown.contains("Some of these writes are in doubt"),
+            "{shown}"
+        );
+        assert!(shown.ends_with(ONE), "{shown}");
+    }
+
+    #[test]
+    fn json_marks_a_resource_that_would_commit_money_and_no_other() {
+        let free = resource(
+            "spends.winter",
+            Action::Update,
+            vec![change("name", Some(json!("A")), json!("B"))],
+        );
+        let value = json_of(&plan_of(vec![summer(), free]), &definitions());
+        assert_eq!(value["resources"][0]["spendsMoney"], json!(true));
+        assert!(value["resources"][1].get("spendsMoney").is_none());
+    }
+}
+
+#[cfg(test)]
+mod notes_tests {
+    use rollout_engine::{Note, PropertyChange};
+
+    use super::*;
+
+    /// A kind with a list Roblox can only add to, and a number it applies later.
+    const LISTED: &str = "kind: listed\nsection: listeds\nlabel: { from: 'item:/name' }\nlist: { op: GET x/ID, items: /campaigns, id: /id }\nread:\n  main: { op: GET x/ID }\nupdate:\n  main: { op: PATCH x/ID, body: json }\nproperties:\n  name: { type: string, read: 'main:/name', write: 'main:/name' }\n  creativeAssetIds: { type: json, add-only: true, read: 'main:/creativeAssetIds', write: 'main:/creativeAssetIds' }\n";
+
+    const HEAD: &str = "rollout plan: production (universe 100)\n\n";
+    const EXTRA: &str = "1 on Roblox not in the project; Roblox cannot remove them";
+
+    fn definitions() -> Vec<Definition> {
+        vec![Definition::from_yaml_str(LISTED).unwrap()]
+    }
+
+    fn resource(action: Action, changes: Vec<PropertyChange>, notes: Vec<Note>) -> ResourcePlan {
+        ResourcePlan {
+            address: "listeds.summer".to_owned(),
+            kind: "listed".to_owned(),
+            id: Some("10".to_owned()),
+            action,
+            changes,
+            skipped: vec![],
+            notes,
+            desired: vec![],
+            live: vec![],
+            defaulted: vec![],
+            sent_with: vec![],
+            uploads: vec![],
+        }
+    }
+
+    fn plan_of(resources: Vec<ResourcePlan>) -> Plan {
+        Plan {
+            universe: "100".to_owned(),
+            resources,
+            orders: vec![],
+            warnings: Default::default(),
+            contexts: Vec::new(),
+            lock: None,
+        }
+    }
+
+    fn text(plan: &Plan) -> String {
+        let mut output = Vec::new();
+        print_text(
+            plan,
+            "production",
+            &definitions(),
+            &Undocumented::new(),
+            &mut output,
+        );
+        String::from_utf8(output).unwrap()
+    }
+
+    fn note(name: &str, text: &str) -> Note {
+        Note {
+            name: name.to_owned(),
+            text: text.to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_note_on_a_resource_with_nothing_to_change_is_printed_and_is_no_change() {
+        let plan = plan_of(vec![resource(
+            Action::None,
+            vec![],
+            vec![note("creativeAssetIds", EXTRA)],
+        )]);
+        assert!(!plan.has_changes());
+        assert_eq!(
+            text(&plan),
+            format!(
+                "{HEAD}~ listeds.summer\n    note: creativeAssetIds: {EXTRA}\n\nPlan: no changes.\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_note_follows_the_changes_and_the_skips_of_its_resource() {
+        let mut update = resource(
+            Action::Update,
+            vec![PropertyChange {
+                name: "creativeAssetIds".to_owned(),
+                from: Some(json!(["111"])),
+                to: json!(["222"]),
+                note: Some(
+                    "adds these to the list on Roblox; it cannot remove an element".to_owned(),
+                ),
+            }],
+            vec![note("creativeAssetIds", EXTRA)],
+        );
+        update.skipped = vec![rollout_engine::Skipped {
+            name: "name".to_owned(),
+            reason: "the live value could not be read".to_owned(),
+        }];
+        assert_eq!(
+            text(&plan_of(vec![update])),
+            format!(
+                "{HEAD}~ listeds.summer\n    creativeAssetIds: [\"111\"] \u{2192} [\"222\"]  (adds these to the list on Roblox; it cannot remove an element)\n    ? name: skipped (the live value could not be read)\n    note: creativeAssetIds: {EXTRA}\n\nPlan: 1 to update. 1 property skipped.\n"
+            )
+        );
+    }
+
+    #[test]
+    fn a_resource_with_no_note_and_nothing_to_say_is_still_left_out() {
+        let plan = plan_of(vec![resource(Action::None, vec![], vec![])]);
+        assert_eq!(text(&plan), format!("{HEAD}Plan: no changes.\n"));
+    }
+
+    #[test]
+    fn json_carries_the_notes_of_each_resource() {
+        let plan = plan_of(vec![resource(
+            Action::None,
+            vec![],
+            vec![note("creativeAssetIds", EXTRA)],
+        )]);
+        let value = plan_json(&plan, "production", &Undocumented::new());
+        assert_eq!(
+            value["resources"][0]["notes"],
+            json!([{"name": "creativeAssetIds", "text": EXTRA}])
         );
     }
 }

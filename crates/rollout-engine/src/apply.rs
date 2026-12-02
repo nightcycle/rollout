@@ -29,8 +29,8 @@ use sha2::{Digest, Sha256};
 
 use crate::companions::{Known, together, unread_names};
 use crate::plan::{
-    Action, LiveFile, LockSeen, OrderPlan, Plan, PlanInput, PlannedUpload, ResourcePlan, Skipped,
-    plan_for_apply,
+    Action, LiveFile, LockSeen, Note, OrderPlan, Plan, PlanInput, PlannedUpload, ResourcePlan,
+    Skipped, plan_for_apply, scheduled_text,
 };
 use crate::reader::{
     ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items, list_read,
@@ -39,6 +39,7 @@ use crate::reader::{
 use crate::seal::{Sealing, not_set_reason, seal};
 
 const PURCHASE_REASON: &str = "creating this can cost Robux; pass --allow-purchases";
+const SPENDING_REASON: &str = "this spends money; pass --allow-spending";
 const PUBLISH_REASON: &str = "needs --publish";
 const CANNOT_WRITE_REASON: &str = "this property cannot be written";
 const UNCONFIRMED_REASON: &str = "written, but the live value did not change";
@@ -88,6 +89,9 @@ const LEASE_ENDED_IN_FLIGHT: &str = "the lease ended while this call was in flig
 pub struct ApplyOptions<'a> {
     /// Permit calls marked `costs-robux`.
     pub allow_purchases: bool,
+    /// Permit calls that commit money: a create marked `spends-money`, and any call that carries a
+    /// property marked `money`. A guard of its own, apart from `allow_purchases`.
+    pub allow_spending: bool,
     /// Permit `raw` uploads, which is how a place file is published. When false, a change that
     /// needs one is skipped with a reason.
     pub publish: bool,
@@ -171,6 +175,9 @@ pub struct ResourceResult {
     pub unconfirmed: Vec<Skipped>,
     /// Not attempted, with the reason.
     pub skipped: Vec<Skipped>,
+    /// Written, and said to be so by something other than the value read back: a change that
+    /// Roblox applies later, whose pending value is what was written.
+    pub notes: Vec<Note>,
     /// Why it failed, when the outcome is `Failed`.
     pub error: Option<String>,
 }
@@ -259,6 +266,7 @@ impl ApplyReport {
                     "written": r.written,
                     "unconfirmed": reasons(&r.unconfirmed),
                     "skipped": reasons(&r.skipped),
+                    "notes": r.notes.iter().map(|n| json!({"name": n.name, "text": n.text})).collect::<Vec<_>>(),
                     "error": r.error,
                 })
             })
@@ -295,6 +303,7 @@ fn unchanged(rp: &ResourcePlan) -> ResourceResult {
         written: Vec::new(),
         unconfirmed: Vec::new(),
         skipped: rp.skipped.clone(),
+        notes: Vec::new(),
         error: None,
     }
 }
@@ -1757,7 +1766,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 return Ok(());
             }
         };
-        let (call, left) = match plan_create(definition, &to_send, &context) {
+        let (mut call, left) = match plan_create(definition, &to_send, &context) {
             Ok(found) => found,
             Err(message) => {
                 fail(result, work, message);
@@ -1765,6 +1774,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
         };
         drop(to_send);
+        // A create that carries `$idempotency` gets a key made from the request: the same create
+        // sent again is one item at Roblox's end, and a changed one is another.
+        if let Err(message) = crate::idempotency::fill(&mut call, self.input.universe, &rp.address)
+        {
+            fail(result, work, message);
+            return Ok(());
+        }
         let (outcome, files, identity) = match self.send(&call).await {
             Sent::Made(outcome, files, identity) => (outcome, files, identity),
             Sent::NotMade(reason) => {
@@ -2369,6 +2385,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         if call.costs_robux && !options.allow_purchases {
             return Sent::NotMade(PURCHASE_REASON.to_owned());
         }
+        // A guard of its own, apart from the one on Robux: a call that commits money is made only
+        // when the run was given `--allow-spending`.
+        if call.spends_money && !options.allow_spending {
+            return Sent::NotMade(SPENDING_REASON.to_owned());
+        }
         // The net under the plan and the contract check: a call that lacks a field Roblox requires
         // is not made, so a bad body is found before anything is sent.
         let missing = missing_required(call, self.client.spec());
@@ -2950,15 +2971,31 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             match compare(property, desired, &observed) {
                 Difference::Same => {}
                 Difference::Changed { from, .. } => {
+                    // The read does not show what was written, but shows it queued: Roblox applies
+                    // this one later. That confirms the write, and the report says when.
+                    if let Some(text) = scheduled_text(
+                        property,
+                        desired,
+                        &sources,
+                        &result.address,
+                        &mut self.warnings,
+                    ) {
+                        result.notes.push(Note {
+                            name: name.clone(),
+                            text,
+                        });
+                        continue;
+                    }
                     let reason = match (from, work.before_write(name)) {
                         // Roblox kept something other than what was written, and other than
                         // what it had: it stored the value in its own form.
                         (Some(stored), Some(before))
-                            if compare(
-                                property,
-                                before.as_ref().unwrap_or(&Value::Null),
-                                &observed,
-                            ) != Difference::Same =>
+                            if !property.add_only
+                                && compare(
+                                    property,
+                                    before.as_ref().unwrap_or(&Value::Null),
+                                    &observed,
+                                ) != Difference::Same =>
                         {
                             format!(
                                 "Roblox stored {}, not what was written; put that in rollout.yml to settle it",

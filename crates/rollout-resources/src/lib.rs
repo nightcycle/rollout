@@ -22,14 +22,19 @@ pub use definition::{
     PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, SourceDef, Verified,
     list_filters_resolve, list_item_matches,
 };
-pub use desired::{Difference, compare, is_variable_name, normalize_desired, sealed_variable};
+pub use desired::{
+    Difference, add_only_extra, compare, is_variable_name, normalize_desired, sealed_variable,
+};
 pub use helpers::{
     ContextValues, FreshValue, ParamContext, context_sources, importing_uses_context,
     labelling_uses_context, listing_uses_context, read_failure, reading_uses_context, reads_item,
     resolve_context, resolve_params, resolve_pointer, resolve_pointer_for, sources_needed,
     suggest_label, to_label, writing_uses_context,
 };
-pub use observe::{Observed, Sources, observe, observe_property, observe_property_origin};
+pub use observe::{
+    Observed, Scheduled, Sources, observe, observe_property, observe_property_origin,
+    observe_scheduled,
+};
 pub use plan::{
     FilePart, ThenCall, ThenField, WaitCall, WriteBody, WriteCall, create_carries_nothing,
     finish_then, fresh_reads, plan_create, plan_order, plan_remove, plan_update,
@@ -41,6 +46,8 @@ pub use writes::{
     BodyKind, FixedValue, OrderDef, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef,
 };
 
+#[cfg(test)]
+mod add_only_tests;
 #[cfg(test)]
 mod asset_tests;
 #[cfg(test)]
@@ -60,6 +67,8 @@ mod forgiveness_sweep_tests;
 #[cfg(test)]
 mod id_selection_tests;
 #[cfg(test)]
+mod idempotency_tests;
+#[cfg(test)]
 mod json_tests;
 #[cfg(test)]
 mod list_body_tests;
@@ -70,7 +79,11 @@ mod order_tests;
 #[cfg(test)]
 mod required_tests;
 #[cfg(test)]
+mod scheduled_tests;
+#[cfg(test)]
 mod sealed_tests;
+#[cfg(test)]
+mod spending_tests;
 #[cfg(test)]
 mod tests;
 
@@ -83,6 +96,8 @@ mod words_tests;
 #[cfg(test)]
 mod write_tests;
 
+#[cfg(test)]
+mod kinds_ads_tests;
 #[cfg(test)]
 mod kinds_asset_metadata_tests;
 #[cfg(test)]

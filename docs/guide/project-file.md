@@ -125,7 +125,7 @@ Changing the setting does not move existing state. Run `rollout state push --env
 
 ## Sections and properties
 
-Each section holds one kind of resource. There are twenty-five built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip in the sandbox on 2026-12-01 as `verified`; the rest remain `documented` or `probed`.
+Each section holds one kind of resource. There are twenty-seven built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip in the sandbox on 2026-12-01 as `verified`; the rest remain `documented` or `probed`.
 
 There are two shapes of section.
 
@@ -236,6 +236,56 @@ The label is the secret's ID on Roblox, as written: letters, digits and undersco
 - **Import** brings each secret's `domain` and no value, and says so: `secrets: values cannot be read; add value: { env: NAME } to create or rewrite one`.
 - **Changing the domain sends the value again.** Roblox refuses a change of domain without the value (seen live on 2026-12-01: `Secret content required`), so a change of `domain` carries `value` too, sealed from its variable and sent with the key's ID. The plan lists it under the change as `value: (sealed, from $DISCORD_WEBHOOK_URL)` with a caution. If the variable holds a different value than before, the secret changes with the domain; if the variable is not set, or the project does not set `value`, the change is skipped and says so.
 
+## Ad campaigns
+
+**An ad campaign spends real money**: a credit card, an invoice or ad credit, not Robux. Read this section before you put one in `rollout.yml`.
+
+- **`rollout apply` refuses to create a campaign, or to raise its budget, unless it is given `--allow-spending`.** Without the flag the change is skipped and says so: `this spends money; pass --allow-spending`. The flag is not `--allow-purchases`, which is for Robux: neither stands for the other. Any other change to the budget, a cut included, and any change to automatic reload of ad credit (`autoReloadAdCreditEnabled`), is refused the same way: rollout holds every change to an amount of money, and does not judge which way it goes. A change to the name, the schedule or the creatives needs no flag, and is not held back by one that does. `rollout plan` takes no flag, and prints what would be committed: under each campaign, a line `spends money: <property> <value>` for each amount it carries, and as its last line how many resources would commit money.
+- **Cancelling a campaign is permanent.** Taking a campaign out of `rollout.yml` cancels it on Roblox, and Roblox does not let a cancelled campaign be run again: any other change to it is refused. The plan prints that under the removal. Cancelling saves money, so it needs no flag.
+- **A campaign whose `startTime` is in the future spends nothing until then.** Roblox queues it as not serving, with the reason `SCHEDULED`. A new campaign goes to review first. Roblox's document says a create must not have a `startTime` in the past, so give a campaign that is not made yet a start that is still ahead when `rollout apply` runs.
+- **A campaign needs creatives when it is created.** They are image assets that already exist on Roblox, named in `creativeAssetIds` (from one to five). Register them first with `adCreatives`: Roblox's document calls registering a creative the step ahead of creating a campaign, and one `rollout apply` registers the `adCreatives` before it creates the `adCampaigns` that name them. Registering a creative commits no money.
+
+Nothing in this section has been run against Roblox. It needs an API key with the scopes `ad.campaign:read` and `ad.campaign:write` (Roblox offers them to a key, but not to one owned by a group), or a cookie, and an ad account for the user: without one Roblox answers every call with `403`, `No ad account is associated with this user`.
+
+```yaml
+adCreatives:
+  "1234567890": {}
+  "1234567891": {}
+
+adCampaigns:
+  summer:
+    name: Summer Sale
+    objective: plays
+    paymentType: creditCard
+    budget:
+      type: daily
+      amountMicros: "5000000"       # micro-USD, as text: five dollars a day
+    schedule:
+      startTime: "2027-06-01T00:00:00Z"
+      durationInDays: 14
+    creativeAssetIds: ["1234567890", "1234567891"]
+    targeting:
+      audienceType: ALL_PLAYERS     # Roblox always reports this one, so write it
+      devices: [PHONE, TABLET]
+```
+
+```
+rollout plan --env production
+rollout apply --env production --yes --allow-spending
+```
+
+- **A creative is named by its asset's ID**, as written: `"1234567890": {}` has nothing to set, since an asset's name, size and review state are Roblox's. Archiving is how one is removed, and Roblox refuses it while an enabled ad uses the asset.
+- **The amount is text.** `amountMicros` is micro-USD in quotes: `"5000000"` is $5.00. Write the quotes: a bare number is refused with its location.
+- **One create is one campaign, even if it is sent twice.** The create carries a key that rollout makes from the experience, the label and everything the create sends. A rerun after a lost answer, once you have cleared the started create (see [State](state.md)), sends the same key, and Roblox gives back the campaign it made, for 24 hours: after that it forgets the key. Change a value and the key changes with it, and a second campaign is made.
+- **What a campaign fixes when it is made** is `objective`, `paymentType`, `billingAccountId`, `budget.type` and `targeting`. A different value in the file later is a skip that says `can only be set when the item is created`. It is never a replacement, since a second campaign would spend again: cancel the campaign and make a new one, by changing its label.
+- **A budget cut is applied by Roblox at the next midnight** in the account's time zone, and until then Roblox still shows the old amount. After you apply a cut, the report says `note: budget.amountMicros - scheduled: takes effect at <time>`, and the next plan says the same instead of offering the cut again. A raise takes effect at once.
+- **Creatives can only be added.** Write each asset ID as text, in quotes, as Roblox returns it. Roblox appends the IDs in `creativeAssetIds` and has no way to take one off. A campaign with more creatives on Roblox than the project lists is no change: the plan says `<n> on Roblox not in the project; Roblox cannot remove them`, once.
+- **A schedule can be changed only before the campaign starts**, by Roblox's document. A change to `schedule.startTime` or `schedule.durationInDays` after that may be refused; the plan says so under the change.
+- **`status` sets `active` or `paused`.** A new campaign cannot be created paused, as far as Roblox's document says, so `status: paused` on a new campaign is written by an update straight after the create. A cancelled campaign reads as `cancelled`, which the project cannot set. **Setting `active` runs or resumes a campaign, which spends its budget, and `--allow-spending` does not hold that back**: the guard holds every change to an amount, whichever way it goes, and a change to `status` is not one. The plan prints a caution under a change to `status`; read it before you apply.
+- **Ads inside a campaign** (pausing one ad, say) are not managed.
+
+A CI job that may create a campaign or change a budget must pass `--allow-spending` itself: see [Continuous deployment](continuous-deployment.md).
+
 ## Removing a resource
 
 When a label is in state but not in your file, plan shows `- address (remove)` and apply removes it. Deleting a whole section from the file removes every label in it. Leaving out the `experience` section removes nothing. It only means nothing is managed there.
@@ -263,6 +313,8 @@ What removal does depends on the kind. This is taken from the `remove` key of ea
 | `configs` | Drops the label from state. The published config and its draft stay on Roblox. |
 | `languages` | Calls Roblox with the cookie to remove the supported language, then drops it from state; seen live for Spanish on 2026-12-01. Whether this also deletes translations is untested: the translation was removed first. |
 | `translations` | Sets `name` and `description` to empty strings. Roblox removed the row live on 2026-12-01, but rollout kept its binding and offered removal again. `rollout state unbind translations.<code> --env <name>` clears the binding. |
+| `adCreatives` | Calls Roblox to archive the creative, then drops it from state. Roblox refuses while an enabled ad uses the asset. Registering the same ID again unarchives it. |
+| `adCampaigns` | Calls Roblox to cancel the campaign, then drops it from state. **Cancelling is permanent**: the campaign cannot be run again, and any other change to it is refused. |
 
 Where it says delete, the item is gone from Roblox. Read the plan's `-` lines before you answer `yes`.
 

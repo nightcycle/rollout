@@ -215,6 +215,7 @@ impl Run {
                 project_dir: &dir,
                 options: ApplyOptions {
                     allow_purchases: self.allow_purchases,
+                    allow_spending: false,
                     publish: false,
                     written_by: "late-renewal",
                     written_at: "2026-12-01T00:00:00Z",

@@ -147,6 +147,64 @@ pub fn observe_property_origin(
     observe_with(property, sources, context, warnings, &mut BTreeSet::new())
 }
 
+/// What Roblox has queued a property to become, and when ("A change Roblox applies later" in
+/// `docs/13`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scheduled {
+    /// The value it is queued to take, in the form `rollout.yml` uses.
+    pub value: Value,
+    /// When it takes effect, as Roblox gave it, if the property says where to read that.
+    pub at: Option<String>,
+}
+
+/// What a property is queued to become: the value at its `scheduled` pointer, with the time at
+/// `scheduled-at`. `None` when the property has no `scheduled` key, when Roblox reports nothing
+/// queued (the field is missing or null, which is how it says so and is no warning), or when what
+/// it reports cannot be read as the property's value (with a warning).
+pub fn observe_scheduled(
+    property: &PropertyDef,
+    sources: &Sources,
+    context: &str,
+    warnings: &mut Warnings,
+) -> Option<Scheduled> {
+    let reference = property.scheduled.as_ref()?;
+    // Read as the property is read, but from where Roblox reports the queued value, which it leaves
+    // out while nothing is queued: a missing field is then nothing queued, and not unknown.
+    let probe = |kind: &PropertyKind, reference: &ReadRef| {
+        let mut probe = property.clone();
+        probe.kind = kind.clone();
+        probe.read = vec![reference.clone()];
+        probe.default = None;
+        probe.omitted_when_unset = true;
+        probe.omitted_at = None;
+        probe.each = None;
+        probe
+    };
+    let value = match observe_property(
+        "scheduled",
+        &probe(&property.kind, reference),
+        sources,
+        context,
+        warnings,
+    ) {
+        Observed::Known(value) if !value.is_null() => value,
+        _ => return None,
+    };
+    let at = property.scheduled_at.as_ref().and_then(|reference| {
+        match observe_property(
+            "scheduled-at",
+            &probe(&PropertyKind::String, reference),
+            sources,
+            context,
+            warnings,
+        ) {
+            Observed::Known(Value::String(text)) => Some(text),
+            _ => None,
+        }
+    });
+    Some(Scheduled { value, at })
+}
+
 fn readable(property: &PropertyDef) -> bool {
     !property.read.is_empty() || matches!(property.kind, PropertyKind::Flags { .. })
 }

@@ -241,8 +241,16 @@ fn lifecycle(definition: &Definition, comments: &Comments) -> Result<String, Str
         "`rollout import` cannot discover items of this kind.".to_owned()
     }];
     lines.push(match &definition.create {
+        Some(create) if create.costs_robux && create.spends_money => {
+            "rollout can create one, but creating it can cost Robux and needs `--allow-purchases`, and it spends money and needs `--allow-spending`."
+                .to_owned()
+        }
         Some(create) if create.costs_robux => {
             "rollout can create one, but creating it can cost Robux and needs `--allow-purchases`."
+                .to_owned()
+        }
+        Some(create) if create.spends_money => {
+            "rollout can create one, but creating it spends money and needs `--allow-spending`."
                 .to_owned()
         }
         Some(_) => "rollout can create one.".to_owned(),
@@ -335,6 +343,15 @@ fn notes(
             code_names(companions.iter().map(String::as_str))
         ));
     }
+    if property.money {
+        notes.push("spends money: a change to it needs `--allow-spending`".to_owned());
+    }
+    if property.add_only {
+        notes.push("can only be added to: rollout adds the elements the project lists that Roblox lacks, and never removes one".to_owned());
+    }
+    if property.scheduled.is_some() {
+        notes.push("Roblox may apply a change later: a value it has queued is no change, and the plan says when it takes effect".to_owned());
+    }
     if property.omitted_when_unset || property.omitted_at.is_some() {
         notes.push("Roblox leaves it out while unset".to_owned());
     }
@@ -347,7 +364,8 @@ fn notes(
     if let Some(caution) = &property.caution {
         notes.push(format!("caution: {caution}"));
     }
-    if matches!(property.kind, PropertyKind::Json) {
+    // A list that can only be added to is compared as "contains", and has said so above.
+    if matches!(property.kind, PropertyKind::Json) && !property.add_only {
         notes
             .push("a whole value: lists and maps are compared and written as one piece".to_owned());
     }
@@ -452,7 +470,11 @@ fn sample(property: &PropertyDef) -> Result<Value, String> {
             "assets/example.{}",
             extension.as_deref().unwrap_or("bin")
         )),
-        PropertyKind::Json if property.default.as_ref().is_some_and(Value::is_array) => json!([]),
+        PropertyKind::Json
+            if property.add_only || property.default.as_ref().is_some_and(Value::is_array) =>
+        {
+            json!([])
+        }
         PropertyKind::Json => json!({}),
         PropertyKind::Sealed { .. } => json!({ "env": "SECRET_VALUE" }),
     })

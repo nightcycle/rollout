@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-25 kinds, 203 properties: 124 documented, 24 probed, 55 verified, 5 in doubt.
+27 kinds, 222 properties: 143 documented, 24 probed, 55 verified, 10 in doubt.
 
 #### `experience`
 
@@ -423,6 +423,39 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 | `displayDescription` | string | ❌ | ✅ | ❌ | documented |
 | `allThumbnailsCreated` | boolean | ❌ | ✅ | ❌ | documented |
 
+#### `adCreatives`
+
+Can be listed and created. rollout cannot update one. Removing one calls Roblox, then drops it from state.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `assetName` | string | ❌ | ✅ | ❌ | documented |
+| `moderationStatus` | enum | ❌ | ✅ | ❌ | documented |
+| `width` | integer | ❌ | ✅ | ❌ | documented |
+| `height` | integer | ❌ | ✅ | ❌ | documented |
+| `source` | enum | ❌ | ✅ | ❌ | documented |
+
+#### `adCampaigns`
+
+Can be listed, created and updated. Creating one spends money and needs `--allow-spending`. Removing one calls Roblox, then drops it from state.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `name` | string | ✅ | ✅ | ✅ | documented |
+| `objective` | enum | ✅ | ✅ | ✅ (at creation) | documented |
+| `paymentType` | enum | ✅ | ✅ | ✅ (at creation) | documented |
+| `billingAccountId` | string | ✅ | ✅ | ✅ (at creation) | documented |
+| `budget.type` | enum | ✅ | ✅ | ✅ (at creation) | documented |
+| `budget.amountMicros` | string | ✅ | ✅ | ✅ | documented |
+| `schedule.startTime` | time | ✅ | ✅ | ✅ | documented, in doubt |
+| `schedule.durationInDays` | integer | ✅ | ✅ | ✅ | documented, in doubt |
+| `status` | enum | ✅ | ✅ | ✅ | documented, in doubt |
+| `autoReloadAdCreditEnabled` | boolean | ✅ | ✅ | ✅ | documented |
+| `creativeAssetIds` | json | ✅ | ✅ | ✅ | documented |
+| `targeting` | json | ✅ | ✅ | ✅ (at creation) | documented, in doubt |
+| `video.source` | enum | ✅ | ✅ | ✅ | documented, in doubt |
+| `deliveryStatus` | enum | ❌ | ✅ | ❌ | documented |
+
 **Write-only.** `secrets.value` is sealed: Roblox never returns the value, so it is never read, compared or imported. It is encrypted with the experience's public key and sent when the item is created, and afterwards only when `--rewrite` names it.
 
 **In doubt.**
@@ -432,6 +465,11 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 - `assets.file`: Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.
 - `assets.published`: Roblox's document describes `published` as whether to publish the version a request creates, and says to set it to true when a Place's content is updated; it does not say that a request which changes no content publishes the current revision, or that false withdraws it.
 - `groupEvents.groupId`: Roblox's document says a create without groupId is hosted by the authenticated user, and gives for a create the error `Caller lacks permission or quota is exhausted`; it does not say what permission in the group the caller needs, or whether an API key can host an event for a group.
+- `adCampaigns.schedule.startTime`: Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused.
+- `adCampaigns.schedule.durationInDays`: Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused.
+- `adCampaigns.status`: The spec does not say a campaign can be created paused, so a status set for a new campaign is an update straight after the create, and Roblox's document says any other edit to a cancelled campaign is refused.
+- `adCampaigns.targeting`: Roblox's update schema lists targeting, but its prose says targeting is fixed after creation and a request that includes it returns 400, so rollout writes it only when the campaign is created.
+- `adCampaigns.video.source`: Roblox's document says a request with video returns 400 when the campaign's billing account does not allow it.
 
 <!-- coverage:end -->
 

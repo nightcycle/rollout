@@ -10,8 +10,9 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::Warnings;
 use rollout_resources::{
     ContextValues, Definition, Difference, Observed, ParamContext, PropertyDef, PropertyKind,
-    Sources, compare, listing_uses_context, missing_required, normalize_desired, observe_property,
-    reading_uses_context, reads_item, sealed_variable, sources_needed,
+    Sources, add_only_extra, compare, listing_uses_context, missing_required, normalize_desired,
+    observe_property, observe_scheduled, reading_uses_context, reads_item, sealed_variable,
+    sources_needed,
 };
 use rollout_state::{ResourceState, State, StateStore, StoreError};
 use serde_json::{Map, Value, json};
@@ -118,6 +119,9 @@ pub struct ResourcePlan {
     pub action: Action,
     pub changes: Vec<PropertyChange>,
     pub skipped: Vec<Skipped>,
+    /// What is worth saying of a property that is not a change: a list Roblox cannot remove from
+    /// holds more than the project lists, or a change takes effect later.
+    pub notes: Vec<Note>,
     /// Every value the project sets for this resource, changed or not, normalized. Apply needs
     /// the unchanged ones when a write must carry them along. Not part of the JSON output.
     pub desired: Vec<(String, Value)>,
@@ -201,6 +205,14 @@ pub struct Skipped {
     pub reason: String,
 }
 
+/// Something worth saying about a property that is neither a change nor a skip: Roblox has
+/// elements of an add-only list that the project does not list, or applies a change later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub name: String,
+    pub text: String,
+}
+
 impl Plan {
     /// Whether any resource would be created, replaced, updated or removed, or any section's
     /// order written.
@@ -230,6 +242,10 @@ impl Plan {
                     "skipped": r.skipped.iter().map(|s| json!({
                         "name": s.name,
                         "reason": s.reason,
+                    })).collect::<Vec<_>>(),
+                    "notes": r.notes.iter().map(|n| json!({
+                        "name": n.name,
+                        "text": n.text,
                     })).collect::<Vec<_>>(),
                 })
             })
@@ -284,6 +300,52 @@ fn sent_with_json(resource: &ResourcePlan, change: usize) -> Value {
     )
 }
 
+/// A property whose value a plan would commit money to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoneyChange<'a> {
+    pub name: &'a str,
+    pub value: &'a Value,
+}
+
+/// The properties of a resource's plan that commit money ("A guard on spending" in `docs/13`): the
+/// ones its definition marks `money`, among what would be created or changed. A create carries
+/// every property the project sets, and so does a replacement, which makes a new item; an update
+/// carries only the ones that change. A resource that would do nothing, or only be removed, commits
+/// none.
+pub fn money_changes<'a>(
+    definition: &Definition,
+    resource: &'a ResourcePlan,
+) -> Vec<MoneyChange<'a>> {
+    let is_money = |name: &str| definition.property(name).is_some_and(|p| p.money);
+    match resource.action {
+        Action::Create | Action::Update => resource
+            .changes
+            .iter()
+            .filter(|change| is_money(&change.name))
+            .map(|change| MoneyChange {
+                name: &change.name,
+                value: &change.to,
+            })
+            .collect(),
+        Action::Replace => resource
+            .desired
+            .iter()
+            .filter(|(name, _)| is_money(name))
+            .map(|(name, value)| MoneyChange { name, value })
+            .collect(),
+        Action::None | Action::Remove => Vec::new(),
+    }
+}
+
+/// Whether carrying out this resource's plan would commit money: its create is marked
+/// `spends-money`, or it carries a property marked `money`. Apply skips such a resource unless it
+/// is given `--allow-spending`.
+pub fn spends_money(definition: &Definition, resource: &ResourcePlan) -> bool {
+    let creates = matches!(resource.action, Action::Create | Action::Replace)
+        && definition.create.as_ref().is_some_and(|c| c.spends_money);
+    creates || !money_changes(definition, resource).is_empty()
+}
+
 /// Lower-case hex SHA-256 of a file's contents.
 pub fn file_sha256(path: &Path) -> Result<String, EngineError> {
     let bytes = std::fs::read(path).map_err(|e| EngineError::File {
@@ -321,6 +383,29 @@ fn nearest_property<'a>(definition: &'a Definition, name: &str) -> Option<&'a st
         .filter(|(d, n)| *d <= (n.chars().count().max(name.chars().count()) / 3).max(2))
         .map(|(_, n)| n)
 }
+
+/// What to say of a value the project asks for that Roblox has queued but not applied: when the
+/// property's `scheduled` value is the project's, the change is made, and this says when it takes
+/// effect. `None` when nothing is queued, or what is queued is something else.
+pub(crate) fn scheduled_text(
+    property: &PropertyDef,
+    desired: &Value,
+    sources: &Sources,
+    context: &str,
+    warnings: &mut Warnings,
+) -> Option<String> {
+    let queued = observe_scheduled(property, sources, context, warnings)?;
+    if compare(property, desired, &Observed::Known(queued.value)) != Difference::Same {
+        return None;
+    }
+    Some(match queued.at {
+        Some(at) => format!("scheduled: takes effect at {at}"),
+        None => "scheduled: takes effect later".to_owned(),
+    })
+}
+
+/// What the plan says of a change to an add-only list: it adds these elements, and no more.
+const ADD_ONLY_NOTE: &str = "adds these to the list on Roblox; it cannot remove an element";
 
 /// What a project file that sets `extra` is told.
 const EXTRA_MESSAGE: &str = "rollout has no pass-through fields. To use a field rollout does not know, add it as a property in a patch file under patches/ (see docs/guide/when-roblox-changes.md).";
@@ -670,6 +755,7 @@ async fn plan_existing<T: Transport, C: Clock>(
 
     let mut changes = Vec::new();
     let mut skipped = Vec::new();
+    let mut notes: Vec<Note> = Vec::new();
     for (name, value) in desired {
         let Some(property) = definition.property(name) else {
             continue;
@@ -720,14 +806,37 @@ async fn plan_existing<T: Transport, C: Clock>(
             }
             continue;
         }
+        // What Roblox holds of an add-only list that the project does not list is no change, since
+        // Roblox cannot remove it: it is said once for the property.
+        if property.add_only {
+            let extra = add_only_extra(value, &observed);
+            if extra > 0 {
+                notes.push(Note {
+                    name: name.clone(),
+                    text: format!(
+                        "{extra} on Roblox not in the project; Roblox cannot remove them"
+                    ),
+                });
+            }
+        }
         match compare(property, value, &observed) {
             Difference::Same => {}
-            Difference::Changed { from, to } => changes.push(PropertyChange {
-                name: name.clone(),
-                from,
-                to,
-                note: None,
-            }),
+            // Roblox applies some changes later and reports the value it has queued: when that is
+            // the project's, the change is made, and the plan says when it takes effect.
+            Difference::Changed { from, to } => {
+                match scheduled_text(property, value, &sources, address, warnings) {
+                    Some(text) => notes.push(Note {
+                        name: name.clone(),
+                        text,
+                    }),
+                    None => changes.push(PropertyChange {
+                        name: name.clone(),
+                        from,
+                        to,
+                        note: property.add_only.then(|| ADD_ONLY_NOTE.to_owned()),
+                    }),
+                }
+            }
             Difference::Unknown => skipped.push(Skipped {
                 name: name.clone(),
                 reason: unknown_reason(property, &sources),
@@ -881,6 +990,7 @@ async fn plan_existing<T: Transport, C: Clock>(
         action,
         changes,
         skipped,
+        notes,
         desired: desired.clone(),
         live,
         defaulted,
@@ -1078,6 +1188,7 @@ fn skipped_resource(
         action: Action::None,
         changes: Vec::new(),
         skipped,
+        notes: Vec::new(),
         desired: desired.clone(),
         live: Vec::new(),
         defaulted: Vec::new(),
@@ -1238,6 +1349,7 @@ fn plan_create<T: Transport, C: Clock>(
         action: Action::Create,
         changes,
         skipped: Vec::new(),
+        notes: Vec::new(),
         desired: desired.clone(),
         live: Vec::new(),
         defaulted: Vec::new(),
@@ -1592,6 +1704,7 @@ pub async fn plan_with<T: Transport, C: Clock>(
                 action: Action::Remove,
                 changes: Vec::new(),
                 skipped: Vec::new(),
+                notes: Vec::new(),
                 desired: Vec::new(),
                 live: Vec::new(),
                 defaulted: Vec::new(),
@@ -1743,6 +1856,7 @@ async fn plan_named<T: Transport, C: Clock>(
                 definition.kind
             ),
         }],
+        notes: Vec::new(),
         desired: desired.clone(),
         live: Vec::new(),
         defaulted: Vec::new(),

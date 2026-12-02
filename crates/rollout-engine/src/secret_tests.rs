@@ -216,6 +216,7 @@ fn apply_input<'a>(env: &'a Env, sections: &'a Map<String, Value>) -> ApplyInput
         project_dir: &env.dir,
         options: ApplyOptions {
             allow_purchases: false,
+            allow_spending: false,
             publish: false,
             written_by: "test",
             written_at: "2026-12-01T00:00:00Z",

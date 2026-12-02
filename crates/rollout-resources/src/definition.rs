@@ -128,6 +128,8 @@ pub enum ParamValue {
     /// `$read.<source>:/pointer`, in a write: a value read from one of the item's own sources
     /// just before the call is made.
     Read(ReadRef),
+    /// `$idempotency`, in a create's `fixed`: a UUID the engine makes from the request.
+    Idempotency,
 }
 
 /// Which of the expressions that are not allowed everywhere a place accepts.
@@ -135,6 +137,9 @@ pub enum ParamValue {
 pub(crate) struct Expressions {
     pub(crate) response: bool,
     pub(crate) read: bool,
+    /// `$idempotency`: only in the `fixed` of a write call, where the contract check says that only
+    /// a create's is allowed.
+    pub(crate) idempotency: bool,
 }
 
 /// `main:/name`. `source` is `item` or a name under `read`.
@@ -179,6 +184,19 @@ pub struct PropertyDef {
     pub caution: Option<String>,
     /// Other properties that must travel in the same call whenever this one is written.
     pub sent_with: Vec<String>,
+    /// Changing this property commits money (a budget, an automatic reload of credit): the call
+    /// that carries it is skipped unless `--allow-spending` is given.
+    pub money: bool,
+    /// The value is a list that Roblox can only add to ("A list that can only be added to" in
+    /// `docs/13`): the project's list is compared as "the live list contains every element it
+    /// lists", and a write sends only the elements the live list lacks.
+    pub add_only: bool,
+    /// Where Roblox reports the value this property is queued to take, when a change to it takes
+    /// effect later ("A change Roblox applies later" in `docs/13`). Read from a source the property
+    /// reads from.
+    pub scheduled: Option<ReadRef>,
+    /// Where Roblox reports the time that queued change takes effect, read as text.
+    pub scheduled_at: Option<ReadRef>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -612,6 +630,14 @@ pub(crate) fn parse_param_value_with(
                     parse_response(other, loc)?
                 } else if allow.read && other.starts_with("$read") {
                     parse_read(other, loc)?
+                } else if other == "$idempotency" {
+                    if !allow.idempotency {
+                        return invalid(
+                            loc,
+                            "`$idempotency` is only allowed in a create's `fixed`",
+                        );
+                    }
+                    ParamValue::Idempotency
                 } else {
                     return invalid(
                         loc,
@@ -1193,6 +1219,14 @@ fn parse_property(
     let caution = o.string("caution")?;
     let sent_with_loc = o.at("sent-with");
     let sent_with_value = o.raw("sent-with");
+    let money_loc = o.at("money");
+    let money = o.boolean("money")?.unwrap_or(false);
+    let add_only_loc = o.at("add-only");
+    let add_only = o.boolean("add-only")?.unwrap_or(false);
+    let scheduled_loc = o.at("scheduled");
+    let scheduled_value = o.raw("scheduled");
+    let scheduled_at_loc = o.at("scheduled-at");
+    let scheduled_at_value = o.raw("scheduled-at");
 
     let mut flag_writes = Vec::new();
     let mut each: Option<String> = None;
@@ -1377,6 +1411,79 @@ fn parse_property(
             "a caution is about a write, and this property has none",
         );
     }
+    if money && write.is_empty() && write_when.is_empty() && flag_writes.is_empty() {
+        return invalid(
+            money_loc,
+            "`money` is about a write, and this property has none",
+        );
+    }
+    let scheduled = scheduled_value
+        .map(|v| read_ref_value(v, &scheduled_loc, true))
+        .transpose()?;
+    let scheduled_at = scheduled_at_value
+        .map(|v| read_ref_value(v, &scheduled_at_loc, true))
+        .transpose()?;
+    if let Some(reference) = &scheduled {
+        if read.is_empty() {
+            return invalid(
+                scheduled_loc,
+                "`scheduled` is about a read, and this property has none",
+            );
+        }
+        if matches!(kind, PropertyKind::File { .. }) {
+            return invalid(
+                scheduled_loc,
+                "a file's identity is not something Roblox schedules",
+            );
+        }
+        forbid_id_in_singleton(&reference.pointer, &scheduled_loc, singleton)?;
+    }
+    match (&scheduled, &scheduled_at) {
+        (None, Some(_)) => {
+            return invalid(scheduled_at_loc, "`scheduled-at` needs `scheduled`");
+        }
+        (_, Some(reference)) => {
+            forbid_id_in_singleton(&reference.pointer, &scheduled_at_loc, singleton)?;
+        }
+        _ => {}
+    }
+    // What is queued is reported by a source the property is read from, so that one read has it.
+    for (key, reference, here) in [
+        ("scheduled", &scheduled, &scheduled_loc),
+        ("scheduled-at", &scheduled_at, &scheduled_at_loc),
+    ] {
+        if let Some(reference) = reference
+            && !read.iter().any(|r| r.source == reference.source)
+        {
+            return invalid(
+                here.clone(),
+                format!(
+                    "`{key}` reads from `{}`, which is not a source this property reads",
+                    reference.source
+                ),
+            );
+        }
+    }
+    if add_only {
+        if !matches!(kind, PropertyKind::Json) {
+            return invalid(
+                add_only_loc,
+                "`add-only` is only allowed on a `json` property",
+            );
+        }
+        if write.is_empty() && write_when.is_empty() {
+            return invalid(
+                add_only_loc,
+                "`add-only` is about a write, and this property has none",
+            );
+        }
+        if default.is_some() {
+            return invalid(
+                default_key_loc,
+                "an add-only list has no default: a list Roblox leaves out reads as empty",
+            );
+        }
+    }
     let sent_with = match sent_with_value {
         None => Vec::new(),
         Some(v) => parse_sent_with(v, &sent_with_loc)?,
@@ -1438,6 +1545,10 @@ fn parse_property(
         doubt,
         caution,
         sent_with,
+        money,
+        add_only,
+        scheduled,
+        scheduled_at,
     };
     if let Some(default) = default {
         let default_loc = join(loc, "default");

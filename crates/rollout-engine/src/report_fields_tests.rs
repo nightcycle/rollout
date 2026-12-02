@@ -151,6 +151,7 @@ async fn run_apply(env: &Env, definitions: &[Definition], project: Value, state:
         project_dir: &env.dir,
         options: ApplyOptions {
             allow_purchases: false,
+            allow_spending: false,
             publish: false,
             written_by: "test",
             written_at: "2026-12-01T00:00:00Z",

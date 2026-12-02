@@ -112,6 +112,10 @@ pub fn normalize_desired(
                 found(other)
             )),
         },
+        PropertyKind::Json if property.add_only && !value.is_array() => Err(format!(
+            "expected a list, which Roblox can only add to; found {}",
+            found(value)
+        )),
         PropertyKind::Json => Ok(canonical_json(value)),
         PropertyKind::Sealed { .. } => normalize_sealed(value),
         PropertyKind::Enum { values } => {
@@ -219,6 +223,45 @@ pub fn sealed_variable(value: &Value) -> Option<&str> {
         .filter(|name| is_variable_name(name))
 }
 
+/// How many elements of the live list an add-only property's desired list does not list: what
+/// Roblox holds that the project leaves out, and that Roblox cannot remove. Zero when either side
+/// is not a list.
+pub fn add_only_extra(desired: &Value, observed: &Observed) -> usize {
+    let (Value::Array(wanted), Observed::Known(Value::Array(live))) = (desired, observed) else {
+        return 0;
+    };
+    live.iter()
+        .filter(|item| !wanted.iter().any(|w| value_eq(w, item)))
+        .count()
+}
+
+/// An add-only list is the same when the live list contains every element the project lists, and
+/// otherwise changes by the elements the live list lacks: the ones a write sends. A list Roblox
+/// leaves out reads as empty; one it cannot read, or that is not a list, is unknown.
+fn compare_add_only(wanted: &[Value], observed: &Observed) -> Difference {
+    let (live, items): (Option<&Value>, &[Value]) = match observed {
+        Observed::Unknown => return Difference::Unknown,
+        Observed::Absent | Observed::Known(Value::Null) => (None, &[]),
+        Observed::Known(list @ Value::Array(items)) => (Some(list), items.as_slice()),
+        Observed::Known(_) => return Difference::Unknown,
+    };
+    let mut missing: Vec<Value> = Vec::new();
+    for item in wanted {
+        let held = items.iter().any(|have| value_eq(have, item));
+        if !held && !missing.iter().any(|m| value_eq(m, item)) {
+            missing.push(item.clone());
+        }
+    }
+    if missing.is_empty() {
+        Difference::Same
+    } else {
+        Difference::Changed {
+            from: live.cloned(),
+            to: Value::Array(missing),
+        }
+    }
+}
+
 /// The result of comparing a desired value with a live one.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Difference {
@@ -263,6 +306,11 @@ pub fn compare(property: &PropertyDef, desired: &Value, observed: &Observed) -> 
         PropertyKind::File { .. } | PropertyKind::Sealed { .. }
     ) {
         return Difference::Unknown;
+    }
+    if property.add_only
+        && let Value::Array(wanted) = desired
+    {
+        return compare_add_only(wanted, observed);
     }
     let live = match observed {
         Observed::Unknown => return Difference::Unknown,

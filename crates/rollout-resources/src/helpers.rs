@@ -60,6 +60,11 @@ pub fn resolve_params(
                     "$response:{pointer} is only available in a follow-up call (parameter `{name}`)"
                 ));
             }
+            ParamValue::Idempotency => {
+                return Err(format!(
+                    "$idempotency is made from a JSON body, so it needs a create with `body: json` (parameter `{name}`)"
+                ));
+            }
         };
         out.insert(name.clone(), resolved);
     }

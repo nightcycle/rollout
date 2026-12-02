@@ -870,6 +870,79 @@ groupEvents:
 | `displayDescription` | string |  |  | read-only |
 | `allThumbnailsCreated` | boolean |  |  | read-only |
 
+## `adCreatives`
+
+An image asset registered as a creative for the experience's ads, in the ads account's library.
+
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `1234567890`.
+
+`rollout import` can discover items of this kind.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`PATCH apis/ads-management/v1/creatives/{id}`), then drops it from state. Roblox's document says archiving a creative returns 409 if an enabled ad uses the asset; pause or archive that ad first.
+rollout does not manage the order of items.
+
+```yaml
+adCreatives:
+  1234567890: {}
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `assetName` | string |  |  | read-only |
+| `moderationStatus` | enum | `pendingReview`, `approved`, `rejected` |  | read-only |
+| `width` | integer |  |  | read-only; Roblox leaves it out while unset |
+| `height` | integer |  |  | read-only; Roblox leaves it out while unset |
+| `source` | enum | `upload`, `inHouseGenAi` |  | read-only |
+
+## `adCampaigns`
+
+An ad campaign that advertises the experience. It spends real money, so `rollout apply` creates one, or changes its budget, only when it is given `--allow-spending`.
+
+The label is your choice. `rollout import` derives a label from `item` at `/name`, in lower camel case.
+
+`rollout import` can discover items of this kind.
+rollout can create one, but creating it spends money and needs `--allow-spending`.
+Removing one from the project calls Roblox to remove it (`PATCH apis/ads-management/v1/campaigns/{id}`), then drops it from state. Roblox's document says cancelling a campaign is permanent: any other edit to a cancelled campaign is refused, so it cannot be undone.
+rollout does not manage the order of items.
+
+```yaml
+adCampaigns:
+  example:
+    name: "..."
+    objective: plays
+    paymentType: creditCard
+    billingAccountId: "..."
+    budget:
+      type: daily
+      amountMicros: "..."
+    schedule:
+      startTime: "2026-01-01T00:00:00Z"
+      durationInDays: 1
+    status: active
+    autoReloadAdCreditEnabled: true
+    creativeAssetIds: []
+    targeting: {}
+    video:
+      source: imageOnly
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `name` | string |  |  |  |
+| `objective` | enum | `plays`, `engagement`, `robuxSpend`, `awareness` (read-only), `reach` (read-only), `videoViews` (read-only), `highValueAction` (read-only) |  | set at creation only |
+| `paymentType` | enum | `creditCard`, `adsCredit`, `invoice` |  | set at creation only |
+| `billingAccountId` | string |  |  | set at creation only |
+| `budget.type` | enum | `daily`, `lifetime` |  | set at creation only |
+| `budget.amountMicros` | string |  |  | spends money: a change to it needs `--allow-spending`; Roblox may apply a change later: a value it has queued is no change, and the plan says when it takes effect; caution: Roblox's document says a budget increase takes effect at once, and a decrease on a running campaign is applied at the next midnight in the account's time zone. |
+| `schedule.startTime` | time |  |  | in doubt: Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused. |
+| `schedule.durationInDays` | integer |  |  | in doubt: Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused. |
+| `status` | enum | `active`, `paused`, `cancelled` (read-only) |  | in doubt: The spec does not say a campaign can be created paused, so a status set for a new campaign is an update straight after the create, and Roblox's document says any other edit to a cancelled campaign is refused.; caution: Roblox's document says setting the status to ACTIVE runs or resumes the campaign, which raises its spend, and that only the campaign's owner may do so on another user's campaign. |
+| `autoReloadAdCreditEnabled` | boolean |  |  | spends money: a change to it needs `--allow-spending`; caution: Roblox's document says ad credit is reloaded automatically when it runs low. |
+| `creativeAssetIds` | json |  |  | can only be added to: rollout adds the elements the project lists that Roblox lacks, and never removes one |
+| `targeting` | json |  |  | set at creation only; in doubt: Roblox's update schema lists targeting, but its prose says targeting is fixed after creation and a request that includes it returns 400, so rollout writes it only when the campaign is created.; a whole value: lists and maps are compared and written as one piece |
+| `video.source` | enum | `imageOnly`, `previewVideo` |  | Roblox leaves it out while unset; in doubt: Roblox's document says a request with video returns 400 when the campaign's billing account does not allow it. |
+| `deliveryStatus` | enum | `serving`, `inReview`, `notServing`, `rejected` |  | read-only |
+
 ## Not in this page
 
 What has been proven live is in the [README coverage table](../../README.md#what-rollout-implements-today).

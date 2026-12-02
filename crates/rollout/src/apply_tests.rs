@@ -981,6 +981,7 @@ fn report_formats_every_outcome_and_partial_failure() {
         written: vec![],
         unconfirmed: vec![],
         skipped: vec![],
+        notes: vec![],
         error: None,
     };
     let mut created = resource("passes.vip", Outcome::Created);
@@ -1014,6 +1015,46 @@ fn report_formats_every_outcome_and_partial_failure() {
     assert_eq!(
         String::from_utf8(out).unwrap(),
         "passes.vip: created (id 123456)\n    wrote: name, price, icon\n    unconfirmed: icon - uploaded, but its new identity could not be read\n    skipped: trial - this property cannot be written\nplaces.start: failed\n    wrote: name\n    error: PATCH apis/cloud/v2/example: HTTP 500: failed\npasses.old: removed\npasses.skipped: skipped\nApply complete: 1 created, 0 replaced, 0 updated, 1 removed, 1 skipped, 1 failed.\nSome values could not be confirmed. Run rollout plan to see what differs.\n"
+    );
+}
+
+#[test]
+fn the_report_prints_the_notes_of_a_resource_below_what_was_written() {
+    use rollout_engine::{ApplyReport, Note, Outcome, ResourceResult};
+    let report = ApplyReport {
+        resources: vec![ResourceResult {
+            address: "adCampaigns.summer".to_owned(),
+            kind: "adCampaign".to_owned(),
+            id: Some("555".to_owned()),
+            outcome: Outcome::Updated,
+            written: vec!["budget.amountMicros".to_owned()],
+            unconfirmed: vec![],
+            skipped: vec![],
+            notes: vec![Note {
+                name: "budget.amountMicros".to_owned(),
+                text: "scheduled: takes effect at 2026-12-02T08:00:00Z".to_owned(),
+            }],
+            error: None,
+        }],
+        orders: vec![],
+        warnings: rollout_lenient::Warnings::new(),
+        state_saves: 1,
+    };
+    let mut out = Vec::new();
+    crate::apply::print_report(&report, &mut out);
+    crate::apply::print_summary(&report, &mut out);
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "adCampaigns.summer: updated
+    wrote: budget.amountMicros
+    note: budget.amountMicros - scheduled: takes effect at 2026-12-02T08:00:00Z
+Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.
+"
+    );
+    // The same note is in the report's JSON.
+    assert_eq!(
+        report.to_json()["resources"][0]["notes"],
+        json!([{"name": "budget.amountMicros", "text": "scheduled: takes effect at 2026-12-02T08:00:00Z"}])
     );
 }
 
@@ -1218,6 +1259,7 @@ fn replacements_and_order_writes_are_printed_and_counted() {
         written: vec![],
         unconfirmed: vec![],
         skipped: vec![],
+        notes: vec![],
         error: None,
     };
     let mut replaced = resource("thumbnails.hero", Outcome::Replaced, "501");
@@ -1480,4 +1522,185 @@ fn a_lock_held_under_the_name_an_older_run_would_have_had_is_not_taken() {
     let held = runtime().block_on(p.store().read_lock()).unwrap().unwrap();
     assert_eq!(held.owner, other);
     assert_eq!(held.expires_at, NOW + 600);
+}
+
+// -------------------------------------------------------- ad campaigns
+
+const CAMPAIGNS_URL: &str = "https://apis.roblox.com/ads-management/v1/campaigns";
+
+/// A campaign that needs nothing but what Roblox requires.
+const SUMMER: &str = "\
+adCampaigns:
+  summer:
+    name: Summer Sale
+    objective: plays
+    paymentType: creditCard
+    budget:
+      type: daily
+      amountMicros: \"5000000\"
+    schedule:
+      startTime: \"2027-01-01T00:00:00Z\"
+      durationInDays: 7
+    creativeAssetIds: [\"111\"]
+";
+
+const SKIPPED_FOR_SPENDING: &str = "adCampaigns.summer: skipped\n    skipped: (create) - this spends money; pass --allow-spending\n";
+
+fn campaign_transport() -> RoutedTransport {
+    let t = RoutedTransport::new();
+    t.route_json(Method::Post, CAMPAIGNS_URL, 200, json!({"id": "555"}));
+    t.route_json(
+        Method::Get,
+        &format!("{CAMPAIGNS_URL}/555"),
+        200,
+        json!({
+            "id": "555",
+            "name": "Summer Sale",
+            "objective": "PLAYS",
+            "paymentType": "CREDIT_CARD",
+            "billingAccountId": "7",
+            "budget": {"type": "DAILY", "amountMicros": "5000000"},
+            "schedule": {"startTime": "2027-01-01T00:00:00Z", "durationInDays": 7},
+            "status": "ACTIVE",
+            "autoReloadAdCreditEnabled": false,
+            "creativeAssetIds": ["111"],
+            "targeting": {"audienceType": "ALL_PLAYERS"},
+            "video": {"source": "IMAGE_ONLY"},
+            "deliveryStatus": "IN_REVIEW"
+        }),
+    );
+    t
+}
+
+#[test]
+fn a_campaign_create_is_skipped_without_allow_spending_and_the_run_does_not_fail() {
+    let p = Project::with(SUMMER);
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &campaign_transport(),
+        &[],
+    );
+    // A skip is a skip: the exit code is the one any other skip has.
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.out.contains(SKIPPED_FOR_SPENDING), "{}", result.out);
+    assert!(
+        result.out.contains(
+            "Apply complete: 0 created, 0 replaced, 0 updated, 0 removed, 1 skipped, 0 failed.\n"
+        ),
+        "{}",
+        result.out
+    );
+    // The plan the person confirmed said what it would commit.
+    assert!(
+        result
+            .out
+            .contains("    spends money: budget.amountMicros \"5000000\"\n"),
+        "{}",
+        result.out
+    );
+    assert!(result.requests.iter().all(|r| r.method == Method::Get));
+}
+
+#[test]
+fn allow_spending_lets_the_create_through_with_a_key_and_the_experience() {
+    let p = Project::with(SUMMER);
+    let result = p.apply(
+        &["--env", "production", "--yes", "--allow-spending"],
+        "",
+        &campaign_transport(),
+        &[(Method::Post, CAMPAIGNS_URL)],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .out
+            .contains("adCampaigns.summer: created (id 555)\n"),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("skipped:"), "{}", result.out);
+    let post = result
+        .requests
+        .iter()
+        .find(|r| r.method == Method::Post)
+        .unwrap();
+    let Some(Body::Json(body)) = &post.body else {
+        panic!("expected a JSON body, found {:?}", post.body);
+    };
+    assert_eq!(body["targetUniverseId"], json!("100"));
+    assert_eq!(
+        body["budget"],
+        json!({"type": "DAILY", "amountMicros": "5000000"})
+    );
+    let key = body["idempotencyKey"].as_str().unwrap();
+    assert_eq!(key.len(), 36, "{key}");
+    assert_eq!(key.as_bytes()[14], b'8', "{key}");
+}
+
+#[test]
+fn allow_purchases_does_not_stand_for_allow_spending() {
+    let p = Project::with(SUMMER);
+    let result = p.apply(
+        &["--env", "production", "--yes", "--allow-purchases"],
+        "",
+        &campaign_transport(),
+        &[],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.out.contains(SKIPPED_FOR_SPENDING), "{}", result.out);
+}
+
+#[test]
+fn allow_spending_is_a_flag_of_apply_and_not_of_plan() {
+    let p = Project::with("experience:\n  visibility: private\n");
+    let result = p.apply(
+        &["--env", "production", "--allow-spending"],
+        "",
+        &transport(),
+        &[],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\nPlan: no changes.\n"
+    );
+}
+
+#[test]
+fn the_json_of_an_apply_marks_the_plan_that_spends_and_reports_the_skip() {
+    let p = Project::with(SUMMER);
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &campaign_transport(),
+        &[],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let plan = value["plan"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(plan["spendsMoney"], json!(true));
+    let applied = value["apply"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(applied["outcome"], "skipped");
+    assert_eq!(
+        applied["skipped"],
+        json!([{"name": "(create)", "reason": "this spends money; pass --allow-spending"}])
+    );
+    assert_eq!(applied["notes"], json!([]));
+    // The human text, with its closing line, went to standard error.
+    assert!(
+        result.err.contains("1 resource would commit money; rollout apply skips it unless --allow-spending is given."),
+        "{}",
+        result.err
+    );
 }

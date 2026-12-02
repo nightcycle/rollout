@@ -22,6 +22,13 @@ pub struct WriteCall {
     /// The properties this call writes, in definition order.
     pub properties: Vec<String>,
     pub costs_robux: bool,
+    /// The call commits money: its target says so (`spends-money`), or it carries a property marked
+    /// `money`. Apply makes it only with `--allow-spending`.
+    pub spends_money: bool,
+    /// Pointer, in the JSON body, to the field a `$idempotency` value fills. The body has the field,
+    /// empty: the engine makes the key from the rest of the body and puts it there
+    /// ([`WriteCall::set_idempotency_key`]).
+    pub idempotency: Option<String>,
     pub id_pointer: Option<String>,
     pub identity_pointer: Option<String>,
     /// How to wait for the operation this call starts, with its parameters resolved.
@@ -35,6 +42,32 @@ pub struct WriteCall {
     /// Roblox requires (see `missing_required`).
     pub masked: bool,
     pub failed: Option<String>,
+}
+
+impl WriteCall {
+    /// Put the key `$idempotency` stands for at the field the call set aside for it. `Err` when the
+    /// call has no such field, or its body is not JSON.
+    pub fn set_idempotency_key(&mut self, key: &str) -> Result<(), String> {
+        let Some(pointer) = &self.idempotency else {
+            return Err(format!("`{}` has no field for an idempotency key", self.op));
+        };
+        let WriteBody::Json(body) = &mut self.body else {
+            return Err(format!(
+                "the body of `{}` is not JSON, so it has no field for an idempotency key",
+                self.op
+            ));
+        };
+        match body.pointer_mut(pointer) {
+            Some(slot) => {
+                *slot = Value::String(key.to_owned());
+                Ok(())
+            }
+            None => Err(format!(
+                "the body of `{}` has no `{pointer}` to put the idempotency key in",
+                self.op
+            )),
+        }
+    }
 }
 
 /// A follow-up call, as far as it can be resolved before the call it follows has been made
@@ -651,6 +684,8 @@ fn build_call(
 ) -> Result<WriteCall, String> {
     let mut params =
         resolve_params(&target.params, context).map_err(|e| format!("target `{name}`: {e}"))?;
+    // The field a `$idempotency` value fills: left empty here, for the engine to make from the rest.
+    let mut idempotency: Option<String> = None;
     let mut properties: Vec<String> = Vec::new();
     for entry in entries {
         if !properties.iter().any(|p| p == entry.property) {
@@ -688,8 +723,18 @@ fn build_call(
                 if !shape.keeps(path) {
                     continue;
                 }
-                let value = resolve_fixed(pointer, fixed, context, false)
-                    .map_err(|e| format!("target `{name}`: {e}"))?;
+                let value = if fixed.value == ParamValue::Idempotency {
+                    if name != "create" {
+                        return Err(format!(
+                            "target `{name}`: `$idempotency` is only allowed in a create's `fixed`"
+                        ));
+                    }
+                    idempotency = Some(pointer.clone());
+                    Value::Null
+                } else {
+                    resolve_fixed(pointer, fixed, context, false)
+                        .map_err(|e| format!("target `{name}`: {e}"))?
+                };
                 root.set_path(pointer, &shape.remap(path), value, true)
                     .map_err(|e| format!("target `{name}`: {e}"))?;
             }
@@ -852,6 +897,9 @@ fn build_call(
         body,
         properties,
         costs_robux: target.costs_robux,
+        // The call commits money when its target says so, or when it carries a money property.
+        spends_money: target.spends_money || entries.iter().any(|e| e.definition.money),
+        idempotency,
         id_pointer: target.id.clone(),
         identity_pointer: target.identity.clone(),
         wait: match &target.wait {
@@ -1049,6 +1097,8 @@ pub fn finish_then(
         body,
         properties: Vec::new(),
         costs_robux: false,
+        spends_money: false,
+        idempotency: None,
         id_pointer: None,
         identity_pointer: None,
         wait: None,
@@ -1314,6 +1364,8 @@ pub fn plan_order(
         body: WriteBody::Json(root),
         properties: Vec::new(),
         costs_robux: false,
+        spends_money: false,
+        idempotency: None,
         id_pointer: None,
         identity_pointer: None,
         wait: None,
@@ -1453,6 +1505,10 @@ pub fn plan_update_target(
             .any(|(key, target_name)| target_name == name && matches_key(key, desired));
         if chosen && !call.properties.contains(property_name) {
             call.properties.push(property_name.clone());
+        }
+        // A property whose value chooses the call is carried by it, whichever value chose it.
+        if chosen && property.money {
+            call.spends_money = true;
         }
     }
     Ok(call)

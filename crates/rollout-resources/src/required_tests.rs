@@ -117,6 +117,8 @@ fn call_with(op: &str, body: WriteBody, masked: bool) -> WriteCall {
         body,
         properties: Vec::new(),
         costs_robux: false,
+        spends_money: false,
+        idempotency: None,
         id_pointer: None,
         identity_pointer: None,
         wait: None,

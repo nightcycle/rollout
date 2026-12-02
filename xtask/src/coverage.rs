@@ -95,6 +95,13 @@ fn lifecycle(definition: &Definition) -> String {
     if definition.update.is_empty() {
         sentences.push("rollout cannot update one.".to_owned());
     }
+    if definition
+        .create
+        .as_ref()
+        .is_some_and(|create| create.spends_money)
+    {
+        sentences.push("Creating one spends money and needs `--allow-spending`.".to_owned());
+    }
     sentences.push(match &definition.remove {
         RemoveDef::None => "Removing one only drops it from state.".to_owned(),
         RemoveDef::Set(values) => {

@@ -187,6 +187,8 @@ After a plan has been produced, this writes one JSON object with `plan` and `app
 
 Leave `--publish` and `--allow-purchases` out of a default job. The first includes changed place files and publishes them as live versions; without it they are skipped with `file - needs --publish`. The second permits creates marked as potentially costing Robux, currently badges and assets; both definitions request a cost of zero. Without the flag they are skipped with `creating this can cost Robux; pass --allow-purchases`. Add either flag only when that action is intended.
 
+A CI job that may create an ad campaign or change its budget (a raise, or a cut) must pass `--allow-spending` itself, and should do so only from the branch that deploys production. A campaign spends real money (a card, an invoice or ad credit), and the flag is not `--allow-purchases`: without it `rollout apply` skips the create or the change with `this spends money; pass --allow-spending`, and still exits 0, like any skip, so a job that never passes it does not fail on one. A job on any other branch should leave it out. `rollout plan` takes no flag, and ends with a line that counts the resources that would commit money, with a `spends money:` line under each, so a review of the plan shows what a merge would spend. Cancelling a campaign, by taking it out of the project, needs no flag and is permanent.
+
 ### Locks and interrupted runs
 
 Run one deploy at a time per environment: rollout rejects a second writer while a lock is held in the same state store, and a lock stays held for a minute after it expires (see "Clocks" below). A held lock gives exit 1 and an error shaped like this:

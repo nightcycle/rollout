@@ -469,7 +469,7 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 #[test]
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
-    assert!(block.contains("124 documented, 24 probed, 55 verified, 5 in doubt."));
+    assert!(block.contains("143 documented, 24 probed, 55 verified, 10 in doubt."));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
         .lines()
@@ -483,8 +483,51 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
             "assets.creator.experience",
             "assets.file",
             "assets.published",
-            "groupEvents.groupId"
+            "groupEvents.groupId",
+            "adCampaigns.schedule.startTime",
+            "adCampaigns.schedule.durationInDays",
+            "adCampaigns.status",
+            "adCampaigns.targeting",
+            "adCampaigns.video.source"
         ]
     );
-    assert_eq!(block.matches(", in doubt |").count(), 5);
+    assert_eq!(block.matches(", in doubt |").count(), 10);
+}
+
+#[test]
+fn a_create_that_spends_money_says_so_in_the_sentence_about_the_kind() {
+    let spending = Definition::from_yaml_str(
+        r#"
+kind: campaign
+section: campaigns
+label: { from: item:/name }
+list: { op: GET apis/key, items: /items, id: /id }
+read: { main: { op: GET apis/key } }
+create: { op: GET apis/key, body: json, id: /id, spends-money: true }
+properties:
+  name: { type: string, read: item:/name, write: create:/name }
+"#,
+    )
+    .unwrap();
+    let quiet = Definition::from_yaml_str(
+        r#"
+kind: plain
+section: plains
+label: { from: item:/name }
+list: { op: GET apis/key, items: /items, id: /id }
+read: { main: { op: GET apis/key } }
+create: { op: GET apis/key, body: json, id: /id }
+properties:
+  name: { type: string, read: item:/name, write: create:/name }
+"#,
+    )
+    .unwrap();
+    assert!(
+        lifecycle(&spending).contains("Creating one spends money and needs `--allow-spending`.")
+    );
+    assert!(!lifecycle(&quiet).contains("spends money"));
+    // The sentence is part of the block, under the kind it is about.
+    let block = render(&[spending], &spec());
+    assert!(block.contains("Can be listed and created."));
+    assert!(block.contains("Creating one spends money and needs `--allow-spending`."));
 }

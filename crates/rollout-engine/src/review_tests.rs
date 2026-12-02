@@ -46,6 +46,7 @@ struct Env {
 fn options() -> ApplyOptions<'static> {
     ApplyOptions {
         allow_purchases: false,
+        allow_spending: false,
         publish: false,
         written_by: "review",
         written_at: "2026-12-01T00:00:00Z",

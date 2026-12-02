@@ -30,6 +30,9 @@ pub struct TargetDef {
     /// Pointer to the new identity of an uploaded file in the response.
     pub identity: Option<String>,
     pub costs_robux: bool,
+    /// The call commits money (an ad campaign's budget). It is skipped unless `--allow-spending` is
+    /// given. Only `create` has it ("A guard on spending" in `docs/13`).
+    pub spends_money: bool,
     /// Body fields sent on every call: pointer to value, in file order.
     pub fixed: Vec<(String, FixedValue)>,
     /// How to wait for the operation this call starts ("Waiting for an operation" in `docs/13`).
@@ -174,16 +177,26 @@ fn check_write_pointer(pointer: &str, body: BodyKind, loc: &str) -> Parsed<()> {
 const PLAIN: Expressions = Expressions {
     response: false,
     read: false,
+    idempotency: false,
 };
 /// The calls a definition writes with: `$read` too.
 const WRITE: Expressions = Expressions {
     response: false,
     read: true,
+    idempotency: false,
+};
+/// The `fixed` fields of a write call: `$read`, and `$idempotency`, which the contract check
+/// allows in a create's alone, so that it can say where one is not allowed.
+const WRITE_FIXED: Expressions = Expressions {
+    response: false,
+    read: true,
+    idempotency: true,
 };
 /// A follow-up call: `$read` and `$response`.
 const THEN: Expressions = Expressions {
     response: true,
     read: true,
+    idempotency: false,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -195,37 +208,44 @@ enum TargetRole {
 
 /// One entry of `fixed`: a value as a parameter is, or `{ value: ..., type: integer }`.
 fn parse_fixed_value(value: &Value, loc: &str, allow: Expressions) -> Parsed<FixedValue> {
-    let (inner, integer): (&Value, Option<String>) = if matches!(value, Value::Object(_)) {
-        let mut o = Obj::new(value, loc)?;
-        let value_loc = o.at("value");
-        let type_loc = o.at("type");
-        let inner = o.raw("value");
-        let kind = o.raw("type");
-        o.finish()?;
-        let Some(inner) = inner else {
-            return invalid(value_loc, "required key is missing");
-        };
-        match kind {
-            Some(Value::String(s)) if s == "integer" => {}
-            Some(other) => {
-                return invalid(
-                    type_loc,
-                    format!("expected `integer`, found {}", describe(other)),
-                );
+    let (inner, integer, type_loc): (&Value, Option<String>, String) =
+        if matches!(value, Value::Object(_)) {
+            let mut o = Obj::new(value, loc)?;
+            let value_loc = o.at("value");
+            let type_loc = o.at("type");
+            let inner = o.raw("value");
+            let kind = o.raw("type");
+            o.finish()?;
+            let Some(inner) = inner else {
+                return invalid(value_loc, "required key is missing");
+            };
+            match kind {
+                Some(Value::String(s)) if s == "integer" => {}
+                Some(other) => {
+                    return invalid(
+                        type_loc,
+                        format!("expected `integer`, found {}", describe(other)),
+                    );
+                }
+                None => return invalid(type_loc, "required key is missing"),
             }
-            None => return invalid(type_loc, "required key is missing"),
-        }
-        if matches!(inner, Value::Object(_)) {
-            return invalid(value_loc, "expected a constant or an expression");
-        }
-        (inner, Some(value_loc))
-    } else {
-        (value, None)
-    };
+            if matches!(inner, Value::Object(_)) {
+                return invalid(value_loc, "expected a constant or an expression");
+            }
+            (inner, Some(value_loc), type_loc)
+        } else {
+            (value, None, loc.to_owned())
+        };
     let here = integer.clone().unwrap_or_else(|| loc.to_owned());
     let parsed = parse_param_value_with(inner, &here, allow)?;
     if parsed == ParamValue::Value {
         return invalid(here, "`$value` is only allowed in a file `import`");
+    }
+    if parsed == ParamValue::Idempotency && integer.is_some() {
+        return invalid(
+            type_loc,
+            "`$idempotency` is text, so `type: integer` cannot apply",
+        );
     }
     Ok(FixedValue {
         value: parsed,
@@ -355,6 +375,11 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     }
     let identity = o.pointer("identity")?;
     let costs_robux = o.boolean("costs-robux")?.unwrap_or(false);
+    let spends_loc = o.at("spends-money");
+    let spends_money = o.boolean("spends-money")?.unwrap_or(false);
+    if spends_money && !is_create {
+        return invalid(spends_loc, "`spends-money` is only allowed on `create`");
+    }
     let whole_loc = o.at("whole");
     let whole = o.boolean("whole")?.unwrap_or(false);
     if whole && role != TargetRole::Update {
@@ -374,7 +399,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     let then_loc = o.at("then");
     let then_value = o.raw("then");
     o.finish()?;
-    let fixed = parse_fixed(fixed_value, &fixed_loc, body, WRITE)?;
+    let fixed = parse_fixed(fixed_value, &fixed_loc, body, WRITE_FIXED)?;
     let wait = wait_value
         .map(|v| parse_wait(v, &wait_loc).map(Box::new))
         .transpose()?;
@@ -389,6 +414,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         id,
         identity,
         costs_robux,
+        spends_money,
         fixed,
         wait,
         then,

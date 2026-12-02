@@ -5,12 +5,17 @@
 pub mod apply;
 pub mod companions;
 pub mod doctor;
+mod idempotency;
 pub mod import;
 pub mod plan;
 pub mod project;
 pub mod reader;
 pub mod seal;
 
+#[cfg(test)]
+mod ad_tests;
+#[cfg(test)]
+mod add_only_tests;
 #[cfg(test)]
 mod asset_tests;
 #[cfg(test)]
@@ -25,6 +30,8 @@ mod dashboard_tests;
 mod group_event_tests;
 #[cfg(test)]
 mod icon_tests;
+#[cfg(test)]
+mod idempotency_tests;
 #[cfg(test)]
 mod json_map_tests;
 #[cfg(test)]
@@ -46,9 +53,13 @@ mod required_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
+mod scheduled_tests;
+#[cfg(test)]
 mod secret_tests;
 #[cfg(test)]
 mod shared_source_tests;
+#[cfg(test)]
+mod spending_tests;
 #[cfg(test)]
 mod testing;
 #[cfg(test)]
@@ -72,8 +83,9 @@ pub use import::{
     import, import_in_project, merge_into_sections, merge_into_sections_for,
 };
 pub use plan::{
-    Action, LiveFile, LockSeen, OrderPlan, Plan, PlanInput, PlannedUpload, PropertyChange,
-    ResourcePlan, Skipped, file_sha256, plan, plan_for_apply, plan_guarded, plan_with, see_lock,
+    Action, LiveFile, LockSeen, MoneyChange, Note, OrderPlan, Plan, PlanInput, PlannedUpload,
+    PropertyChange, ResourcePlan, Skipped, file_sha256, money_changes, plan, plan_for_apply,
+    plan_guarded, plan_with, see_lock, spends_money,
 };
 pub use project::{
     AuthMode, Environment, Head, Project, ProjectError, current_branch, get_path, git_head,

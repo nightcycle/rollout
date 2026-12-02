@@ -915,7 +915,8 @@ async fn to_json_has_a_stable_shape() {
             "id": "555",
             "action": "update",
             "changes": [{"name": "price", "from": 100, "to": 250, "note": null, "sentWith": []}],
-            "skipped": []
+            "skipped": [],
+            "notes": []
         })
     );
     assert_eq!(value["resources"][1]["action"], "create");

@@ -253,6 +253,7 @@ impl Checker<'_> {
         for (name, property) in &definition.properties {
             let loc = format!("properties.{name}");
             self.check_property_writes(name, property);
+            self.check_add_only(name, property);
             self.check_recreate(name, property);
             self.check_sealed(name, property);
             if let Some(at) = &property.omitted_at {
@@ -282,6 +283,15 @@ impl Checker<'_> {
                     format!("{loc}.read")
                 };
                 self.check_ref(reference, &here, property.undocumented);
+            }
+            // What Roblox queues a change to is read from the response too.
+            for (key, reference) in [
+                ("scheduled", &property.scheduled),
+                ("scheduled-at", &property.scheduled_at),
+            ] {
+                if let Some(reference) = reference {
+                    self.check_ref(reference, &format!("{loc}.{key}"), property.undocumented);
+                }
             }
             match &property.kind {
                 PropertyKind::Enum { values } => self.check_enum(values, &loc),
@@ -482,6 +492,63 @@ impl Checker<'_> {
         }
         if let ParamValue::Context(context) = seal {
             self.check_context_name(context, &format!("{loc}.seal"));
+        }
+    }
+
+    /// An add-only property is a list: where the spec types what it reads and what it writes, it
+    /// types them as arrays.
+    fn check_add_only(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        if !property.add_only {
+            return;
+        }
+        let loc = format!("properties.{name}");
+        let listy = |kind: &str| {
+            kind.is_empty() || kind.split(" | ").any(|k| k == "array" || k == "unknown")
+        };
+        let many = property.read.len() > 1;
+        for (i, reference) in property.read.iter().enumerate() {
+            let here = if many {
+                format!("{loc}.read[{i}]")
+            } else {
+                format!("{loc}.read")
+            };
+            let Some((op, prefix)) = self.target_quiet(reference) else {
+                continue;
+            };
+            let Some(Some(kind)) = self.lookup(&op, &prefix, &reference.pointer) else {
+                continue;
+            };
+            if !listy(kind) {
+                let message = format!(
+                    "an add-only property is a list, and `{}` is {kind} in the response of `{op}`",
+                    reference.pointer
+                );
+                self.problem("bad-read", &here, message);
+            }
+        }
+        let many = property.write.len() > 1;
+        for (i, reference) in property.write.iter().enumerate() {
+            let here = if many {
+                format!("{loc}.write[{i}]")
+            } else {
+                format!("{loc}.write")
+            };
+            let Some(op) = self.target_def(&reference.target).map(|t| t.op.clone()) else {
+                continue;
+            };
+            let Some(kind) = self.info(&op).and_then(|info| {
+                info.request
+                    .get(&normalize_write_pointer(&reference.pointer))
+            }) else {
+                continue;
+            };
+            if !listy(kind) {
+                let message = format!(
+                    "an add-only property is a list, and `{}` is {kind} in the request of `{op}`",
+                    reference.pointer
+                );
+                self.problem("bad-write", &here, message);
+            }
         }
     }
 
@@ -689,6 +756,22 @@ impl Checker<'_> {
                 }
                 if let ParamValue::Read(reference) = &fixed.value {
                     self.check_read(reference, &here, &loc);
+                }
+                if fixed.value == ParamValue::Idempotency {
+                    if loc != "create" {
+                        self.problem(
+                            "bad-expression",
+                            &here,
+                            "`$idempotency` is only allowed in a create's `fixed`".to_owned(),
+                        );
+                    } else if target.body != BodyKind::Json {
+                        self.problem(
+                            "bad-expression",
+                            &here,
+                            "`$idempotency` is made from a JSON body, so the create needs `body: json`"
+                                .to_owned(),
+                        );
+                    }
                 }
                 self.check_request_pointer(&target.op, target.body, pointer, &here, false);
                 if target.body == BodyKind::Json {
@@ -1022,10 +1105,13 @@ impl Checker<'_> {
             fixed.value,
             ParamValue::Id | ParamValue::ExperienceId | ParamValue::ParentId
         );
+        let text = kind.split(" | ").all(|k| k.starts_with("string"));
         let message = if fixed.integer && !integer {
             format!(
                 "`type: integer` needs a field the spec types as an integer, but `{pointer}` is {kind}"
             )
+        } else if fixed.value == ParamValue::Idempotency && !text {
+            format!("`$idempotency` is text, and `{pointer}` is {kind} in the spec")
         } else if !fixed.integer && is_id && integer {
             format!(
                 "`{pointer}` is {kind} in the spec, so an ID needs `type: integer` to be sent as a number"

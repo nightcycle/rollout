@@ -1351,3 +1351,154 @@ fn a_changed_value_that_is_cut_says_so_on_its_line() {
     let as_json = json_project.plan(&["--env", "production", "--json"], transport);
     assert!(as_json.out.contains(&long), "{}", as_json.out);
 }
+
+// -------------------------------------------------------- ad campaigns
+
+/// A campaign that spends in two ways: its budget, and the credit it reloads by itself.
+const CAMPAIGN: &str = "\
+adCampaigns:
+  summer:
+    name: Summer Sale
+    objective: plays
+    paymentType: creditCard
+    budget:
+      type: daily
+      amountMicros: \"5000000\"
+    schedule:
+      startTime: \"2027-01-01T00:00:00Z\"
+      durationInDays: 7
+    autoReloadAdCreditEnabled: true
+    creativeAssetIds: [\"111\"]
+";
+
+#[test]
+fn the_plan_of_a_campaign_create_says_every_money_property_and_ends_with_the_count() {
+    let project = Project::with_yml(&project_text(CAMPAIGN));
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    // A create reads nothing from Roblox.
+    assert!(result.requests().is_empty());
+    let out = &result.out;
+    assert!(
+        out.starts_with(
+            "rollout plan: production (universe 100)\n\n+ adCampaigns.summer (create)\n"
+        ),
+        "{out}"
+    );
+    for line in [
+        "    name: \"Summer Sale\"\n",
+        "    objective: plays\n",
+        "    paymentType: creditCard\n",
+        "    budget.type: daily\n",
+        "    budget.amountMicros: \"5000000\"\n",
+        "    schedule.durationInDays: 7\n",
+        "    autoReloadAdCreditEnabled: true\n",
+        "    creativeAssetIds: [\"111\"]\n",
+    ] {
+        assert!(out.contains(line), "{line:?} not in {out}");
+    }
+    // One line for each money property the create carries, with its value, and no other.
+    let spends: Vec<&str> = out
+        .lines()
+        .filter(|line| line.contains("spends money:"))
+        .collect();
+    assert_eq!(
+        spends,
+        [
+            "    spends money: budget.amountMicros \"5000000\"",
+            "    spends money: autoReloadAdCreditEnabled true"
+        ]
+    );
+    // What Roblox's document says of the budget is under it, and the plan ends with the count.
+    assert!(
+        out.contains("caution: Roblox's document says a budget increase"),
+        "{out}"
+    );
+    assert!(
+        out.ends_with("1 resource would commit money; rollout apply skips it unless --allow-spending is given.\n"),
+        "{out}"
+    );
+    assert_eq!(out.matches("would commit money").count(), 1);
+}
+
+#[test]
+fn the_json_of_a_campaign_create_marks_the_resource_that_spends() {
+    let project = Project::with_yml(&project_text(CAMPAIGN));
+    let result = project.plan(&["--env", "production", "--json"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let campaign = value["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(campaign["address"], "adCampaigns.summer");
+    assert_eq!(campaign["action"], "create");
+    assert_eq!(campaign["spendsMoney"], json!(true));
+    let names: Vec<&str> = campaign["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"budget.amountMicros"));
+    assert_eq!(campaign["notes"], json!([]));
+}
+
+#[test]
+fn a_plan_that_commits_no_money_says_nothing_of_it() {
+    let project = Project::with_yml(&project_text("experience:\n  visibility: public\n"));
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = project.plan(&["--env", "production"], transport);
+    assert!(!result.out.contains("money"), "{}", result.out);
+}
+
+#[test]
+fn a_campaign_taken_out_of_the_project_is_planned_as_a_cancellation_with_its_caution() {
+    // The state binds a campaign that the project no longer lists. Roblox cannot delete one:
+    // the removal cancels it, and the plan says that is permanent, and that it spends nothing.
+    let project = Project::with_yml(&project_text(""));
+    project.write_state("production", &[("adCampaigns.summer", "555")]);
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    // A removal reads nothing from Roblox.
+    assert!(result.requests().is_empty());
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\n- adCampaigns.summer (remove)\n    caution: Roblox's document says cancelling a campaign is permanent: any other edit to a cancelled campaign is refused, so it cannot be undone.\n\nPlan: 1 to remove.\n"
+    );
+    assert!(!result.out.contains("money"), "{}", result.out);
+
+    let as_json = project.plan(&["--env", "production", "--json"], FakeTransport::new());
+    assert_eq!(as_json.code, 0, "{}", as_json.err);
+    let value: Value = serde_json::from_str(&as_json.out).unwrap();
+    let campaign = value["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(campaign["action"], "remove");
+    assert_eq!(
+        campaign["caution"],
+        json!(
+            "Roblox's document says cancelling a campaign is permanent: any other edit to a cancelled campaign is refused, so it cannot be undone."
+        )
+    );
+    assert!(campaign.get("spendsMoney").is_none(), "{campaign}");
+}
+
+#[test]
+fn a_creative_taken_out_of_the_project_is_planned_as_an_archive_with_its_caution() {
+    let project = Project::with_yml(&project_text(""));
+    project.write_state("production", &[("adCreatives.1234567890", "1234567890")]);
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.requests().is_empty());
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\n- adCreatives.1234567890 (remove)\n    caution: Roblox's document says archiving a creative returns 409 if an enabled ad uses the asset; pause or archive that ad first.\n\nPlan: 1 to remove.\n"
+    );
+}

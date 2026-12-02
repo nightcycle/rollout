@@ -240,7 +240,7 @@ fn a_patch_can_add_and_remove_a_caution_on_a_property_and_a_remove_call() {
 }
 
 #[test]
-fn the_nine_built_in_cautions_carry_their_sentences() {
+fn the_fourteen_built_in_cautions_carry_their_sentences() {
     let price = "Roblox's document says changing the price cancels all private server subscriptions, and unsetting it disables all active private servers.";
     let avatar = "Roblox's document lists, among this change's errors, a failure to shut down all instances of the game after changing the avatar type, which suggests the change shuts its servers down.";
     let language = "Roblox's document lists, among this change's errors, a failure to disable automatic translation status for languages, which suggests the change turns automatic translation off.";
@@ -248,7 +248,16 @@ fn the_nine_built_in_cautions_carry_their_sentences() {
     let place = "Roblox's document says the experience's name and description can be updated by updating the root place's, so changing these on the root place changes the experience's.";
     let secret = "Roblox's document says deleting a secret is permanent and cannot be undone.";
     let domain = "Roblox refuses a change of domain that does not carry the value (seen live on 2026-12-01: Secret content required), so the value is sealed from its environment variable and sent again. If the variable holds a different value, the secret changes with the domain.";
+    // The five of the ads, from the document alone.
+    let budget = "Roblox's document says a budget increase takes effect at once, and a decrease on a running campaign is applied at the next midnight in the account's time zone.";
+    let reload = "Roblox's document says ad credit is reloaded automatically when it runs low.";
+    let resume = "Roblox's document says setting the status to ACTIVE runs or resumes the campaign, which raises its spend, and that only the campaign's owner may do so on another user's campaign.";
+    let cancel = "Roblox's document says cancelling a campaign is permanent: any other edit to a cancelled campaign is refused, so it cannot be undone.";
+    let archive = "Roblox's document says archiving a creative returns 409 if an enabled ad uses the asset; pause or archive that ad first.";
     let expected = [
+        ("adCampaign", "budget.amountMicros", budget),
+        ("adCampaign", "autoReloadAdCreditEnabled", reload),
+        ("adCampaign", "status", resume),
         ("secret", "domain", domain),
         ("experience", "privateServers.price", price),
         ("experience", "avatar.type", avatar),
@@ -274,7 +283,13 @@ fn the_nine_built_in_cautions_carry_their_sentences() {
         panic!("expected a remove call");
     };
     assert_eq!(target.caution.as_deref(), Some(secret));
-    // Only these nine.
+    for (kind_name, sentence) in [("adCampaign", cancel), ("adCreative", archive)] {
+        let RemoveDef::Call(target) = &kind(kind_name).remove else {
+            panic!("expected a remove call");
+        };
+        assert_eq!(target.caution.as_deref(), Some(sentence), "{kind_name}");
+    }
+    // Only these fourteen.
     let count: usize = builtin()
         .unwrap()
         .iter()
@@ -286,7 +301,7 @@ fn the_nine_built_in_cautions_carry_their_sentences() {
                 + usize::from(matches!(&d.remove, RemoveDef::Call(t) if t.caution.is_some()))
         })
         .sum();
-    assert_eq!(count, 9);
+    assert_eq!(count, 14);
 }
 
 // ------------------------------------------------------------------------------- part 2
@@ -392,7 +407,9 @@ fn the_built_in_events_moderated_visibility_is_the_one_read_only_value() {
         .map(|v| v.name.as_str())
         .collect();
     assert_eq!(read_only, ["moderated"]);
-    assert_eq!(others, 2);
+    // The ads add five that Roblox reports and the API does not take: four objectives, and a
+    // campaign that is cancelled.
+    assert_eq!(others, 2 + 5);
 }
 
 // ------------------------------------------------------------------------------- part 3

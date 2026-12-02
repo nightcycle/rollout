@@ -183,6 +183,7 @@ properties:
 | `$context.<name>` | A context value. See "Context values". |
 | `$read.<source>:/pointer` | In a write target: a value read from one of the item's own sources just before the write. See "A fresh value in a write". |
 | `$response:/pointer` | In a `then` call: a value from the response of the call it follows. See "A follow-up call". |
+| `$idempotency` | In a create's `fixed`: a UUID the engine makes from the request. See "A key bound to the request". |
 
 ## Properties
 
@@ -206,6 +207,10 @@ A property name may contain dots. `socialLinks.discord.title` appears in `rollou
 | `doubt` | all with a `write` | One sentence saying why this property's write may be refused, when Roblox's document or a live check gives a reason to think so and no live write has settled it. It changes nothing rollout does. It is shown wherever the property is: in the plan, under a change that would write it (`in doubt: ...`); in the README's table, where the status reads `in doubt`; and in the reference page. It is taken out when a live write settles the matter, one way or the other. |
 | `write` | all | Where the value is written. See "Writes". |
 | `recreate` | any written to `create` | `true` when Roblox cannot change this property of an existing item. A change to it replaces the item: the new one is created, then the old one is removed. See "Replacing an item". |
+| `money` | all with a `write` | `true` when a change to this property commits money (a budget, an automatic reload of credit). The call that carries it is skipped unless `--allow-spending` is given, and the plan says so under the change. See "A guard on spending". |
+| `add-only` | `json` with a `write` | `true` when the value is a list that Roblox can only add to. It is compared as "the live list contains every element the project lists", and a write sends only the elements the live list lacks. It cannot have a `default`. See "A list that can only be added to". |
+| `scheduled` | all with a `read`, except `file` | `source:pointer`: where Roblox reports the value this property is queued to take, when it applies a change later. A live value that differs from the project's, while the value here equals it, is no change. The source is one the property reads from. See "A change Roblox applies later". |
+| `scheduled-at` | with `scheduled` | `source:pointer`: where Roblox reports when the queued value takes effect, read as text, from a source the property reads from. |
 
 ### Types
 
@@ -250,6 +255,28 @@ events:
 - A null, or a missing field on a property marked `omitted-when-unset`, is "not set", and reads as the `default` when there is one. An empty list or map is a value, not "not set".
 - **`each`** reads the field in another shape from the one it is written in. Roblox reads a scoring configuration's custom signals as a map of objects, each holding a `weight`, and writes them as a map of numbers. A `json` property with `each: /weight` reads the map, takes what the pointer finds in every value (every element, if it reads a list), and has that map as its value: `{"skill": {"name": "skill", "weight": 8}}` reads as `{"skill": 8}`. A value where the pointer reaches nothing, or null, and a read that is neither a map nor a list, make the property unknown, with a warning that names the key. An empty map reads as an empty map. `each` is allowed on `json` only, and takes a plain pointer (no selection step). The contract checks it against the response schema where the spec describes the elements of a list; the spec does not describe a map's values, so there it is not checked.
 - Use it for a field Roblox treats as one value. Do not use it to avoid defining properties: a property with a type is checked, described and compared field by field, and this is not.
+- A list that Roblox only grows is not a whole value to replace: mark it `add-only` (next).
+
+### A list that can only be added to
+
+Status: **Proposed**, written 2026-12-01 (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+Roblox appends to a campaign's creatives. An update names the assets to add, ignores any that are already attached, and nothing removes one. A `json` property whose value is a list that Roblox can only grow says `add-only: true`.
+
+```yaml
+properties:
+  creativeAssetIds:
+    type: json
+    add-only: true
+    read: campaign:/creativeAssetIds
+    write: [create:/creativeAssetIds, main:/creativeAssetIds]
+```
+
+- **Compared as "contains".** There is no change when the live list contains every element the project lists, whatever else it holds and in whatever order. Elements are equal as whole values are. Otherwise the property changes by the elements the live list lacks, each once, in the order the project lists them.
+- **A write sends only those.** An update sends the elements the live list lacks and nothing it has. A create sends the whole list. The plan shows the change from the live list to the elements that would be added, with the note `adds these to the list on Roblox; it cannot remove an element`.
+- **What the project leaves out is said once.** Elements that Roblox has and the project does not list are no change, since nothing could remove them. The plan says so once for the property, as a note under the resource: `<n> on Roblox not in the project; Roblox cannot remove them`. In `--json` it is in the resource's `notes`, as `{ "name", "text" }`. A resource with nothing else to say is still printed for a note. Taking an element out of the project removes nothing.
+- **Confirmation.** After the write, the read must show that the live list contains every element that was sent. Otherwise the property is `unconfirmed`.
+- **What it needs.** The project gives a list (anything else is an error at its location, before anything is read). A live value that cannot be read, or is not a list, is unknown, and the property is skipped. A list Roblox leaves out reads as empty when the property says `omitted-when-unset`, and is unknown otherwise, so an `add-only` property has no `default`. The property has a `write`, and its read and its write are lists where the spec says (`bad-read`, `bad-write`).
 
 ### Sealed values
 
@@ -416,8 +443,9 @@ properties:
 | `id` | `create` only. Pointer to the new resource's ID in the response. |
 | `identity` | Optional. Pointer in the response to the new identity of the file this target uploaded, such as a version number. |
 | `costs-robux` | `true` when the call can spend Robux. It is skipped unless `--allow-purchases` is given. |
+| `spends-money` | `create` only. `true` when the create commits real money (an ad campaign's budget, paid by a card, an invoice or ad credit), whatever it carries. It is skipped unless `--allow-spending` is given, a flag of its own. See "A guard on spending". |
 | `whole` | Update targets only. `true` when the call replaces everything it can write, as overwriting a config's draft does: a field left out is cleared. Every property written to the target is then sent on every call to it: the project's value, else the live value, else the `default`, else left out when the item has none. Not allowed with `mask`. |
-| `fixed` | Optional. Body fields sent on every call to this target, as pointer to value. A value is a constant, or `$id`, `$experience.id` or `$parent.id` as in `params`. An ID is sent as text; written as `{ value: $experience.id, type: integer }` it is sent as a JSON number, for a field the spec types as an integer. |
+| `fixed` | Optional. Body fields sent on every call to this target, as pointer to value. A value is a constant, or `$id`, `$experience.id` or `$parent.id` as in `params`. An ID is sent as text; written as `{ value: $experience.id, type: integer }` it is sent as a JSON number, for a field the spec types as an integer. On `create` a value may also be `$idempotency`, a key made from the request ("A key bound to the request"). |
 
 Body kinds:
 
@@ -445,7 +473,7 @@ Body kinds:
 
 ### What `apply` does with them
 
-- **Create.** Build the `create` body from every desired property that writes to `create`, call it, and read the new ID at `id`. Any desired property that only writes to an update target is then written by that target.
+- **Create.** Build the `create` body from every desired property that writes to `create`, call it, and read the new ID at `id`. Any desired property that only writes to an update target is then written by that target. A key for `$idempotency` is made just before the call ("A key bound to the request"), and a call that spends money is made only with `--allow-spending` ("A guard on spending").
 - **Update.** Group the changed properties by target and make one call per target. The calls run in the order the targets are written under `update`, whether a property chose its target with `write` or `write-when`, so the author of a definition controls the order by where each target is written. With `mask`, list only the fields being written.
 - **The lock's lease.** The lease is counted from the moment the lock is asked for, on the monotonic clock and on the wall clock, and it has ended when either says so. Before every write, the state save included, the run must hold a lease that has not ended; if it has, or a renewal fails, nothing more is sent. A lease that has ended is not renewed: someone else may hold the lock by then. A renewal that begins while the lease holds is held to it: its requests, and the save of state's, carry the lease's end as their limit on both clocks, and a data store sends none of them, and retries none, at or after it. A renewal that returns after the lease it renews has ended, on either clock, is a lost lock: nothing more is sent or saved, a create in flight keeps its pending entry, and the run releases the record it renewed (it is its own) and says `the lease ended while the lock was being renewed; another run may have planned in the gap. Nothing was sent. Run rollout plan.` A lock counts as expired for a takeover only once 60 seconds have passed since its expiry (the grace); see "Concurrent runs" in `docs/06`.
 - **A save before the first write.** An apply that will send any write saves state once before it sends the first, with the serial raised (in the same save as the pending creates, when there are any), so that another job's plan made from the earlier version is refused however far this apply gets. An apply that sends no write saves nothing.
@@ -453,7 +481,7 @@ Body kinds:
 - **Files are sent as planned.** The plan records the hash of every local file it plans to upload. Apply hashes the file again as it reads it for the call; if it differs, the call is not made: `<path> changed after the plan was made; run rollout plan again`.
 - **Before anything is sent.** Apply takes the lock, and a plan that saw the lock expired takes over only that same record: if it is no longer there as the plan saw it (renewed, released, or another run's), nothing is sent and the run fails with `the state lock changed after this plan was made (it was <owner>'s, expired at <time>). Nothing was sent. Run again.` Apply then reads the stored state again. If it is no longer the version the plan was made from, someone else has applied since: nothing is sent, and the run fails saying so. Without this, two runs planned from the same state would each create the same item. If state cannot be saved after an item was created, the error names each such item with its ID and says how to adopt it with `rollout state bind`.
 - **A property that can only be set at creation.** A changed property of an existing item that no update target writes, and that is not `recreate`, is a skip in the plan, not a change: `<property> can only be set when the item is created`. So is a changed property that nothing writes at all: `rollout cannot write <property>`. And so is a change to a property that must be written together with another, when the project does not set the other and it cannot be read: the reason names the missing one, and every change that depends on it is skipped with it.
-- **Confirm.** After writing, read the resource again and compare. A property that still differs is reported as unconfirmed. When what Roblox now has differs from what it had before the write, it kept the value in its own form (a link without its `www.`), and the report says so: `Roblox stored <value>, not what was written; put that in rollout.yml to settle it`. Otherwise: "written, but the live value did not change".
+- **Confirm.** After writing, read the resource again and compare. A property that still differs is reported as unconfirmed. When what Roblox now has differs from what it had before the write, it kept the value in its own form (a link without its `www.`), and the report says so: `Roblox stored <value>, not what was written; put that in rollout.yml to settle it`. Otherwise: "written, but the live value did not change". Two kinds of property are confirmed by something other than equal values: an add-only list, when the live list contains every element that was sent, and a value Roblox applies later, when the value it has queued is the one written, which the report says ("A list that can only be added to", "A change Roblox applies later").
 - **Unsetting everything under a field.** On a target with a `mask`, when every property written under one top-level field of the body is being unset, the field itself is sent as null, and the mask names it. Roblox refuses an object whose parts are all null (seen live for a social link). When only some are unset, the object is sent as before.
 - **Files.** After an upload, the identity read back is stored in state beside the local file's hash. Some identities move when anything about the item changes: an asset gets a new revision for a change to its name alone. So after any call to a target that has `identity`, the file written to that target has its stored identity brought up to date from the response, also when the file was not part of the call, provided the local file is still the one that was uploaded and the plan read the file's identity and found it equal to the stored one: without that, nothing shows that the stored identity still stood for the file. Otherwise the next plan would take the new revision for a changed file and upload the same bytes again. When such a response carries no identity, the stored one is left alone and the result says so. After an upload, the new file is recorded with an identity only on evidence that the identity is the new file's: the call returned one, or the read that follows gives one that differs from what the plan read on Roblox before the upload. What state had stored is not the comparison: Roblox may have moved since. So the plan reads the live identity of every file it may upload, unless every call that uploads it returns the new identity. A read that still gives the earlier identity, or a plan that could not read one, leaves the property `unconfirmed` and the record as it was.
 - **Remove.** A `remove` call may carry a `caution`, one sentence from Roblox's document on what removing does beyond the obvious (`Roblox's document says this is permanent and cannot be undone.`); the plan prints it under the removal. `remove: none` means the resource is only dropped from state. `remove: { set: {...} }` writes those property values first, through the update targets, and the values it sets are what their companions are taken from; the item is dropped from state only when the read that follows shows them set, or shows that Roblox's list no longer has the item (some kinds drop an emptied row; the list must have been read successfully), and otherwise it stays, so the next plan offers the removal again. Each property named there must be one an update target writes. `remove: { op: ..., params: ..., body: ..., fixed: ... }` is a target like `create`, for a resource Roblox can delete or archive: apply calls it, and drops the resource from state when the call succeeds. Its body is `none` or `json`, no property writes to it, and it takes `fixed` but not `mask`, `id` or `identity`. `remove` joins `create` and `item` as a reserved name.
@@ -490,8 +518,36 @@ Roblox has no call that changes a thumbnail's image: a new image is a new thumbn
 
 - A change to such a property makes the plan's action for the resource **replace**, shown as `-/+ thumbnails.hero (replace)`, with the property's old and new value. Other changes to the same resource are folded into the new item, and a property only an update target writes is written to the new item before the old one is removed.
 - Apply creates the new item from every value the project sets for it, records its ID under the label in state at once, and only then removes the old item, by whatever `remove` says. If the creation fails, the old item is untouched. If a call that completes the new item is skipped or fails (a property only an update target writes), the old item is kept too: the label stands for the new item, the resource is reported as failed, and the message names both IDs and what was not written. The same holds when the old item is removed by setting values and the read that follows does not show them set. If the removal fails, the resource is reported as failed, the label already stands for the new item, and the message gives the old item's ID so it can be removed by hand.
-- A purchase guard on `create` applies to a replacement as it does to a creation.
+- A purchase guard on `create` applies to a replacement as it does to a creation, and so does the guard on spending ("A guard on spending"). A kind whose create commits money should not mark `recreate` at all: the replacement is a second item that spends again.
 - `recreate: true` needs a `create`, and the property must be written to it.
+
+### A guard on spending
+
+Status: **Proposed**, written 2026-12-01 (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+An ad campaign spends real money: a credit card, an invoice or ad credit, not Robux. A definition says where, and `rollout apply` does nothing that spends unless it is given `--allow-spending`.
+
+```yaml
+create:
+  op: POST apis/ads-management/v1/campaigns
+  body: json
+  id: /id
+  spends-money: true
+
+properties:
+  budget.amountMicros:
+    type: string
+    read: campaign:/budget/amountMicros
+    money: true
+    write: [create:/budget/amountMicros, money:/budget/amountMicros]
+```
+
+- **Two keys.** `spends-money: true` is a key of `create` and of no other target: the create commits money whatever it carries. `money: true` is a key of a property that has a `write`: a change to it commits money, and so does a create that carries it. A create is guarded when either says so.
+- **Apply skips the call.** A call that is marked, or carries a `money` property, is not made unless the run was given `--allow-spending`. Its resource is skipped, with the reason `this spends money; pass --allow-spending` (for a create, under `(create)`; for an update, under each property of the call). Nothing is sent for it, and a create that was skipped is not recorded as started. It is a skip like any other, so apply's exit code is the one other skips have.
+- **A flag of its own.** `--allow-spending` is not `--allow-purchases`, which is for a call marked `costs-robux` (Robux), and neither stands for the other. A call marked both needs both, and a run with neither says Robux first.
+- **A call is held as a whole.** A call carries every property written to its target, so a change that costs nothing and one that does, written to one target, are held back together. A definition that wants the free change to go through writes the two to two targets of the same operation.
+- **A replacement is a create.** It is guarded as one.
+- **The plan says what it would commit.** For a create or a replacement, one line under the resource for each `money` property the project sets, and for an update one for each `money` property that changes, as `spends money: <property> <value>`. A create that is marked and carries no `money` property says `spends money: creating this commits money`. The plan then ends with one line, `<n> resource(s) would commit money; rollout apply skips it/them unless --allow-spending is given.` In `--json`, such a resource has `"spendsMoney": true`. A plan does not take the flag, so it says the same with or without it. A resource that would only be removed, or has nothing to change, commits nothing. `rollout doctor` and `rollout check` do not look at any of this.
 
 ### Waiting for an operation
 
@@ -523,6 +579,27 @@ create:
 - rollout asks after 1 second, then 2, 4, 8, and every 15 from then on, for at most 5 minutes. If the operation has not finished by then, the resource is reported as failed, with the operation's ID in the message, and nothing is recorded in state for it: the item may yet appear on Roblox, and `rollout state bind` can adopt it.
 - A failed operation is a failed write, with the reason Roblox gave.
 - `wait` is allowed on `create` and on update targets. Its `params` are resolved when the write is prepared, so on `create` they cannot use `$id`: the item has none yet.
+
+### A change Roblox applies later
+
+Status: **Proposed**, written 2026-12-01 (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+Roblox applies a decrease of a running campaign's budget at the next midnight in the account's time zone. Until then a read shows the old amount, and the new one in other fields. `scheduled` says where the queued value is read, and `scheduled-at` where the time it takes effect is.
+
+```yaml
+properties:
+  budget.amountMicros:
+    type: string
+    read: campaign:/budget/amountMicros
+    scheduled: campaign:/budget/scheduledAmountMicros
+    scheduled-at: campaign:/budget/scheduledEffectiveTime
+    write: main:/budget/amountMicros
+```
+
+- **In the plan.** When the live value differs from the project's but the value at `scheduled` equals it (compared as the property compares), there is no change. The plan notes `scheduled: takes effect at <time>`, with the text at `scheduled-at` as the time; when the property has no `scheduled-at`, or the time cannot be read, it says `scheduled: takes effect later`. A queued value that is not the project's is a change, as before. A `scheduled` field that is missing or null means nothing is queued, which is no warning; one that cannot be read as the property's type is a warning, and is no queued value. The note is printed under the resource (`note: <property>: <text>`) and is in the resource's `notes` in `--json`. A resource with only a note is no change.
+- **After a write.** If the read after it still differs from what was written, but the value at `scheduled` is what was written, the write is confirmed: the property is not `unconfirmed`, and the report says it is scheduled, as a note on the resource (`note: <property> - scheduled: takes effect at <time>`; in `--json`, `notes`).
+- **The keys.** `scheduled` and `scheduled-at` are written as `read` is, `source:pointer`, and read from a source the property itself reads from, so one read has them. `scheduled` needs a `read`, and is not allowed on a `file`. `scheduled-at` needs `scheduled`. The contract checks both pointers against the response of their source (`unknown-pointer`). `rollout check` does not look for them: Roblox leaves them out while nothing is queued.
+- **What it does not do.** A live value that equals the project's, while another value is queued, is no change either: nothing here cancels a queued change.
 
 ### A JSON document in a form field
 
@@ -606,6 +683,27 @@ Some writes must quote something the item says about itself at that moment, so t
 - The source is one of the kind's own, and is called once more for the write.
 - If it cannot be read, or the field is not there, the call is not made and the resource is reported as failed, with the reason.
 - It is allowed on update targets, on `remove` and in a `then` call; not on `create` or its follow-up, where there is no item yet. It cannot read from `item`: the list's copy cannot be read again.
+
+### A key bound to the request
+
+Status: **Proposed**, written 2026-12-01 (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+Roblox deduplicates the creation of a campaign by a key the caller makes up. Within 24 hours the same key gives back the campaign made the first time, and a body that differs under that key is ignored: the answer is 200, and the changes are not applied. A create with no key makes a second campaign when it is sent again. `$idempotency` gives a create a key that follows the request.
+
+```yaml
+create:
+  op: POST apis/ads-management/v1/campaigns
+  body: json
+  id: /id
+  fixed:
+    /targetUniverseId: $experience.id
+    /idempotencyKey: $idempotency
+```
+
+- **Where it is allowed.** In the `fixed` of `create`, which has `body: json`, for a field the spec types as text (the UUID Roblox asks for). Not in a parameter, in an update's or a removal's `fixed`, in a follow-up call or in `order`: loading refuses it with `` `$idempotency` is only allowed in a create's `fixed` `` where it can, and the contract check reports the rest (`bad-expression`).
+- **What it is.** A UUID of version 8, made with SHA-256 from the experience's ID, the resource's address and the rest of the body the create sends: that body as compact JSON, with the members of every map in the order of their names (a list keeps its order), and each text preceded by its length. The field the key fills is left out of what is hashed.
+- **The same request has the same key.** A create sent again (by a retry, or by a rerun after the answer was lost and a person cleared the started create with `rollout state unbind`) carries the same key, and is one item at Roblox's end for 24 hours. A body that changed by so much as the amount of a budget has another key, and is another item, which is what Roblox's rule asks.
+- **How the call is built.** The plan's body has the field, empty, so that a field Roblox requires counts as present. Apply fills it just before the request is sent. The plan does not show the key, and the key is nothing secret.
 
 ### Lists in a body
 
@@ -692,6 +790,9 @@ The rules behind all three:
 - nothing but `write-when` writes to a `body: none` target, apart from the one property of a target that takes `$value`;
 - a `remove` target's `op`, `params` and `fixed` pointers exist in the spec, as for any target;
 - a `fixed` value written with `type: integer` goes to a field the request schema types as an integer, and a plain ID goes to one it types as a string;
+- `$idempotency` appears only in the `fixed` of `create` (`bad-expression` anywhere else it can be written), the create has `body: json` (`bad-expression`), and the field it fills is one the request schema types as text (`bad-write`);
+- an `add-only` property reads and writes a field the spec types as a list (`bad-read` at `properties.<p>.read`, `bad-write` at `properties.<p>.write`);
+- the pointers of `scheduled` and `scheduled-at` are in the response schema of their source (`unknown-pointer` at `properties.<p>.scheduled` and `.scheduled-at`);
 - a definition with no `read` has a `list`, and every read in it names `item`;
 - a `sealed` property has a `write` and no `read` (`bad-read` at `properties.<p>.read`, `bad-write` at `properties.<p>.write`), is written only into fields of `json` bodies (`bad-write`), and names a context value of the kind in `seal` (`unknown-context` at `properties.<p>.seal`). It needs `seal` (at `properties.<p>.seal`), and cannot be `read-only`, have a `default`, be `recreate` or `omitted-when-unset`, or have `sent-with` of its own (another property may list it): each is an error when the definition is loaded, at its own key;
 - every `context` entry reads from a source that exists and is not `item`, whose `params` use neither `$context` nor, in a kind with a `list`, `$id`; every `$context.<name>` names an entry;
