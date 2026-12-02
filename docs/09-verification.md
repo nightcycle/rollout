@@ -658,6 +658,15 @@ So on this evidence a locale is not something an experience adds: it comes with 
 
 Not run: an event hosted by a group (it needs a group the test account can host events for), and publishing an asset (the sandbox's only asset is an archived image).
 
+### Ad campaigns, read-only, on 2026-12-01
+
+At 23:44, with a binary built from `8ab7e04`. The test account has no ad account, so nothing could be written; what was run only read.
+
+| What was run | Result |
+|---|---|
+| A plan with no ad sections in the project | No changes, and no request to the ads API: a kind the project does not name is not read. |
+| An import into a throwaway project | Both kinds skipped with the reason: each list answered `403`, by key and by cookie. rollout printed Roblox's generic title, "Forbidden", where Roblox had said "No ad account is associated with this user."; fixed the same evening (`body.rs`), so the reason is now the detail Roblox gave. |
+
 ## Tests
 
 ### Unit tests
