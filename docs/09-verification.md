@@ -599,6 +599,18 @@ Between 18:34 and 18:52, with binaries built from `0b449a4` (round 8) and then `
 
 CI passed on Linux, macOS and Windows for round 8 (`0b449a4`) at 18:46.
 
+### State in a data store by default, on 2026-12-01
+
+At 19:26, with a binary built from `d23fa8f`.
+
+| What was run | Result |
+|---|---|
+| A plan with `state: datastore` written in the project | **Passed.** The line saying where state is kept is printed; the warning that the backend had not been checked against Roblox is gone. |
+| The `state` key taken out of the project, and a plan | **Passed.** State is read from the data store as before, and the plan has no changes. |
+| `rollout doctor` | **Passed.** Under Credentials, after the key and the cookie: `state: ok - data store ... is readable and holds state`. |
+
+Not run live: a project with local state and none in its data store, which is stopped with instructions. The sandbox's data store has state, and emptying it to try this was not worth the risk to the test's own record. It is covered by tests against a simulated store.
+
 ## Tests
 
 ### Unit tests

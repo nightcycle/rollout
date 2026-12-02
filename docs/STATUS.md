@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 19:20
+Last updated: 2026-12-01 19:27
 
 ## Progress
 
@@ -13,7 +13,7 @@ Each milestone's weight is its share of the estimated work, taken from the token
 | M0 Scaffold | 1% | 100% | Workspace, lints, pinned spec, CI file, `.env.example`. |
 | M1 Spec and generic client | 9% | 100% | Five crates built and reviewed. The live check passed through the real binary. The forgiveness suite covers three response shapes. |
 | M2 Spec watcher | 5% | 92% | The diff, the report and pin commands, the hourly workflow, and classification by what rollout uses are committed and pushed. **Its report was run by hand on a real change on 2026-12-01**: Roblox's document changed that morning, and the report classed it rightly (one operation added, thirteen text-only edits, nothing rollout uses affected). Left: the workflow itself running on GitHub, which needs pull request 1 merged and one repository setting changed. |
-| M3 State | 5% | 99% | The format, storage trait, lock logic, two local backends, the data store backend, and every `rollout state` command. **State kept in a data store ran live on 2026-12-01**: more than a hundred saves; applies started at once, of which exactly one won each time; a dead run's lock refused, cleared and taken over; a rollback, undone from the file it keeps. The local store uses an operating-system lock and writes its lock record whole. Left: making the data store the default. |
+| M3 State | 5% | 100% | The format, storage trait, lock logic, two local backends, the data store backend, and every `rollout state` command. **State is kept in a data store by default** (requirement 4), since 19:25 on 2026-12-01, after it ran live: more than a hundred saves; applies started at once, of which exactly one won each time; a dead run's lock refused, cleared and taken over; a rollback, undone from the file it keeps. `state: local` keeps it in the project folder, and a project that already has local state is stopped with instructions, not switched. |
 | M4 Read-only resources | 15% | 100% | Definitions, reader, `plan` and `import`, in the engine and the binary. Live on the sandbox: import, then a plan with no changes. |
 | M5 Writes for the core resources | 15% | 97% | **Proven live on 2026-12-01**, through the real binary against the sandbox: experience settings through the key and the cookie, place settings, a place published, and a pass, a product and a badge each created, changed and removed. 55 properties are marked `verified`. Eight reviews. The eighth judged the engine fit for unattended use with state in a data store and one job at a time. Left: its three findings, in round 9. |
 | M6 Cookie auth and legacy settings | 8% | 94% | Cookie auth, the cookie-only settings, `auth: key-only`, skips with a reason, `rollout doctor`. **The cookie-only writes ran live**: genre, an avatar setting and reserved slots, with the CSRF handshake. A read the key is refused for is now retried with the cookie, and says so; seen live. Left: where the cookie comes from (open question 4), and one setting the test account may not change. |
@@ -51,8 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| State in a data store by default: no `state` key means the data store, the warning goes, `rollout init` writes the key, and a project that already has local state is stopped with instructions, not switched | Claude Sonnet | M3 | 18:33 |
-| Round 9, briefed, to start when the work above lands (both touch the binary): a late renewal counts as a lost lock; a plan that saw an expired lock is carried out only over that same record; a grace before an expired lock is taken over; a list ends at a cursor already seen only when it came round through an empty page; `rollout import` takes the lock; a late create keeps its ID in the message | Claude Sonnet | M5 | queued |
+| Round 9, the eighth review's findings: a late renewal counts as a lost lock; a plan that saw an expired lock is carried out only over that same record; a grace before an expired lock is taken over; a list ends at a cursor already seen only when it came round through an empty page; `rollout import` takes the lock; a late create keeps its ID in the message. Each test seen to fail first | Claude Sonnet | M5 | 19:25 |
 | Four pieces of the coverage table that fit the format today (locale memberships, events hosted by a group, the asset's remaining readable metadata, a few reporting fields), briefed, to follow round 9 | Claude Sonnet | M8 | queued |
 
 ## Next
@@ -97,7 +96,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01.
 - **Responses with no schema in the spec.** Asset delivery and the three thumbnail endpoints have no response schema, so the contract test cannot check the pointers the definitions use on them. Only a live call can.
 - **How a field mask treats a nested field sent alone is still not known.** rollout sends a social link's title and address together whenever either changes, and that works live. Whether Roblox would clear the one left out was not tried, because rollout never leaves one out.
 - **Confirming a write reads straight after it.** In about sixty live applies Roblox never served a stale value. What was seen instead: Roblox stores some values in another form (a link without `www.`, a time with `+00:00` for `Z`), and rollout reports that as unconfirmed with a misleading reason. Being fixed.
-- **State is a local folder by default.** `.rollout/state/<env>/` holds which Roblox ID each label stands for; it is not shared between machines or CI runs, and deleting it loses the bindings. `state: datastore` keeps it in Roblox instead and ran live on 2026-12-01; it still prints a warning and is not yet the default.
+- **State is in a data store by default.** A project file with no `state` key keeps its state in the experience, and every command that reads state needs the API key with read and write on the experience's data stores; `rollout doctor` checks it. `state: local` keeps state in `.rollout/state/<env>/` instead: not shared between machines, and lost on a CI runner that starts fresh, where the next run would create second copies.
 - **Renaming a label in the project file alone is a remove and a create.** For a pass that takes the old one off sale and makes a second. Run `rollout state mv` first.
 - **No API key can read or write localization.** The document asks for `universe.localization:read` or `:write`; Roblox's catalog of scopes has neither. rollout retries a refused read with the cookie and says so; a patch file that takes the key out of those operations, so the plan and the README show the cookie, is being added. With `auth: key-only` the source language, thumbnails, icons, languages, translations and translators are skipped.
 - **Two things about thumbnails the spec does not say.** Whether the order call must list every image (rollout sends them all), and whether the list's order is the display order. The third is answered: the ID an upload returns is not the thumbnail's ID in the list.
