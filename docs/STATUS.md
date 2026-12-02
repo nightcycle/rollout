@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 17:58
+Last updated: 2026-12-01 18:03
 
 ## Progress
 
@@ -19,7 +19,7 @@ Each milestone's weight is its share of the estimated work, taken from the token
 | M6 Cookie auth and legacy settings | 8% | 94% | Cookie auth, the cookie-only settings, `auth: key-only`, skips with a reason, `rollout doctor`. **The cookie-only writes ran live**: genre, an avatar setting and reserved slots, with the CSRF handshake. A read the key is refused for is now retried with the cookie, and says so; seen live. Left: where the cookie comes from (open question 4), and one setting the test account may not change. |
 | M7 Patching in projects | 5% | 100% | Overlays for the spec and for definitions, eight built-in ones, `rollout patch check` and `rollout patch new`, the worked example in the user guide, and the plan labelling anything that rests on a field or operation Roblox does not document. Pass-through `extra` fields are dropped by decision and rejected with a pointer to patches. |
 | M8 The rest of the coverage table | 28% | 74% | Nineteen kinds beyond the core five are built in. **Live on 2026-12-01**: notification strings, events, assets, configs, supported languages, translations, translators, secrets, plugins, and matchmaking attributes, server attributes and scoring configurations passed a round trip. All 21 steps of `docs/15` have been run. Roblox refuses the source language's icon and thumbnails, as its document says; the owner decided against the undocumented calls that could do it, so those are read and import only. A dashboard needs a real document. Not run: translator groups and roles, analytics alerts and log rules (the sandbox is not enrolled). Left besides: the Creator Store listing, and the runtime-data rows the owner has not decided on. |
-| M9 Hardening and release | 9% | 72% | A user guide of nine pages, written from the code or generated from the definitions: getting started, the project file, a reference of every kind and property, authentication, what to do when Roblox changes, state, continuous deployment, and moving from Mantle. `rollout check` and a nightly workflow for it. A release workflow for five targets. CI runs the contract, coverage and reference checks. Three rounds of fixes found by writing the guide and by reviewing unattended runs: a lock that lasts as long as an apply and is replaced in one step, a refusal to wait on an input nobody is typing into, exit 64 for a command used wrongly. A forgiveness sweep of 3,041 damaged responses over every definition. Importing a second environment into its own overrides. The guide, the README's hand-written tables and `docs/07` were reread against the code at 18 kinds and corrected. No workflow has run: the repository is not pushed. Left: a first real release. CI ran for the first time on 2026-12-01, on pull request 1: format, lint and the tests on Linux, macOS and Windows. |
+| M9 Hardening and release | 9% | 75% | A user guide of nine pages, written from the code or generated from the definitions: getting started, the project file, a reference of every kind and property, authentication, what to do when Roblox changes, state, continuous deployment, and moving from Mantle. `rollout check` and a nightly workflow for it. A release workflow for five targets. CI runs the contract, coverage and reference checks. Three rounds of fixes found by writing the guide and by reviewing unattended runs: a lock that lasts as long as an apply and is replaced in one step, a refusal to wait on an input nobody is typing into, exit 64 for a command used wrongly. A forgiveness sweep of 3,041 damaged responses over every definition. Importing a second environment into its own overrides. The guide, the README's hand-written tables and `docs/07` were reread against the code at 18 kinds and corrected. No workflow has run: the repository is not pushed. Left: a first real release. CI ran for the first time on 2026-12-01, on pull request 1, and passes every step on Linux, macOS and Windows. Two things it showed were fixed: the toolchain is pinned, and every text file is checked out with LF. |
 
 Work in progress counts as zero until the director has reviewed and committed it.
 
@@ -52,12 +52,11 @@ The live results are in `docs/09-verification.md`.
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
 | Round 8: the seventh review's five findings (recovery commands tied to the version they showed; the look at the lock moved into the engine, and nothing dispatched that could outlive the lease; a list that could not be read whole is an error, and ends only where that can be proved; a restore file checked strictly; carried values labelled by where they come from), and two tests the reviewer showed to be too weak. Each test must be seen to fail first | Claude Sonnet | M5 | 17:49 |
-| CI on pull request 1. Linux and macOS passed every step on `b32a5c5`; Windows failed three tests because Git there checks files out with CRLF, fixed in `6b6883d` | GitHub | M9 | 17:47 |
 
 ## Next
 
 1. Round 8, then an eighth reading by Codex.
-2. See pull request 1's checks green on all three systems.
+2. Keep pull request 1's checks green as round 8 lands. They passed on Linux, macOS and Windows for `6b6883d` at 18:02: format, lint, every test, the contract check and the two generated-file checks.
 3. Make the data store the default for state, and drop its warning.
 4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 5. The Creator Store listing of an asset, and the owner's decision on runtime data.
@@ -83,7 +82,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01.
 
 ## Where the work is
 
-- Commits go to the `dev` branch, which is the head of pull request 1 into `main`. It was pushed at 17:07 as far as `37d1214`. CI ran for the first time on that pull request.
+- Commits go to the `dev` branch, which is the head of pull request 1 into `main`. It is pushed as far as `6b6883d`, where CI passed every step on Linux, macOS and Windows (18:02). Later commits are pushed as each round passes the local gate.
 - Workers share two build directories, `target/w-a` (Claude) and `target/w-b` (Codex). The binary used for live runs is built into `target/w-live` from an archive of a commit, never from the working tree.
 
 ## Known problems
@@ -121,6 +120,8 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-01 18:03 | Claude (director) | Step 21, a plugin: all 21 live steps run. CI green on Linux, macOS and Windows. The seventh review recorded, and round 8 started. | **`.gitattributes` makes every checkout LF.** Git on Windows otherwise hands tests CRLF definitions, and a test that edits a built-in definition's text by matching `
+` fails there and nowhere else. `git archive` follows the same rule, so an export made before that commit had CRLF. The sandbox's place was published by someone else during the day (version 5 to 7): the test project no longer manages its file. Never pass `--publish` there without asking. |
 | 2026-12-01 17:29 | Claude (director) | Round 7: the sixth review's seven findings and what a secret's live run showed. A secret's whole round trip, and a rollback undone, live. CI's first runs, and their two fixes. | CI installs Rust 1.90.0, not `stable`: a newer clippy fails the lint step for reasons unrelated to the change. A test that runs a command which asks git must make its own repository: in a pull request's checkout HEAD is detached. **Format a clean copy of the commit before pushing when the working tree holds a worker's unfinished edits**; the gate cannot run on a mixed tree, and one unformatted commit reached CI that way. To commit one hunk of a file a worker is editing, make a patch against `HEAD` and apply it with `git apply --cached` and again to the working tree. |
 | 2026-12-01 17:09 | Claude (director) | The owner's three answers acted on: a translator granted and revoked live (step 20); no undocumented calls; pull request 1 opened from `dev` to `main`, and CI run for the first time. | **Do not propose or build an undocumented endpoint**, even one Mantle used: the owner has decided. Before any push, scan everything to be pushed for slices of the key and the cookie and for the sandbox's IDs; the repository is public. |
 | 2026-12-01 16:26 | Claude (director) | A secret's value: sealed with the experience's public key, checked against LibSodium, and run live. The sixth review recorded, and round 7 briefed and started. | A cryptographic format is checked against the real thing, both ways, before it is trusted: PyNaCl is in the director's scratch folder (`nacl-venv`), and `seal.rs` has an ignored test that prints a box to open with it. `rollout api call --body` is the way to learn what a refused write wants. A list that pages may give a cursor on its last page: Roblox's list of secrets does. A doubt recorded honestly paid off twice today (the source language; the secret's domain): keep writing them. |
