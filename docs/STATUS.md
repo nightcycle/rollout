@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 09:30
+Last updated: 2026-12-02 09:32
 
 ## Progress
 
@@ -51,6 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
+| Thumbnails for the experience's other languages (`docs/14` sections 2 to 4), with the format extensions they need: a list whose items sit in groups and keep a field of their group, and a path parameter taken from a property's value; a live check on the sandbox to follow | Claude Sonnet | M8 | 09:32 |
 
 ## Next
 
