@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 22:20
+Last updated: 2026-12-01 22:48
 
 ## Progress
 
@@ -51,12 +51,12 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| A tenth reading, of round 10 only, by a reviewer new to the code | Claude Opus | M5 | 22:20 |
+| Round 11, the tenth review's four findings: a started create counted and blocking its section whatever the project says; a stopped replacement names its old item, and `state bind` refuses to replace a binding without `--force`; a stopped import leaves nothing behind; a late renewal at the save of a failed resource is reported. Briefed; starts when ad campaigns land, since both touch the engine | Claude Sonnet | M5 | queued |
 | Ad campaigns (decision 31): a guard on spending with its own `--allow-spending` flag, a key that makes a resent create one campaign, a list that can only be added to, a budget cut Roblox applies at midnight; then the `adCampaign` and `adCreative` kinds. Nothing is run live: the test account has no ad account | Claude Sonnet | M8 | 22:20 |
 
 ## Next
 
-1. Act on the tenth reading.
+1. Round 11, then one reading of round 11 and of the ad campaigns' guard on spending together.
 2. Ad campaigns live, when the owner has set up an ad account: first Roblox's free validation call, then a create only with a budget the owner names.
 3. The rest of `docs/14`'s order: the Creator Store listing, updates to an existing homepage personalization, the asset quota report.
 4. A dashboard, when one made in Creator Hub exists on the sandbox to import. Group-hosted events, if the owner names a group.
@@ -87,7 +87,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01.
 
 ## Known problems
 
-- **Fit for unattended use in one arrangement, by the eighth and ninth reviews: state in a data store, and one job at a time.** The CI system must run one rollout job at a time for an environment, with every writer in that one group (the deploy job, `rollout import`, the `state` commands, a person's own apply), and the machines' clocks must agree to within a minute. The ninth review (received by 21:13) found the lock and lease protocol sound within those assumptions; round 10 (22:10) fixed what it found: `import` checks under the lock that state has not moved before it writes anything, a late renewal says truthfully what was sent, and a create left pending makes `apply` exit 1. A tenth reading is checking round 10. A killed job's lock holds the next job off for up to eleven minutes: queue jobs rather than cancel them. **Not fit for jobs that overlap**: no lease can recall a request Roblox has already been sent. **Local state** only on one machine with a state directory that persists.
+- **Fit for unattended use in one arrangement, by the eighth, ninth and tenth reviews: state in a data store, and one job at a time.** The CI system must run one rollout job at a time for an environment, with every writer in that one group (the deploy job, `rollout import`, the `state` commands, a person's own apply), and the machines' clocks must agree to within a minute. The tenth review (received by 22:47) found nothing that makes the engine send a write wrongly or twice on its own, and four things a person's action can turn into harm; the one to know until round 11 lands: **settle a create a run left pending (`rollout state bind` or `unbind`) before renaming or removing its label**, or the next apply can create it a second time. A killed job's lock holds the next job off for up to eleven minutes: queue jobs rather than cancel them. **Not fit for jobs that overlap**: no lease can recall a request Roblox has already been sent. **Local state** only on one machine with a state directory that persists.
 - **What the lease cannot bound.** Every write to Roblox, every renewal of the lock and every save of state to a data store carries the lease's end as its limit, on both clocks (round 9). Not bounded, and harmless by the ninth review: the first look at the lock, taking it, the state read before the first write, and the release; each is a read or a conditional write. A request already sent cannot be recalled.
 - **The source language's icon and thumbnails are read and import only.** Roblox refuses the documented calls that would write them (seen live), and the owner decided against undocumented ones. The built-in definitions no longer offer those writes. One thumbnail uploaded during the live run is still on the sandbox; it can be deleted in Creator Hub.
 - **Antigravity cannot run commands in one-shot mode.** `agy -p` denies every shell command, and a `command(cargo)` allow rule passed with `--settings` did not change that. It still writes code and tests, so the director runs them and feeds back failures. Its last three pieces compiled first time; two had one wrong test each, which the director fixed. `--dangerously-skip-permissions` would lift the limit; it has not been used, and needs the project owner's say-so.

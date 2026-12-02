@@ -441,6 +441,17 @@ What it found, each reproduced:
 
 Its judgement: **fit for unattended use with state in a data store and one job at a time**, on conditions: every writer in the one concurrency group; clocks within a minute; until finding 2 is fixed, check Creator Hub before forgetting a pending upload; watch for pending-create skips; and a killed job's lock holds the next job off for up to eleven minutes, so queue jobs rather than cancel them. **Not fit for jobs that overlap**, because of finding 1 and because no client can fence a request Roblox has already been sent. **Local state** only on one machine whose state folder persists. All three findings are in round 10.
 
+**The tenth reading** (received by 22:47), of round 10 (`45663ad`), by a third Claude Opus agent new to the code, narrowed to what round 10 changed. It judged two of the ninth reading's findings fixed and the third partly, ran 18 counterfactuals, and checked the two code paths the implementer had covered by reasoning: they hold. It found nothing that makes the engine send a write wrongly or twice on its own, and four defects, each reproduced, each needing a person's edit, a patch file or an overlapping writer to do harm:
+
+| # | Finding |
+|---|---|
+| 1 | A create left pending is counted only while its label is in the project. Remove or rename the label and the job exits 0 again; after a rename, the next apply creates the item under its new label, and if the first create had landed, there are two. |
+| 2 | A replacement stopped at the save of its new ID names only the new item. Adopting it with `state bind` replaces the old binding without a word, and the old item, not removed, is named nowhere again. Needs a patch file: no built-in kind replaces. |
+| 3 | An import stopped because state moved says "Nothing was written" but leaves its downloads on disk, and the re-run it advises skips them, so their properties drop out. Needs an import outside the CI system's one group. |
+| 4 | A late renewal met at the save of a resource that had already failed for another reason is reported nowhere, and that resource's state is not saved. |
+
+Its judgement: **fit for unattended use with state in a data store and one job at a time**, on the ninth reading's conditions and one more: settle a started create with `state bind` or `unbind` before renaming or removing its label. Not fit for jobs that overlap; nothing here changes that. All four are in round 11.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
