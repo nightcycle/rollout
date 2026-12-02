@@ -242,9 +242,9 @@ A create is also skipped when it would lack a field Roblox requires. The reason 
 
 Warnings print on standard error after the plan, one per line, starting `warning: `. They name the resource, the field and what was found. When there are warnings, the plan ends with a hint to run `rollout patch new`.
 
-Useful flags: `--env <name>` chooses the environment, `--json` prints the plan as JSON on standard output, and `--detailed-exitcode` makes the exit code 2 when the plan has changes, or when it holds back a create that an earlier run started and never recorded (see [State](state.md#rollout-state-bind-and-rollout-state-unbind); the default is 0). `--project <dir>` points at a project folder other than the current one.
+Useful flags: `--env <name>` chooses the environment, `--json` prints the plan as JSON on standard output, and `--detailed-exitcode` makes the exit code 2 when the plan has changes, when it holds back a create that an earlier run started and never recorded (see [State](state.md#rollout-state-bind-and-rollout-state-unbind)), or when a change that commits money could not be judged because its live value could not be read (the default is 0). `--project <dir>` points at a project folder other than the current one.
 
-Exit 2 means only that `plan --detailed-exitcode` found changes, or a create an earlier run started that is still to be settled. A command used wrongly, such as an unknown flag or a missing argument, exits 64. A command that runs and fails exits 1.
+Exit 2 means only that `plan --detailed-exitcode` found changes, a create an earlier run started that is still to be settled, or a change that commits money and could not be judged. A command used wrongly, such as an unknown flag or a missing argument, exits 64. A command that runs and fails exits 1.
 
 A mistake in your file, such as a misspelled property, stops the plan before it reads the managed resources. State is kept in a data store by default, so it may already have been read from Roblox:
 
