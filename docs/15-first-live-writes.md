@@ -71,6 +71,8 @@ Each property that came through a full round trip has its mark in the definition
 
 Ad campaigns were built on 2026-12-01 and have never run against Roblox. A campaign spends real money, so each step below says what it spends, and nothing past step 2 is run without the owner's go-ahead for that step, with the amount named.
 
+**Deferred.** On 2026-12-02 the owner kept live checks to the sandbox for now (decision 32). None of these steps is run until the owner asks for it.
+
 **Before anything:** the test account needs an ad account in Ads Manager (without one every call answers `No ad account is associated with this user`), a way to pay (ad credit of at least the minimum daily budget, or a verified card), a user-owned API key with `ad.campaign:read` and `ad.campaign:write` (Roblox does not offer those on a group-owned key), and an image asset the account may use.
 
 | # | What is run | What it spends | What it proves |

@@ -32,6 +32,8 @@ Stated by the project owner on 2026-11-30.
 | 29 | The README's table covers experience infrastructure; every operation in the document stays callable with `rollout api`. Confirmed by the owner on 2026-12-01. Answers open question 6. |
 | 30 | Assets are uploaded per environment: each environment's project uploads its own copy and records it in its own state, though Roblox would let one upload serve two experiences. The owner, 2026-12-01: "why wouldn't we want to upload per universe". Answers open question 7. |
 | 31 | Ad campaigns are to be managed like other infrastructure: a project can start a campaign from a pull request. The owner, 2026-12-01: "why are ad campaigns being excluded? I could imagine wanting to start one of those with a pr". They are taken out of the question about data that changes while a game runs (open question 8). |
+| 32 | Live checks stay on the sandbox experience for now. A kind that needs more than the sandbox and the owner's two credentials to be tried live (an ad account, a group, a listing on the Creator Store) is built and tested offline, left without a live round trip, and marked as such. The owner, 2026-12-02: "just sandbox for now, we can do more testing in the future if we want". |
+| 33 | rollout does not manage data that changes while a game runs. Data store entries, ordered data stores and messages sent through the messaging service are not built; values a running game should read belong in configs (the `config` kind), which rollout manages. The owner, 2026-12-02: "actually, we handle configurations right? no need to do datastores / messaging service". Memory stores and bans were not named: nothing is scheduled for them, and each stays callable with `rollout api`, as recommended. Answers open question 8. |
 
 ## Proposed
 
@@ -161,6 +163,8 @@ Blocks: the assets work in M8.
 ### 8. How far should rollout manage data that changes while a game runs?
 
 Data store entries, ordered data store entries, memory stores and bans change while a game is played. Reconciling them on every apply would overwrite what players did.
+
+**Answered on 2026-12-02: not built (decision 33).** Configs cover values a running game reads.
 
 **Partly answered on 2026-12-01:** ad campaigns were taken out of this group; the owner wants them managed from a project like other infrastructure (decision 31).
 
