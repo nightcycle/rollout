@@ -1,0 +1,74 @@
+# A named config repository whose published runtime settings are replaced through a draft.
+# Repository labels: InExperienceConfig, RecommendationServicesConfig, DataStoresConfig, ExtendedServicesConfig, LeaderboardsConfig, ExperienceUserConfig, JourneysConfig, AntiCheatConfig, DataCaptureConfig.
+kind: config
+section: configs
+parent: experience
+id: label
+
+# No list or label rule: the spec cannot enumerate repositories; the project supplies their names.
+read:
+  published:
+    op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}
+    params: { universeId: $experience.id, repository: $id }
+
+# A repository with nothing published answers 404 to every read (seen live on 2026-12-01). Its
+# first publish uses the same two calls as any other and was accepted live on 2026-12-01.
+create:
+  op: PUT apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft:overwrite
+  params: { universeId: $experience.id, repository: $id }
+  body: json
+  then:
+    op: POST apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/publish
+    params: { universeId: $experience.id, repository: $id }
+    body: json
+    fixed:
+      /draftHash: $response:/draftHash
+      /deploymentStrategy: Immediate
+      /message: Published by rollout
+
+update:
+  # The overwrite replaces the whole draft, so the entries, the rules and their order are always sent together.
+  overwrite:
+    op: PUT apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft:overwrite
+    params: { universeId: $experience.id, repository: $id }
+    body: json
+    whole: true
+    # The overwrite hash is optional in the spec, so it is omitted and no fresh draft read is needed.
+    then:
+      op: POST apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/publish
+      params: { universeId: $experience.id, repository: $id }
+      body: json
+      fixed:
+        /draftHash: $response:/draftHash
+        # Immediate reaches runtime consumers at once; use a patch file for GradualRollout.
+        /deploymentStrategy: Immediate
+        /message: Published by rollout
+
+# No repository delete exists; removing it only drops it from state, without resetting its draft.
+remove: none
+
+# The published values read has bare entries; full and draft reads wrap values in metadata.
+properties:
+  entries:
+    verified: verified
+    type: json
+    read: published:/entries
+    write: [create:/entries, overwrite:/entries]
+  conditionalRules.rules:
+    # With no rules, conditionalRules reads back as null, seen live on 2026-12-01.
+    default: {}
+    verified: verified
+    type: json
+    read: published:/conditionalRules/rules
+    write: [create:/conditionalRules/rules, overwrite:/conditionalRules/rules]
+  conditionalRules.rulesOrder:
+    # With no rules, conditionalRules reads back as null, seen live on 2026-12-01.
+    default: []
+    verified: verified
+    type: json
+    read: published:/conditionalRules/rulesOrder
+    write: [create:/conditionalRules/rulesOrder, overwrite:/conditionalRules/rulesOrder]
+  configVersion:
+    type: integer
+    read: published:/metadata/configVersion
+    read-only: true

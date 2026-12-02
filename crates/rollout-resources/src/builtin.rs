@@ -1,0 +1,240 @@
+//! The built-in resource definitions, compiled in from `resources/`.
+
+use crate::definition::{Definition, DefinitionError};
+
+/// Each built-in file as `(kind, text)`, in the order `builtin` returns them.
+const FILES: [(&str, &str); 27] = [
+    (
+        "experience",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/experience.yml"
+        )),
+    ),
+    (
+        "place",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/place.yml"
+        )),
+    ),
+    (
+        "pass",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/pass.yml"
+        )),
+    ),
+    (
+        "product",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/product.yml"
+        )),
+    ),
+    (
+        "badge",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/badge.yml"
+        )),
+    ),
+    (
+        "secret",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/secret.yml"
+        )),
+    ),
+    (
+        "notification",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/notification.yml"
+        )),
+    ),
+    (
+        "event",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/event.yml"
+        )),
+    ),
+    (
+        "playerAttribute",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/player-attribute.yml"
+        )),
+    ),
+    (
+        "serverAttribute",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/server-attribute.yml"
+        )),
+    ),
+    (
+        "scoringConfiguration",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/scoring-configuration.yml"
+        )),
+    ),
+    (
+        "analyticsAlert",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/analytics-alert.yml"
+        )),
+    ),
+    (
+        "logAttributeRule",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/log-attribute-rule.yml"
+        )),
+    ),
+    (
+        "thumbnail",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/thumbnail.yml"
+        )),
+    ),
+    (
+        "asset",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/asset.yml"
+        )),
+    ),
+    (
+        "config",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/config.yml"
+        )),
+    ),
+    (
+        "language",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/language.yml"
+        )),
+    ),
+    (
+        "translation",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/translation.yml"
+        )),
+    ),
+    (
+        "translator",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/translator.yml"
+        )),
+    ),
+    (
+        "translatorGroup",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/translator-group.yml"
+        )),
+    ),
+    (
+        "translatorGroupRole",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/translator-group-role.yml"
+        )),
+    ),
+    (
+        "plugin",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/plugin.yml"
+        )),
+    ),
+    (
+        "dashboard",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/dashboard.yml"
+        )),
+    ),
+    (
+        "icon",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/icon.yml"
+        )),
+    ),
+    (
+        "groupEvent",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/group-event.yml"
+        )),
+    ),
+    // The creatives come before the campaigns that name them, so that one run registers a creative
+    // before it creates the campaign that uses it.
+    (
+        "adCreative",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/ad-creative.yml"
+        )),
+    ),
+    (
+        "adCampaign",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/ad-campaign.yml"
+        )),
+    ),
+];
+
+/// The built-in definitions, in the order they are applied.
+pub fn builtin() -> Result<Vec<Definition>, DefinitionError> {
+    builtin_with_patches(&[])
+}
+
+/// The built-in definitions, each with the given merge patches applied, in order, before parsing.
+/// `patches` pairs a kind with a patch. A patch for a kind that does not exist is an error naming the kind.
+pub fn builtin_with_patches(
+    patches: &[(&str, &serde_json::Value)],
+) -> Result<Vec<Definition>, DefinitionError> {
+    for (kind, _) in patches {
+        if !FILES.iter().any(|(name, _)| name == kind) {
+            return Err(DefinitionError::Invalid {
+                location: format!("resources.{kind}"),
+                message: format!("unknown built-in resource kind `{kind}`"),
+            });
+        }
+    }
+    FILES
+        .iter()
+        .map(|(kind, text)| {
+            let mut value: serde_json::Value = serde_yaml_ng::from_str(text)
+                .map_err(|error| DefinitionError::Yaml(error.to_string()))?;
+            for (_, patch) in patches.iter().filter(|(name, _)| name == kind) {
+                rollout_spec::merge_patch(&mut value, patch);
+            }
+            let patched = serde_yaml_ng::to_string(&value)
+                .map_err(|error| DefinitionError::Yaml(error.to_string()))?;
+            Definition::from_yaml_str(&patched)
+        })
+        .collect()
+}
+
+/// The built-in definition of one kind, or `None` when there is no such kind.
+pub fn builtin_definition(kind: &str) -> Result<Option<Definition>, DefinitionError> {
+    FILES
+        .iter()
+        .find(|(name, _)| *name == kind)
+        .map(|(_, text)| Definition::from_yaml_str(text))
+        .transpose()
+}

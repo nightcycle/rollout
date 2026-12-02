@@ -1,0 +1,48 @@
+# The details of an existing Studio plugin, adopted by its asset ID.
+kind: plugin
+section: plugins
+
+# No parent, list or label: adopt known IDs with `rollout state bind plugins.<label> <id>`.
+read:
+  plugins:
+    op: GET develop/v1/plugins
+    # Public; pluginIds is an int64 query array, sent here as one comma-separated-list value.
+    params: { pluginIds: $id }
+
+# No create or content upload: plugin content is an asset; the spec establishes content updates only for Models and Places.
+update:
+  details:
+    # Only a .ROBLOSECURITY cookie is accepted; API keys and OAuth2 are not supported.
+    op: PATCH develop/v1/plugins/{pluginId}
+    params: { pluginId: $id }
+    body: json
+
+# The spec has no plugin deletion operation; removal only forgets the binding.
+remove: none
+
+# No icon upload (cookie-only): the spec exposes no read-back identity for it.
+properties:
+  name:
+    type: string
+    read: plugins:/data/[id=$id]/name
+    write: details:/name
+  description:
+    type: string
+    read: plugins:/data/[id=$id]/description
+    write: details:/description
+  commentsEnabled:
+    type: boolean
+    read: plugins:/data/[id=$id]/commentsEnabled
+    write: details:/commentsEnabled
+  versionId:
+    type: integer
+    read: plugins:/data/[id=$id]/versionId
+    read-only: true
+  created:
+    type: string
+    read: plugins:/data/[id=$id]/created
+    read-only: true
+  updated:
+    type: string
+    read: plugins:/data/[id=$id]/updated
+    read-only: true

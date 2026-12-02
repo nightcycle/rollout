@@ -1,0 +1,420 @@
+//! `rollout apply`: show one plan, confirm it, then execute that same plan.
+
+use std::io::{BufRead, Write};
+use std::path::PathBuf;
+use std::time::{SystemTime, UNIX_EPOCH};
+
+use clap::Args;
+use rollout_client::Credentials;
+use rollout_engine::{
+    ApplyInput, ApplyOptions, ApplyReport, EngineError, OrderOutcome, Outcome, PlanInput, Sealing,
+};
+use rollout_http::{Clock, Transport};
+use serde_json::{Value, json};
+
+use crate::api::print_warnings;
+use crate::context::{Loaded, load_context, no_environment_message};
+use crate::import::rfc3339_utc;
+use crate::plan::{
+    add_cautions, add_doubts, add_sent_with_doubts, add_spending, engine_message, error_code,
+    plan_json, print_text, undocumented_properties,
+};
+
+#[derive(Debug, Args)]
+pub struct ApplyArgs {
+    /// The project directory, which holds rollout.yml.
+    #[arg(long, value_name = "DIR", default_value = ".")]
+    project: PathBuf,
+    /// The environment to apply. Defaults to the one matching the git branch.
+    #[arg(long, value_name = "NAME")]
+    env: Option<String>,
+    /// Assert the selected environment's universe ID, as with import.
+    #[arg(long, value_name = "ID")]
+    universe: Option<String>,
+    /// Apply without asking for confirmation.
+    #[arg(long)]
+    yes: bool,
+    /// Include changed place files.
+    #[arg(long)]
+    publish: bool,
+    /// Permit creates marked as potentially costing Robux.
+    #[arg(long)]
+    allow_purchases: bool,
+    /// Permit creates and changes that commit money, such as an ad campaign's budget. Separate
+    /// from --allow-purchases, which is for Robux.
+    #[arg(long)]
+    allow_spending: bool,
+    /// Print one JSON object on stdout. Requires --yes.
+    #[arg(long)]
+    json: bool,
+    /// Send a sealed value again, as <section>.<label>.<property>, such as secrets.DISCORD.value.
+    /// May be repeated.
+    #[arg(long, value_name = "ADDRESS.PROPERTY")]
+    rewrite: Vec<String>,
+}
+
+/// What `rollout apply` says, after `error: `, of a lock another run holds when it looks at the lock
+/// before reading Roblox. `rollout import` says the same.
+pub(crate) fn another_apply_is_running(
+    env: &str,
+    holder: &str,
+    expires_at: u64,
+    now: u64,
+) -> String {
+    format!(
+        "another apply is running on {env} (owner {holder}, {}). Wait for it to finish and run again.",
+        crate::state::lock_ends(expires_at, now, "until")
+    )
+}
+
+pub(crate) fn now_unix_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |duration| duration.as_secs())
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) async fn run<T: Transport, C: Clock>(
+    args: ApplyArgs,
+    env: &dyn Fn(&str) -> Option<String>,
+    credentials: Credentials,
+    transport: T,
+    clock: C,
+    reader: &mut dyn BufRead,
+    input_is_terminal: bool,
+    out: &mut dyn Write,
+    err: &mut dyn Write,
+    now: &dyn Fn() -> u64,
+) -> i32 {
+    if args.json && !args.yes {
+        let _ = writeln!(err, "error: --json needs --yes");
+        return crate::EXIT_USAGE;
+    }
+    if crate::bad_universe(args.universe.as_deref(), err) {
+        return crate::EXIT_USAGE;
+    }
+    if crate::plan::bad_rewrite(&args.rewrite, err) {
+        return crate::EXIT_USAGE;
+    }
+    let mut context = match load_context(
+        &args.project,
+        args.env.as_deref(),
+        credentials,
+        transport,
+        clock,
+        err,
+    )
+    .await
+    {
+        Ok(Loaded::Ready(context)) => context,
+        Ok(Loaded::NoEnvironment {
+            branch,
+            environments,
+        }) => {
+            let human: &mut dyn Write = if args.json { err } else { out };
+            let _ = writeln!(human, "{}", no_environment_message(&branch, &environments));
+            if args.json {
+                print_json(Value::Null, None, out);
+            }
+            return 0;
+        }
+        Err(message) => {
+            let _ = writeln!(err, "error: {message}");
+            return 1;
+        }
+    };
+
+    if let Some(universe) = &args.universe
+        && *universe != context.environment.universe
+    {
+        let _ = writeln!(
+            err,
+            "error: --universe {universe} does not match universe {} of environment `{}` in rollout.yml",
+            context.environment.universe, context.environment.name
+        );
+        return 1;
+    }
+
+    // The state was read above. The engine reads the lock now, before anything is read from
+    // Roblox: a lock another run holds means that run may be writing, and a plan made now could be
+    // out of date before it is read. It records what it saw in the plan, and apply checks it.
+    let sealing = Sealing {
+        env,
+        rewrite: &args.rewrite,
+    };
+    let planned = match rollout_engine::plan_for_apply(
+        &context.client,
+        &PlanInput {
+            definitions: &context.definitions,
+            sections: &context.sections,
+            state: &context.state,
+            universe: &context.environment.universe,
+            project_dir: &context.dir,
+        },
+        &context.store,
+        &sealing,
+    )
+    .await
+    {
+        Ok(planned) => planned,
+        Err(EngineError::Locked { holder, expires_at }) => {
+            let _ = writeln!(
+                err,
+                "error: {}",
+                another_apply_is_running(&context.environment.name, &holder, expires_at, now())
+            );
+            return 1;
+        }
+        Err(EngineError::LockDamaged) => {
+            let _ = writeln!(
+                err,
+                "error: {}",
+                crate::state::lock_damaged_message(&context.environment.name)
+            );
+            return 1;
+        }
+        Err(error) => {
+            let _ = writeln!(err, "error: {}", engine_message(&error));
+            return error_code(&error);
+        }
+    };
+    let environment = &context.environment.name;
+    let undocumented = undocumented_properties(&context.definitions, context.client.spec());
+    let mut plan_value = plan_json(&planned, environment, &undocumented);
+    add_doubts(&mut plan_value, &planned, &context.definitions);
+    add_cautions(&mut plan_value, &planned, &context.definitions);
+    add_sent_with_doubts(&mut plan_value, &planned, &context.definitions);
+    add_spending(&mut plan_value, &planned, &context.definitions);
+    print_text(
+        &planned,
+        environment,
+        &context.definitions,
+        &undocumented,
+        if args.json { err } else { out },
+    );
+    print_warnings(&planned.warnings, err);
+    // A create that an earlier run started and never recorded is held back by the plan: there is
+    // nothing to apply for it, and it is not settled. A job that ends green over it is a job
+    // nobody looks at, so a run that finds any ends in failure, whatever else it does.
+    let waiting = planned.pending_creates().len();
+    if !planned.has_changes() {
+        if args.json {
+            print_json(plan_value, None, out);
+        }
+        say_creates_wait(waiting, if args.json { err } else { out });
+        return i32::from(waiting > 0);
+    }
+
+    if !args.yes && !input_is_terminal {
+        let _ = writeln!(
+            out,
+            "Not applying: there is no terminal to ask. Run again with --yes to apply this plan without asking."
+        );
+        return 1;
+    }
+    if !args.yes {
+        if write!(
+            out,
+            "Apply these changes to {environment} (universe {})? Type \"yes\" to continue: ",
+            context.environment.universe
+        )
+        .and_then(|()| out.flush())
+        .is_err()
+        {
+            let _ = writeln!(err, "error: could not print the confirmation prompt");
+            return 1;
+        }
+        let mut answer = String::new();
+        if let Err(error) = reader.read_line(&mut answer) {
+            let _ = writeln!(err, "error: could not read confirmation: {error}");
+            return 1;
+        }
+        if answer.trim() != "yes" {
+            let _ = writeln!(out, "Cancelled. Nothing was changed.");
+            return 1;
+        }
+    }
+
+    // Wall time starts after confirmation, so waiting at the prompt does not age the lock.
+    let now = now();
+    let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
+    let written_at = rfc3339_utc(now);
+    let lock_owner = rollout_state::new_lock_owner(now);
+    let input = ApplyInput {
+        definitions: &context.definitions,
+        sections: &context.sections,
+        universe: &context.environment.universe,
+        project_dir: &context.dir,
+        options: ApplyOptions {
+            allow_purchases: args.allow_purchases,
+            allow_spending: args.allow_spending,
+            publish: args.publish,
+            written_by: &written_by,
+            written_at: &written_at,
+            lock_owner: &lock_owner,
+            now,
+            lock_seconds: 600,
+        },
+    };
+    let result = rollout_engine::apply_plan_with(
+        &context.client,
+        &input,
+        &planned,
+        &mut context.state,
+        &mut context.state_version,
+        &context.store,
+        &sealing,
+    )
+    .await;
+    match result {
+        Ok(report) => {
+            if args.json {
+                print_report(&report, err);
+                print_warnings(&report.warnings, err);
+                print_summary(&report, err);
+                say_creates_wait(waiting, err);
+                print_json(plan_value, Some(&report), out);
+            } else {
+                print_report(&report, out);
+                print_warnings(&report.warnings, err);
+                print_summary(&report, out);
+                say_creates_wait(waiting, out);
+            }
+            i32::from(!report.succeeded() || waiting > 0)
+        }
+        Err(error) => {
+            match &error {
+                EngineError::Locked { holder, expires_at } => {
+                    let _ = writeln!(
+                        err,
+                        "error: {}",
+                        crate::state::lock_held_message(environment, holder, *expires_at, now)
+                    );
+                }
+                EngineError::State { message } => {
+                    let _ = writeln!(err, "error: {message}");
+                }
+                other => {
+                    let _ = writeln!(err, "error: {}", engine_message(other));
+                }
+            }
+            // Only a run that sent a request that is not a GET can have changed anything: a stale
+            // plan or a lock someone else holds is refused before anything is sent, and the line
+            // would be untrue.
+            if context.client.writes_dispatched() > 0 {
+                let _ = writeln!(
+                    err,
+                    "Some changes may have been made before this error. Run rollout plan to see where things stand."
+                );
+            }
+            if args.json {
+                print_json(plan_value, None, out);
+            }
+            1
+        }
+    }
+}
+
+/// The last line of an apply that found `count` creates an earlier run started and never recorded
+/// (`Plan::pending_creates`): the plan above lists each with what to do about it. Nothing is said
+/// for none.
+fn say_creates_wait(count: usize, out: &mut dyn Write) {
+    if count > 0 {
+        let _ = writeln!(
+            out,
+            "{count} create(s) started by an earlier run need settling: see above."
+        );
+    }
+}
+
+fn print_json(plan: Value, report: Option<&ApplyReport>, out: &mut dyn Write) {
+    let value = json!({"plan": plan, "apply": report.map(ApplyReport::to_json)});
+    let _ = writeln!(out, "{value}");
+}
+
+pub(crate) fn print_report(report: &ApplyReport, out: &mut dyn Write) {
+    for resource in &report.resources {
+        let outcome = match resource.outcome {
+            Outcome::Unchanged => continue,
+            Outcome::Created => "created",
+            Outcome::Replaced => "replaced",
+            Outcome::Updated => "updated",
+            Outcome::Removed => "removed",
+            Outcome::Skipped => "skipped",
+            Outcome::Failed => "failed",
+        };
+        let id = match (resource.outcome, &resource.id) {
+            (Outcome::Created | Outcome::Replaced, Some(id)) => format!(" (id {id})"),
+            _ => String::new(),
+        };
+        let _ = writeln!(out, "{}: {outcome}{id}", resource.address);
+        if !resource.written.is_empty() {
+            let _ = writeln!(out, "    wrote: {}", resource.written.join(", "));
+        }
+        for property in &resource.unconfirmed {
+            let _ = writeln!(
+                out,
+                "    unconfirmed: {} - {}",
+                property.name, property.reason
+            );
+        }
+        for property in &resource.skipped {
+            let _ = writeln!(out, "    skipped: {} - {}", property.name, property.reason);
+        }
+        for note in &resource.notes {
+            let _ = writeln!(out, "    note: {} - {}", note.name, note.text);
+        }
+        if let Some(error) = &resource.error {
+            let _ = writeln!(out, "    error: {error}");
+        }
+    }
+    for order in &report.orders {
+        let section = &order.section;
+        match &order.outcome {
+            OrderOutcome::Written => {
+                let _ = writeln!(out, "{section}: order written");
+            }
+            OrderOutcome::Unconfirmed(reason) => {
+                let _ = writeln!(out, "{section}: order unconfirmed - {reason}");
+            }
+            OrderOutcome::Failed(reason) => {
+                let _ = writeln!(out, "{section}: order failed");
+                let _ = writeln!(out, "    error: {reason}");
+            }
+            OrderOutcome::Skipped(reason) => {
+                let _ = writeln!(out, "{section}: order skipped - {reason}");
+            }
+        }
+    }
+}
+
+pub(crate) fn print_summary(report: &ApplyReport, out: &mut dyn Write) {
+    let count = |outcome| {
+        report
+            .resources
+            .iter()
+            .filter(|r| r.outcome == outcome)
+            .count()
+    };
+    let _ = writeln!(
+        out,
+        "Apply complete: {} created, {} replaced, {} updated, {} removed, {} skipped, {} failed.",
+        count(Outcome::Created),
+        count(Outcome::Replaced),
+        count(Outcome::Updated),
+        count(Outcome::Removed),
+        count(Outcome::Skipped),
+        count(Outcome::Failed)
+    );
+    if report.resources.iter().any(|r| !r.unconfirmed.is_empty())
+        || report
+            .orders
+            .iter()
+            .any(|o| matches!(o.outcome, OrderOutcome::Unconfirmed(_)))
+    {
+        let _ = writeln!(
+            out,
+            "Some values could not be confirmed. Run rollout plan to see what differs."
+        );
+    }
+}

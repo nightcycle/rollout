@@ -1,0 +1,409 @@
+# State
+
+**State** is rollout's record of what it manages. It holds two things for each environment:
+
+- **Which Roblox ID each label stands for.** Your file says `passes.vip`. Roblox knows that pass as `3001002003`. State is the link between them, and it is how rollout finds most resources on later runs. Config repositories, languages and translations use the label itself as their Roblox name and can be found without a binding; see [Labels](project-file.md#labels).
+- **Which upload each local file matches.** For each file property, such as a pass icon, state keeps a hash of the local file and the ID Roblox gave the upload. That is how a plan can tell that you changed `passes/vip.png`, or that someone replaced the icon on Roblox.
+
+State also records a serial number, when it was last written and by which version of rollout. It holds no credentials.
+
+## Where it is kept
+
+By default, state is kept in a Roblox data store in the experience each environment describes. The data store is named `rollout`, with an entry named `state` and a separate entry named `lock`. These names are fixed for now. Each environment uses its own `universe` from `environments`, so each has its own state, and there is nothing to merge between branches. Environments that name the same universe share the same state.
+
+The project file says so with a top-level setting, beside `environments` and `auth`. `rollout init` writes it, with a comment:
+
+```yaml
+state: datastore
+```
+
+Leaving out `state` means the same thing. To keep state in the project folder instead, set:
+
+```yaml
+state: local
+```
+
+No other value is accepted. The setting applies to every environment. A file that sets `state` either way is never questioned; one that leaves it out is looked at once more when it already has state in its folder, as [described below](#a-project-that-has-state-in-its-folder).
+
+The backend was checked against Roblox on 2026-12-01, in a sandbox experience: more than a hundred saves, applies started at the same moment, a dead run's lock, a rollback and a restore. The [verification report](../09-verification.md#first-live-writes-on-2026-12-01) has what was run, and no command warns about it any more. Applies started at the same moment were refused by the lock, all but one. A lock cannot recall a request Roblox has already been sent, so run one rollout job at a time for an environment: see [Continuous deployment](continuous-deployment.md). Roblox keeps about one revision of an entry per hour, so `history` and `rollback` reach back by the hour, not by the save.
+
+### What state in a data store needs
+
+With state in a data store, rollout reads and writes state in that universe, and does not read or write `.rollout/state/`. Machines and CI runs using the same project and environment use the same state. Every command that reads state needs `ROLLOUT_API_KEY`, and the key needs read and write on the experience's data stores; a cookie alone is not enough. That is `plan`, `apply`, `import` and `outputs`, and `state show`, `history`, `rollback`, `mv`, `bind`, `unbind` and `unlock`. When the key is missing, or Roblox refuses it for the data store (HTTP 401 or 403), the error says what to do about it. With no key:
+
+```
+error: this project keeps its state in a Roblox data store, which needs ROLLOUT_API_KEY. Set it and grant the key read and write on the experience's data stores, or add `state: local` to rollout.yml to keep state in the project folder.
+```
+
+When Roblox refuses the key, Roblox's own answer comes first, then:
+
+```
+Roblox refused the API key for this project's data store: grant the key read and write on the experience's data stores, or add `state: local` to rollout.yml to keep state in the project folder.
+```
+
+`rollout doctor --env production` lists the scopes from the pinned spec, including the data store scopes for a project that keeps state in a data store: `universe-datastores.objects:read`, `:create`, `:update`, `:delete`, and `universe-datastores.versions:list`. The delete permission is for releasing the lock. Doctor also reads the state entry with the key, and reports the answer among the credentials, as it reports the key and the cookie:
+
+```
+Credentials
+  API key: ok - experience 5678901234 is readable
+  cookie:  not set
+  state:   ok - data store `rollout` in universe 5678901234 is readable; it holds no state yet
+```
+
+`it holds no state yet` is not a refusal: a project's first run finds the data store empty. A 401 or 403 makes doctor fail, with the same advice as above (`state:   failed - the API key was refused for data store ... (HTTP 403): grant the key ...`), and with no key it fails the same way and sends nothing. The check is one read. It shows nothing the entry holds, and it does not prove that the key may write: only a write does. Whether the first write to a data store that does not exist needs another permission is still untested; the sandbox's key had every permission. Game scripts can also access this data store; reserve it for rollout and keep secrets out of it.
+
+With `state: local`:
+
+- Do not delete `.rollout/state/`. Without it, rollout no longer knows which IDs your labels stand for. See [If state is lost](#if-state-is-lost).
+- If you work on more than one machine, you have to share the folder yourself. Separate copies can disagree about what exists. Keep it in shared storage or version control, and take care that only one person applies at a time. `init` adds `.rollout/` to `.gitignore`.
+- `state ...` and `outputs` need no credentials and make no network requests, except for `state push` and `state pull`.
+
+The folder is one per environment:
+
+```
+.rollout/state/production/
+├── state.json         the current state
+├── history/           one file per revision
+├── lock.json          present while a state change holds the lock
+└── state.lock         an empty file the system locks while state is being changed
+```
+
+`state.lock` is never deleted, and it is safe to leave it out of version control. The system releases its lock when a process ends, even a killed one, so it never needs clearing. If another rollout process is changing the same folder, a command waits up to ten seconds and then stops, naming the file. A filesystem without file locking (some network shares) is refused with a message that suggests `state: datastore`. A `.guard` file left by an older rollout is no longer used and can be deleted.
+
+With either backend, `plan` reads state without writing it; `import` and `apply` save state when needed. `plan`, `import`, `apply`, `outputs` and `rollout state` print where they found it on standard error:
+
+```
+state: data store `rollout` in universe 5678901234
+```
+
+or:
+
+```
+state: local (<path>)
+```
+
+Changing the setting does not copy existing state. Use `push` or `pull` first.
+
+### A project that has state in its folder
+
+Local state used to be the default, so a project made then may leave out `state` and have its state in `.rollout/state/<env>/`. rollout does not move such a project to the data store without asking: the data store would be empty, and the next plan would offer to create everything again, including items Roblox cannot delete. So when `state` is not set in `rollout.yml`, the folder holds state for the environment in use, and the data store holds none for it, a command that reads state stops before it reads anything from Roblox's resources, exits 1, and says:
+
+```
+error: This project has state in .rollout/state/production/ and none in its data store. Leaving out `state` in rollout.yml now means the data store.
+To keep the state where it is, add `state: local` to rollout.yml.
+To move it, run: rollout state push --env production
+```
+
+Either answer ends it. Adding `state: local` keeps the project as it was. Running `rollout state push --env production` copies the folder's state to the data store; from then on the data store has state, and nothing more is said. The folder's state is not used after that, and it is not deleted. `state push` and `state pull` copy in their own directions whatever `state` says, so both work while the project is stopped. A folder that has no state for the environment, or a data store that already has state, is not a reason to stop. Only the environment in use is looked at: state for `production` in the folder does not stop a run for `staging`. A state file that is there and cannot be read counts as state, so that it is not walked away from.
+
+## `rollout state push` and `rollout state pull`
+
+To copy the local state to the experience's data store:
+
+```
+rollout state push --project my-game --env production
+```
+
+After it succeeds, the project uses the data store: leave out `state`, or set `state: datastore`. To copy back to the local folder:
+
+```
+rollout state pull --project my-game --env production
+```
+
+Then set `state: local`: leaving out `state` now means the data store. `--project` defaults to the current folder; `--env` is required.
+
+These commands always use these directions, whatever `state` currently says, and both need the API key. They copy the current snapshot only, including file bindings. They do not delete anything from the source, copy its history, or change `rollout.yml`.
+
+If the destination already holds state, the command refuses with exit code 1. Read both copies before deciding which to keep. To replace the destination:
+
+```
+rollout state push --env production --force
+rollout state pull --env production --force
+```
+
+`--force` still takes the destination's lock and checks its version when saving. Another writer changing that version makes the copy fail. The copy is a new revision with the destination's next serial number (1 if it was empty), and keeps earlier destination revisions. An empty source is always an error, even with `--force`.
+
+A successful push prints:
+
+```
+Copied state for production (serial 1, 3 resources) from local to data store.
+```
+
+A pull says `from data store to local`. Both print the two storage locations on standard error.
+
+## `rollout state show`
+
+```
+rollout state show --env production
+```
+
+```
+state for production: serial 7, written 2026-12-01T10:00:00Z by rollout 0.1.0
+
+experience  ->  5678901234
+passes.vip  ->  3001002003
+    icon: 41ab8c…  ->  987654
+places.start  ->  7001002003
+    file: 9f2c11…  ->  57
+```
+
+Each `label -> ID` line is a binding. The `experience` entry is the universe ID. The indented lines are file bindings: the first six characters of the file's hash, and the ID of the upload. `(thumbnail copy)` after one means the file import saved was a re-rendered thumbnail, not the original.
+
+If there is no state yet, it prints `no state for production yet`.
+
+`--json` prints the state file's own JSON, and `null` if there is none. `--revision <version>` shows an earlier revision instead of the current one (a version from `history`).
+
+## `rollout state history`
+
+```
+rollout state history --env production
+```
+
+```
+0000000007  serial 7  2026-12-01T10:00:00Z  rollout 0.1.0
+0000000006  serial 6  2026-11-30T18:22:10Z  rollout 0.1.0
+0000000005  serial 5  2026-11-29T09:15:00Z  rollout 0.1.0
+```
+
+Newest first. Every `import` writes a revision, and so does an `apply` that changes something (an apply may write several). The first column is the version to give `show --revision` and `rollback`. `--json` prints the same as a JSON list. 
+
+With state in a data store the versions are Roblox's revision IDs, and the list comes from Roblox without each revision's contents, so the serial is shown as `?` and there is no writer; `rollout state show --revision <version>` reads one in full. Roblox also keeps fewer revisions than rollout makes saves. In a live check on 2026-12-01, forty saves in two different hours left two revisions, one for each hour, so history and rollback reach back by the hour, not by the save.
+
+## `rollout state push --from`
+
+```
+rollout state push --from .rollout/rollback/production-serial-9.json --env production --yes
+```
+
+Writes the state in a file as the new current state, for whichever store the project uses. It shows the difference in bindings first and asks for `--yes`, as `rollback` does; takes the lock; raises the serial; and keeps the state it replaces in `.rollout/rollback/`. A file is a state only if rollout reads it without repairing anything (a whole-number `format` it knows, a `resources` object, and every binding an object with a text `id`); anything else is refused before anything is shown or kept, as `<file> is not a rollout state file: <reason>`, and nothing changes. If another run saves the state after the difference was shown, nothing is replaced: `state for <env> changed after it was shown (someone else saved it). Nothing was replaced; run the command again.` Without `--from`, `push` copies the local state to the data store, as described above.
+
+## `rollout state rollback`
+
+```
+rollout state rollback 0000000005 --env production
+```
+
+Rollback writes an earlier revision back as a new revision. It shows what would change and asks you to add `--yes`:
+
+```
+Roll back state for production to revision 0000000005 (serial 5, written 2026-11-29T09:15:00Z by rollout 0.1.0):
+
+  - passes.new  ->  777
+  + passes.old  ->  555
+  ~ passes.vip  files differ
+  ~ places.start  ->  5 (now 6)
+
+This changes only rollout's record of which Roblox IDs its labels stand for. Nothing on Roblox is changed.
+Run again with --yes to roll back.
+```
+
+The marks are:
+
+- `+` a binding that comes back;
+- `-` a binding that goes away;
+- `~ ... (now 6)` a label that will point at a different ID;
+- `~ ... files differ` the recorded file hashes differ.
+
+Without `--yes` the command exits 1 and writes nothing. With it:
+
+```
+rollout state rollback 0000000005 --env production --yes
+```
+
+```
+Rolled back. State for production is now version 0000000008 (serial 8).
+```
+
+If the revision already matches the current state it says so and does nothing.
+
+Before it writes, rollback saves the state it is about to replace as a file in the project, `.rollout/rollback/<env>-serial-<n>.json`, and says so: `The state this replaces is kept in <path>.` With state in a data store Roblox keeps about one revision an hour, and the rollback's own save could push the revision it replaced out of the history; the file is the way back, with `rollout state push --from <file>`. If another run saves the state after the difference was shown, nothing is replaced, the file just written is removed, and the command fails with `state for <env> changed after it was shown (someone else saved it). Nothing was replaced; run the command again.` Rollback changes state only. It does not undo changes to the managed resources, so use it with care. For kinds whose IDs come from state, a label that rollback removes from state is planned as a create on the next run, unless required fields are missing. Applying that can make a second copy on Roblox. Configs, languages and translations are looked up by their Roblox names instead. Run `rollout plan` after a rollback and read it before you apply.
+
+## `rollout state mv`
+
+For a kind whose IDs come from state, renaming a label in `rollout.yml` is, to rollout, a removal of the old label and a creation of the new one. For a pass, that takes the old one off sale and makes a second. To say that a label was only renamed, move its binding in state:
+
+```
+rollout state mv passes.vip passes.founder --env production
+```
+
+```
+Moved passes.vip to passes.founder in state for production. Rename it in rollout.yml too, or the next plan will offer to create passes.vip again.
+```
+
+The binding keeps its Roblox ID and its file bindings. The move is saved as a new revision, under the state lock, and changes nothing on Roblox. Then rename the label in `rollout.yml`, and run `rollout plan`: it should show no create and no removal for it.
+
+- Both addresses must be in the same section: `passes.vip` can move to `passes.founder`, not to `badges.founder`.
+- `experience` and the other single resources have no label, so they cannot be moved.
+- The old address must be bound in state, and the new one must not be. Each of these is an error that names the address, and nothing is written.
+- `--project <dir>` and `--env <name>` work as for the other `state` commands. `--env` is required.
+- If someone else holds the lock, the command stops, as `rollback` does.
+
+An address that has a create whose outcome was never recorded cannot be moved, and nothing can be moved onto it: settle it first with `rollout state bind` or `unbind`, as the message says.
+
+This is not a way to rename a config repository or a language code. Their labels are Roblox names; moving a binding does not rename anything on Roblox.
+
+## `rollout state bind` and `rollout state unbind`
+
+Some things already exist on Roblox, and some kinds cannot be listed at all: an uploaded asset belongs to its creator, and Roblox offers no dependable list of them. To manage an item that already exists, tell rollout which label stands for it:
+
+```
+rollout state bind assets.logo 123456 --env production
+```
+
+```
+Bound assets.logo to 123456 in state for production. Add it to rollout.yml, then run rollout plan to see how it differs.
+```
+
+From then on rollout manages `assets.logo` without creating it. Add the label to `rollout.yml`, then run `rollout plan`: it reads the item by its ID and shows how it differs from what you wrote.
+
+**A create that was started and never recorded.** Before an apply creates anything, it records in state which items it is about to create. If the run dies between Roblox creating an item and rollout saving its ID, that record stays, and `rollout state show` lists it under pending creates. The next plan will not create the item again; it says:
+
+```
+a previous run started creating passes.vip and did not record the outcome. If it exists on Roblox, adopt it with rollout state bind passes.vip <id>; if it does not, clear this with rollout state unbind passes.vip.
+```
+
+Look on Roblox, then run the one that fits. This matters because most of what rollout creates cannot be deleted: a second pass would be there for good. Until you do, a plan that has such an address is not clean: `rollout apply` carries out the rest of its plan and then exits 1 with the last line `1 create(s) started by an earlier run need settling: see above.` (the number is how many addresses wait; with nothing else to do it prints the plan and that line, asks nothing and writes nothing), so a CI job does not report success over it, and `rollout plan --detailed-exitcode` exits 2. A plan without the flag still exits 0. `rollout import` does not settle such a record, since finding the old item says nothing about a new one; it tells you the record is still there. A `rollout state rollback` to an older revision can bring back a record that was settled since: clear it the same way.
+
+A config repository, a language and a translation are known by their names, so there is no ID to choose: `bind` accepts only the label itself for them, and refuses anything else with `configs.InExperienceConfig is named by the project: its ID is its label.` For a config, naming it in `rollout.yml` and running `rollout import` does the same and reads its values too.
+
+To forget a label without touching Roblox:
+
+```
+rollout state unbind assets.logo --env production
+```
+
+```
+Forgot assets.logo (was 123456) in state for production. Nothing on Roblox was changed.
+```
+
+- The address needs a section and a label, such as `assets.logo`. `experience` and the other single resources cannot be bound or unbound by hand.
+- `bind` refuses an address that is already bound, and says what it is bound to. Run `unbind` first if the label should stand for something else. It also refuses an empty ID.
+- `unbind` refuses an address that is not bound. If the label is still in `rollout.yml`, the next run plans a create for a kind whose ID comes from state, unless required fields are missing. Configs, languages and translations are looked up by their Roblox names instead.
+- Both are saved as a new revision under the state lock, and neither changes the managed resources. With local state they make no network requests; with data store state they read and write the state and lock entries. `--project <dir>` and `--env <name>` work as for the other `state` commands. If someone else holds the lock, the command stops, as `rollback` does.
+
+## `rollout state unlock`
+
+While an apply runs, it holds a lock for that environment, so two applies cannot write state at once. The lock expires after ten minutes, and the apply renews it while it runs. A renewal replaces the lock in one step, without leaving a gap for another run to take it. Once it holds the lock, apply reads the stored state again: if someone else has applied since your plan was made, it sends nothing and stops with `state changed after this plan was made (someone else applied). Nothing was sent. Run rollout apply again.` An apply that is going to write anything saves the state once before its first write, so every other plan made from the older state is refused in the same way, even when the apply only changed settings. Two runs started from the same state can therefore never both create the same item. If an apply was killed, the lock can stay behind, and the next apply stops with:
+
+```
+error: another apply holds the lock on production (owner rollout-4242-1796119200, expires 2026-12-01T10:10:00Z). If that run is dead, run rollout state unlock --env production --force.
+```
+
+```
+rollout state unlock --env production
+```
+
+- With no lock: `no lock on production`.
+- With a lock that expired at least a minute ago, it removes it: `removed expired lock on production (held by ..., expired at ...)`.
+- With a lock that has not expired, or that expired less than a minute ago, it refuses and says who holds it, until when (or, once it has run out, `(expired at ...; it can be taken over at ...)`), and to pass `--force` if that run is really dead. Use `--force` only when you are sure no other apply is running; it ignores the minute.
+- With a lock record that cannot be read (a crash left it half written, or something else wrote there), it says `the lock record for production is damaged; run rollout state unlock --env production --force` and exits 1; with `--force` it removes the record and says so. Every command that takes the lock says the same of such a record.
+
+A plan, an apply or an import reads the lock before it reads Roblox. While another apply holds it, `rollout apply` and `rollout import` stop before reading anything: `another apply is running on production (owner ..., until ...). Wait for it to finish and run again.`; `rollout plan` goes on and warns once that the plan may be out of date before it is read. The line `Some changes may have been made before this error` is printed only when the run sent a request that was not a GET. `rollout import` writes state, so it takes the lock too, for its writes, and releases it however they end. Once it holds the lock, and before it writes `rollout.yml` or state, it reads the state again: if another job saved it while import was reading Roblox, import writes nothing and exits 1 with `state for production changed while this import was reading Roblox (someone else saved it). Nothing was written; run rollout import again.` (the files it had already downloaded stay). Without that check the import would have written a label for an item the other job had bound under another label, and the next plan would have created that item a second time. If a save is refused after the check all the same, because another writer that does not take the lock got in between, the error says the state was not written and, when `rollout.yml` was, what to check before importing again: the labels import added, against what `rollout state show` lists, for one that state binds under another label.
+
+A lock counts as expired only once the clock of the run that wants it reads at least a minute past its expiry. The runs that compare the time are on different machines, and the holder stops sending by its own clock, so the minute is room for the two to differ. Until then the lock is held, for a takeover, for a plan's look at it and for `unlock` without `--force`, and the message says when it can be taken over. The clocks of the machines that run rollout for one environment must agree to within that minute.
+
+The file `state.lock` in a local state folder must not be deleted, renamed or replaced while a run is going: the system lock is on that file.
+
+## `rollout outputs`
+
+Your game scripts need Roblox IDs, such as a game pass ID to prompt a purchase. `rollout outputs` prints the IDs in state, keyed by label, so you do not copy them by hand.
+
+```
+rollout outputs --env production
+```
+
+`--env` is required. The command reads state only and writes nothing. With state in a data store, the default, it needs the API key and reads the state entry from Roblox. With `state: local` it needs no credentials and makes no request. All IDs are strings. There are three formats, chosen with `--format`.
+
+`json` (the default):
+
+```json
+{
+  "experience": "5678901234",
+  "passes": {
+    "vip": "3001002003"
+  },
+  "places": {
+    "start": "7001002003"
+  },
+  "products": {
+    "fiftyCoins": "4001002003"
+  }
+}
+```
+
+`yaml`:
+
+```yaml
+experience: '5678901234'
+passes:
+  vip: '3001002003'
+places:
+  start: '7001002003'
+products:
+  fiftyCoins: '4001002003'
+```
+
+`luau`:
+
+```lua
+-- Generated by rollout. Do not edit.
+return {
+	experience = "5678901234",
+	passes = {
+		vip = "3001002003",
+	},
+	places = {
+		start = "7001002003",
+	},
+	products = {
+		fiftyCoins = "4001002003",
+	},
+}
+```
+
+A label that is not a valid Luau name, such as `double-coins`, is written as `["double-coins"] = ...`.
+
+### Using the Luau module in a game
+
+Write the module into your game's source, then regenerate it whenever IDs change:
+
+```
+rollout outputs --env production --format luau > src/shared/Ids.luau
+```
+
+Standard output holds only the module. The `state:` line goes to standard error. Add the file to your game as a ModuleScript called `Ids` in `ReplicatedStorage`, then use it:
+
+```lua
+local MarketplaceService = game:GetService("MarketplaceService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+
+local Ids = require(ReplicatedStorage.Ids)
+
+local function promptVip(player: Player)
+	-- IDs are strings. Roblox's API takes numbers.
+	MarketplaceService:PromptGamePassPurchase(player, tonumber(Ids.passes.vip) :: number)
+end
+```
+
+Because the module is generated, do not edit it by hand. Edit `rollout.yml` and run `rollout apply`, then `rollout outputs` again.
+
+## If state is lost
+
+Signs: `rollout plan` shows `+ ... (create)` for resources that already exist on Roblox, because no state says they do.
+
+Do not run `rollout apply` in that condition. It would create a second copy of every resource it can create.
+
+To recover, import again:
+
+```
+rollout import --env production
+```
+
+Import rebuilds bindings for kinds Roblox can list, and for each config repository `rollout.yml` names. Assets cannot be discovered: restore their bindings from a saved revision or use `state bind` with their known IDs. In a project with one environment, import fills in missing values without replacing existing ones. When the project describes another environment too, it writes live differences into the selected environment's overrides and can replace values there; see [Importing a second environment](project-file.md#importing-a-second-environment). Then run `rollout plan` and review what still differs.
+
+Two things to know:
+
+- **Labels for ordinary listed kinds are made again from Roblox's names.** rollout does not read those labels in your `rollout.yml` when it rebuilds state; languages and translations keep their exact language codes. If you had renamed a label, such as `vip` to `vipPass`, import binds the live pass to `vip` and adds a `vip` entry to your file, next to your `vipPass`. Keep the label import chose: copy any values you want from `vipPass` into `vip`, then delete `vipPass`. To keep `vipPass` instead, move the binding with `rollout state mv passes.vip passes.vipPass --env production` and remove the extra `vip` entry. Keeping `vipPass` without moving the binding would plan a removal and a create.
+- **Files.** Import does not replace a file that already exists on disk unless you pass `--overwrite-files`. A file it skips has no hash recorded in state, so the next plan reports `not uploaded by rollout yet` for it. Passing `--overwrite-files` records it, but replaces the local file with the copy from Roblox. Commit or back up your files first. This follows from the code and has not been run against Roblox.
+
+If you only lost recent changes, `rollout state history` may still have a revision to roll back to.

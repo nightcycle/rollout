@@ -1,0 +1,90 @@
+# A matchmaking server attribute of an experience, a value that scoring compares.
+# The format is documented in docs/13-resource-definitions.md.
+kind: serverAttribute
+section: serverAttributes
+parent: experience
+
+label:
+  from: item:/name
+
+list:
+  op: GET apis/matchmaking-api/v1/matchmaking/server-attributes/{universeId}
+  params: { universeId: $experience.id }
+  items: /serverAttributeSchema
+  id: /id
+
+# No operation reads one attribute, so there is no `read` and every property reads from `item`.
+
+create:
+  op: POST apis/matchmaking-api/v1/matchmaking/server-attribute
+  body: json
+  id: /playerAttributeDefinition/id
+  fixed: { /universeId: { value: $experience.id, type: integer } }  # an integer in the spec
+
+update:
+  main:
+    op: PATCH apis/matchmaking-api/v1/matchmaking/server-attribute/{attributeId}
+    params: { attributeId: $id }
+    body: json
+    # The player attribute call refused a changed-field-only update, seen live on 2026-12-01; this call is untried.
+    whole: true
+    fixed: { /attributeId: $id }
+
+# The spec does not say a delete can be undone.
+remove:
+  op: DELETE apis/matchmaking-api/v1/matchmaking/server-attribute/{attributeId}
+  params: { attributeId: $id }
+  body: none
+
+properties:
+  name:
+    verified: verified
+    type: string
+    read: item:/name
+    write: create:/name
+  dataType:
+    verified: verified
+    type: enum
+    read: item:/dataType
+    write: create:/dataType
+    values:
+      - { name: Invalid }
+      - { name: Bool }
+      - { name: Number }
+      - { name: String }
+  defaultValue.sourceCase:
+    verified: verified
+    type: enum
+    read: item:/defaultValue/sourceCase
+    write: [create:/defaultValue/sourceCase, main:/defaultValue/sourceCase]
+    values:
+      - { name: Invalid }
+      - { name: Constant }
+      - { name: PlayerAttributeReference }
+  defaultValue.constant.boolValue:
+    type: boolean
+    read: item:/defaultValue/constant/boolValue
+    write: [create:/defaultValue/constant/boolValue, main:/defaultValue/constant/boolValue]
+  defaultValue.constant.numericValue:
+    type: number
+    read: item:/defaultValue/constant/numericValue
+    write: [create:/defaultValue/constant/numericValue, main:/defaultValue/constant/numericValue]
+  defaultValue.constant.stringValue:
+    verified: verified
+    type: string
+    read: item:/defaultValue/constant/stringValue
+    write: [create:/defaultValue/constant/stringValue, main:/defaultValue/constant/stringValue]
+  defaultValue.constant.type:
+    verified: verified
+    type: enum
+    read: item:/defaultValue/constant/type
+    write: [create:/defaultValue/constant/type, main:/defaultValue/constant/type]
+    values:
+      - { name: Invalid }
+      - { name: Bool }
+      - { name: Number }
+      - { name: String }
+  defaultValue.playerAttributeReference:
+    type: string
+    read: item:/defaultValue/playerAttributeReference/id
+    write: [create:/defaultValue/playerAttributeReference/id, main:/defaultValue/playerAttributeReference/id]

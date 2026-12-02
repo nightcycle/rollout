@@ -1,0 +1,884 @@
+//! The typed form of the write keys of a definition, and their parser ("Writes" in `docs/13`).
+
+use serde_json::Value;
+
+use crate::definition::{
+    Expressions, Obj, ParamValue, Parsed, PropertyDef, describe, invalid, join,
+    parse_param_value_with, parse_params_with, parse_read_ref, pointer_problem,
+};
+use crate::desired::normalize_desired;
+
+/// How the body of a write call is built.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum BodyKind {
+    Json,
+    Multipart,
+    Raw,
+    None,
+}
+
+/// One write call: `create`, or one entry of `update`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct TargetDef {
+    pub op: String,
+    pub params: Vec<(String, ParamValue)>,
+    pub body: BodyKind,
+    /// The query parameter that lists the fields written (`json` and `multipart` bodies).
+    pub mask: Option<String>,
+    /// Pointer to the new resource's ID in the response (`create` only).
+    pub id: Option<String>,
+    /// Pointer to the new identity of an uploaded file in the response.
+    pub identity: Option<String>,
+    pub costs_robux: bool,
+    /// The call commits money (an ad campaign's budget). It is skipped unless `--allow-spending` is
+    /// given. Only `create` has it ("A guard on spending" in `docs/13`).
+    pub spends_money: bool,
+    /// Body fields sent on every call: pointer to value, in file order.
+    pub fixed: Vec<(String, FixedValue)>,
+    /// How to wait for the operation this call starts ("Waiting for an operation" in `docs/13`).
+    /// Only `create` and update targets have one.
+    pub wait: Option<Box<WaitDef>>,
+    /// A call made straight after this one ("A follow-up call" in `docs/13`). Only `create` and
+    /// update targets have one.
+    pub then: Option<Box<ThenDef>>,
+    /// The call replaces everything this target can write, so every property written to it is
+    /// sent each time. Only update targets have it.
+    pub whole: bool,
+    /// Pointer, in the response (after `wait`, if there is one), to a failure the call reports
+    /// inside a success ("A failure inside a success" in `docs/13`).
+    pub failed: Option<String>,
+    /// One sentence from Roblox's document on what else this call does. Only a `remove` call has
+    /// one. Shown, and changes nothing else.
+    pub caution: Option<String>,
+}
+
+/// The call made straight after a write. No property writes into it.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ThenDef {
+    pub op: String,
+    pub params: Vec<(String, ParamValue)>,
+    /// `json` or `none`; the contract check rejects any other.
+    pub body: BodyKind,
+    /// Body fields: pointer to value, in file order.
+    pub fixed: Vec<(String, FixedValue)>,
+    /// As `TargetDef::failed`, read from this call's own response.
+    pub failed: Option<String>,
+}
+
+/// How to wait for an operation that a write call started.
+#[derive(Debug, Clone, PartialEq)]
+pub struct WaitDef {
+    /// The operation that reports progress. A GET.
+    pub op: String,
+    pub params: Vec<(String, ParamValue)>,
+    /// Pointer, in the write's own response, to the ID of the operation to wait for.
+    pub operation: String,
+    /// The parameter of `op` that takes that ID.
+    pub param: String,
+    /// Pointer that reads `true` when the operation has finished.
+    pub done: String,
+    /// Pointer to the reason, present when the operation finished by failing.
+    pub failed: Option<String>,
+}
+
+/// A body field sent on every call: a constant, or an ID taken from the context.
+#[derive(Debug, Clone, PartialEq)]
+pub struct FixedValue {
+    pub value: ParamValue,
+    /// Send an ID as a JSON number instead of text.
+    pub integer: bool,
+}
+
+/// `main:/name` as a write: when target `main` runs, put the value at `/name` in its body.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WriteRef {
+    pub target: String,
+    pub pointer: String,
+}
+
+/// How the order of a kind's items is written ("Order" in `docs/13`). The body is always JSON.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderDef {
+    pub op: String,
+    pub params: Vec<(String, ParamValue)>,
+    /// Body fields sent on every call: pointer to value, in file order.
+    pub fixed: Vec<(String, FixedValue)>,
+    /// Pointer in the body to the array of item IDs, in order.
+    pub ids: String,
+    /// Send each ID as a JSON number instead of text.
+    pub integer: bool,
+    /// As `TargetDef::failed`.
+    pub failed: Option<String>,
+}
+
+/// What removing a resource does.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub enum RemoveDef {
+    /// Only drop the resource from state.
+    #[default]
+    None,
+    /// Write these property values first, through the update targets, then drop it from state.
+    Set(Vec<(String, Value)>),
+    /// Call this operation, then drop the resource from state.
+    Call(TargetDef),
+}
+
+/// The write targets of a definition, as far as the parser of a property needs them.
+pub(crate) struct Targets<'a> {
+    pub(crate) create: Option<&'a TargetDef>,
+    pub(crate) update: &'a [(String, TargetDef)],
+}
+
+impl Targets<'_> {
+    pub(crate) fn body(&self, name: &str) -> Option<BodyKind> {
+        if name == "create" {
+            self.create.map(|t| t.body)
+        } else {
+            self.update
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(_, t)| t.body)
+        }
+    }
+}
+
+fn body_kind(value: Option<&Value>, loc: &str) -> Parsed<BodyKind> {
+    match value {
+        None => invalid(loc, "required key is missing"),
+        Some(Value::String(s)) => match s.as_str() {
+            "json" => Ok(BodyKind::Json),
+            "multipart" => Ok(BodyKind::Multipart),
+            "raw" => Ok(BodyKind::Raw),
+            "none" => Ok(BodyKind::None),
+            other => invalid(
+                loc,
+                format!("expected json, multipart, raw or none, found \"{other}\""),
+            ),
+        },
+        Some(other) => invalid(loc, format!("expected text, found {}", describe(other))),
+    }
+}
+
+/// A pointer that names a place to write in a body of this kind.
+fn check_write_pointer(pointer: &str, body: BodyKind, loc: &str) -> Parsed<()> {
+    match body {
+        BodyKind::Json if pointer.is_empty() => {
+            invalid(loc, "a pointer into a json body must name a field")
+        }
+        BodyKind::Multipart if pointer.is_empty() => invalid(
+            loc,
+            "a pointer into a multipart body must name a form field",
+        ),
+        _ => Ok(()),
+    }
+}
+
+/// No expression beyond the usual ones.
+const PLAIN: Expressions = Expressions {
+    response: false,
+    read: false,
+    idempotency: false,
+};
+/// The calls a definition writes with: `$read` too.
+const WRITE: Expressions = Expressions {
+    response: false,
+    read: true,
+    idempotency: false,
+};
+/// The `fixed` fields of a write call: `$read`, and `$idempotency`, which the contract check
+/// allows in a create's alone, so that it can say where one is not allowed.
+const WRITE_FIXED: Expressions = Expressions {
+    response: false,
+    read: true,
+    idempotency: true,
+};
+/// A follow-up call: `$read` and `$response`.
+const THEN: Expressions = Expressions {
+    response: true,
+    read: true,
+    idempotency: false,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum TargetRole {
+    Create,
+    Update,
+    Remove,
+}
+
+/// One entry of `fixed`: a value as a parameter is, or `{ value: ..., type: integer }`.
+fn parse_fixed_value(value: &Value, loc: &str, allow: Expressions) -> Parsed<FixedValue> {
+    let (inner, integer, type_loc): (&Value, Option<String>, String) =
+        if matches!(value, Value::Object(_)) {
+            let mut o = Obj::new(value, loc)?;
+            let value_loc = o.at("value");
+            let type_loc = o.at("type");
+            let inner = o.raw("value");
+            let kind = o.raw("type");
+            o.finish()?;
+            let Some(inner) = inner else {
+                return invalid(value_loc, "required key is missing");
+            };
+            match kind {
+                Some(Value::String(s)) if s == "integer" => {}
+                Some(other) => {
+                    return invalid(
+                        type_loc,
+                        format!("expected `integer`, found {}", describe(other)),
+                    );
+                }
+                None => return invalid(type_loc, "required key is missing"),
+            }
+            if matches!(inner, Value::Object(_)) {
+                return invalid(value_loc, "expected a constant or an expression");
+            }
+            (inner, Some(value_loc), type_loc)
+        } else {
+            (value, None, loc.to_owned())
+        };
+    let here = integer.clone().unwrap_or_else(|| loc.to_owned());
+    let parsed = parse_param_value_with(inner, &here, allow)?;
+    if parsed == ParamValue::Value {
+        return invalid(here, "`$value` is only allowed in a file `import`");
+    }
+    if parsed == ParamValue::Idempotency && integer.is_some() {
+        return invalid(
+            type_loc,
+            "`$idempotency` is text, so `type: integer` cannot apply",
+        );
+    }
+    Ok(FixedValue {
+        value: parsed,
+        integer: integer.is_some(),
+    })
+}
+
+/// A target's `fixed` mapping, when it has one.
+fn parse_fixed(
+    value: Option<&Value>,
+    loc: &str,
+    body: BodyKind,
+    allow: Expressions,
+) -> Parsed<Vec<(String, FixedValue)>> {
+    let mut fixed = Vec::new();
+    let Some(value) = value else {
+        return Ok(fixed);
+    };
+    let Value::Object(map) = value else {
+        return invalid(
+            loc,
+            format!("expected a mapping, found {}", describe(value)),
+        );
+    };
+    for (pointer, value) in map {
+        let here = join(loc, pointer);
+        if let Some(message) = pointer_problem(pointer, false) {
+            return invalid(here, message);
+        }
+        check_write_pointer(pointer, body, &here)?;
+        fixed.push((pointer.clone(), parse_fixed_value(value, &here, allow)?));
+    }
+    Ok(fixed)
+}
+
+/// The top-level `order` key.
+pub(crate) fn parse_order(value: &Value) -> Parsed<OrderDef> {
+    let mut o = Obj::new(value, "order")?;
+    let op = o.required_string("op")?;
+    let params = parse_params_with(o.raw("params"), &o.at("params"), PLAIN)?;
+    let body_loc = o.at("body");
+    if let Some(body) = o.raw("body")
+        && body.as_str() != Some("json")
+    {
+        return invalid(
+            body_loc,
+            format!(
+                "the body of an `order` call is always json, found {}",
+                describe(body)
+            ),
+        );
+    }
+    let ids_loc = o.at("ids");
+    let ids = match o.pointer("ids")? {
+        Some(pointer) if pointer.is_empty() => {
+            return invalid(ids_loc, "a pointer into a json body must name a field");
+        }
+        Some(pointer) => pointer,
+        None => return invalid(ids_loc, "required key is missing"),
+    };
+    let type_loc = o.at("type");
+    let integer = match o.raw("type") {
+        None => false,
+        Some(Value::String(s)) if s == "integer" => true,
+        Some(other) => {
+            return invalid(
+                type_loc,
+                format!("expected `integer`, found {}", describe(other)),
+            );
+        }
+    };
+    let failed = parse_failed(&mut o)?;
+    let fixed_loc = o.at("fixed");
+    let fixed_value = o.raw("fixed");
+    o.finish()?;
+    let fixed = parse_fixed(fixed_value, &fixed_loc, BodyKind::Json, PLAIN)?;
+    Ok(OrderDef {
+        op,
+        params,
+        fixed,
+        ids,
+        integer,
+        failed,
+    })
+}
+
+fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef> {
+    let is_create = role == TargetRole::Create;
+    let mut o = Obj::new(value, loc)?;
+    let op = o.required_string("op")?;
+    // `$read` parses everywhere in a target, so the contract check can say where it is not
+    // allowed (on `create`).
+    let params = parse_params_with(o.raw("params"), &o.at("params"), WRITE)?;
+    let anonymous_loc = o.at("anonymous");
+    if o.raw("anonymous").is_some() {
+        return invalid(anonymous_loc, "a write target is never anonymous");
+    }
+    let body_loc = o.at("body");
+    let body = body_kind(o.raw("body"), &body_loc)?;
+    if role == TargetRole::Remove && !matches!(body, BodyKind::Json | BodyKind::None) {
+        return invalid(body_loc, "a `remove` call has `body: none` or `body: json`");
+    }
+    if role == TargetRole::Remove {
+        for key in ["mask", "id", "identity", "costs-robux", "wait", "then"] {
+            if o.raw(key).is_some() {
+                return invalid(o.at(key), format!("`{key}` is not allowed on `remove`"));
+            }
+        }
+    }
+    let caution_loc = o.at("caution");
+    let caution = o.string("caution")?;
+    if caution.is_some() && role != TargetRole::Remove {
+        return invalid(caution_loc, "`caution` is only allowed on `remove`");
+    }
+    let mask_loc = o.at("mask");
+    let mask = o.string("mask")?;
+    if mask.is_some() && !matches!(body, BodyKind::Json | BodyKind::Multipart) {
+        return invalid(
+            mask_loc,
+            "`mask` is only allowed with `body: json` or `body: multipart`",
+        );
+    }
+    let id_loc = o.at("id");
+    let id = o.pointer("id")?;
+    if id.is_some() && !is_create {
+        return invalid(id_loc, "`id` is only allowed on `create`");
+    }
+    let identity = o.pointer("identity")?;
+    let costs_robux = o.boolean("costs-robux")?.unwrap_or(false);
+    let spends_loc = o.at("spends-money");
+    let spends_money = o.boolean("spends-money")?.unwrap_or(false);
+    if spends_money && !is_create {
+        return invalid(spends_loc, "`spends-money` is only allowed on `create`");
+    }
+    let whole_loc = o.at("whole");
+    let whole = o.boolean("whole")?.unwrap_or(false);
+    if whole && role != TargetRole::Update {
+        return invalid(whole_loc, "`whole` is only allowed on an update target");
+    }
+    if whole && mask.is_some() {
+        return invalid(
+            whole_loc,
+            "`whole` and `mask` cannot be used together: a mask says the call is partial",
+        );
+    }
+    let fixed_loc = o.at("fixed");
+    let fixed_value = o.raw("fixed");
+    let failed = parse_failed(&mut o)?;
+    let wait_loc = o.at("wait");
+    let wait_value = o.raw("wait");
+    let then_loc = o.at("then");
+    let then_value = o.raw("then");
+    o.finish()?;
+    let fixed = parse_fixed(fixed_value, &fixed_loc, body, WRITE_FIXED)?;
+    let wait = wait_value
+        .map(|v| parse_wait(v, &wait_loc).map(Box::new))
+        .transpose()?;
+    let then = then_value
+        .map(|v| parse_then(v, &then_loc).map(Box::new))
+        .transpose()?;
+    Ok(TargetDef {
+        op,
+        params,
+        body,
+        mask,
+        id,
+        identity,
+        costs_robux,
+        spends_money,
+        fixed,
+        wait,
+        then,
+        whole,
+        failed,
+        caution,
+    })
+}
+
+/// The `then` key of `create` or an update target.
+fn parse_then(value: &Value, loc: &str) -> Parsed<ThenDef> {
+    let mut o = Obj::new(value, loc)?;
+    let op = o.required_string("op")?;
+    let params = parse_params_with(o.raw("params"), &o.at("params"), THEN)?;
+    let body_loc = o.at("body");
+    let failed = parse_failed(&mut o)?;
+    let body = body_kind(o.raw("body"), &body_loc)?;
+    let fixed_loc = o.at("fixed");
+    let fixed_value = o.raw("fixed");
+    o.finish()?;
+    let fixed = parse_fixed(fixed_value, &fixed_loc, body, THEN)?;
+    Ok(ThenDef {
+        op,
+        params,
+        body,
+        fixed,
+        failed,
+    })
+}
+
+/// The `wait` key of `create` or an update target.
+fn parse_wait(value: &Value, loc: &str) -> Parsed<WaitDef> {
+    let mut o = Obj::new(value, loc)?;
+    let op = o.required_string("op")?;
+    let params = parse_params_with(o.raw("params"), &o.at("params"), PLAIN)?;
+    let operation_loc = o.at("operation");
+    let operation = non_empty_pointer(o.pointer("operation")?, operation_loc)?;
+    let param = o.required_string("param")?;
+    let done_loc = o.at("done");
+    let done = non_empty_pointer(o.pointer("done")?, done_loc)?;
+    let failed_loc = o.at("failed");
+    let failed = match o.pointer("failed")? {
+        Some(pointer) if pointer.is_empty() => {
+            return invalid(failed_loc, "a pointer here must name a field");
+        }
+        other => other,
+    };
+    o.finish()?;
+    Ok(WaitDef {
+        op,
+        params,
+        operation,
+        param,
+        done,
+        failed,
+    })
+}
+
+fn non_empty_pointer(pointer: Option<String>, loc: String) -> Parsed<String> {
+    match pointer {
+        None => invalid(loc, "required key is missing"),
+        Some(p) if p.is_empty() => invalid(loc, "a pointer here must name a field"),
+        Some(p) => Ok(p),
+    }
+}
+
+pub(crate) fn parse_create(value: &Value) -> Parsed<TargetDef> {
+    parse_target(value, "create", TargetRole::Create)
+}
+
+pub(crate) fn parse_update(value: &Value) -> Parsed<Vec<(String, TargetDef)>> {
+    let Value::Object(map) = value else {
+        return invalid(
+            "update",
+            format!("expected a mapping, found {}", describe(value)),
+        );
+    };
+    if map.is_empty() {
+        return invalid("update", "needs at least one target");
+    }
+    let mut out = Vec::new();
+    for (name, target) in map {
+        let loc = join("update", name);
+        if name == "create" || name == "item" || name == "remove" {
+            return invalid(
+                loc,
+                format!("`{name}` is reserved and cannot name a target"),
+            );
+        }
+        out.push((
+            name.clone(),
+            parse_target(target, &loc, TargetRole::Update)?,
+        ));
+    }
+    Ok(out)
+}
+
+pub(crate) fn parse_remove(
+    value: &Value,
+    properties: &[(String, PropertyDef)],
+) -> Parsed<RemoveDef> {
+    if let Value::String(s) = value {
+        return if s == "none" {
+            Ok(RemoveDef::None)
+        } else {
+            invalid(
+                "remove",
+                format!(
+                    "expected `none`, a mapping with `set`, or a mapping with `op`, found \"{s}\""
+                ),
+            )
+        };
+    }
+    if let Value::Object(map) = value
+        && map.contains_key("op")
+    {
+        if map.contains_key("set") {
+            return invalid("remove.set", "`set` and `op` cannot be used together");
+        }
+        return Ok(RemoveDef::Call(parse_target(
+            value,
+            "remove",
+            TargetRole::Remove,
+        )?));
+    }
+    let mut o = Obj::new(value, "remove")?;
+    let set_loc = o.at("set");
+    let set = o.raw("set");
+    o.finish()?;
+    let Some(set) = set else {
+        return invalid(
+            "remove",
+            "expected `none`, a mapping with `set`, or a mapping with `op`",
+        );
+    };
+    let Value::Object(map) = set else {
+        return invalid(
+            set_loc,
+            format!("expected a mapping, found {}", describe(set)),
+        );
+    };
+    if map.is_empty() {
+        return invalid(set_loc, "needs at least one property");
+    }
+    let mut out = Vec::new();
+    for (name, value) in map {
+        let here = join(&set_loc, name);
+        let Some((_, property)) = properties.iter().find(|(n, _)| n == name) else {
+            return invalid(here, format!("there is no property `{name}`"));
+        };
+        match normalize_desired(name, property, value) {
+            Ok(canonical) => out.push((name.clone(), canonical)),
+            Err(message) => return invalid(here, message),
+        }
+    }
+    Ok(RemoveDef::Set(out))
+}
+
+/// `target:/pointer`, checked against the body kind of the target when the target is known.
+pub(crate) fn parse_write_ref(value: &Value, loc: &str, targets: &Targets<'_>) -> Parsed<WriteRef> {
+    let Value::String(text) = value else {
+        return invalid(
+            loc,
+            format!("expected `target:/pointer`, found {}", describe(value)),
+        );
+    };
+    let reference = parse_read_ref(text, loc, false)?;
+    if reference.source == "remove" {
+        return invalid(loc, "`remove` is reserved and cannot be written to");
+    }
+    if let Some(body) = targets.body(&reference.source) {
+        check_write_pointer(&reference.pointer, body, loc)?;
+    }
+    Ok(WriteRef {
+        target: reference.source,
+        pointer: reference.pointer,
+    })
+}
+
+pub(crate) fn parse_write(
+    value: &Value,
+    loc: &str,
+    targets: &Targets<'_>,
+) -> Parsed<Vec<WriteRef>> {
+    match value {
+        Value::Array(items) => {
+            if items.is_empty() {
+                return invalid(loc, "a list of writes must not be empty");
+            }
+            items
+                .iter()
+                .enumerate()
+                .map(|(i, item)| parse_write_ref(item, &format!("{loc}[{i}]"), targets))
+                .collect()
+        }
+        other => Ok(vec![parse_write_ref(other, loc, targets)?]),
+    }
+}
+
+/// A `write-when` key. YAML keys reach us as text, so `true` and `"true"` cannot be told apart:
+/// text that reads as a boolean or a number becomes one.
+fn when_key(text: &str) -> Value {
+    match text {
+        "true" => return Value::Bool(true),
+        "false" => return Value::Bool(false),
+        _ => {}
+    }
+    if let Ok(i) = text.parse::<i64>() {
+        return Value::from(i);
+    }
+    if let Ok(f) = text.parse::<f64>()
+        && let Some(n) = crate::desired::canonical_number(f)
+    {
+        return n;
+    }
+    Value::String(text.to_owned())
+}
+
+pub(crate) fn parse_write_when(value: &Value, loc: &str) -> Parsed<Vec<(Value, String)>> {
+    let Value::Object(map) = value else {
+        return invalid(
+            loc,
+            format!("expected a mapping, found {}", describe(value)),
+        );
+    };
+    if map.is_empty() {
+        return invalid(loc, "needs at least one value");
+    }
+    let mut out = Vec::new();
+    for (key, target) in map {
+        let here = join(loc, key);
+        match target {
+            Value::String(name) if name == "remove" => {
+                return invalid(here, "`remove` is reserved and cannot be selected");
+            }
+            Value::String(name) if !name.is_empty() => {
+                out.push((when_key(key), name.clone()));
+            }
+            other => {
+                return invalid(
+                    here,
+                    format!("expected a target name, found {}", describe(other)),
+                );
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// The `failed` key of a write call: a pointer, in its response, to a failure reported inside a
+/// success.
+fn parse_failed(o: &mut Obj<'_>) -> Parsed<Option<String>> {
+    let loc = o.at("failed");
+    match o.pointer("failed")? {
+        Some(pointer) if pointer.is_empty() => invalid(loc, "a pointer here must name a field"),
+        other => Ok(other),
+    }
+}
+
+/// Whether a pointer segment is a position in a list: only ASCII digits, and no leading zero
+/// unless it is `0` itself ("Lists in a body" in `docs/13`).
+pub(crate) fn is_position(segment: &str) -> bool {
+    !segment.is_empty()
+        && segment.bytes().all(|b| b.is_ascii_digit())
+        && (segment == "0" || !segment.starts_with('0'))
+}
+
+fn unescape(segment: &str) -> String {
+    segment.replace("~1", "/").replace("~0", "~")
+}
+
+/// The unescaped segments of a pointer.
+pub(crate) fn segments(pointer: &str) -> Vec<String> {
+    pointer.split('/').skip(1).map(unescape).collect::<Vec<_>>()
+}
+
+/// Two pointers of one body that disagree about what stands at the same place: one names a field
+/// there and the other a position in a list.
+fn body_conflict(pointers: &[&str]) -> Option<(String, String)> {
+    let paths: Vec<Vec<String>> = pointers.iter().map(|p| segments(p)).collect();
+    for (i, a) in paths.iter().enumerate() {
+        for (j, b) in paths.iter().enumerate().skip(i + 1) {
+            let same = a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count();
+            if let (Some(x), Some(y)) = (a.get(same), b.get(same))
+                && is_position(x) != is_position(y)
+            {
+                return Some((pointers[i].to_owned(), pointers[j].to_owned()));
+            }
+        }
+    }
+    None
+}
+
+/// The pointers one target puts in its body, checked for a field and a position at the same place.
+fn check_one_body(loc: &str, body: BodyKind, pointers: &[&str]) -> Parsed<()> {
+    let groups: Vec<Vec<&str>> = match body {
+        BodyKind::Json => vec![pointers.to_vec()],
+        BodyKind::Multipart => {
+            // Each form field holds its own document, and the field's name is not part of it.
+            let mut fields: Vec<(String, Vec<&str>)> = Vec::new();
+            for pointer in pointers {
+                let path = segments(pointer);
+                if path.len() < 2 {
+                    continue;
+                }
+                match fields.iter_mut().find(|(name, _)| *name == path[0]) {
+                    Some((_, list)) => list.push(pointer),
+                    None => fields.push((path[0].clone(), vec![pointer])),
+                }
+            }
+            fields.into_iter().map(|(_, list)| list).collect()
+        }
+        BodyKind::Raw | BodyKind::None => return Ok(()),
+    };
+    for group in groups {
+        let inner: Vec<String> = if body == BodyKind::Multipart {
+            group
+                .iter()
+                .map(|p| {
+                    let path = segments(p);
+                    path[1..]
+                        .iter()
+                        .map(|s| format!("/{}", s.replace('~', "~0").replace('/', "~1")))
+                        .collect::<String>()
+                })
+                .collect()
+        } else {
+            group.iter().map(|p| (*p).to_owned()).collect()
+        };
+        let refs: Vec<&str> = inner.iter().map(String::as_str).collect();
+        if let Some((a, b)) = body_conflict(&refs) {
+            let index = |wanted: &str| inner.iter().position(|p| p == wanted);
+            let name = |wanted: &str| {
+                index(wanted)
+                    .and_then(|i| group.get(i))
+                    .map_or_else(|| wanted.to_owned(), |p| (*p).to_owned())
+            };
+            return invalid(
+                loc,
+                format!(
+                    "`{}` and `{}` cannot both be written: at the same place in the body one names a field and the other a position in a list",
+                    name(&a),
+                    name(&b)
+                ),
+            );
+        }
+    }
+    Ok(())
+}
+
+/// The pointer that writes a property's value as the whole body.
+pub(crate) const WHOLE_BODY: &str = "/";
+
+/// A `json` target that a property writes with `/` takes that property's value as the whole body
+/// ("A value as the body" in `docs/13`). Nothing else may go into such a body: no `fixed`, `mask`
+/// or `whole`, and no other write. `name` is the target's name under `update`, or `create`.
+fn check_value_body(
+    loc: &str,
+    name: &str,
+    target: &TargetDef,
+    properties: &[(String, PropertyDef)],
+) -> Parsed<()> {
+    if target.body != BodyKind::Json {
+        return Ok(());
+    }
+    // Every write into the target: the property, whether it is a flags member, and the pointer.
+    let mut writers: Vec<(&str, bool, &str)> = Vec::new();
+    for (property_name, property) in properties {
+        for reference in property.write.iter().filter(|r| r.target == name) {
+            writers.push((property_name, false, &reference.pointer));
+        }
+        for (_, reference) in property
+            .flag_writes
+            .iter()
+            .filter(|(_, r)| r.target == name)
+        {
+            writers.push((property_name, true, &reference.pointer));
+        }
+    }
+    if !writers.iter().any(|(_, _, pointer)| *pointer == WHOLE_BODY) {
+        return Ok(());
+    }
+    if let Some((property, true, _)) = writers.iter().find(|(_, _, p)| *p == WHOLE_BODY) {
+        return invalid(
+            format!("properties.{property}.members"),
+            "a flags member cannot be written as the whole body",
+        );
+    }
+    if !target.fixed.is_empty() {
+        return invalid(
+            join(loc, "fixed"),
+            "a body that is the value by itself has no `fixed` fields",
+        );
+    }
+    if target.mask.is_some() {
+        return invalid(
+            join(loc, "mask"),
+            "a body that is the value by itself has no `mask`",
+        );
+    }
+    if target.whole {
+        return invalid(
+            join(loc, "whole"),
+            "a body that is the value by itself cannot be `whole`",
+        );
+    }
+    if let Some((property, _, _)) = writers.get(1) {
+        return invalid(
+            format!("properties.{property}.write"),
+            format!(
+                "`{name}` takes one property's value as the whole body, so nothing else is written to it"
+            ),
+        );
+    }
+    Ok(())
+}
+
+/// Every body of the definition, checked for a field and a position at the same place, as far as
+/// the pointers can be seen when the definition is parsed. The rest is found when a call is built.
+pub(crate) fn check_bodies(
+    create: Option<&TargetDef>,
+    update: &[(String, TargetDef)],
+    remove: &RemoveDef,
+    order: Option<&OrderDef>,
+    properties: &[(String, PropertyDef)],
+) -> Parsed<()> {
+    let written = |target: &str| -> Vec<&str> {
+        let mut out = Vec::new();
+        for (_, property) in properties {
+            out.extend(
+                property
+                    .write
+                    .iter()
+                    .chain(property.flag_writes.iter().map(|(_, r)| r))
+                    .filter(|r| r.target == target)
+                    .map(|r| r.pointer.as_str()),
+            );
+        }
+        out
+    };
+    let mut all: Vec<(String, &TargetDef, Vec<&str>)> = Vec::new();
+    if let Some(create) = create {
+        all.push(("create".to_owned(), create, written("create")));
+    }
+    for (name, target) in update {
+        all.push((format!("update.{name}"), target, written(name)));
+    }
+    if let RemoveDef::Call(target) = remove {
+        all.push(("remove".to_owned(), target, Vec::new()));
+    }
+    for (loc, target, writes) in &all {
+        let target_name = loc.strip_prefix("update.").unwrap_or(loc);
+        check_value_body(loc, target_name, target, properties)?;
+        let mut pointers: Vec<&str> = target.fixed.iter().map(|(p, _)| p.as_str()).collect();
+        pointers.extend(writes.iter().copied());
+        check_one_body(loc, target.body, &pointers)?;
+        if let Some(then) = &target.then {
+            let fixed: Vec<&str> = then.fixed.iter().map(|(p, _)| p.as_str()).collect();
+            check_one_body(&format!("{loc}.then"), then.body, &fixed)?;
+        }
+    }
+    if let Some(order) = order {
+        let fixed: Vec<&str> = order.fixed.iter().map(|(p, _)| p.as_str()).collect();
+        check_one_body("order", BodyKind::Json, &fixed)?;
+    }
+    Ok(())
+}

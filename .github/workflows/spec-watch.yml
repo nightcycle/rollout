@@ -1,0 +1,146 @@
+# Pull requests opened with the default token do not trigger other workflows.
+# CI on a pin-bump PR needs a maintainer to close and reopen it, or a different token.
+name: Spec watcher
+
+on:
+  schedule:
+    - cron: '23 * * * *'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+  pull-requests: write
+
+concurrency:
+  group: spec-watch
+  cancel-in-progress: false
+
+env:
+  GH_TOKEN: ${{ github.token }}
+
+jobs:
+  watch:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Read pinned commit
+        id: pinned
+        shell: bash
+        run: |
+          set -euo pipefail
+          commit="$(jq -er '.commit | select(type == "string") | select(test("\\A[a-fA-F0-9]{7,40}\\z"))' "spec/pin.json")"
+          printf 'commit=%s\n' "$commit" >> "$GITHUB_OUTPUT"
+
+      - name: Find newest upstream commit
+        id: upstream
+        shell: bash
+        env:
+          OLD_COMMIT: ${{ steps.pinned.outputs.commit }}
+        run: |
+          set -euo pipefail
+          gh api "repos/Roblox/creator-docs/commits?path=content/en-us/reference/cloud/openapi.json&per_page=1" > "$RUNNER_TEMP/spec-upstream.json"
+          metadata="$(jq -ce '.[0] | {sha: .sha, committed_at: .commit.committer.date} | select(.sha | type == "string") | select(.sha | test("\\A[a-fA-F0-9]{7,40}\\z")) | select(.committed_at | type == "string")' "$RUNNER_TEMP/spec-upstream.json")"
+          commit="$(jq -er '.sha' <<< "$metadata")"
+          printf 'metadata=%s\n' "$metadata" >> "$GITHUB_OUTPUT"
+          if [[ "$commit" == "$OLD_COMMIT" ]]; then
+            printf 'changed=false\n' >> "$GITHUB_OUTPUT"
+          else
+            printf 'changed=true\n' >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Download upstream snapshot
+        if: steps.upstream.outputs.changed == 'true'
+        shell: bash
+        env:
+          NEW_COMMIT: ${{ fromJSON(steps.upstream.outputs.metadata).sha }}
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location "https://raw.githubusercontent.com/Roblox/creator-docs/$NEW_COMMIT/content/en-us/reference/cloud/openapi.json" --output "$RUNNER_TEMP/spec-openapi.json"
+          test -s "$RUNNER_TEMP/spec-openapi.json"
+
+      # Pinned to the toolchain the workspace was built and tested with (`rust-version` in
+      # Cargo.toml). CI denies warnings, and each new clippy adds lints: raise both together.
+      - uses: dtolnay/rust-toolchain@1.90.0
+        if: steps.upstream.outputs.changed == 'true'
+      - uses: Swatinem/rust-cache@v2
+        if: steps.upstream.outputs.changed == 'true'
+
+      - name: Classify and prepare report
+        id: report
+        if: steps.upstream.outputs.changed == 'true'
+        shell: bash
+        env:
+          OLD_COMMIT: ${{ steps.pinned.outputs.commit }}
+          NEW_COMMIT: ${{ fromJSON(steps.upstream.outputs.metadata).sha }}
+        run: |
+          set -euo pipefail
+          cargo xtask spec-report "spec/openapi.json" "$RUNNER_TEMP/spec-openapi.json" --old-commit "$OLD_COMMIT" --new-commit "$NEW_COMMIT" --format json > "$RUNNER_TEMP/spec-report.json"
+          printf 'class=%s\n' "$(jq -er '.class' "$RUNNER_TEMP/spec-report.json")" >> "$GITHUB_OUTPUT"
+          jq -er '.title' "$RUNNER_TEMP/spec-report.json" > "$RUNNER_TEMP/spec-title.txt"
+          jq -c '.labels' "$RUNNER_TEMP/spec-report.json" > "$RUNNER_TEMP/spec-labels.json"
+          jq -er '.marker' "$RUNNER_TEMP/spec-report.json" > "$RUNNER_TEMP/spec-marker.txt"
+          jq -er '.body' "$RUNNER_TEMP/spec-report.json" > "$RUNNER_TEMP/spec-issue.md"
+
+      - name: Open or update desync issue
+        id: issue
+        if: steps.upstream.outputs.changed == 'true' && steps.report.outputs.class != 'none' && steps.report.outputs.class != 'text-only'
+        shell: bash
+        env:
+          NEW_COMMIT: ${{ fromJSON(steps.upstream.outputs.metadata).sha }}
+        run: |
+          set -euo pipefail
+          title="$(cat "$RUNNER_TEMP/spec-title.txt")"
+          marker="$(cat "$RUNNER_TEMP/spec-marker.txt")"
+          while IFS= read -r label; do
+            gh label create "$label" || true
+          done < <(jq -r '.[]' "$RUNNER_TEMP/spec-labels.json")
+          labels="$(jq -r 'join(",")' "$RUNNER_TEMP/spec-labels.json")"
+          gh issue list --state open --label "spec-desync" --search "$NEW_COMMIT in:body" --limit 100 --json number,body > "$RUNNER_TEMP/spec-issues.json"
+          issue_number="$(jq -r --arg marker "$marker" '[.[] | select((.body // "") | contains($marker))][0].number // empty' "$RUNNER_TEMP/spec-issues.json")"
+          if [[ -n "$issue_number" ]]; then
+            gh issue edit "$issue_number" --title "$title" --add-label "$labels" --body-file "$RUNNER_TEMP/spec-issue.md"
+            issue_url="$(gh issue view "$issue_number" --json url --jq '.url')"
+          else
+            issue_url="$(gh issue create --title "$title" --label "$labels" --body-file "$RUNNER_TEMP/spec-issue.md")"
+          fi
+          printf 'issue=%s\n' "$(jq -cn --arg url "$issue_url" '{url: $url}')" >> "$GITHUB_OUTPUT"
+
+      - name: Update pin and open pull request
+        if: steps.upstream.outputs.changed == 'true' && steps.report.outputs.class != 'none' && steps.report.outputs.class != 'breaking'
+        shell: bash
+        env:
+          NEW_COMMIT: ${{ fromJSON(steps.upstream.outputs.metadata).sha }}
+          COMMITTED_AT: ${{ fromJSON(steps.upstream.outputs.metadata).committed_at }}
+          ISSUE: ${{ steps.issue.outputs.issue }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+        run: |
+          set -euo pipefail
+          branch="$(jq -er '.pull_request.branch' "$RUNNER_TEMP/spec-report.json")"
+          title="$(jq -er '.pull_request.title' "$RUNNER_TEMP/spec-report.json")"
+          jq -er --argjson issue "${ISSUE:-null}" '.pull_request.body | split("{{issue_url}}") | join($issue.url // "")' "$RUNNER_TEMP/spec-report.json" > "$RUNNER_TEMP/spec-pr.md"
+          # Reuse a previous run's branch without overwriting maintainer edits.
+          git ls-remote --heads origin "refs/heads/$branch" > "$RUNNER_TEMP/spec-remote-branch.txt"
+          if [[ -s "$RUNNER_TEMP/spec-remote-branch.txt" ]]; then
+            git fetch --no-tags origin "refs/heads/$branch:refs/remotes/origin/$branch"
+            git switch --create "$branch" --track "origin/$branch"
+          else
+            git switch --create "$branch"
+          fi
+          fetched_at="$(date -u +%F)"
+          cargo xtask spec-pin "$RUNNER_TEMP/spec-openapi.json" --commit "$NEW_COMMIT" --committed-at "$COMMITTED_AT" --fetched-at "$fetched_at"
+          if [[ -n "$(git status --porcelain -- "spec/openapi.json" "spec/pin.json")" ]]; then
+            git config user.name "github-actions[bot]"
+            git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+            git add -- "spec/openapi.json" "spec/pin.json"
+            git commit --message "$title"
+            git push --set-upstream origin "$branch"
+          elif [[ ! -s "$RUNNER_TEMP/spec-remote-branch.txt" ]]; then
+            exit 0
+          fi
+          # Also recover when a prior push succeeded but PR creation failed.
+          gh pr list --state open --head "$branch" --json number --limit 1 > "$RUNNER_TEMP/spec-prs.json"
+          if [[ "$(jq 'length' "$RUNNER_TEMP/spec-prs.json")" == "0" ]]; then
+            gh pr create --base "$DEFAULT_BRANCH" --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/spec-pr.md"
+          fi

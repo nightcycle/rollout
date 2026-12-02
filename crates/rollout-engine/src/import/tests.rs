@@ -1,0 +1,1322 @@
+use std::path::PathBuf;
+
+use rollout_resources::Definition;
+use serde_json::json;
+
+use super::*;
+use crate::plan::{Action, PlanInput, plan};
+use crate::testing::{client, definition, routed_client};
+use rollout_client::Client;
+use rollout_http::testing::{FakeClock, RoutedTransport};
+use rollout_http::{Method, Transport};
+
+const OPTIONS: ImportOptions = ImportOptions {
+    download_files: true,
+    overwrite_files: false,
+};
+
+fn dir(name: &str) -> PathBuf {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/w-engine-import-tests")
+        .join(name);
+    let _ = std::fs::remove_dir_all(&path);
+    std::fs::create_dir_all(&path).unwrap();
+    path
+}
+
+async fn run<T: Transport>(
+    client: &Client<T, FakeClock>,
+    kinds: &[&str],
+    state: &State,
+    options: ImportOptions,
+    project_dir: &Path,
+) -> Result<ImportResult, EngineError> {
+    let definitions: Vec<Definition> = kinds.iter().map(|k| definition(k)).collect();
+    import(
+        client,
+        &ImportInput {
+            definitions: &definitions,
+            universe: "100",
+            project_dir,
+            state,
+            options,
+        },
+    )
+    .await
+}
+
+fn sha(bytes: &[u8]) -> String {
+    hex_sha256(bytes)
+}
+
+fn cloud_body() -> Value {
+    json!({
+        "path": "universes/100",
+        "displayName": "My Game",
+        "description": "About",
+        "visibility": "PRIVATE",
+        "desktopEnabled": true,
+        "mobileEnabled": true,
+        "tabletEnabled": false,
+        "consoleEnabled": false,
+        "vrEnabled": false,
+        "voiceChatEnabled": false,
+        "discordSocialLink": {"title": "Join us", "uri": "https://discord.gg/x"}
+    })
+}
+
+/// Route the experience's cloud and public sources. Any other source of the definition is left unrouted (404).
+///
+/// The public URL is a prefix of the places list URL and the cloud URL a prefix of every place URL, so
+/// route the places before calling this.
+fn route_experience(transport: &RoutedTransport) {
+    transport.route_json(Method::Get, "cloud/v2/universes/100", 200, cloud_body());
+    // The cookie-only sources live under the public URL, which is a prefix of theirs. Answer 404 for
+    // them before the public route can answer with its own body.
+    for tail in ["configuration", "teamcreate"] {
+        transport.route_json(
+            Method::Get,
+            &format!("develop.roblox.com/v1/universes/100/{tail}"),
+            404,
+            json!({"message": "no route"}),
+        );
+    }
+    transport.route_json(
+        Method::Get,
+        "develop.roblox.com/v1/universes/100",
+        200,
+        json!({"isActive": true}),
+    );
+}
+
+/// The skipped properties of `address` whose definition reads from any of `sources`.
+fn skipped_from<'a>(
+    result: &'a ImportResult,
+    definition: &Definition,
+    address: &str,
+    sources: &[&str],
+) -> Vec<&'a SkippedImport> {
+    let bound: Vec<&str> = definition
+        .properties
+        .iter()
+        .filter(|(_, p)| p.read.iter().any(|r| sources.contains(&r.source.as_str())))
+        .map(|(name, _)| name.as_str())
+        .collect();
+    result
+        .skipped
+        .iter()
+        .filter(|s| s.address == address)
+        .filter(|s| s.property.as_deref().is_some_and(|p| bound.contains(&p)))
+        .collect()
+}
+
+fn pass_list(ids: &[u64]) -> Value {
+    let passes: Vec<Value> = ids.iter().map(|id| json!({"gamePassId": id})).collect();
+    json!({"gamePasses": passes})
+}
+
+fn pass_body(name: &str, price: i64, icon: bool) -> Value {
+    let mut body = json!({
+        "gamePassId": 1,
+        "name": name,
+        "description": "",
+        "isForSale": true,
+        "priceInformation": {"defaultPriceInRobux": price},
+        "isManagedPricingEnabled": null,
+        "isTrialEnabled": null,
+        "iconAssetId": null,
+    });
+    if icon {
+        body["iconAssetId"] = json!(123);
+    }
+    body
+}
+
+const CDN: &str = "https://c0.rbxcdn.com/asset-one";
+const THUMB: &str = "https://t0.rbxcdn.com/thumb-one";
+
+fn script_download(transport: &rollout_http::testing::FakeTransport, bytes: &[u8]) {
+    transport.push_json(200, json!({"location": CDN}));
+    transport.push_response(200, vec![], bytes.to_vec());
+}
+
+fn section<'a>(result: &'a ImportResult, key: &str) -> &'a Value {
+    result.sections.get(key).unwrap()
+}
+
+fn requested(transport: &rollout_http::testing::FakeTransport) -> Vec<String> {
+    transport.requests().iter().map(|r| r.url.clone()).collect()
+}
+
+// ---------------------------------------------------------------- the experience
+
+#[tokio::test]
+async fn experience_values_at_nested_paths() {
+    let (client, transport) = routed_client();
+    route_experience(&transport);
+    let result = run(
+        &client,
+        &["experience"],
+        &State::new(),
+        OPTIONS,
+        &dir("experience"),
+    )
+    .await
+    .unwrap();
+    // Known values are written; `name` and `description` are read-only; absent ones are left out.
+    assert_eq!(
+        section(&result, "experience"),
+        &json!({
+            "visibility": "private",
+            "active": true,
+            "devices": ["desktop", "mobile"],
+            "voiceChat": false,
+            "socialLinks": {"discord": {"title": "Join us", "uri": "https://discord.gg/x"}}
+        })
+    );
+    assert_eq!(
+        result.bindings,
+        vec![Binding {
+            address: "experience".to_owned(),
+            id: "100".to_owned()
+        }]
+    );
+    // Nothing bound to a source this test routed was skipped. Sources it left unrouted are not its concern.
+    let skipped = skipped_from(
+        &result,
+        &definition("experience"),
+        "experience",
+        &["cloud", "public"],
+    );
+    assert!(skipped.is_empty(), "{skipped:?}");
+    assert!(result.files.is_empty());
+    // Each routed source was read exactly once.
+    let urls: Vec<String> = transport.requests().iter().map(|r| r.url.clone()).collect();
+    assert_eq!(
+        urls.iter()
+            .filter(|u| u.contains("cloud/v2/universes/100"))
+            .count(),
+        1
+    );
+    assert_eq!(
+        urls.iter()
+            .filter(|u| u.ends_with("develop.roblox.com/v1/universes/100"))
+            .count(),
+        1,
+        "{urls:?}"
+    );
+}
+
+#[tokio::test]
+async fn experience_unknown_value_is_skipped_and_the_rest_written() {
+    let (client, transport) = routed_client();
+    transport.route_json(Method::Get, "cloud/v2/universes/100", 200, cloud_body());
+    transport.route_json(
+        Method::Get,
+        "develop.roblox.com/v1/universes/100",
+        403,
+        json!({"message": "no"}),
+    );
+    let result = run(
+        &client,
+        &["experience"],
+        &State::new(),
+        OPTIONS,
+        &dir("experience-unknown"),
+    )
+    .await
+    .unwrap();
+    let written = section(&result, "experience");
+    assert_eq!(written["visibility"], json!("private"));
+    assert!(written.get("active").is_none());
+    // Of the properties bound to the cloud and public sources, only `active` (public) was skipped.
+    let definition = definition("experience");
+    assert!(skipped_from(&result, &definition, "experience", &["cloud"]).is_empty());
+    let from_public = skipped_from(&result, &definition, "experience", &["public"]);
+    assert_eq!(from_public.len(), 1, "{from_public:?}");
+    let skipped = from_public[0];
+    assert_eq!(skipped.address, "experience");
+    assert_eq!(skipped.property.as_deref(), Some("active"));
+    assert!(skipped.reason.contains("403"), "{}", skipped.reason);
+}
+
+// ---------------------------------------------------------------- collections and labels
+
+#[tokio::test]
+async fn two_passes_with_labels_from_their_names() {
+    let (client, transport) = client();
+    transport.push_json(200, pass_list(&[1, 2]));
+    transport.push_json(200, pass_body("VIP Pass", 100, false));
+    let mut second = pass_body("Double Coins", 50, false);
+    second["description"] = json!("More coins");
+    transport.push_json(200, second);
+    let result = run(
+        &client,
+        &["pass"],
+        &State::new(),
+        OPTIONS,
+        &dir("passes-two"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        section(&result, "passes"),
+        &json!({
+            // `description` equals its default (""), so it is left out; no icon: absent.
+            "vipPass": {"name": "VIP Pass", "forSale": true, "price": 100},
+            "doubleCoins": {
+                "name": "Double Coins", "description": "More coins", "forSale": true, "price": 50
+            }
+        })
+    );
+    assert_eq!(
+        result.bindings,
+        vec![
+            Binding {
+                address: "passes.vipPass".to_owned(),
+                id: "1".to_owned()
+            },
+            Binding {
+                address: "passes.doubleCoins".to_owned(),
+                id: "2".to_owned()
+            },
+        ]
+    );
+    assert!(result.skipped.is_empty(), "{:?}", result.skipped);
+    assert!(result.files.is_empty());
+}
+
+#[tokio::test]
+async fn same_name_gets_a_number() {
+    let (client, transport) = client();
+    transport.push_json(200, pass_list(&[1, 2]));
+    transport.push_json(200, pass_body("VIP", 1, false));
+    transport.push_json(200, pass_body("VIP", 2, false));
+    let result = run(
+        &client,
+        &["pass"],
+        &State::new(),
+        OPTIONS,
+        &dir("labels-same"),
+    )
+    .await
+    .unwrap();
+    let addresses: Vec<&str> = result.bindings.iter().map(|b| b.address.as_str()).collect();
+    assert_eq!(addresses, ["passes.vip", "passes.vip2"]);
+    assert_eq!(section(&result, "passes")["vip2"]["price"], json!(2));
+}
+
+#[tokio::test]
+async fn state_binding_keeps_its_label_after_a_rename() {
+    let (client, transport) = client();
+    transport.push_json(200, pass_list(&[1, 2]));
+    transport.push_json(200, pass_body("Renamed", 1, false));
+    transport.push_json(200, pass_body("Gold", 2, false));
+    let mut state = State::new();
+    state.bind("passes.gold", "1");
+    let result = run(&client, &["pass"], &state, OPTIONS, &dir("labels-state"))
+        .await
+        .unwrap();
+    let addresses: Vec<(&str, &str)> = result
+        .bindings
+        .iter()
+        .map(|b| (b.address.as_str(), b.id.as_str()))
+        .collect();
+    // Item 1 keeps `gold`; item 2 would be `gold` by name, so it is numbered.
+    assert_eq!(addresses, [("passes.gold", "1"), ("passes.gold2", "2")]);
+}
+
+fn place_list(ids: &[u64]) -> Value {
+    let places: Vec<Value> = ids.iter().map(|id| json!({"id": id})).collect();
+    json!({"data": places})
+}
+
+#[tokio::test]
+async fn root_place_is_start() {
+    let (client, transport) = routed_client();
+    transport.route_json(
+        Method::Get,
+        "develop.roblox.com/v1/universes/100/places",
+        200,
+        place_list(&[10, 11]),
+    );
+    for (id, name, root) in [(10, "Lobby", true), (11, "Arena", false)] {
+        transport.route_json(
+            Method::Get,
+            &format!("cloud/v2/universes/100/places/{id}"),
+            200,
+            json!({"displayName": name, "description": null, "root": root, "serverSize": 20}),
+        );
+        transport.route_json(
+            Method::Get,
+            &format!("place-version-history-api/v1/{id}/history"),
+            200,
+            json!({"placeVersions": [{"version": 3}]}),
+        );
+    }
+    let options = ImportOptions {
+        download_files: false,
+        overwrite_files: false,
+    };
+    let result = run(&client, &["place"], &State::new(), options, &dir("places"))
+        .await
+        .unwrap();
+    let addresses: Vec<&str> = result.bindings.iter().map(|b| b.address.as_str()).collect();
+    assert_eq!(addresses, ["places.start", "places.arena"]);
+    assert_eq!(
+        section(&result, "places")["start"],
+        json!({"name": "Lobby", "maxPlayers": 20})
+    );
+    // Downloads are off: the `file` of each place is skipped, once per place, for that reason.
+    let files: Vec<&SkippedImport> = result
+        .skipped
+        .iter()
+        .filter(|s| s.property.as_deref() == Some("file"))
+        .collect();
+    assert_eq!(files.len(), 2, "{files:?}");
+    assert!(files.iter().all(|s| s.reason == "downloads are off"));
+    // Nothing bound to the routed sources was skipped.
+    for address in ["places.start", "places.arena"] {
+        let skipped = skipped_from(&result, &definition("place"), address, &["main", "history"])
+            .into_iter()
+            .filter(|s| s.property.as_deref() != Some("file"))
+            .collect::<Vec<_>>();
+        assert!(skipped.is_empty(), "{skipped:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_failing_source_skips_its_properties_and_import_continues() {
+    let (client, transport) = client();
+    transport.push_json(200, pass_list(&[1, 2]));
+    // The key is refused, and so is the cookie it is tried with next.
+    transport.push_json(403, json!({"message": "forbidden"}));
+    transport.push_json(403, json!({"message": "forbidden"}));
+    transport.push_json(200, pass_body("VIP", 5, false));
+    let result = run(
+        &client,
+        &["pass"],
+        &State::new(),
+        OPTIONS,
+        &dir("source-403"),
+    )
+    .await
+    .unwrap();
+    // The first item has no readable name, so it gets the kind's name.
+    assert_eq!(
+        section(&result, "passes"),
+        &json!({"pass": {}, "vip": {"name": "VIP", "forSale": true, "price": 5}})
+    );
+    assert_eq!(result.bindings.len(), 2);
+    let names: Vec<&str> = result
+        .skipped
+        .iter()
+        .filter(|s| s.address == "passes.pass")
+        .filter_map(|s| s.property.as_deref())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "name",
+            "description",
+            "forSale",
+            "price",
+            "regionalPricing",
+            "trial",
+            "icon"
+        ]
+    );
+    assert!(result.skipped.iter().all(|s| s.reason.contains("403")));
+    assert!(result.skipped.iter().all(|s| s.address == "passes.pass"));
+}
+
+#[tokio::test]
+async fn a_kind_that_cannot_be_listed_is_skipped_with_the_reason() {
+    let (client, transport) = client();
+    transport.push_json(403, json!({"message": "Scope not authorized."}));
+    let result = run(
+        &client,
+        &["pass"],
+        &State::new(),
+        OPTIONS,
+        &dir("list-fail"),
+    )
+    .await
+    .unwrap();
+    assert!(result.sections.get("passes").is_none());
+    assert!(result.bindings.is_empty());
+    assert_eq!(result.skipped.len(), 1, "{:?}", result.skipped);
+    let skipped = &result.skipped[0];
+    assert_eq!(skipped.address, "passes");
+    assert_eq!(skipped.property, None);
+    assert!(
+        skipped.reason.contains("could not be listed") && skipped.reason.contains("403"),
+        "{}",
+        skipped.reason
+    );
+}
+
+#[tokio::test]
+async fn a_kind_that_cannot_be_listed_does_not_stop_the_others() {
+    let (client, transport) = routed_client();
+    // Passes are forbidden; badges are not routed at all and answer 404.
+    transport.route_json(
+        Method::Get,
+        "game-passes/v1/universes/100/game-passes/creator",
+        403,
+        json!({"message": "Scope not authorized."}),
+    );
+    route_experience(&transport);
+    let result = run(
+        &client,
+        &["experience", "pass", "badge"],
+        &State::new(),
+        OPTIONS,
+        &dir("list-fail-others"),
+    )
+    .await
+    .unwrap();
+    assert!(result.sections.contains_key("experience"));
+    let whole: Vec<&str> = result
+        .skipped
+        .iter()
+        .filter(|s| s.property.is_none())
+        .map(|s| s.address.as_str())
+        .collect();
+    assert_eq!(whole, ["passes", "badges"]);
+}
+
+// ---------------------------------------------------------------- files
+
+fn script_one_pass(transport: &rollout_http::testing::FakeTransport) {
+    transport.push_json(200, pass_list(&[1]));
+    transport.push_json(200, pass_body("VIP", 5, true));
+}
+
+#[tokio::test]
+async fn first_source_downloads_the_file() {
+    let (client, transport) = client();
+    script_one_pass(&transport);
+    script_download(&transport, b"PNG-ONE");
+    let directory = dir("file-first");
+    let result = run(&client, &["pass"], &State::new(), OPTIONS, &directory)
+        .await
+        .unwrap();
+    let path = "assets/passes/vip/icon.png";
+    assert_eq!(std::fs::read(directory.join(path)).unwrap(), b"PNG-ONE");
+    assert_eq!(
+        result.files,
+        vec![ImportedFile {
+            address: "passes.vip".to_owned(),
+            property: "icon".to_owned(),
+            path: path.to_owned(),
+            sha256: sha(b"PNG-ONE"),
+            remote_id: "123".to_owned(),
+            lossy: false,
+            bytes: 7,
+        }]
+    );
+    assert_eq!(section(&result, "passes")["vip"]["icon"], json!(path));
+    // The CDN request carried no credentials.
+    let requests = transport.requests();
+    let cdn = requests.iter().find(|r| r.url == CDN).unwrap();
+    assert!(cdn.headers.is_empty());
+    assert!(result.skipped.is_empty());
+}
+
+#[tokio::test]
+async fn second_source_is_lossy() {
+    let (client, transport) = client();
+    script_one_pass(&transport);
+    transport.push_json(403, json!({"message": "no"}));
+    transport.push_json(200, json!({"data": [{"imageUrl": THUMB}]}));
+    transport.push_response(200, vec![], b"THUMB".to_vec());
+    let directory = dir("file-second");
+    let result = run(&client, &["pass"], &State::new(), OPTIONS, &directory)
+        .await
+        .unwrap();
+    assert_eq!(result.files.len(), 1);
+    assert!(result.files[0].lossy);
+    assert_eq!(result.files[0].sha256, sha(b"THUMB"));
+    assert_eq!(
+        std::fs::read(directory.join("assets/passes/vip/icon.png")).unwrap(),
+        b"THUMB"
+    );
+    assert!(requested(&transport).contains(&THUMB.to_owned()));
+}
+
+#[tokio::test]
+async fn all_sources_failing_skips_the_property() {
+    let (client, transport) = client();
+    script_one_pass(&transport);
+    transport.push_json(403, json!({"message": "no"}));
+    transport.push_json(500, json!({"message": "down"}));
+    let directory = dir("file-all-fail");
+    let result = run(&client, &["pass"], &State::new(), OPTIONS, &directory)
+        .await
+        .unwrap();
+    assert!(result.files.is_empty());
+    assert!(!directory.join("assets").exists());
+    assert!(section(&result, "passes")["vip"].get("icon").is_none());
+    assert_eq!(result.skipped.len(), 1);
+    let skipped = &result.skipped[0];
+    assert_eq!(skipped.property.as_deref(), Some("icon"));
+    assert!(
+        skipped.reason.contains("asset-delivery"),
+        "{}",
+        skipped.reason
+    );
+    assert!(skipped.reason.contains("403"), "{}", skipped.reason);
+    assert!(skipped.reason.contains("thumbnails"), "{}", skipped.reason);
+    assert!(skipped.reason.contains("500"), "{}", skipped.reason);
+}
+
+#[tokio::test]
+async fn downloads_off_skips_with_a_reason_and_makes_no_download_call() {
+    let (client, transport) = client();
+    script_one_pass(&transport);
+    let options = ImportOptions {
+        download_files: false,
+        overwrite_files: false,
+    };
+    let directory = dir("file-off");
+    let result = run(&client, &["pass"], &State::new(), options, &directory)
+        .await
+        .unwrap();
+    assert_eq!(transport.requests().len(), 2);
+    assert_eq!(result.skipped.len(), 1);
+    assert_eq!(result.skipped[0].reason, "downloads are off");
+    assert!(result.files.is_empty());
+    assert!(section(&result, "passes")["vip"].get("icon").is_none());
+}
+
+#[tokio::test]
+async fn existing_file_is_left_alone_without_overwrite() {
+    let (client, transport) = client();
+    script_one_pass(&transport);
+    let directory = dir("file-exists");
+    let target = directory.join("assets/passes/vip/icon.png");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, b"MINE").unwrap();
+    let result = run(&client, &["pass"], &State::new(), OPTIONS, &directory)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"MINE");
+    assert_eq!(transport.requests().len(), 2);
+    assert_eq!(
+        result.skipped[0].reason,
+        "a file already exists at assets/passes/vip/icon.png"
+    );
+    assert!(result.files.is_empty());
+}
+
+#[tokio::test]
+async fn existing_file_is_replaced_with_overwrite() {
+    let (client, transport) = client();
+    script_one_pass(&transport);
+    script_download(&transport, b"NEW");
+    let directory = dir("file-overwrite");
+    let target = directory.join("assets/passes/vip/icon.png");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, b"MINE").unwrap();
+    let options = ImportOptions {
+        download_files: true,
+        overwrite_files: true,
+    };
+    let result = run(&client, &["pass"], &State::new(), options, &directory)
+        .await
+        .unwrap();
+    assert_eq!(std::fs::read(&target).unwrap(), b"NEW");
+    assert_eq!(result.files.len(), 1);
+    assert!(result.skipped.is_empty());
+}
+
+#[tokio::test]
+async fn absent_identity_is_left_out_silently() {
+    let (client, transport) = client();
+    transport.push_json(200, pass_list(&[1]));
+    transport.push_json(200, pass_body("VIP", 5, false));
+    let result = run(
+        &client,
+        &["pass"],
+        &State::new(),
+        OPTIONS,
+        &dir("file-absent"),
+    )
+    .await
+    .unwrap();
+    assert!(result.skipped.is_empty());
+    assert!(result.files.is_empty());
+    assert_eq!(transport.requests().len(), 2);
+}
+
+#[tokio::test]
+async fn empty_download_counts_as_a_failure() {
+    let (client, transport) = client();
+    script_one_pass(&transport);
+    // First source: an empty file. Second source: a real one.
+    transport.push_json(200, json!({"location": CDN}));
+    transport.push_response(200, vec![], Vec::new());
+    transport.push_json(200, json!({"data": [{"imageUrl": THUMB}]}));
+    transport.push_response(200, vec![], b"THUMB".to_vec());
+    let result = run(
+        &client,
+        &["pass"],
+        &State::new(),
+        OPTIONS,
+        &dir("file-empty"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(result.files.len(), 1);
+    assert!(result.files[0].lossy);
+
+    // Both empty: skipped, and the reason says so.
+    let (client, transport) = self::client();
+    script_one_pass(&transport);
+    transport.push_json(200, json!({"location": CDN}));
+    transport.push_response(200, vec![], Vec::new());
+    transport.push_json(200, json!({"data": [{"imageUrl": THUMB}]}));
+    transport.push_response(200, vec![], Vec::new());
+    let result = run(
+        &client,
+        &["pass"],
+        &State::new(),
+        OPTIONS,
+        &dir("file-empty-both"),
+    )
+    .await
+    .unwrap();
+    assert!(result.files.is_empty());
+    assert!(result.skipped[0].reason.contains("empty"));
+}
+
+// ---------------------------------------------------------------- state
+
+fn sample_result() -> ImportResult {
+    ImportResult {
+        sections: Map::new(),
+        bindings: vec![
+            Binding {
+                address: "experience".to_owned(),
+                id: "100".to_owned(),
+            },
+            Binding {
+                address: "passes.vip".to_owned(),
+                id: "7".to_owned(),
+            },
+        ],
+        files: vec![ImportedFile {
+            address: "passes.vip".to_owned(),
+            property: "icon".to_owned(),
+            path: "assets/passes/vip/icon.png".to_owned(),
+            sha256: "abc".to_owned(),
+            remote_id: "123".to_owned(),
+            lossy: true,
+            bytes: 3,
+        }],
+        skipped: Vec::new(),
+        warnings: Warnings::new(),
+    }
+}
+
+#[test]
+fn apply_to_state_binds_ids_and_files() {
+    let mut state = State::new();
+    apply_to_state(&mut state, &sample_result());
+    assert_eq!(state.resource("experience").unwrap().id, "100");
+    let vip = state.resource("passes.vip").unwrap();
+    assert_eq!(vip.id, "7");
+    assert_eq!(
+        vip.files.get("icon"),
+        Some(&FileBinding::new("abc", "123", true))
+    );
+    assert_eq!(state.serial, 0);
+}
+
+#[test]
+fn apply_to_state_replaces_a_binding_to_a_different_id() {
+    let mut state = State::new();
+    state.bind("passes.vip", "999");
+    state.bind_file("passes.vip", "icon", FileBinding::new("old", "1", false));
+    apply_to_state(&mut state, &sample_result());
+    let vip = state.resource("passes.vip").unwrap();
+    assert_eq!(vip.id, "7");
+    assert_eq!(vip.files.get("icon").unwrap().sha256, "abc");
+}
+
+// ---------------------------------------------------------------- merge
+
+fn map(value: Value) -> Map<String, Value> {
+    value.as_object().cloned().unwrap()
+}
+
+#[test]
+fn merge_into_an_empty_map() {
+    let mut target = Map::new();
+    let imported = map(json!({"passes": {"vip": {"price": 5, "tags": ["a"]}}, "experience": {}}));
+    let added = merge_into_sections(&mut target, &imported);
+    assert_eq!(target, imported);
+    assert_eq!(added, ["passes.vip.price", "passes.vip.tags", "experience"]);
+}
+
+#[test]
+fn merge_keeps_existing_values() {
+    let mut target = map(json!({"passes": {"vip": {"price": 10}}}));
+    let imported = map(json!({"passes": {"vip": {"price": 5}}}));
+    let added = merge_into_sections(&mut target, &imported);
+    assert!(added.is_empty());
+    assert_eq!(target["passes"]["vip"]["price"], json!(10));
+}
+
+#[test]
+fn merge_adds_a_label_beside_existing_ones() {
+    let mut target = map(json!({"passes": {"vip": {"price": 10}}}));
+    let imported = map(json!({"passes": {"vip": {"price": 5}, "gold": {"price": 1}, "empty": {}}}));
+    let added = merge_into_sections(&mut target, &imported);
+    assert_eq!(added, ["passes.gold.price", "passes.empty"]);
+    assert_eq!(
+        target["passes"],
+        json!({"vip": {"price": 10}, "gold": {"price": 1}, "empty": {}})
+    );
+}
+
+#[test]
+fn merge_adds_a_property_to_an_existing_resource() {
+    let mut target = map(json!({"passes": {"vip": {"price": 10}}, "experience": {}}));
+    let imported = map(json!({
+        "passes": {"vip": {"price": 5, "forSale": true}},
+        "experience": {"socialLinks": {"discord": {"title": "x"}}}
+    }));
+    let added = merge_into_sections(&mut target, &imported);
+    assert_eq!(
+        added,
+        ["passes.vip.forSale", "experience.socialLinks.discord.title"]
+    );
+    assert_eq!(
+        target["passes"]["vip"],
+        json!({"price": 10, "forSale": true})
+    );
+}
+
+#[test]
+fn merge_never_adds_into_a_non_map() {
+    let mut target = map(json!({"passes": null, "experience": {"socialLinks": "none"}}));
+    let imported = map(json!({
+        "passes": {"vip": {"price": 5}},
+        "experience": {"socialLinks": {"discord": {"title": "x"}}}
+    }));
+    let added = merge_into_sections(&mut target, &imported);
+    assert!(added.is_empty());
+    assert_eq!(target["passes"], Value::Null);
+    assert_eq!(target["experience"]["socialLinks"], json!("none"));
+}
+
+// ---------------------------------------------------------------- import, then plan
+
+/// Route the sources the round trip depends on. Sources of the definitions that are not routed here
+/// (the cookie-only ones) answer 404, so import writes nothing from them.
+fn route_everything(transport: &RoutedTransport) {
+    // Places first: the experience routes below are prefixes of the place URLs.
+    transport.route_json(
+        Method::Get,
+        "develop.roblox.com/v1/universes/100/places",
+        200,
+        place_list(&[10]),
+    );
+    transport.route_json(
+        Method::Get,
+        "cloud/v2/universes/100/places/10",
+        200,
+        json!({"displayName": "Lobby", "description": "Welcome", "root": true, "serverSize": 24}),
+    );
+    transport.route_json(
+        Method::Get,
+        "place-version-history-api/v1/10/history",
+        200,
+        json!({"placeVersions": [{"version": 5}]}),
+    );
+    transport.route_json(
+        Method::Get,
+        "asset-delivery-api/v1/assetId/10",
+        200,
+        json!({"location": "https://c0.rbxcdn.com/place"}),
+    );
+    transport.route_bytes(
+        Method::Get,
+        "https://c0.rbxcdn.com/place",
+        200,
+        vec![],
+        b"PLACE-BYTES".to_vec(),
+    );
+    // Passes.
+    transport.route_json(
+        Method::Get,
+        "game-passes/v1/universes/100/game-passes/creator",
+        200,
+        pass_list(&[1]),
+    );
+    transport.route_json(
+        Method::Get,
+        "game-passes/1/creator",
+        200,
+        pass_body("VIP", 5, true),
+    );
+    transport.route_json(
+        Method::Get,
+        "asset-delivery-api/v1/assetId/123",
+        200,
+        json!({"location": CDN}),
+    );
+    transport.route_bytes(Method::Get, CDN, 200, vec![], b"ICON-BYTES".to_vec());
+    // The experience.
+    route_experience(transport);
+}
+
+#[tokio::test]
+async fn import_then_plan_reports_no_changes() {
+    let directory = dir("roundtrip");
+    let kinds = ["experience", "pass", "place"];
+
+    let (client, transport) = routed_client();
+    route_everything(&transport);
+    let result = run(&client, &kinds, &State::new(), OPTIONS, &directory)
+        .await
+        .unwrap();
+    // Everything bound to a routed source was read. What import skipped came only from unrouted sources.
+    let routed = [
+        ("experience", "experience", vec!["cloud", "public"]),
+        ("pass", "passes.vip", vec!["main"]),
+        ("place", "places.start", vec!["main", "history"]),
+    ];
+    for (kind, address, sources) in &routed {
+        let skipped = skipped_from(&result, &definition(kind), address, sources);
+        assert!(skipped.is_empty(), "{skipped:?}");
+    }
+    assert!(
+        result.skipped.iter().all(|s| s.reason.contains("404")),
+        "{:?}",
+        result.skipped
+    );
+    assert_eq!(result.files.len(), 2);
+    let keys: Vec<&String> = result.sections.keys().collect();
+    assert_eq!(keys, ["experience", "passes", "places"]);
+    assert_eq!(
+        section(&result, "passes")["vip"]["icon"],
+        json!("assets/passes/vip/icon.png")
+    );
+    assert_eq!(
+        section(&result, "places")["start"]["file"],
+        json!("assets/places/start/file.rbxl")
+    );
+    assert_eq!(
+        std::fs::read(directory.join("assets/places/start/file.rbxl")).unwrap(),
+        b"PLACE-BYTES"
+    );
+
+    // A fresh state, built only from the import result.
+    let mut state = State::new();
+    apply_to_state(&mut state, &result);
+    let sections = result.sections.clone();
+
+    let (client, transport) = routed_client();
+    route_everything(&transport);
+    let definitions: Vec<Definition> = kinds.iter().map(|k| definition(k)).collect();
+    let planned = plan(
+        &client,
+        &PlanInput {
+            definitions: &definitions,
+            sections: &sections,
+            state: &state,
+            universe: "100",
+            project_dir: &directory,
+        },
+    )
+    .await
+    .unwrap();
+    let addresses: Vec<&str> = planned
+        .resources
+        .iter()
+        .map(|r| r.address.as_str())
+        .collect();
+    assert_eq!(addresses, ["experience", "passes.vip", "places.start"]);
+    for resource in &planned.resources {
+        assert_eq!(resource.action, Action::None, "{resource:?}");
+        assert!(resource.changes.is_empty(), "{resource:?}");
+        // Whatever the plan could not read, import could not read either: it never wrote it.
+        for skipped in &resource.skipped {
+            assert!(
+                result.skipped.iter().any(|s| s.address == resource.address
+                    && s.property.as_deref() == Some(skipped.name.as_str())),
+                "plan skipped a property import wrote: {resource:?}"
+            );
+        }
+    }
+    assert!(!planned.has_changes());
+}
+
+// ------------------------------------------- an additional import: the overrides
+
+fn project_text(text: &str) -> Project {
+    Project::from_yaml_str(text).unwrap()
+}
+
+fn result_of(sections: Value) -> ImportResult {
+    ImportResult {
+        sections: sections.as_object().unwrap().clone(),
+        bindings: Vec::new(),
+        files: Vec::new(),
+        skipped: Vec::new(),
+        warnings: Warnings::new(),
+    }
+}
+
+/// What `import_overrides` writes for `staging`, and the project as `plan` would see it for
+/// staging once those overrides are in.
+fn overrides_for(
+    project: &Project,
+    kinds: &[&str],
+    sections: Value,
+) -> (OverridesUpdate, Map<String, Value>) {
+    overrides_for_result(project, kinds, &result_of(sections))
+}
+
+fn overrides_for_result(
+    project: &Project,
+    kinds: &[&str],
+    result: &ImportResult,
+) -> (OverridesUpdate, Map<String, Value>) {
+    let definitions: Vec<Definition> = kinds.iter().map(|k| definition(k)).collect();
+    let environment = project.environment("staging").unwrap();
+    let update = import_overrides(&definitions, project, environment, result);
+    let mut after = project.clone();
+    for environment in &mut after.environments {
+        if environment.name == "staging" {
+            environment.overrides = Some(update.overrides.clone());
+        }
+    }
+    let resolved = after.resolved_sections(after.environment("staging").unwrap());
+    (update, resolved)
+}
+
+const TWO: &str = "\
+environments:
+  production: { universe: 100 }
+  staging: { universe: 200 }
+";
+
+#[test]
+fn a_first_import_is_not_additional() {
+    let only = project_text(&format!(
+        "environments:\n  production: {{ universe: 100 }}\n{}",
+        "experience:\n  visibility: public\n"
+    ));
+    assert!(!is_additional_import(&only, "production"));
+    // Another environment, but nothing described yet.
+    assert!(!is_additional_import(&project_text(TWO), "staging"));
+    let described = project_text(&format!("{TWO}experience:\n  visibility: public\n"));
+    assert!(is_additional_import(&described, "staging"));
+    assert!(is_additional_import(&described, "production"));
+    // Empty sections are not content.
+    let empty = project_text(&format!("{TWO}passes: {{}}\n"));
+    assert!(!is_additional_import(&empty, "staging"));
+}
+
+#[test]
+fn a_singleton_difference_goes_into_overrides_and_an_equal_value_does_not() {
+    let project = project_text(&format!(
+        "{TWO}experience:\n  visibility: private\n  active: true\n"
+    ));
+    let (update, resolved) = overrides_for(
+        &project,
+        &["experience"],
+        json!({"experience": {"visibility": "public", "active": true}}),
+    );
+    assert_eq!(update.written, vec!["experience.visibility"]);
+    assert_eq!(
+        Value::Object(update.overrides),
+        json!({"experience": {"visibility": "public"}})
+    );
+    assert_eq!(resolved["experience"]["visibility"], json!("public"));
+    // The project itself is not touched: the function only reads it.
+    assert_eq!(
+        project.sections["experience"]["visibility"],
+        json!("private")
+    );
+}
+
+#[test]
+fn a_labelled_kind_writes_the_difference_the_extra_resource_whole_and_leaves_the_rest() {
+    let project = project_text(&format!(
+        "{TWO}passes:\n  vip:\n    name: VIP\n    price: 499\n  gold:\n    name: Gold\n    price: 999\n"
+    ));
+    let (update, resolved) = overrides_for(
+        &project,
+        &["pass"],
+        json!({"passes": {
+            "vip": {"name": "VIP", "price": 599},
+            "beta": {"name": "Beta", "price": 299}
+        }}),
+    );
+    assert_eq!(
+        Value::Object(update.overrides),
+        json!({"passes": {
+            "vip": {"price": 599},
+            "beta": {"name": "Beta", "price": 299}
+        }})
+    );
+    assert_eq!(
+        update.written,
+        vec!["passes.vip.price", "passes.beta.name", "passes.beta.price"]
+    );
+    // `gold` is the project's: staging keeps it, and the next plan offers to create it.
+    assert_eq!(resolved["passes"]["gold"]["price"], json!(999));
+    assert_eq!(resolved["passes"]["vip"]["price"], json!(599));
+    assert_eq!(resolved["passes"]["beta"]["name"], json!("Beta"));
+}
+
+#[test]
+fn values_equal_by_the_propertys_own_comparison_are_not_written() {
+    let project = project_text(&format!(
+        "{TWO}passes:\n  vip:\n    name: VIP\n    price: 499.0\nanalyticsAlerts:\n  slow:\n    filter: {{ a: 1, b: {{ x: 1, y: 2 }} }}\n"
+    ));
+    let (update, _) = overrides_for(
+        &project,
+        &["pass", "analyticsAlert"],
+        json!({
+            "passes": {"vip": {"name": "VIP", "price": 499}},
+            "analyticsAlerts": {"slow": {"filter": {"b": {"y": 2.0, "x": 1}, "a": 1}}}
+        }),
+    );
+    assert!(update.written.is_empty(), "{:?}", update.written);
+    assert!(update.overrides.is_empty());
+}
+
+#[test]
+fn a_json_property_is_one_value_and_a_removed_key_is_removed() {
+    let project = project_text(&format!(
+        "{TWO}analyticsAlerts:\n  slow:\n    filter: {{ a: 1, b: 2, c: {{ d: 4, e: 5 }} }}\n"
+    ));
+    let live = json!({"a": 1, "c": {"d": 4}, "f": 6});
+    let (update, resolved) = overrides_for(
+        &project,
+        &["analyticsAlert"],
+        json!({"analyticsAlerts": {"slow": {"filter": live}}}),
+    );
+    assert_eq!(update.written, vec!["analyticsAlerts.slow.filter"]);
+    // Overrides merge map into map, so what Roblox lacks is written as a removal.
+    assert_eq!(
+        update.overrides["analyticsAlerts"]["slow"]["filter"],
+        json!({"b": null, "c": {"e": null}, "f": 6})
+    );
+    assert_eq!(resolved["analyticsAlerts"]["slow"]["filter"], live);
+    // A json value the project does not set is written whole.
+    let bare = project_text(&format!("{TWO}analyticsAlerts:\n  slow:\n    name: x\n"));
+    let (update, _) = overrides_for(
+        &bare,
+        &["analyticsAlert"],
+        json!({"analyticsAlerts": {"slow": {"name": "x", "filter": {"a": {"b": 1}}}}}),
+    );
+    assert_eq!(
+        update.overrides["analyticsAlerts"]["slow"]["filter"],
+        json!({"a": {"b": 1}})
+    );
+}
+
+#[test]
+fn an_override_that_no_longer_matches_is_replaced_and_one_that_still_does_is_kept() {
+    let text = String::from(
+        "environments:\n  production: { universe: 100 }\n  staging:\n    universe: 200\n    overrides:\n      passes:\n        vip:\n          price: 599\n          name: Staging VIP\npasses:\n  vip:\n    name: VIP\n    price: 499\n",
+    );
+    let project = project_text(&text);
+    let (update, resolved) = overrides_for(
+        &project,
+        &["pass"],
+        json!({"passes": {"vip": {"name": "Staging VIP", "price": 649}}}),
+    );
+    assert_eq!(update.written, vec!["passes.vip.price"]);
+    assert_eq!(
+        update.overrides["passes"]["vip"],
+        json!({"price": 649, "name": "Staging VIP"})
+    );
+    assert_eq!(resolved["passes"]["vip"]["price"], json!(649));
+
+    // Importing what the overrides already say adds nothing.
+    let (update, _) = overrides_for(
+        &project,
+        &["pass"],
+        json!({"passes": {"vip": {"name": "Staging VIP", "price": 599}}}),
+    );
+    assert!(update.written.is_empty());
+    assert_eq!(
+        Value::Object(update.overrides),
+        Value::Object(
+            project
+                .environment("staging")
+                .unwrap()
+                .overrides
+                .clone()
+                .unwrap()
+        )
+    );
+}
+
+#[test]
+fn a_property_roblox_leaves_unset_removes_what_the_project_sets() {
+    let project = project_text(&format!(
+        "{TWO}passes:\n  vip:\n    name: VIP\n    price: 499\n"
+    ));
+    // Live has no price: the project's shared price is masked for staging with a null.
+    let (update, resolved) = overrides_for(
+        &project,
+        &["pass"],
+        json!({"passes": {"vip": {"name": "VIP"}}}),
+    );
+    assert_eq!(update.written, vec!["passes.vip.price"]);
+    assert_eq!(update.overrides["passes"]["vip"], json!({"price": null}));
+    assert!(resolved["passes"]["vip"].get("price").is_none());
+    // A price that only an override set is simply dropped.
+    let text = "environments:\n  production: { universe: 100 }\n  staging:\n    universe: 200\n    overrides:\n      passes:\n        vip:\n          price: 599\npasses:\n  vip:\n    name: VIP\n";
+    let project = project_text(text);
+    let (update, _) = overrides_for(
+        &project,
+        &["pass"],
+        json!({"passes": {"vip": {"name": "VIP"}}}),
+    );
+    assert_eq!(update.written, vec!["passes.vip.price"]);
+    assert!(update.overrides.is_empty());
+}
+
+#[test]
+fn what_import_could_not_read_or_list_is_left_alone() {
+    let project = project_text(&format!(
+        "{TWO}passes:\n  vip:\n    name: VIP\n    price: 499\n  gold:\n    name: Gold\nexperience:\n  visibility: private\n"
+    ));
+    let mut result = result_of(json!({"passes": {"vip": {"name": "VIP"}}}));
+    // The price could not be read; the experience was not listed at all.
+    result.skipped.push(SkippedImport {
+        address: "passes.vip".to_owned(),
+        property: Some("price".to_owned()),
+        reason: "HTTP 403".to_owned(),
+    });
+    let (update, _) = overrides_for_result(&project, &["pass", "experience"], &result);
+    assert!(update.written.is_empty(), "{:?}", update.written);
+    assert!(update.overrides.is_empty());
+}
+
+#[test]
+fn a_file_property_is_the_same_when_it_names_the_same_path() {
+    let project = project_text(&format!(
+        "{TWO}passes:\n  vip:\n    name: VIP\n    icon: assets/passes/vip/icon.png\n"
+    ));
+    let (update, _) = overrides_for(
+        &project,
+        &["pass"],
+        json!({"passes": {"vip": {"name": "VIP", "icon": "assets/passes/vip/icon.png"}}}),
+    );
+    assert!(update.written.is_empty());
+    let (update, resolved) = overrides_for(
+        &project,
+        &["pass"],
+        json!({"passes": {"vip": {"name": "VIP", "icon": "assets/staging/passes/vip/icon.png"}}}),
+    );
+    assert_eq!(update.written, vec!["passes.vip.icon"]);
+    assert_eq!(
+        resolved["passes"]["vip"]["icon"],
+        json!("assets/staging/passes/vip/icon.png")
+    );
+}
+
+#[tokio::test]
+async fn an_additional_import_downloads_under_the_environment_and_keeps_no_second_copy() {
+    let project_dir = dir("additional-files");
+    std::fs::create_dir_all(project_dir.join("assets/passes/vip")).unwrap();
+    std::fs::write(project_dir.join("assets/passes/vip/icon.png"), b"PNG BYTES").unwrap();
+    let (client, transport) = routed_client();
+    transport.route_json(
+        Method::Get,
+        "game-passes/v1/universes/100/game-passes/creator",
+        200,
+        json!({"gamePasses": [{"gamePassId": 555}, {"gamePassId": 556}]}),
+    );
+    for (id, icon) in [(555, 7), (556, 8)] {
+        transport.route_json(
+            Method::Get,
+            &format!("game-passes/{id}/creator"),
+            200,
+            json!({
+                "gamePassId": id, "name": format!("Pass {id}"), "description": "",
+                "isForSale": true, "priceInformation": {"defaultPriceInRobux": 1},
+                "isManagedPricingEnabled": null, "isTrialEnabled": null, "iconAssetId": icon
+            }),
+        );
+    }
+    transport.route_json(
+        Method::Get,
+        "asset-delivery-api/v1/assetId/7",
+        200,
+        json!({"location": "https://cdn.test/seven"}),
+    );
+    transport.route_json(
+        Method::Get,
+        "asset-delivery-api/v1/assetId/8",
+        200,
+        json!({"location": "https://cdn.test/eight"}),
+    );
+    transport.route_bytes(
+        Method::Get,
+        "cdn.test/seven",
+        200,
+        Vec::new(),
+        b"PNG BYTES".to_vec(),
+    );
+    transport.route_bytes(
+        Method::Get,
+        "cdn.test/eight",
+        200,
+        Vec::new(),
+        b"OTHER".to_vec(),
+    );
+    let definitions = vec![definition("pass")];
+    let sections: Map<String, Value> = json!({"passes": {
+        "pass555": {"icon": "assets/passes/vip/icon.png"}
+    }})
+    .as_object()
+    .unwrap()
+    .clone();
+    let state = State::new();
+    let result = import_additional(
+        &client,
+        &ImportInput {
+            definitions: &definitions,
+            universe: "100",
+            project_dir: &project_dir,
+            state: &state,
+            options: OPTIONS,
+        },
+        &AdditionalImport {
+            environment: "staging",
+            sections: &sections,
+        },
+    )
+    .await
+    .unwrap();
+    let paths: Vec<(&str, &str)> = result
+        .files
+        .iter()
+        .map(|f| (f.address.as_str(), f.path.as_str()))
+        .collect();
+    // The same bytes as the file the project names: that path, no copy. The other: the new folder.
+    assert_eq!(
+        paths,
+        vec![
+            ("passes.pass555", "assets/passes/vip/icon.png"),
+            ("passes.pass556", "assets/staging/passes/pass556/icon.png")
+        ]
+    );
+    assert!(!project_dir.join("assets/staging/passes/pass555").exists());
+    assert_eq!(
+        std::fs::read(project_dir.join("assets/staging/passes/pass556/icon.png")).unwrap(),
+        b"OTHER"
+    );
+}

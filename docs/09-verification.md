@@ -1,0 +1,730 @@
+# Verification
+
+This file covers how the README coverage table is produced, how each mark is checked, and how rollout is tested. Everything here is **Proposed** unless marked.
+
+## The coverage table
+
+**Decided:** the root README lists every property rollout attempts to cover, with three marks each for import, read and write. The marks are ✅, 🍪 and ❌. Properties Roblox cannot support but people will ask for are included.
+
+### How a mark is derived
+
+| Column | Rule |
+|---|---|
+| **Read** | The best operation that returns the property. ✅ if it accepts an API key or needs no credentials, 🍪 if it is cookie-only, ❌ if there is none. |
+| **Write** | The same rule, for the best operation that sets it. |
+| **Import** | For a value, the same as Read. For a file, whether any download source exists. |
+
+A property with an identity-grade read is marked ✅ for Read and carries the note "ID only".
+
+### Where it comes from
+
+Today the table is written by hand from the document. From milestone M8 it is generated:
+
+- `cargo xtask coverage` reads the resource definitions and the spec, and rewrites the section of the README between two marker comments.
+- Rows for things Roblox cannot do live in `resources/unsupported.yml`, each with the reason and the Mantle issue that asked for it, so they survive regeneration.
+- CI fails if the README is out of date.
+
+### Verification levels
+
+Every mark has a level, recorded in the resource definition:
+
+| Level | Meaning |
+|---|---|
+| `documented` | Taken from Roblox's document. Not called. |
+| `probed` | An anonymous request returned the expected status. |
+| `verified` | A real round trip succeeded in the sandbox experience: write, read back, compare. |
+
+On 2026-11-30 every mark is `documented`, except these reads, which are `probed` and answered without credentials despite a cookie label in the document:
+
+- `GET badges/v1/badges/{id}` and `GET badges/v1/universes/{id}/badges`
+- `GET games/v2/games/{id}/media`
+- `GET thumbnails/v1/games/icons`, `games/multiget/thumbnails` and `developer-products/icons`
+
+These were confirmed to need credentials: the legacy experience configuration, legacy place configuration, playtesters, Team Create settings, and the experience icon list.
+
+The generated table will show the level, so a reader can tell a tested ✅ from an assumed one.
+
+### Live reads on 2026-12-01
+
+The project owner supplied an API key and a cookie for a sandbox experience. These read-only calls were made with a throwaway script, before the client existed. Only status codes and field names were recorded.
+
+Answered 200 with the API key:
+
+- Cloud v2 experience and place
+- data store list, secret list, user restriction list
+- game pass list and developer product list (the `/creator` reads)
+- experience icon list
+- Team Create settings, and the caller's permissions
+- place version history
+- matchmaking scoring configurations and player attributes
+- homepage thumbnails, server restart list, game event list
+- asset delivery for the place's asset ID
+
+Answered 200 with the cookie: the authenticated user, the legacy experience configuration, the legacy place configuration, and private server settings.
+
+What this settled:
+
+| Finding | Consequence |
+|---|---|
+| Asset delivery returns a download location for a place file. | Place import has a source. Whether the bytes match what was published is still untested. |
+| The legacy experience configuration read does not return avatar scale limits, avatar asset overrides, the third-party permission flags, or region opt-in. | Those rows stay ❌ for read and import. Mantle's reads of them no longer apply. |
+| The Cloud v2 experience omits fields that are unset, such as social links and the private server price. | A missing field must read as absent, not as an error. `rollout-lenient` does this. |
+| An empty list can come back as `{}` with no array key at all. | List reads must treat a missing array as empty. |
+| The notification string list answers 400 without a `Count` parameter between 1 and 100. | The resource definition must send it. |
+
+Not settled by that script: the localized name, source language, supported languages and thumbnail list with an API key. The script called them on the wrong host, which is the kind of mistake the spec-driven client exists to prevent.
+
+### Live check through the binary on 2026-12-01
+
+This closed M1's live criterion. Every call went through `rollout api call`, so the host, the credential and the parameter placement all came from the spec.
+
+| Check | Result |
+|---|---|
+| Cloud v2 experience and place, with the API key | 200 |
+| An operation listed on two hosts (Team Create settings) | Sent to the API key host, 200 |
+| A cookie-only operation (legacy experience configuration) | Sent with the cookie, 200 |
+| The same with `--key-only` | Refused before sending, with the reason |
+| A public operation | Sent with no credential, 200 |
+| A cookie-labelled operation sent with `--anonymous` (badge list) | 200, confirming the label is wrong |
+| An experience the key cannot see | Exit 1, with Roblox's message decoded: "The desired Universe was not found." |
+| An unknown parameter | Sent as query, with a warning, 200 |
+| Localized name, source language, supported languages, thumbnail list, with the API key | 403 "Scope not authorized." |
+
+The last row is a finding about the key, and about Roblox:
+
+- The spec lists the scope `universe.localization:read` for all four. The owner's key does not have it.
+- The same four answered 200 with no credential at all in the earlier anonymous probe. So a key without the scope is refused where no key succeeds. If that holds once the scope is added, nothing changes; if these stay readable anonymously, an overlay marking them public would let a key-only project read them without the scope.
+
+### Cookie labels
+
+**Decided:** anything that needs a cookie is clearly marked.
+
+The document over-reports cookie requirements, so a 🍪 taken from the document is only a starting point. A 🍪 becomes `verified` when the sandbox run shows the operation failing with an API key and succeeding with a cookie.
+
+### Live import and plan on 2026-12-01
+
+This closed M4's live criteria. Both commands only read from Roblox.
+
+| Check | Result |
+|---|---|
+| `rollout import` of the sandbox into an empty folder | 18 experience properties and one place written to `rollout.yml`; state written; exit 0 |
+| The root place's label | `start`, from the definition's fixed rule |
+| The place file, through asset delivery with the API key | Downloaded: 89,515 bytes beginning `<roblox!`, a binary place file |
+| `rollout plan` on the imported project | `Plan: no changes.`, exit 0 with `--detailed-exitcode` |
+| `rollout import` a second time | Nothing added; `rollout.yml` identical byte for byte; the file not downloaded again |
+| A hand-written project with four deliberate differences | Exactly those four reported; exit 2 |
+| Cookie-only settings (genre, avatar settings and others), with the cookie | Read, and one deliberate difference reported |
+| The same with `auth: key-only` | Nine properties skipped, each with the reason; no cookie sent |
+
+What this settled:
+
+| Finding | Consequence |
+|---|---|
+| Asset delivery serves place files to an API key. | Place import works. Whether the bytes equal what was last published is still untested. |
+| The legacy configuration returns enumeration names, such as `"MorphToR15"`, where the spec documents integers. | The definitions carry the names. The reader accepts either form. |
+| The sandbox has no passes, products or badges. | Their lists were exercised and returned nothing; their property reads have not run live yet. |
+
+### Live read of secrets and notification strings on 2026-12-01
+
+Read-only, with the API key, after the two kinds were registered. Nothing was written to Roblox.
+
+| Check | Result |
+|---|---|
+| `GET apis/cloud/v2/universes/{universeId}/secrets` on a sandbox with no secrets | 200, `"secrets": []`, and `"nextPageCursor": "n"` |
+| The same call with `cursor=n` | The same body again, with the same cursor |
+| `GET apis/notifications/v1/developer-configuration/experience-notifications-list` | 200, an empty list |
+| `rollout import` of the sandbox with seven kinds | Clean: no skips; `rollout plan` afterwards reports no changes |
+| `rollout doctor` on the imported project | Lists `universe.secret:read` and `universe.notification-string:read` among the scopes the key needs |
+
+What this settled:
+
+| Finding | Consequence |
+|---|---|
+| The secrets list returns a next-page cursor on its last page, and the same cursor when that is followed. | The pager first treated this as a loop and failed. An empty page at a cursor already seen now ends a list; a page with items at one is still an error. Whether the cursor behaves differently when secrets exist is untested. |
+| A kind that cannot be listed stopped the whole import. | Import now skips that kind with the reason and carries on, so a key missing one scope still imports everything else. |
+| The sandbox has no secrets or notification strings. | Only their lists have run live. Their property reads and every write are untested. |
+
+### Live probe of missing fields on 2026-12-01
+
+Read-only. For every read binding of the experience and the place, a script checked whether the field was in the live response, null, or missing. It printed names and states, never values.
+
+| Check | Result |
+|---|---|
+| The experience: 44 read bindings over four sources | 16 fields missing, all on Cloud v2: `privateServerPriceRobux`, `group`, and the title and address of each of the seven social links. None of them is set on the sandbox. Every other field present. |
+| The place: 7 read bindings over three sources | Every field present. |
+| `rollout import`, then `rollout plan`, with the rule that a missing field is unknown | Clean: 18 experience properties, no skips, no warnings; `Plan: no changes.` |
+
+What this settled:
+
+| Finding | Consequence |
+|---|---|
+| Cloud v2 leaves a field out of the response while it is not set. The legacy endpoints returned every bound field. | Those 16 properties, and `owner.user` by the same reasoning, are marked `omitted-when-unset`. Every other property treats a missing field as unknown. |
+| Which fields the pass, product, badge, secret and notification reads leave out is not known: the sandbox has none of them. | They carry no marks, so an unset field that Roblox omits there would be reported as skipped until it is marked. |
+
+### Live read of six more kinds on 2026-12-01
+
+Read-only, with the API key: `rollout import` of the sandbox with thirteen kinds registered. Nothing was written to Roblox.
+
+| Kind | List call | Result |
+|---|---|---|
+| `event` | `GET apis/virtual-events/v3/universes/{universeId}/game-events` | 200, empty |
+| `playerAttribute` | `GET apis/matchmaking-api/v1/matchmaking/player-attributes/{universeId}` | 200, empty |
+| `serverAttribute` | `GET apis/matchmaking-api/v1/matchmaking/server-attributes/{universeId}` | 200, empty |
+| `scoringConfiguration` | `GET apis/matchmaking-api/v1/matchmaking/scoring-configurations/{universeId}` | 200, empty |
+| `logAttributeRule` | `GET apis/log-attribute-http-service/v1/universe-regexes` | 400 without `status`; 200 and empty with `status=CreatorCreated`, `AutoGenerated` or `CreatorIgnored` |
+| `analyticsAlert` | `GET apis/analytics-alert-control-plane/v1/resource/{resourceType}/id/{resourceId}/alerts` | 403: the sandbox "is not enrolled in PerformanceMonitoringV2" |
+
+What this settled:
+
+| Finding | Consequence |
+|---|---|
+| The log-rule list refuses a call without `status`, which the document lists as optional. It returns one status at a time. | Recorded as `overlays/log-rule-list-status.yml`. The definition lists `CreatorCreated`, the rules a developer wrote, and reports a rule's status without setting it: ignoring a rule would move it out of that list. |
+| Analytics alerts need an enrolment the sandbox does not have. | Import skips the kind with Roblox's own message. Nothing about alerts has run live. |
+| All six lists returned nothing. | Their property reads and every write are untested. |
+
+### `rollout check` against the sandbox on 2026-12-01
+
+The first run of the command that does this checking by itself. It makes GET requests only.
+
+| Kind | Result |
+|---|---|
+| `experience` | 24 properties read, 16 unset, 2 unavailable: the source language answered 403 because the key lacks `universe.localization:read`, and the icon cannot be found without it |
+| `places` (1 read) | 7 properties read |
+| `passes`, `products`, `badges`, `secrets`, `notifications`, `events`, `playerAttributes`, `serverAttributes`, `scoringConfigurations`, `logAttributeRules` | No items: the sandbox has none, so nothing about their properties could be checked |
+| `analyticsAlerts` | Could not be listed: 403, the sandbox is not enrolled |
+
+Nothing was missing or unreadable, and the command exited 0. Twelve of thirteen kinds could not be checked for want of something to read. Creating one of each in the sandbox, which needs the owner's go-ahead to write, is what would let this command prove their reads.
+
+### Live read of a config repository on 2026-12-01
+
+Read-only, with the API key.
+
+| Check | Result |
+|---|---|
+| The published read, the draft read, the full read and the revision list of `InExperienceConfig` on the sandbox, which has never published a config | Each answers 404 |
+| `rollout plan` for a project that names that repository | Plans its first publish as a create; nothing was written |
+
+What this settled:
+
+| Finding | Consequence |
+|---|---|
+| A repository with nothing published does not read as empty: it is not there at all. | The definition has a `create`: the same overwrite and publish as an update. Whether Roblox accepts that for a repository that has never had a draft is untested, as is whether the sandbox needs some enrolment for configs. |
+
+### Live read of the localization lists on 2026-12-01
+
+Read-only, with the cookie, because the API key lacks the `universe.localization:read` scope. Three GET requests; only field names, value kinds and language codes were printed.
+
+| Check | Result |
+|---|---|
+| The sandbox's supported languages | 200. One entry: the source language, of type `Language` |
+| The sandbox's translated names and descriptions | 200. One row, for the source language, with the experience's own name, an empty description, and `updateType` null |
+| The sandbox's source language | 200 |
+
+What this settled:
+
+| Finding | Consequence |
+|---|---|
+| Roblox lists the source language among the supported languages, and gives it a row of "translations" that is the experience's own name and description. | Left as it is, two properties would own the same value, and a renamed experience would be renamed back. The two definitions leave the source language out of their lists (`list.except`). |
+| The list of translated names accepts a cookie. The spec lists only an API key and OAuth for it. | To be recorded as a patch file once the definitions crate is free. |
+| `updateType` reads as null, though the spec types it as text. | rollout does not read it; it is only sent. |
+
+Not settled: whether a supported language with nothing translated has a row. The sandbox has one language. The `translation` definition has a `create` in case it has none.
+
+A second read the same day, of the two lists of automatic translation settings, again read-only with the cookie: each answered 200 with one row, for the source language, holding the booleans the spec describes (`isAutomaticTranslationEnabled` and `isImageTranslationEnabled` in one, `isUniverseDisplayInfoAutomaticTranslationEnabled` in the other).
+
+A third, of the list of translators, the same way: 200, with an empty list. The sandbox has no translators, so the shape of an entry is known from the spec only.
+
+### Audit of every write against the pinned spec on 2026-12-01
+
+Offline, by Codex, changing nothing: each of the 54 write targets in the sixteen definitions of the time, checked against the request and response schemas of its operation for required fields and parameters, types, encodings, masks, response pointers, credentials and a read that can confirm the write. It is not a live check; it finds what a simulated Roblox cannot.
+
+| Finding | Standing |
+|---|---|
+| An asset update that changes only the file sent no `request` form field, which the form requires. The spec's prose also says an update's request names the asset. | Fixed: the update always carries `request` with the asset's ID. |
+| A create can be planned without a field the document requires: a pass, a product or a notification with no name, an analytics alert with nothing set. A `json` value can leave a required field out of one of its elements. | Being built: "What Roblox requires" in `docs/13`. |
+| The legacy experience settings `genre`, `universeAvatarType`, `universeAnimationType`, `universeCollisionType` and `universeJointPositioningType` are sent as names. The document types them as integers, where they are read and where they are written. | A read-only GET the same day returned all five, and `universeScaleType` and `universeBodyType`, as text: the document is wrong about the read, and a patch file records it. The write is untested; rollout sends what the read returns. |
+| `templateRootPlace` on the experience's Cloud update and `templatePlace` on the place's are marked required and never sent. | The same schemas call them inputs to creation only. Left as it is: a masked update names what it changes. The first live write of each settles it. |
+| An explicit `null` in the project is sent as null, also to fields the document does not mark nullable. | By design a null means "not set on Roblox". Left as it is, and listed as a known problem. |
+| A scoring configuration's `template` is written when one is created and cannot be read back. | Known, and said in the definition. |
+
+It found no missing parameter, no wrong encoding, no mask naming a field the schema lacks, no response pointer missing from its schema, and no write to a field marked read-only. Eleven operations have no response schema, so their responses could not be checked. The two localization kinds were added while it ran and were not covered.
+
+### Live read of the dashboard list on 2026-12-01
+
+Read-only, with the API key: one GET of the sandbox's custom dashboards. It answered 200 with a `capabilities` map and nothing else: no `dashboards` field and no `nextPageToken`.
+
+| Finding | Consequence |
+|---|---|
+| With no dashboards, the list leaves the `dashboards` field out altogether. | rollout already reads a missing list as no items. It suggests that this API leaves out any field at its default, so an unpinned dashboard's `isPinned` or an empty description may read as unknown. Which fields is not known until a dashboard exists; nothing in the definition is marked `omitted-when-unset` yet. |
+| The API key has the scope the list needs. | Dashboards can be checked live as soon as writes are allowed. |
+
+### The source language in the per-language icon and thumbnail calls (2026-12-01)
+
+Found by Codex while writing the kind for icons in other languages, from the document alone; then checked by the director against the spec, Mantle's source and the sandbox (read-only).
+
+| Source | What it says |
+|---|---|
+| The pinned spec | Every per-language write for an icon or a thumbnail lists a refusal for the source language among its errors. The uploads, the thumbnail order and the alt text: `26: You can't update translations for source language`. The two deletes: `23: You can't delete translations for source language`. |
+| The pinned spec | It has one other upload: `POST publish/v1/games/{gameId}/thumbnail/image`, which takes no language and accepts only a cookie. It has no other call that orders or deletes a thumbnail, sets alt text, or uploads an experience's icon. |
+| Mantle's source (`rbx_api/src/thumbnails/mod.rs`) | Mantle uploaded the icon to `publish.roblox.com/v1/games/{id}/icon` and thumbnails to `publish.roblox.com/v1/games/{id}/thumbnail/image`, ordered them with `develop.roblox.com/v1/universes/{id}/thumbnails/order` and deleted them with `develop.roblox.com/v1/universes/{id}/thumbnails/{thumbnailId}`. Only the thumbnail upload is in the pinned spec. |
+| The sandbox, read-only with the cookie | The per-language thumbnail list has an entry for the source language (`en`), with no images. The per-language icon list has a row for it too, with a null `imageId`, an `imageUrl` and a state. So the reads rollout uses do cover the source language. |
+| The sandbox, read-only | A GET of a route that only accepts POST answers 404, for the documented thumbnail upload as for the routes Mantle used, so a read cannot tell which of them still exist. |
+
+What follows from it:
+
+| Finding | Consequence |
+|---|---|
+| rollout writes the experience's icon, and every thumbnail, through the per-language calls **for the source language**, which the document says they refuse. | Those writes are expected to fail at the first live attempt. They are marked as in doubt (the `doubt` key), which the plan, the README table and the reference page show. Nothing harmful is sent: Roblox refuses the call. |
+| The reads are sound. | Import, plan and check of the icon and the thumbnails are unaffected. |
+| Icons for the other languages go through the same calls, for a language that is not the source. | The `icon` kind is consistent with the document. |
+| Thumbnails for the other languages are not built: a thumbnail of one language needs its language beside its ID. | Listed in `docs/14` as needing more of the format. |
+
+What a live write will settle, in this order: whether the per-language upload really refuses the source language; if it does, whether the documented upload without a language is the source language's, and what ID it returns; and then, only with the owner's agreement since they are not in Roblox's document, whether the calls Mantle used to order and delete thumbnails and to upload the icon still work.
+
+### Audit of the document's words against every call on 2026-12-01
+
+Offline, by Codex, changing nothing: for the 106 operations the 24 definitions use, on every transport, the summaries and descriptions of the operation, its parameters, the request fields rollout writes and the response fields it reads, and above all the description of every documented error. The first audit read the schemas; the asset update's missing field and the refusal of the source language were both in the words. It reported 38 places where the words say something the definitions do not respect.
+
+| Finding | Standing |
+|---|---|
+| A translation's name and description changed together are sent as two elements with the same language code, and the document lists `49: Duplicate language codes are not allowed.` Removal sends both too. | A defect. Being fixed: one element in a call, so two calls. |
+| The asset read does not send `readMask`, which the document says is needed for the description and display name. | A defect. Being fixed in the definition. |
+| An asset's revision moves on any change, by the document, and rollout uses it as the file's identity: a renamed asset would be uploaded again. | A defect. Being fixed in the engine. |
+| Creating an asset needs `displayName`, `description` and `assetType`; an alert's condition needs three members on create; an event needs its title and times. The document says so in words, and its schemas do not. | Being recorded as patch files, so the plan's check of what Roblox requires sees them. |
+| An event's `moderated` visibility is set by Roblox and refused when written; rollout offered it as a value to write. | Being fixed: a value of an enum may be read-only. |
+| Enabling paid access needs the price in the same call (`15: Price is required when isForSale is true`); rollout sends only what changed. | Being fixed: a property may name others to be sent with it. |
+| Changing a private server price cancels every subscription, and unsetting it disables every active private server. Changing the avatar type shuts servers down. Deleting a secret is permanent. Changing the source language turns off automatic translation. | True as built, and unsaid. The plan will print each under the change (`caution`). |
+| A label under `icons` or `translations` must be a supported language (`53`). A place open in Team Create answers 409. Trials need the pass on sale. An archived experience cannot be public. | Left to Roblox's own refusal, which the apply reports. |
+| Limits a plan could check: a description of 1000 characters, an icon of 5 MB, names that must be unique, counts of at least 1. | Not built. The document states them in words, not in its schemas; recorded here as candidates. |
+| Rules inside the documents rollout carries whole (a dashboard's charts, a config's rules, an alert's webhooks). | Left to Roblox. rollout does not look inside a whole value. |
+
+### Review of the write engine on 2026-12-01
+
+Offline, by Codex, changing nothing: a reading of the whole write engine (how a call is built, the reader, the plan, the apply) for bugs where its rules meet. Each rule had been built and tested alone, by a different agent. It found twelve, each reproduced by a test over a simulated Roblox. Its advice, which the director follows: no live write until they are fixed.
+
+| # | Finding | With a built-in definition? |
+|---|---|---|
+| 1 | Two applies planned from the same state: the second takes the lock after the first has finished, and creates the item again. Its error does not name the item it made. | Yes |
+| 2 | Properties that must be written together are not all added to every call: an overwrite that follows a create carries only what the create could not, clearing the rest; a property added by `sent-with` does not bring its own companions. | Only with a definition that combines the rules |
+| 3 | A file listed by `sent-with` and not set in the project: its identity on Roblox is taken for a local path, and a local file of that name would be uploaded. | Only with such a definition |
+| 4 | A replacement removes the old item although a call that completes the new one was skipped. | Only with such a definition |
+| 5 | An apply that changes the source language addresses the thumbnails after it by the new language, not the one the plan read. | Yes |
+| 6 | The plan says the price could not be read and is skipped; apply sends it with paid access all the same. | Yes |
+| 7 | An existing language whose first update fails is recorded in state as rollout's, so removing it from the project would delete it. A create with nothing to carry is reported as created when its one call was skipped. | Yes |
+| 8 | After a change to an asset's name, its file's stored identity follows the new revision even when the plan could not read the old one, hiding a file changed on Roblox. | Yes |
+| 9 | After an upload that returns no identity, a read that still shows the old icon is taken as confirmation of the new one. | Yes |
+| 10 | A pass taken off sale whose read-back still says it is on sale is dropped from state, so no later run finishes the removal. | Yes |
+| 11 | An ordered kind named by the project is never ordered without state. | No built-in kind is both |
+| 12 | A property that can only be set at creation, changed on an existing item, is shown as an update on every plan and never applied. | Yes |
+
+All twelve were fixed in two commits the same morning, each finding first brought into the repository as a failing test.
+
+**The reviewer's check of the fixes.** Its fourteen repros no longer reproduce. Seven of the twelve it judged fixed, and five only partly: 2, 5, 6, 9 and 11. Reading the changed code, it found nine more, each again reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | The lease on the lock is counted from after the state read, so a read that stalls can be followed by a write under someone else's lock. |
+| 2 | A run cut off between a create and the save of its ID creates the item again on the next run. |
+| 3 | A file changed between the plan and the apply is published as it now is, not as it was planned. |
+| 4 | An upload is confirmed when the read-back differs from what state had stored, even though it equals what Roblox had before the upload. |
+| 5 | A file that must be sent with a change is sent although the plan skipped it as unreadable. |
+| 6 | One context value that fails discards the others the plan had read. |
+| 7 | A removal by setting values cannot see its own values when it looks for companions, and sends half of them. |
+| 8 | The order of a kind named by the project includes an item whose create was skipped. |
+| 9 | A change that needs an unreadable property the project does not set is offered on every plan and skipped on every apply. |
+
+All nine were fixed in a third commit.
+
+**The third reading.** Of the nine, it judged seven fixed and two partly (1 and 2), and the five that had been partial now fixed. It found five more, each reproduced, and agreed that one gap known to the director is a bug:
+
+| | Finding |
+|---|---|
+| A | A write can still leave after the lease has run out: a renewal that returns late is judged by the time before it, and a call the engine has handed over can wait on a 429, or retry, for longer than the lease has left. |
+| B | An import that finds the old item of a replacement again clears the record that the new one may exist. |
+| C | A `pendingCreates` in state that is not a map is kept as an unknown key and written over the real one on the next save. |
+| D | An empty label is accepted, and leaves a pending entry that neither `bind` nor `unbind` can name. |
+| E | Two runs that read the same expired lock can both take it: the takeover deletes whatever lock is there. Older than this review. |
+| | A property that must be written with another under a mask, when the other is neither set nor readable, is offered by every plan and skipped by every apply. |
+
+Its judgement: not yet fit for a first supervised write, because of A, E and B. All six were fixed in a fourth commit.
+
+**The fourth reading.** B, C, D and the known gap it judged fixed; A and E partly. Its two judgements, in its words:
+
+> Yes: the engine is fit for a first supervised live write to the sandbox on your stated terms. The remaining ownership defects require competing runs; the deadline and refused-retry cases require delays that the supervised script stops to investigate; and the `state mv` bypass is outside that script. [...] This is permission to test the documented behavior under supervision, not evidence that Roblox accepts the writes.
+
+and that it is **not ready for unattended use**. The stated terms were: one person, one environment, local state or a data store nobody else is using, one step at a time with the plan read before each apply, and the steps of `docs/15-first-live-writes.md` as the script.
+
+What stands between it and unattended use, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | The local store's lock is not exclusive between processes: its comparison and its rename are two steps under a mutex only one process holds. |
+| 2 | A call can still be sent after the lease has ended: the lease's end is turned into a time on another clock too generously, and a wait is not followed by a check. |
+| 3 | `rollout state mv` moves a binding and leaves the record of a create in progress behind, so the moved item can be replaced again. |
+| 4 | A run's lock owner is its process ID and the second it started, which two CI containers can share. |
+| 5 | A call that ran out of time is taken for a lost lock, so the record of a create known not to have been made is never cleared in the stored state. |
+
+All five were fixed in a fifth round (`0896145`).
+
+**The fifth reading** (13:53). Findings 3, 4 and 5 it judged fixed; 1 and 2 partly. Its judgement: with state in a data store and the CI system running one whole plan-and-apply job at a time, no reproduced defect blocks unattended use beyond validating the data store live; for jobs that may overlap, four findings stand in the way:
+
+| # | Finding |
+|---|---|
+| 1 | A run suspended past its lease can still write: the lease was measured on a monotonic clock, which stops while a machine sleeps. |
+| 2 | The local store's recovery of an abandoned guard file can take a live holder's guard away, or let two processes through. |
+| 3 | A guard left by a killed process blocks every change, and `rollout state unlock` does not clear it. |
+| 4 | An apply that changes only settings saves no state, so another job's older plan stays valid and can be applied over it. |
+
+All four were addressed in round 6 (`fa1163b`). The live validation it asked for was done the same afternoon and is recorded below.
+
+**The sixth reading** (16:04), of `fa1163b`. Findings 2 and 3 it judged fixed; 1 and 4 partly. It found seven more, each reproduced, three of them in what round 6 itself added:
+
+| # | Finding |
+|---|---|
+| 1 | An update that replaces the whole item can erase a property whose read stopped working: round 6 took a field missing from the response to mean "not set", against the project's own rule, and such an update drops whatever it leaves out. |
+| 2 | A plan made while another apply is running, after that apply's first save and before its writes, is still accepted after it finishes. |
+| 3 | The lease is checked on two clocks by the engine and on one inside the HTTP sender, so a machine that sleeps during a retry wait can still send. |
+| 4 | A removal is confirmed by a list that has been filtered, has lost rows it could not read, or whose field was renamed. None of those proves the item is gone. |
+| 5 | A scoring configuration's custom signals are read as a map of objects and written as a map of numbers; the new definition copies one into the other. Harmless while the map is empty, which is all that was seen live. |
+| 6 | The plan names the properties sent along with a change, not their values, and `plan --json` leaves them out. |
+| 7 | A crash while the local store writes its lock record leaves an empty file that neither a new run nor `state unlock --force` gets past. |
+
+Its judgement, in short: **not yet fit for general unattended use**, even one job at a time, because findings 1 and 4 can affect a single job and 5 and 6 leave whole-item updates wrong or not reviewable; and that for the paths already run live, with the CI system serializing the whole plan-and-apply job, it has no further reproduced blocker, the earlier reservation about live validation being settled. All seven were addressed in round 7 (`b32a5c5`).
+
+**The seventh reading** (17:47), of `b32a5c5`. Of the sixth reading's seven findings it judged four fixed (1, 3, 5 and 7) and three partly (2, 4 and 6); of the two older ones, one fixed and one partly. It removed each fix in turn to see whether its test then failed: all did but one, and one more test did not go through the real planner. What it left, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | `rollout state rollback` and `state push --from` show the difference and keep their copy before they take the lock, so a state another run saves in between is replaced without having been shown or kept. |
+| 2 | A plan made during another apply is still accepted in two cases: through the engine's own entry points, where the look at the lock had been added only to the binary; and when the other run's lease expires with a request already sent, which no check before dispatch can recall. |
+| 3 | A next-page cursor of the wrong type ends a list early and the list is still called complete, so it can confirm a removal or plan a create for an item on a later page. And the rule added in round 7 for a list whose last page has a cursor ends at the first empty page, which assumes Roblox never returns an empty page in the middle. |
+| 4 | `state push --from` accepts a file that is not a valid state. |
+| 5 | The plan labels a default the definition supplied as coming from Roblox, cuts long values in its text, and the engine's own JSON has no carried values. |
+
+Its judgement: **still not fit for general unattended use.** With state in a data store and the CI system running one job at a time, which it calls the strongest arrangement, what remains is finding 3 and the labelling in 5 (and 4 if recovery is automated); it found no reproduction left of the clock faults or of a whole-item update erasing what it could not read. With jobs that overlap, findings 1 and 2 as well. Being fixed in round 8, in which each test must be seen to fail before its fix is written.
+
+The cursors of Roblox's list of secrets were then followed by hand, read-only (17:48). With no secrets, every page is empty and carries the same cursor. So a list can be ended without assuming anything about Roblox: at an empty page whose cursor has already been used. Round 8 replaces round 7's rule with that one.
+
+**That rule was wrong for a list with something in it, and the live check caught it** (18:34, with a binary built from round 8, `0b449a4`). With no secrets the plan was clean. With one, the read-back failed again: `the page cursor ... came back twice`. The director had followed the cursors by hand only for the empty list, and had assumed the rest. Followed for seven pages with one secret (18:35), the list goes round: the first page has the secret and a cursor; the page at that cursor is empty and has another; the page at that one is the first page again. So the rule is now: a list ends when a page brings a cursor already seen and lists nothing that was not already listed; a row returned twice is listed once; a cursor already seen that comes with something new is still a loop. Each of the three new tests was run on round 8's code first and seen to fail, the first with the live error.
+
+**The eighth reading** (received by 19:19), of round 8 (`0b449a4`) with the pager of `69e5f8f`. Codex had reached its usage limit, so this reading was by a Claude Opus agent that had not seen the code before and was not told what anyone had concluded. It worked as Codex had: a copy of the commit, each earlier finding's repro adapted and run, and each fix removed in turn to see whether its test then fails (22 such runs).
+
+Of the seventh reading's five findings it judged four fixed (1, 2a, 4 and 5), one partly (3, the lists), and one not fixable by a client and now documented as a limit (2b, a request already sent when a lease ends). Both tests the seventh reading had shown to be too weak it judged adequate now. Every round 8 fix has a test that fails without it, except one: nothing fails when the wall-clock half of the dispatch margin is removed, though the behaviour is right.
+
+What it found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | A renewal of the lock that lands after the lease has ended is accepted, and the run goes on writing. Another run can read the lock as expired and plan in that gap, and its plan is then carried out stale. Needs two runs that overlap. Nothing holds a lock call to the lease, so a renewal can take minutes. |
+| 2 | The director's pager rule of `69e5f8f` ends a list when a cursor comes back with nothing new. If a server ignored the cursor and answered with the first page again, that would end the list after one page and call it whole. The end actually seen live always passes through an empty page; the rule should require one. |
+| 3 | Minor: a create that returns after the lease has ended discards the new item's ID, so whoever adopts it must find the ID themselves. |
+
+It also noted: `rollout import` writes state without taking the lock (its write is conditional, so it cannot overwrite a save it did not see, but it can make a running apply's next save fail); a run taking over an expired lock judges the expiry by its own clock, with no grace for a difference between two machines' clocks; and the documents do not say that the lease needs those clocks to agree.
+
+Its judgement, in its words where quoted:
+
+- **State in a data store, one job at a time: fit, on three conditions.** "With the built-in definitions I found no serialized-run path that sends an unasked-for or duplicate write, or leaves state wrong." The conditions: every writer for the environment, `rollout import` and the `state` commands included, shares the CI system's one concurrency group; finding 2 is fixed before a paged list is relied on to show that something is absent; and what is unverified live is remembered (the new pager beyond one page of secrets, and what Roblox answers when a secret that exists is created again).
+- **State in a data store, jobs that may overlap: not fit.** Finding 1 and the missing grace are defects in rollout. The rest is the limit of any lease held against a service that offers no fencing: a request already sent can land after another run has planned.
+- **Local state:** as the first, on one machine, one job at a time, with a state directory that persists between jobs. A CI runner that starts fresh loses local state, and the next run would create second copies.
+
+This is the first reading to judge the engine fit for unattended use in any arrangement. Its three findings and its notes are in round 9.
+
+**The ninth reading** (received by 21:13), of round 9 (`d12fcec`), by another Claude Opus agent new to the code, working the same way (a copy of the commit, the eighth reading's repros adapted and run, each fix removed in turn; 21 such runs). It judged all five of the eighth reading's points fixed, and every fix covered by a test that fails without it, the wall-clock margin included. Of the lock and lease protocol it said it found no remaining defect within its stated assumptions: clocks that agree to within a minute, and no request that outlasts the transport's 60-second limit.
+
+What it found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | `rollout import` takes the lock, but writes `rollout.yml` before it learns that state moved. If it overlaps another job's apply, it leaves a label for an item state binds under another; importing again, as the message advises, leaves that label in the file, and the next plan creates a second copy. Needs a writer outside the CI system's one group. |
+| 2 | When a renewal of the lock lands late, the run says "Nothing was sent" even about an upload that was sent and is still being carried out. A person who believes it and forgets the started create would upload a second asset. At the save of new IDs, the same case produces one self-contradicting message and loses the per-resource report. |
+| 3 | Minor: a create left pending by a lost lock is skipped by every later run, and the job still exits 0, so in CI nobody looks. |
+
+Its judgement: **fit for unattended use with state in a data store and one job at a time**, on conditions: every writer in the one concurrency group; clocks within a minute; until finding 2 is fixed, check Creator Hub before forgetting a pending upload; watch for pending-create skips; and a killed job's lock holds the next job off for up to eleven minutes, so queue jobs rather than cancel them. **Not fit for jobs that overlap**, because of finding 1 and because no client can fence a request Roblox has already been sent. **Local state** only on one machine whose state folder persists. All three findings are in round 10.
+
+**The tenth reading** (received by 22:47), of round 10 (`45663ad`), by a third Claude Opus agent new to the code, narrowed to what round 10 changed. It judged two of the ninth reading's findings fixed and the third partly, ran 18 counterfactuals, and checked the two code paths the implementer had covered by reasoning: they hold. It found nothing that makes the engine send a write wrongly or twice on its own, and four defects, each reproduced, each needing a person's edit, a patch file or an overlapping writer to do harm:
+
+| # | Finding |
+|---|---|
+| 1 | A create left pending is counted only while its label is in the project. Remove or rename the label and the job exits 0 again; after a rename, the next apply creates the item under its new label, and if the first create had landed, there are two. |
+| 2 | A replacement stopped at the save of its new ID names only the new item. Adopting it with `state bind` replaces the old binding without a word, and the old item, not removed, is named nowhere again. Needs a patch file: no built-in kind replaces. |
+| 3 | An import stopped because state moved says "Nothing was written" but leaves its downloads on disk, and the re-run it advises skips them, so their properties drop out. Needs an import outside the CI system's one group. |
+| 4 | A late renewal met at the save of a resource that had already failed for another reason is reported nowhere, and that resource's state is not saved. |
+
+Its judgement: **fit for unattended use with state in a data store and one job at a time**, on the ninth reading's conditions and one more: settle a started create with `state bind` or `unbind` before renaming or removing its label. Not fit for jobs that overlap; nothing here changes that. All four are in round 11.
+
+### First live writes on 2026-12-01
+
+With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
+
+Two fixes were made in the middle of the run as patch files inside the test project, with `rollout patch check` showing each as active: the project's own patching, used for what it is for.
+
+| Step | What was run | Result |
+|---|---|---|
+| 1 | `rollout state push`, then `state show` and a plan from a project with `state: datastore` | **Passed.** The first write rollout ever made. State was created in the data store, read back, and a plan made from it showed no changes. `state unbind` and `state bind` later saved through the lock and the conditional write, and the serial rose with each save. |
+| 2 | The `vr` device flag taken off the experience and put back | **Passed.** The Cloud v2 update and its field mask work; each apply was confirmed by its read-back and a plan with no changes. |
+| 3 | A Twitch link added with a title and an address; then only the title changed; then the link unset | **Partly.** Adding and changing work. Two things did not: see below. |
+| 4 | The genre changed and changed back; then an avatar setting | **Passed.** The cookie-only legacy update works, with its CSRF handshake. Roblox accepts the names: the document, which types these as numbers, is wrong for the write as for the read. |
+| 5 | A place's maximum players (API key) and whether it may be copied (cookie) | **Passed for both routes.** The maximum went through the Cloud v2 place update; the reserved slots went through the legacy place update when it was put back. Allowing copies was refused by Roblox for the test account: `You are ineligible to unlock this place for copying`, which is a rule about the account. |
+| 6 | The place file published unchanged, with `--publish` | **Passed.** Without the flag the file was skipped with `needs --publish`. With it, the place went from version 4 to 5, the version returned was the one read back, and it was recorded as the file's identity. |
+| 7 | A game pass created with a name, a description, a price and an icon; its price and icon changed; then removed from the project | **Passed.** The create with its form and file, the update, and the removal, which took it off sale and dropped it from state. The pass is left on the sandbox, off sale. |
+| 8 | A developer product, the same | **Passed.** Created, repriced, taken off sale on removal. A later `rollout import` found the pass and the product again and its plan was clean. |
+| 9 | A badge, with `--allow-purchases` and an expected cost of 0 | **Passed.** Without the flag the create was skipped with `creating this can cost Robux; pass --allow-purchases`. With it the badge was created at no cost, its description and icon were changed (the second icon goes through its own call), and removal disabled it. A disabled badge is not in Roblox's list, so import does not find it again. |
+| 10 | A notification string: created, changed, removed | **Passed.** Removal archives it, and the list no longer has it. |
+| 11 | An event: created, changed, removed | **Passed**, with the finding about times below. |
+| 12 | A matchmaking player attribute and a scoring configuration: created, changed, removed | **Partly.** Both creates and both removals work. Both updates were refused: see below. |
+| 13 | An image uploaded as an asset with an expected price of 0, renamed, archived, restored, archived | **Passed, after a fix.** The upload and the wait for Roblox's operation worked, and the asset exists. Reading it back did not: see below. With that put right, the rename, the archive and the restore each worked. The asset is left archived. |
+| 14 | A config: one entry published to the in-experience repository, changed, removed | **Passed, after a fix.** The first publish to a repository that had never had one works, as the same two calls as any other. The draft is overwritten and then published with the hash the overwrite returned. |
+| 15 | `rollout check --project`, with one of each kind now present | **Passed.** Places, passes, products, assets and configs each read with no field missing. |
+| 16 | The experience's icon uploaded through the per-language call, for the source language | **Refused, as the document says.** `HTTP 400: You can't update translations for source language`. The pinned spec has no other upload for the source language's icon, so rollout has no documented way to set it. |
+| 17 | A thumbnail for the source language: uploaded, given alt text, ordered, deleted, through the per-language calls | **Each refused, as the document says**: the upload, the alt text and the order with `You can't update translations for source language`, the delete with `You can't delete translations for source language`. The document's other upload, `POST publish/v1/games/{gameId}/thumbnail/image`, tried through a patch file in the test project, **was accepted**: see below. One thumbnail is left on the sandbox, which rollout cannot remove. |
+| 18 | Spanish added as a supported language; the experience's name and description translated into it; the name changed; the translation removed from the project; the language removed | **Passed, with one defect.** The language was added and removed, the translation was written as a list of two entries in separate calls, and changing the name alone kept the description. Removing the translation blanked both on Roblox, but rollout reported it as updated and kept it in state: see below. |
+| 19 | A custom dashboard with a minimal document | **Not verified.** Roblox refused the director's hand-written document: `Dashboard validation failed`. The call, its refusal and the clearing of the pending create all behaved. A real document, made in Creator Hub and imported, is needed to go further. |
+
+What the live API contradicted or added:
+
+| Finding | Consequence |
+|---|---|
+| Roblox rewrites a social link's address: `https://www.twitch.tv/roblox` was stored as `https://twitch.tv/roblox`. | The write is reported as unconfirmed with "the live value did not change", which is not what happened, and the plan offers the same change on every run until the project is written the way Roblox stores it. To fix: say what Roblox stored. |
+| A social link cannot be unset by writing nulls for its title and address: `HTTP 400: twitchSocialLink uri must be between 1 and 256 characters`. | rollout cannot yet remove a social link. The sandbox still has the test link. To fix: unset the whole link, not its two parts. |
+| Changing a place's maximum players changed its reserved slots on Roblox. | The next plan saw it and put it back. Worth a `caution`. |
+| The genre and the avatar settings are written as names. | Five of the nine doubts are settled, in rollout's favour. |
+| `rollout state history`, against the data store, lists one revision and shows its serial as 0, after several saves. | The history of state kept in Roblox is not read correctly yet. To investigate with read-only calls. |
+| Roblox returns an event's times as `2026-12-20T18:00:00+00:00` where the project wrote `...Z`. | The same instant, compared as text: reported as unconfirmed and offered again on every plan, until the project uses Roblox's form. To fix: compare times as times. |
+| A matchmaking update that names only what changed is refused: the scoring configuration's with `Name cannot be null or whitespace`, the player attribute's with a 500. | These updates are not partial. To fix: mark their targets as replacing everything they write, so every property is sent each time. |
+| With `readMask` on the read of an asset, Roblox returns only the fields the mask names; without it, every field. The document's summary reads the other way, and the director had added the mask from that summary the same morning. | Fixed live with a patch file inside the test project, then in the built-in definition. A change taken from the document's words alone was wrong, and only a live call showed it. |
+| A published config with no conditional rules returns `conditionalRules` as null. | An empty set of rules and an empty order must mean the same as none. Fixed live with a patch file in the test project; to be made the built-in behaviour. |
+| The first publish to a config repository that answers 404 is accepted. | Settles the doubt recorded on 2026-12-01. |
+| A badge can be created free while the daily quota lasts, with an expected cost of 0. | The purchase guard and the fixed cost behave as intended. |
+| The upload that takes no language accepts a thumbnail for the source language. The document gives it no request body; the form field `request.files`, the name Mantle sent, was accepted. Its response's `targetId` is **not** the ID the thumbnail then has in the per-language list (`mediaAssetId`). | rollout cannot tell which listed thumbnail it just uploaded from the response alone: it would have to compare the list before and after. Until that is built, and with no documented way to order, describe or delete a source-language thumbnail, the `thumbnail` kind can read and import but not write. Its doubts stand, now as facts. |
+| The uploaded thumbnail appeared in the per-language list at once, as `Approved`, with an empty alt text. `GET games/v2/games/{universeId}/media` did not list it a minute later. | The per-language list is the right read for thumbnails. |
+| Roblox accepts an empty name and an empty description for a translation, and a language with neither has no row in the list of names and descriptions. A supported language with nothing translated has no row either. | Blanking is how a translation is removed, as designed. But the engine took the missing row as an unconfirmed write, called the removal `updated`, kept the address in state, and offered the removal again on the next plan. `rollout state unbind` settled it. To fix: after a removal made by setting values, an item that is gone from its list is removed. |
+| Adding and removing a supported language, and writing a translation, each went through with the cookie. Reads the key is refused for were retried with the cookie and said so, once for each operation. | The cookie fallback works live. Twelve localization reads and their writes need the cookie; the README must show 🍪 for them. |
+| A plan that removes the last thumbnail prints an order change of `(none) → (none)`. | Noise. To fix: no order entry when both sequences are empty. |
+| Roblox's catalog of the scopes a key can be given (a public read) has 99 entries and none named `universe.localization`, the scope the document asks for on twelve localization reads and six writes. | No key can make those calls. They need the cookie; see "Prefer the API key" in `docs/11-decisions.md`. |
+
+### The fixed steps run again on 2026-12-01
+
+Between 15:25 and 15:29, with a binary built from `8fd548f`, which has the fixes the first run led to. Same sandbox, same procedure.
+
+| Step | What was run | Result |
+|---|---|---|
+| 3 | The Twitch link unset, by giving its title and address as null | **Passed.** The link is sent as one null field and Roblox removes it. The sandbox no longer has the link. |
+| 3 | The link written again as `https://www.twitch.tv/roblox`, then unset | **Passed.** The report now reads `Roblox stored "https://twitch.tv/roblox", not what was written; put that in rollout.yml to settle it`. |
+| 11 | An event with its times written as `...Z`; its end moved by half an hour, written as `14:30:00-05:00`; then removed | **Passed.** The plan after the create has no changes: Roblox's `+00:00` is the same instant. A time written with another offset is written and confirmed. |
+| 12 | A matchmaking attribute and a scoring configuration created, one value changed in each | **Creates passed. The updates were skipped by the plan**, which asked the project to set properties the items do not have. See below. Both items were then removed. |
+| | `rollout patch check` with the two patch files made during the first run still in the test project | Each is reported `stale - changes no definition; it can be deleted`, now that the built-in files carry the same fix. The life of a project patch, start to finish. |
+| | `rollout state history` | Three revisions, one for each hour in which state was saved, each with `serial ?` and the note that Roblox keeps fewer revisions than there are saves. |
+| | Two `rollout apply` runs of the same change started at the same moment (15:34), then three | **The lock held.** Each time exactly one run applied the change. Every other was refused before it sent anything: `another apply holds the lock on sandbox (owner ..., expires ...)`, exit 1. The lock was gone afterwards and the next plan had no changes. This is the first collision the data store's conditional write has met. |
+| | A lock left by a run that died (15:40). Killing a real apply at the right moment was tried eleven times and never caught it holding the lock, so the lock entry was written by hand, as a dead run would leave it: first good for ten more minutes, then already expired | **Passed.** With the unexpired lock: `rollout apply` was refused before sending anything; `rollout state unlock` refused too, saying to pass `--force` if the run is really dead; `--force` removed it; the apply then went through. With the expired lock: the next apply that had something to write took it over without being asked, applied, and left no lock behind. An apply with nothing to write does not take the lock, so it leaves an expired one where it is. Two rough edges: the refusal tells the user to run `state unlock` without mentioning `--force`, and it adds "Some changes may have been made before this error" when nothing had been sent. |
+| | `rollout state rollback` to the oldest of three revisions (15:35), then to the middle one, whose bindings were those of the state before | **Passed, with a finding.** Each rollback showed the bindings it would add or drop, wrote the old revision back as a new one with the serial raised, and changed nothing on Roblox. Afterwards the bindings equalled a copy taken beforehand, and the plan had no changes. **But the revision from before the first rollback was gone from the history**: the rollback's own save, made in the same hour, took its place. With state in a data store a rollback cannot always be undone from history. Take `rollout state show --json` first. To fix: have `rollback` keep that copy itself. |
+| | A plan, with the patch file that takes the API key out of the localization operations | No warning about a refused key: those reads go to the cookie directly. |
+
+What the matchmaking updates need, found by making the calls by hand with `rollout api call` on the two test items:
+
+| Call | Answer |
+|---|---|
+| Player attribute, with its ID and the whole default value | 500 |
+| The same, with the whole value location added | 200, and the value changed |
+| Scoring configuration, with its ID, name and weights | `400: CustomSignalWeights cannot be null. (Parameter 'CustomSignalWeights')` |
+| The same, with `"customSignalWeights": {}` and only one of its two weights | 200. Read back, **the weight left out was gone**, and the field comes back as `customSignals: {}` |
+
+So both updates replace the whole item, and the scoring configuration's needs a field the definition did not have. Marking the targets `whole` was right, but the rule that went with it was not: it demanded that the project set every property the target writes, including ones the item does not have and alternatives that cannot all be set. The rule is being changed so that a property the project does not set is sent with its live value, or left out when the item does not have it.
+
+### After round 6, on 2026-12-01
+
+Between 15:51 and 15:53, with a binary built from `fa1163b`.
+
+| What was run | Result |
+|---|---|
+| A matchmaking attribute and a scoring configuration created, then one value changed in each | **Passed.** The plan showed each change and what would be sent with it; both updates were accepted and the next plan had no changes. These are the first matchmaking updates rollout has made. |
+| The scoring configuration with only one of its two weights in the project, and that one changed | **Passed.** The weight the project does not set was sent with its live value and was still there afterwards, read back by an import into a throwaway project. Before the fix an update would have cleared it. |
+| Spanish added with a translated name and description in one apply; the translation taken out of the project; the language taken out | **Passed.** The translation is reported `removed`, state forgets it, and the next plan has no changes. No `state unbind` was needed. |
+| A server attribute created, its constant changed, removed (16:07). Not one of the listed steps: the same calls as a player attribute, in the sandbox, free and removable | **Passed.** The first server-attribute writes. Its unset alternatives, like a player attribute's, read back as explicit nulls. |
+| A second apply started 0.6, 1.0, 1.4 and 1.8 seconds behind a first | The first three were refused by the lock; the fourth planned after the first had finished and found nothing to do. The window in which an older plan meets a released lock was not hit. The serial of state rose by one with each apply, though each changed only a setting: the save before the first write is made. |
+
+### A secret, on 2026-12-01
+
+**The sealing, checked against LibSodium itself** (16:18), before anything was sent. Two boxes sealed by rollout's own function to a test key were opened with PyNaCl, LibSodium's Python binding: the right text each time, and 48 bytes longer than it. A box sealed by PyNaCl is opened by a test in `crates/rollout-engine/src/seal.rs`, with the public key LibSodium derives for the same secret key.
+
+**The live run** (16:23 to 16:25), with a binary built from `005058a`. Not one of the listed steps of `docs/15`: it could not be, until rollout could seal a value. A test value, not a real secret, in an environment variable.
+
+| What was run | Result |
+|---|---|
+| A plan with the variable not set, then set | The first skips the value with `the environment variable ... is not set` and plans nothing. The second plans a create and shows `value: (sealed, from $NAME)`. |
+| The secret created, with a domain | **Roblox accepted the sealed value.** The list then shows the secret with its domain and two times, and no value. Whether the value opens inside a game cannot be checked from outside one. |
+| Reading it back | **Failed, in rollout's pager.** The list returns a cursor on its last page; the page after it is empty and has another cursor; rollout went on and stopped with `the page cursor ... came back twice`. A patch file in the test project, reading the first page only, got past it. Being fixed: a list can say that an empty page is its end. |
+| The domain changed, alone | **Refused: `HTTP 400: Secret content required.`** The doubt recorded on it was right. A change of domain must carry the value again. Being fixed: the value is sealed from its variable and sent with it, and the plan says so. |
+| The value sent again with `--rewrite` | **Passed.** Sent with its key ID alone; the domain was kept, and the secret's update time moved. |
+| The secret removed from the project | **Passed.** Deleted, and gone from the list. An empty list still carries a cursor. |
+
+### Step 20, a translator, on 2026-12-01
+
+At 17:08, with a binary built from `005058a`, for a second account the owner named.
+
+| What was run | Result |
+|---|---|
+| The account added under `translators`, by its user ID | **Passed.** The role was granted through the cookie, with the ID sent as a number. The call answers with an empty object; the list, read again, had the account as a row of type `user`, and the next plan had no changes. |
+| An import into a throwaway project | Found the translator and wrote it under its user ID. |
+| The account taken out of the project | **Passed.** The role was revoked, the list was empty, and the plan had no changes. |
+
+### Step 21, a plugin, on 2026-12-01
+
+At 17:57, with a binary built from `b32a5c5`, for a plugin the owner named.
+
+| What was run | Result |
+|---|---|
+| `rollout state bind` with the plugin's ID, then an import | **Passed.** A plugin cannot be listed, so it is adopted by ID; the import read its name, description and whether comments are on from the batch read, and wrote them into the project. |
+| The description changed, then changed back | **Passed.** Each went through the cookie-only update, alone, and was confirmed by its read-back and a plan with no changes. The plugin is as it was. |
+| The plugin taken out of the project | The binding is forgotten; nothing on Roblox is touched. |
+
+With this, all 21 steps of `docs/15-first-live-writes.md` have been run.
+
+**Drift, seen by accident.** The plan made after that import offered one change that had nothing to do with the plugin: `places.start` `file: 7 → assets/places/start/file.rbxl  (changed on Roblox since the last apply)`. rollout had published the place once, as version 5, and recorded that. Something else has published it since, twice. rollout noticed, said so, and would have needed `--publish` to overwrite it; it was not applied, and the place file was taken out of the test project.
+
+### After round 7, on 2026-12-01
+
+Between 17:28 and 17:29, with a binary built from `b32a5c5`.
+
+| What was run | Result |
+|---|---|
+| A secret created and read back, with no patch file in the test project | **Passed.** The list is read through the built-in pager, which now ends at the empty page. |
+| The secret's domain changed | **Passed.** The plan shows the value going with it, as `(sealed, from $NAME)`, and the caution; with the variable not set it skips the change and says why. Roblox took the change, and the list has the new domain. |
+| The secret removed | **Passed.** |
+| A scoring configuration with one of its two weights in the project, and that one changed | **Passed.** The plan lists what is sent with the change, each with its value: the name, the other weight and the empty custom weights, the last two marked `(from Roblox)`, and the doubt on the custom weights. The other weight was kept. |
+| `rollout state rollback` to the oldest revision, then `rollout state push --from` the file it kept | **Passed.** The rollback says where it kept the state it replaced; pushing that file back restored the binding the rollback had dropped, and the plan had no changes. |
+
+With this, a secret has been through its whole round trip against Roblox: created, listed, its domain changed, its value sent again, deleted.
+
+### The watcher's report on a real change, on 2026-12-01
+
+The hourly watcher cannot run until its workflow is on the default branch. At 18:06 its own steps were run by hand, from a clean copy of the commit: Roblox's API document had changed that morning (creator-docs `b7aed4d40c`, 2026-12-01 10:11 UTC, against the pinned `47ec857d6a`), so the newer copy was downloaded and `cargo xtask spec-report` was run on the two.
+
+| What it reported | Checked against a direct comparison of the two documents |
+|---|---|
+| Class `additive`; title `Spec desync: 1 added (creator-docs 47ec857 → b7aed4d)`; labels `spec-desync` and `opportunity` | |
+| One operation added: `GET apis/universe-performance-raqi/v1/events/logging/universe/{universeId}/log-details` | Right. Two models were added with it. |
+| None removed, none changed, 13 with text-only edits | Right. Seven operations of the homepage-thumbnail API changed in their descriptions only. Six ownership-transfer operations gained `tags` and `externalDocs`, which a cruder comparison would call structural; the watcher rightly does not. |
+| "No operation or field rollout uses is affected", and the contract check passed against the new document | Right: rollout uses none of the fourteen. |
+
+So for this change the watcher would open one issue and one pull request moving the pin. It has still not run on GitHub. Two settings of the repository, read at the same time, will matter when it does: the repository does not let Actions create pull requests (`can_approve_pull_request_reviews` is false), so the pin pull request would fail while the issue is opened; and no repository secrets are set, so the nightly live check will skip itself.
+
+### After round 8, on 2026-12-01
+
+Between 18:34 and 18:52, with binaries built from `0b449a4` (round 8) and then `69e5f8f` (the pager fix that followed).
+
+| What was run | Result |
+|---|---|
+| A plan with no secrets on the sandbox | **Passed** with round 8: every page of the list is empty and carries the same cursor, and the list ends there. |
+| A secret created and read back | **Failed with round 8**, with the error of the first live run: `the page cursor ... came back twice`. The list goes round, which the director had not looked for; "The seventh reading" above has the sequence. **Passed with the fix**: the plan is clean with one secret, its domain was changed and confirmed, it was removed, and an import finds none. |
+| `rollout apply` while another run holds the lock (a lock written by hand, good for ten minutes) | **Passed.** Refused before Roblox was read: `another apply is running on sandbox (owner ..., until ...). Wait for it to finish and run again.`, exit 1, and no line about changes having been made. |
+| `rollout plan` under the same lock | **Passed.** It warns once, `another apply is running on sandbox; this plan may be out of date before it is read`, and prints its plan. |
+| `rollout state unlock --force`, then the apply | **Passed.** |
+
+CI passed on Linux, macOS and Windows for round 8 (`0b449a4`) at 18:46.
+
+### State in a data store by default, on 2026-12-01
+
+At 19:26, with a binary built from `d23fa8f`.
+
+| What was run | Result |
+|---|---|
+| A plan with `state: datastore` written in the project | **Passed.** The line saying where state is kept is printed; the warning that the backend had not been checked against Roblox is gone. |
+| The `state` key taken out of the project, and a plan | **Passed.** State is read from the data store as before, and the plan has no changes. |
+| `rollout doctor` | **Passed.** Under Credentials, after the key and the cookie: `state: ok - data store ... is readable and holds state`. |
+
+Not run live: a project with local state and none in its data store, which is stopped with instructions. The sandbox's data store has state, and emptying it to try this was not worth the risk to the test's own record. It is covered by tests against a simulated store.
+
+### After round 9, on 2026-12-01
+
+Between 20:33 and 20:35, with a binary built from `d12fcec`.
+
+| What was run | Result |
+|---|---|
+| The list of secrets with none, then with one, and an import with one | **Passed.** Both live sequences end, each having passed through an empty page; the import found the secret; it was removed afterwards. |
+| A lock written by hand, as another run would leave it, expired 30 seconds before | **Passed.** `rollout apply` and `rollout import` both stopped before reading Roblox, naming the owner, when it expired, and when it can be taken over (a minute after); `rollout state unlock` without `--force` refused it. |
+| The same, expired 70 seconds before | **Passed.** The apply took it over, applied, and left no lock behind. |
+
+### The four new definitions, on 2026-12-01
+
+Between 21:24 and 21:26, with a binary built from `0a5ac6f`.
+
+| What was run | Result |
+|---|---|
+| `rollout import` and `rollout check`, read-only | `locales: none`, `groupEvents: none`; the new read-only properties are left out of `rollout.yml`, as read-only properties are. **One field is missing, not unset**: an asset made by a user has no `experienceId` in `creationContext.creator` (the first live upload showed the same: only `userId`). `assets.creator.experience` needs to say Roblox leaves it out. |
+| A locale, `es_mx`, added | **Refused by Roblox**: `HTTP 400: A language type provided is not allowed.` That error is not among the call's documented ones. |
+| The same with Spanish added as a language first | Spanish was added; the locale was refused again. **Adding Spanish added its locales by itself**: the newer list (v2) then showed `es_es` and `es_mx` as Spanish's child locales, as it shows `en_us` and `en_gb` for English. The older list, which the `locale` kind reads, shows only rows of type Language. Spanish was then removed. |
+
+So on this evidence a locale is not something an experience adds: it comes with its language, the list the `locale` kind reads never shows one, and Roblox refuses to add one. The `locale` kind can neither see nor create anything. To be taken out, with the finding recorded where the survey and the definitions can see it.
+
+Not run: an event hosted by a group (it needs a group the test account can host events for), and publishing an asset (the sandbox's only asset is an archived image).
+
+### Ad campaigns, read-only, on 2026-12-01
+
+At 23:44, with a binary built from `8ab7e04`. The test account has no ad account, so nothing could be written; what was run only read.
+
+| What was run | Result |
+|---|---|
+| A plan with no ad sections in the project | No changes, and no request to the ads API: a kind the project does not name is not read. |
+| An import into a throwaway project | Both kinds skipped with the reason: each list answered `403`, by key and by cookie. rollout printed Roblox's generic title, "Forbidden", where Roblox had said "No ad account is associated with this user."; fixed the same evening (`body.rs`), so the reason is now the detail Roblox gave. |
+
+## Tests
+
+### Unit tests
+
+- Spec loading, overlay merging and operation identity.
+- Diffing two specs.
+- State format, migration, and preservation of unknown keys.
+
+### Forgiveness tests
+
+These are the tests for requirement 1. Take a recorded response and damage it in every way Roblox has been seen to:
+
+- remove a field;
+- rename a field;
+- change a number to a string and back;
+- change an enum from a name to a number;
+- add unknown fields;
+- wrap the body in an extra object;
+- return an HTML error page instead of JSON.
+
+For each case the test asserts three things: nothing panics, only the affected property becomes unknown, and the warning names the operation and the field.
+
+A property-based version generates the damage randomly.
+
+### Contract tests
+
+For every resource definition, check against the pinned spec that:
+
+- every operation it names exists;
+- every field path it reads exists in the response schema, unless the binding is flagged as undocumented;
+- every field it writes exists in the request schema;
+- every overlay still changes something.
+
+These run on every pull request. They are what turns a spec change into a failing check instead of a failing deploy.
+
+### Recorded tests
+
+The client and the engine run against recorded HTTP exchanges. Recordings are scrubbed of credentials and IDs before they are committed.
+
+### Live tests
+
+A sandbox experience, owned by a test account, is the target for a nightly run:
+
+- every read binding is called and its fields are checked;
+- every write binding does a round trip where that is free and reversible;
+- operations that cost Robux, or that cannot be undone, are excluded by a flag in the definition.
+
+A failure opens a `live-desync` issue; see [08-spec-watcher.md](08-spec-watcher.md). The credentials are repository secrets and the job does not run on pull requests from forks.
+
+## CI
+
+| Check | When |
+|---|---|
+| Format, Clippy with `unwrap` and `panic` denied, unit and forgiveness tests | Every pull request |
+| Contract tests against the pinned spec | Every pull request |
+| README coverage table is up to date | Every pull request, from M8 |
+| Spec watcher | Hourly |
+| Live tests | Nightly |
+| Release builds for Windows, macOS, Linux x86-64 and Linux aarch64 | On tag |
+
+Mantle users asked for Linux aarch64 builds in issue #248.

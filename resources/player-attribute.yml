@@ -1,0 +1,105 @@
+# A matchmaking player attribute of an experience, a value that scoring compares.
+# The format is documented in docs/13-resource-definitions.md.
+kind: playerAttribute
+section: playerAttributes
+parent: experience
+
+label:
+  from: item:/name
+
+list:
+  op: GET apis/matchmaking-api/v1/matchmaking/player-attributes/{universeId}
+  params: { universeId: $experience.id }
+  items: /playerAttributeSchema
+  id: /id
+
+# No operation reads one attribute, so there is no `read` and every property reads from `item`.
+
+create:
+  op: POST apis/matchmaking-api/v1/matchmaking/player-attribute
+  body: json
+  id: /playerAttributeDefinition/id
+  fixed: { /universeId: { value: $experience.id, type: integer } }  # an integer in the spec
+
+update:
+  main:
+    op: PATCH apis/matchmaking-api/v1/matchmaking/player-attribute/{attributeId}
+    params: { attributeId: $id }
+    body: json
+    # A changed-field-only update answered 500, seen live on 2026-12-01.
+    whole: true
+    fixed: { /attributeId: $id }
+
+# The spec does not say a delete can be undone.
+remove:
+  op: DELETE apis/matchmaking-api/v1/matchmaking/player-attribute/{attributeId}
+  params: { attributeId: $id }
+  body: none
+
+properties:
+  name:
+    verified: verified
+    type: string
+    read: item:/name
+    write: create:/name
+  dataType:
+    verified: verified
+    type: enum
+    read: item:/dataType
+    write: create:/dataType
+    values:
+      - { name: Invalid }
+      - { name: Bool }
+      - { name: Number }
+      - { name: String }
+  defaultValue.boolValue:
+    type: boolean
+    read: item:/defaultValue/boolValue
+    write: [create:/defaultValue/boolValue, main:/defaultValue/boolValue]
+  defaultValue.numericValue:
+    verified: verified
+    type: number
+    read: item:/defaultValue/numericValue
+    write: [create:/defaultValue/numericValue, main:/defaultValue/numericValue]
+  defaultValue.stringValue:
+    type: string
+    read: item:/defaultValue/stringValue
+    write: [create:/defaultValue/stringValue, main:/defaultValue/stringValue]
+  defaultValue.type:
+    verified: verified
+    type: enum
+    read: item:/defaultValue/type
+    write: [create:/defaultValue/type, main:/defaultValue/type]
+    values:
+      - { name: Invalid }
+      - { name: Bool }
+      - { name: Number }
+      - { name: String }
+  valueLocation.locationCase:
+    verified: verified
+    type: enum
+    read: item:/attributeValueLocation/locationCase
+    write: [create:/attributeValueLocation/locationCase, main:/attributeValueLocation/locationCase]
+    values:
+      - { name: Invalid }
+      - { name: DataStoreLocation }
+  valueLocation.dataStoreName:
+    verified: verified
+    type: string
+    read: item:/attributeValueLocation/dataStoreLocation/dataStoreName
+    write: [create:/attributeValueLocation/dataStoreLocation/dataStoreName, main:/attributeValueLocation/dataStoreLocation/dataStoreName]
+  valueLocation.scope:
+    verified: verified
+    type: string
+    read: item:/attributeValueLocation/dataStoreLocation/scope
+    write: [create:/attributeValueLocation/dataStoreLocation/scope, main:/attributeValueLocation/dataStoreLocation/scope]
+  valueLocation.keyTemplate:
+    verified: verified
+    type: string
+    read: item:/attributeValueLocation/dataStoreLocation/keyTemplate
+    write: [create:/attributeValueLocation/dataStoreLocation/keyTemplate, main:/attributeValueLocation/dataStoreLocation/keyTemplate]
+  valueLocation.valuePath:
+    verified: verified
+    type: string
+    read: item:/attributeValueLocation/dataStoreLocation/valuePath
+    write: [create:/attributeValueLocation/dataStoreLocation/valuePath, main:/attributeValueLocation/dataStoreLocation/valuePath]

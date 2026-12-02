@@ -1,0 +1,802 @@
+# Resource definition format
+
+This is the reference for the files under `resources/`. [05-resources.md](05-resources.md) explains why they exist; this file says exactly what goes in one.
+
+Status: **Proposed**, written 2026-12-01. Reads (milestone M4) are implemented and checked live. Writes (milestone M5) are specified at the end and not yet implemented.
+
+## Where definitions live
+
+- One YAML file per resource kind in `resources/` at the repository root: `experience.yml`, `place.yml`, `pass.yml`, `product.yml`, `badge.yml`.
+- They are compiled into the binary. A project can patch them later (M7).
+- They are data. No Rust code names a Roblox endpoint or field.
+
+## A complete example
+
+```yaml
+kind: badge
+section: badges              # the key in rollout.yml. Omitted for a singleton.
+parent: experience
+
+label:
+  from: main:/name           # import turns this into a label, e.g. "First Capture" -> firstCapture
+
+list:
+  op: GET badges/v1/universes/{universeId}/badges
+  params: { universeId: $experience.id, limit: 100 }
+  anonymous: true            # labelled cookie-only in the spec; answers without credentials
+  items: /data
+  id: /id
+  page: { param: cursor, next: /nextPageCursor }
+
+read:
+  main:
+    op: GET badges/v1/badges/{badgeId}
+    params: { badgeId: $id }
+    anonymous: true
+
+properties:
+  name:
+    type: string
+    read: main:/name
+  description:
+    type: string
+    read: main:/description
+    default: ""
+  enabled:
+    type: boolean
+    read: main:/enabled
+  icon:
+    type: file
+    read: main:/iconImageId
+    extension: png
+    import:
+      - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
+        params: { assetId: $value }
+        location: /location
+      - op: GET thumbnails/v1/badges/icons
+        params: { badgeIds: $id, size: 150x150, format: Png }
+        location: /data/0/imageUrl
+        lossy: true
+```
+
+## Top-level keys
+
+| Key | Required | Meaning |
+|---|---|---|
+| `kind` | yes | The unique name of the resource kind. |
+| `section` | unless `singleton` | The key in `rollout.yml` that holds a map from label to properties. |
+| `singleton` | no | `true` when there is exactly one, with no label. The experience is the only one. |
+| `parent` | no | The kind this one belongs to. Gives params access to `$parent.id`. |
+| `label` | unless `singleton` | How import names an existing item. See "Labels". |
+| `list` | unless `singleton` | How to find every existing item. |
+| `context` | no | Values read once and used to address other calls. See "Context values". |
+| `read` | unless every property reads from `item` | One or more named sources of live values. A kind Roblox can only list, with no call that reads one item, leaves `read` out and reads every property from `item`. |
+| `properties` | yes | The properties, in the order they are written to `rollout.yml`. |
+| `create`, `update`, `remove` | no | How the resource is written. See "Writes". |
+| `order` | no | How the order of the kind's items is written. See "Order". |
+| `id` | no | `label` when an item's Roblox ID is the name it has in the project. See "Items named by the project". |
+| `example-label` | no | For a kind named by the project: a label that is valid for it, such as `es` for a language or `156` for a translator. The generated reference uses it in the kind's example. It changes nothing rollout does. |
+
+Unknown keys anywhere in a definition are an error, so a typo is caught. So are a `default` that does not fit its property's type, a `default` on a `file` property, and an empty list where one or more entries are needed.
+
+## Sources
+
+A source is one call whose response properties are read from.
+
+```yaml
+read:
+  cloud:
+    op: GET apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+  public:
+    op: GET develop/v1/universes/{universeId}
+    params: { universeId: $id }
+```
+
+| Key | Meaning |
+|---|---|
+| `op` | An operation ID from the spec. |
+| `params` | Parameter name to value. See "Parameter values". |
+| `anonymous` | `true` sends no credential, whatever the spec says. Use only where a live check showed the endpoint is public. |
+| `optional` | `true` means a failure of this source (for example no cookie) makes its properties unknown, not the whole read. |
+
+A source whose `params` do not use `$id` gives the same answer for every item of the kind. Within one plan, apply, import or check it is called once and its response is shared, and so is its failure. The read that confirms a write is still made afresh.
+
+Two source names are built in:
+
+- `item`: the item as it appeared in the `list` response. Use it when the list already returns everything, to avoid one call per item.
+- Every name under `read`.
+
+A source is only called when a property that will be read is bound to it.
+
+`item` is reserved: a source under `read` cannot use that name, and `item` cannot be used in a definition with no `list`. A `read` with an empty pointer, such as `main:`, means the whole source.
+
+## Context values
+
+Some calls are addressed by a value that another call returns. An experience's icon is stored per language, so reading or uploading the icon needs the experience's source language first.
+
+```yaml
+read:
+  language:
+    op: GET gameinternationalization/v1/source-language/games/{gameId}
+    params: { gameId: $id }
+  icons:
+    op: GET gameinternationalization/v1/game-icon/games/{gameId}
+    params: { gameId: $id }
+context:
+  language: language:/languageCode
+```
+
+`context` maps a name to a read, written as a property's `read` is. The value is then available as `$context.<name>`:
+
+- in the `params` of any other source, of `list`, of a write target and of an `import` entry;
+- in `fixed`;
+- in a selection step of a pointer (below).
+
+Rules:
+
+- The source a context value reads from is an ordinary entry under `read`. Its own `params` must not use `$context`: context values do not chain. In a kind with a `list`, they must not use `$id` either, so the value is the same for every item and is read once for the kind.
+- The value must be text or a number. It is used as text.
+- A context value that cannot be read (the source failed, the field is missing or null) takes everything that uses it with it, each with the reason: a source is failed, so its properties are unknown; a list cannot be listed; a write is not made, and its resource is reported as failed. Nothing is guessed.
+- A context value is read at most once for a kind in a run, before anything is written. The plan carries the values it read, and the apply uses those for every call it makes; any the plan did not need are read before the first write. Each value is kept or lost on its own: one that failed is read again before the first write, and the ones that were read stay as the plan had them. If an apply changes the very property a context value reads, as changing the source language would, the calls that follow in that run still use the value read at the start.
+- A context value cannot read from `item`: it would differ from one item to the next.
+- `rollout check` and `rollout import` read a kind's context only when a read, the list or a label rule uses it. A value only a write uses, such as the key a secret is sealed to, is read by `plan` and `apply`.
+
+## Selecting from an array
+
+A pointer segment written `[name=value]` picks, from an array, the first element whose member `name` equals `value`. The value is a constant, `$context.<name>` or `$id`. Members are compared as text, exactly: `5` equals `"5"`, and case matters.
+
+```yaml
+properties:
+  icon:
+    type: file
+    read: icons:/data/[languageCode=$context.language]/imageId
+    omitted-when-unset: true
+```
+
+- A selection step may appear in a property's `read`, a `flags` member's read, a label rule, `list.items` and an `import` entry's `location`. It may not appear in a `write` or a `fixed` pointer, or in a context value's own read.
+- When no element matches, the field is missing, as any other missing field is, and the reason a property is skipped for it says what was looked for: `no element of /data has id 4242`; a selection on a non-null value that is not an array is unknown, with a warning naming that value's pointer and saying an array was expected. An icon that was never uploaded for a language has no element, which is why the example says `omitted-when-unset`.
+- `$id` is the item's own ID. Use it to pick the item's row from what a source returns for the whole experience: the automatic translation settings of every language come in one list, and a language reads its own with `translation:/data/[languageCode=$id]/isAutomaticTranslationEnabled`. It is allowed in a property's `read`, a `flags` member's read and an `import` entry's `location`; not in `list.items` or a label rule, where the item has no ID yet, not in an `import` entry's `url`, and not for a singleton. When no row matches, the field is missing, as for any selection: the setting is skipped as unreadable, and is not taken to be unset.
+- A segment that begins with `[` is always a selection step. A member whose real name begins with `[` cannot be named.
+- Everything else about pointers is RFC 6901.
+
+## `list`
+
+| Key | Meaning |
+|---|---|
+| `op`, `params`, `anonymous` | As for a source. |
+| `items` | Pointer to the array of items in the response. A missing array means no items. |
+| `id` | Pointer, within one item, to its Roblox ID. |
+| `page` | Optional. `param` is the request parameter that carries the cursor; `next` is the pointer to the next cursor in the response. A list ends at a missing, null or empty cursor. It also ends at a cursor that was already used or returned in this read, but only when two things are true: the page that brought it lists nothing that was not already listed, and the pages read since that cursor was first followed include one with no rows (a page with no list field counts, since Roblox leaves an empty list out). That is a list that has come round through its end. Roblox's list of secrets does this (seen live on 2026-12-01): with one secret, the secret and a cursor, then an empty page and another cursor, then the first page again; with none, every page is empty and has the same cursor. A server that ignores the cursor and answers with the first page again comes round with no empty page on the way: what is on the pages it never gives is not known, so that list fails (`the page cursor came back with nothing new and the list never reached an empty page; it does not end`), as does a list whose cursor comes back with rows not listed before (`the page cursor came back with rows not listed before; the list does not end`). An unreadable list is safe, and a short one called whole is not. A page that lists nothing new with a cursor not seen before is followed. A row is the row already listed when it has the same ID and the same values at the list's `where` and `except` pointers, which are what tell two rows with one ID apart (a user and a group among the translators): it is listed once, as first read, even if some other field of it changed between two pages of one read. A row with no usable ID is compared whole. A cursor that is there and is not text fails the list too (`could not list <kind>: the next-page cursor could not be read (<what was found>)`): ending there would call a short list whole. No list is followed for more than 1,000 pages. There is no per-list key for any of this, and `last` under `page` is an unknown key. `rollout check` lists through the same pager. |
+| `where` | Optional. A map from pointer to value. Only items whose field at each pointer equals the value, compared as text, are items of this kind. Use it when one list mixes kinds, as the experience's media list mixes images and videos. A missing field does not match. A value may be `$context.<name>`. |
+| `except` | Optional. A map from pointer to value, written as `where` is. An item whose field at any of these pointers equals the value, compared as text, is not an item of this kind. A missing or null field does not match, so the item stays. A value may be `$context.<name>`: Roblox lists an experience's source language among its translations, and `except: { /languageCode: $context.language }` leaves it out. When a context value a filter uses cannot be read, the list fails with the reason: no item is taken to be there or not there. |
+
+## Parameter values
+
+| Form | Meaning |
+|---|---|
+| a plain value | Sent as is. |
+| `$id` | This resource's Roblox ID. |
+| `$experience.id` | The universe ID of the environment. |
+| `$parent.id` | The parent resource's Roblox ID. |
+| `$value` | In a file property's `import` entry: the identity value the property read. In an update target with `body: none`: the value of the one property written to it. See "A value in a parameter". |
+| `$context.<name>` | A context value. See "Context values". |
+| `$read.<source>:/pointer` | In a write target: a value read from one of the item's own sources just before the write. See "A fresh value in a write". |
+| `$response:/pointer` | In a `then` call: a value from the response of the call it follows. See "A follow-up call". |
+| `$idempotency` | In a create's `fixed`: a UUID the engine makes from the request. See "A key bound to the request". |
+
+## Properties
+
+Each property has a `type` and usually a `read`.
+
+`read` is `source:pointer`, where the pointer is RFC 6901. It may also be a list of alternatives, tried in order; the first that yields a value wins. Use a list when a field has two known names.
+
+A property name may contain dots. `socialLinks.discord.title` appears in `rollout.yml` as nested maps.
+
+| Key | Applies to | Meaning |
+|---|---|---|
+| `type` | all | One of the types below. |
+| `read` | all | Where the live value comes from. Omit for a property that cannot be read. |
+| `default` | all | The value that means the same as "not set on Roblox". A live value that is absent reads as this. |
+| `omitted-when-unset` | all with a `read` | `true` when Roblox leaves the field out of the response while it is not set, as Cloud v2 does for a social link or a private server price. Without it, a field missing from the response is unknown, not unset. It may instead be a JSON pointer naming the one field Roblox leaves out, such as `/scoringConfiguration/signalWeights/Age` for a weight read at `.../signalWeights/Age/weight`: the pointer must be the start of every pointer the property reads (or equal to it). The property is then not set only when that field's parent is there, as an object, and the field is missing from it or null. Anything else that reaches nothing, such as the parent missing or the field there without the rest of the pointer, is still unknown, with a warning. Use the pointer form where the response lists only what is set, so that a renamed field is still noticed. |
+| `read-only` | all | `true` for a value rollout reports and never changes. Import leaves it out of `rollout.yml`. |
+| `undocumented` | all | `true` when the spec's response schema omits the field but the live API returns it. Skips the contract check for this pointer. |
+| `verified` | all | `documented`, `probed` or `verified`. Defaults to `documented`. See [09-verification.md](09-verification.md). |
+| `caution` | all with a `write` | One sentence, from Roblox's document, saying what else changing this property does: `Roblox's document says changing the price cancels all private server subscriptions.` Shown in the plan under a change that would write the property (`caution: ...`), and in the reference page. It changes nothing rollout does. |
+| `sent-with` | all with a `write` | A list of other properties that Roblox wants in the same call: whenever this property is written to a target, each of them that writes to that target is sent too, with the value the project sets, or the live value when the project does not set it. A `sealed` property may be listed, and then comes only from the project (see "Sealed values"). If one of them can be neither read nor found in the project, the change is skipped with the reason; a live value that is null counts as not found. When a listed property could not be read, whether or not the project sets it, the change that needs it is skipped in the plan: `<property> must be sent with it, and its live value could not be read`. A listed `file` is taken only from a path the project sets, never from what Roblox reports, which is an identity and not content. It is one-way: listing B on A does not send A when B changes. Use it where Roblox's document says one field is required when another is set. |
+| `doubt` | all with a `write` | One sentence saying why this property's write may be refused, when Roblox's document or a live check gives a reason to think so and no live write has settled it. It changes nothing rollout does. It is shown wherever the property is: in the plan, under a change that would write it (`in doubt: ...`); in the README's table, where the status reads `in doubt`; and in the reference page. It is taken out when a live write settles the matter, one way or the other. |
+| `write` | all | Where the value is written. See "Writes". |
+| `recreate` | any written to `create` | `true` when Roblox cannot change this property of an existing item. A change to it replaces the item: the new one is created, then the old one is removed. See "Replacing an item". |
+| `money` | all with a `write` | `true` when a change to this property commits money (a budget, an automatic reload of credit). The call that carries it is skipped unless `--allow-spending` is given, and the plan says so under the change. See "A guard on spending". |
+| `add-only` | `json` with a `write` | `true` when the value is a list that Roblox can only add to. It is compared as "the live list contains every element the project lists", and a write sends only the elements the live list lacks. It cannot have a `default`. See "A list that can only be added to". |
+| `scheduled` | all with a `read`, except `file` | `source:pointer`: where Roblox reports the value this property is queued to take, when it applies a change later. A live value that differs from the project's, while the value here equals it, is no change. The source is one the property reads from. See "A change Roblox applies later". |
+| `scheduled-at` | with `scheduled` | `source:pointer`: where Roblox reports when the queued value takes effect, read as text, from a source the property reads from. |
+
+### Types
+
+| Type | Value in `rollout.yml` | Extra keys |
+|---|---|---|
+| `string` | text | |
+| `integer` | whole number | |
+| `number` | number | |
+| `boolean` | `true` or `false` | |
+| `enum` | one of the names | `values`: a list of `{ name, wire, number }`. `name` is the spelling in `rollout.yml`. A value may also say `read-only: true`, for one that Roblox sets and refuses when written (an event's `moderated` visibility); it is read and shown as any other, and a project that sets it is an error, with its location, before anything is read. `wire` is the API's spelling and defaults to `name`. `number` is optional, for endpoints that use numbers. |
+| `flags` | a sorted list of names | `members`: name to `source:pointer` of a boolean. The value lists the members that are true. If any member is unknown, the property is unknown. |
+| `file` | a path relative to the project | `extension`, and `import`: download sources tried in order. See "Files". |
+| `json` | any value: a list, a map, or the two nested | None. See "Whole values". |
+| `time` | an RFC 3339 date and time, such as `2026-12-20T18:00:00Z` | None. Written as the project wrote it, and compared with the live value as instants: Roblox returns `+00:00` where the project wrote `Z`, and the two are the same. Offsets and fractions of a second are taken into account. A project value that is not RFC 3339 is an error at its location before anything is read. A live value that is not one is unknown, with a warning. |
+| `sealed` | `{ env: NAME }`: the environment variable that holds the value | `seal`: a value expression giving the public key, base64, such as `$context.publicKey`. The value is encrypted to that key with LibSodium's sealed box and sent as base64. It has a `write` and no `read`, is never compared, never imported and never printed. It is sent on create, when named by `--rewrite`, and with a property that lists it in `sent-with`. See "Sealed values". |
+
+### Whole values
+
+Some fields are a list of objects, or a map, that Roblox reads and writes as one piece: an event's categories, an alert's filters. A `json` property carries such a field whole.
+
+```yaml
+properties:
+  categories:
+    type: json
+    read: main:/categories
+    write: [create:/categories, main:/categories]
+    default: []
+```
+
+```yaml
+# rollout.yml
+events:
+  launch:
+    categories:
+      - { category: contentUpdate, rank: 1 }
+      - { category: newFeature, rank: 2 }
+```
+
+- The value in `rollout.yml` is whatever the field holds, written as YAML. rollout does not look inside it: it does not know the names or types of what is in there, and the spelling is the API's own.
+- Two values are equal when they hold the same thing: maps with the same keys and equal values whatever the order of the keys, lists with equal elements in the same order, numbers by value (`1` equals `1.0`), and text, booleans and null exactly.
+- It is read whole from its pointer and written whole to its pointer. A change to one element sends the entire value. A `json` property can be written only into a `json` body.
+- A null, or a missing field on a property marked `omitted-when-unset`, is "not set", and reads as the `default` when there is one. An empty list or map is a value, not "not set".
+- **`each`** reads the field in another shape from the one it is written in. Roblox reads a scoring configuration's custom signals as a map of objects, each holding a `weight`, and writes them as a map of numbers. A `json` property with `each: /weight` reads the map, takes what the pointer finds in every value (every element, if it reads a list), and has that map as its value: `{"skill": {"name": "skill", "weight": 8}}` reads as `{"skill": 8}`. A value where the pointer reaches nothing, or null, and a read that is neither a map nor a list, make the property unknown, with a warning that names the key. An empty map reads as an empty map. `each` is allowed on `json` only, and takes a plain pointer (no selection step). The contract checks it against the response schema where the spec describes the elements of a list; the spec does not describe a map's values, so there it is not checked.
+- Use it for a field Roblox treats as one value. Do not use it to avoid defining properties: a property with a type is checked, described and compared field by field, and this is not.
+- A list that Roblox only grows is not a whole value to replace: mark it `add-only` (next).
+
+### A list that can only be added to
+
+Status: **Proposed**, written 2026-12-01 (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+Roblox appends to a campaign's creatives. An update names the assets to add, ignores any that are already attached, and nothing removes one. A `json` property whose value is a list that Roblox can only grow says `add-only: true`.
+
+```yaml
+properties:
+  creativeAssetIds:
+    type: json
+    add-only: true
+    read: campaign:/creativeAssetIds
+    write: [create:/creativeAssetIds, main:/creativeAssetIds]
+```
+
+- **Compared as "contains".** There is no change when the live list contains every element the project lists, whatever else it holds and in whatever order. Elements are equal as whole values are. Otherwise the property changes by the elements the live list lacks, each once, in the order the project lists them.
+- **A write sends only those.** An update sends the elements the live list lacks and nothing it has. A create sends the whole list. The plan shows the change from the live list to the elements that would be added, with the note `adds these to the list on Roblox; it cannot remove an element`.
+- **What the project leaves out is said once.** Elements that Roblox has and the project does not list are no change, since nothing could remove them. The plan says so once for the property, as a note under the resource: `<n> on Roblox not in the project; Roblox cannot remove them`. In `--json` it is in the resource's `notes`, as `{ "name", "text" }`. A resource with nothing else to say is still printed for a note. Taking an element out of the project removes nothing.
+- **Confirmation.** After the write, the read must show that the live list contains every element that was sent. Otherwise the property is `unconfirmed`.
+- **What it needs.** The project gives a list (anything else is an error at its location, before anything is read). A live value that cannot be read, or is not a list, is unknown, and the property is skipped. A list Roblox leaves out reads as empty when the property says `omitted-when-unset`, and is unknown otherwise, so an `add-only` property has no `default`. The property has a `write`, and its read and its write are lists where the spec says (`bad-read`, `bad-write`).
+
+### Sealed values
+
+Status: **Proposed**, written 2026-12-01 (decisions 18 to 22 in [11-decisions.md](11-decisions.md)). Roblox accepted a secret created, changed and rewritten this way on 2026-12-01 ([09-verification.md](09-verification.md)); retrieving the value inside a game has not been checked.
+
+Roblox takes a secret's value only encrypted with the experience's public key, and never returns it. A `sealed` property carries such a value.
+
+```yaml
+# resources/secret.yml
+context:
+  publicKey: key:/secret
+  keyId: key:/key_id
+properties:
+  value:
+    type: sealed
+    seal: $context.publicKey
+    write: [create:/secret, value:/secret]
+```
+
+```yaml
+# rollout.yml
+secrets:
+  DISCORD_WEBHOOK:
+    value: { env: DISCORD_WEBHOOK_URL }
+    domain: discord.com
+```
+
+- **The value is never in `rollout.yml`.** The project names an environment variable, as `{ env: NAME }` (letters, digits and underscores, not starting with a digit). A literal is an error at its location, before anything is read: `a secret's value is not written in rollout.yml; name an environment variable: value: { env: NAME }`. The error does not repeat what was written. The binary loads `.env` from the project folder at startup, so a local `.env` works as it does for credentials.
+- **`seal` is a `$context.<name>` expression** for the public key, base64 of 32 bytes. The key and its ID are context values like any other ("Context values"), but they are read when the call that needs them is built, at apply time, once for the run, and not when the plan is made: a plan does not read them. A key that is not 32 bytes of base64 fails the call: `the public key Roblox returned is not a 32-byte key`.
+- **It is sent on create, when asked, and with a change that needs it.** rollout cannot read a value back (read grade `none`, [05-resources.md](05-resources.md)), so it cannot tell whether the variable differs from what Roblox holds. A `sealed` property of an item that exists is never compared and never a change. `rollout plan` and `rollout apply` take `--rewrite <address>.<property>`, repeatable, such as `--rewrite secrets.DISCORD_WEBHOOK.value`: send that value again. Naming an address or property the project does not have, a property that is not `sealed`, or an item that does not exist on Roblox yet is a usage error (exit 64) that says which. No fingerprint of the value is kept anywhere, state included.
+- **The plan** shows `value: (sealed, from $NAME)` for a create, and `value: (sealed, from $NAME; sent again because of --rewrite)` for a rewrite. `plan --json` carries `{ "env": "NAME" }` as the value and never the value. When the variable is not set, or is empty, the create or the rewrite is a skip, `the environment variable NAME is not set`, and nothing is sent for it. A secret cannot be created without its value, so the whole create is skipped; and a `sealed` property that writes to `create` and that the project does not set also skips the create: `a secret cannot be created without it: set secrets.X.value`.
+- **Apply** reads the variable only when the call is built, seals it with the key and key ID read for that call, encodes it in base64 and puts it in the body. If the variable is no longer set by then, the call is skipped. If Roblox refuses the call, it fails with Roblox's message and `; if Roblox refused the public key, run rollout plan again`. After a create or a rewrite the value is reported under `wrote:` and is never `unconfirmed`: there is nothing to read.
+- **It is a companion only where it is listed.** A `sealed` property takes none from a `mask` or a `whole` target, is nobody's companion through them, and is never compared. It is in a call when it is created or rewritten, and when another property lists it in `sent-with` and that property changes: Roblox refuses a change of a secret's domain without the value (seen live on 2026-12-01: `Secret content required`), so `domain` says `sent-with: [value]`. The value is then read from its variable when the call is built and sealed, exactly as for a create, and is never taken from Roblox. If the project does not set it, the change is skipped: `value must be sent with it: set secrets.X.value`; if its variable is not set or is empty: `value must be sent with it, and the environment variable NAME is not set`, before the public key is read. The plan lists it under `sent with it:` as `value: (sealed, from $NAME)`. Put the key ID in the `fixed` of the target the property writes to; a rewrite alone then sends the value and the key ID, and no other property.
+- **The plaintext goes nowhere else.** It is held in a type whose `Debug` prints `<sealed>`, overwritten when it is dropped, and never in the plan, state, `--json` output, an error, a warning or a debug text.
+- **Import** never writes a `sealed` property. For a kind that has one, it adds one line to its notes: `secrets: values cannot be read; add value: { env: NAME } to create or rewrite one`. **`rollout check`** ignores the property.
+
+### What a read produces
+
+Reading a property gives one of three results, as in `rollout-lenient`:
+
+- **Known**: a value in the same form `rollout.yml` uses. Enums are translated to their `name`.
+- **Absent**: nothing set. The field is in the response and is null, or it is missing and the property says `omitted-when-unset`. If the property has a `default`, the result is known with that value.
+- **Unknown**: something was there and could not be used, the source failed, or the response has no such field. A warning says why.
+
+A missing field is not taken to mean "not set", because a field Roblox renamed looks exactly the same. If it were read as unset, the plan would offer to write the property on every run and could never confirm it. So it is unknown: the property is skipped, with a warning that names the field, until a patch points the read at the new field or marks it `omitted-when-unset`. A value from any read alternative wins without warnings; otherwise an unusable value or a non-null parent with the wrong shape makes the property unknown regardless of `omitted-when-unset` or `default`, with a warning naming the offending pointer and the expected and found types, while a missing field makes it unknown only when no alternative was null and the property does not say `omitted-when-unset`. A null anywhere on the way counts as a null: if `priceInformation` is null, the price under it is not set. `omitted-when-unset` can also name the one field that is left out, as a pointer (see "Properties"). A missing field is then not set only when the field's parent is there as an object; if the parent is missing, or the field is there and what follows it is not, the property is unknown. A `whole` update never takes a missing field for an absent one on its own: what it cannot read skips the change, with the warning, and what is absent (per the rules above) is left out or sent as its `default`. A project can mark a property itself, without a release: `rollout patch new <name> --property <kind>.<property> --omitted-when-unset`.
+
+## Grades
+
+The grade is derived, not declared:
+
+| Property | Grade |
+|---|---|
+| type `file` | identity |
+| type `flags` | full. A flags property has `members` and no `read` of its own. |
+| no `read` | none |
+| anything else | full |
+
+## Files
+
+A `file` property's `read` gives an identity: an asset ID or a version number. It is never compared with file contents.
+
+`import` lists download sources, best first:
+
+| Key | Meaning |
+|---|---|
+| `op`, `params`, `anonymous` | The call to make. |
+| `location` | Pointer to a URL in the response. rollout then downloads that URL with no credentials. |
+| `body` | `true` when the response itself is the file. Use this or `location`. |
+| `lossy` | `true` when the download is a re-rendered copy, such as a thumbnail. |
+
+An entry may instead name a URL that a source already returned, with no further call:
+
+```yaml
+import:
+  - url: item:/mediaAssetUrl
+    lossy: true
+```
+
+`url` is written as a property's `read` is: `item` or a source under `read`, then a pointer, which may use a selection step. rollout downloads what it reads there, with no credential. An entry has `op` or `url`, not both. When the URL is not there, or the download fails, the next entry is tried.
+
+`extension` is the file extension import uses when the download does not say.
+
+## Labels
+
+Import needs a name for each existing item.
+
+```yaml
+label:
+  fixed:
+    - { when: main:/root, equals: true, use: start }
+  from: main:/displayName
+```
+
+- `fixed` rules are tried first. The first whose pointer reads as `equals` gives the label.
+- Otherwise the text at `from` is turned into a label: lower camel case, letters and digits only, starting with a letter. A value that is not text, or an empty result, becomes the kind's name.
+- If a label is already taken, a number is appended: `vip`, `vip2`.
+
+## Contract rules
+
+A test checks every definition against the pinned spec. These are errors:
+
+- an `op` that the spec does not have;
+- a parameter name the operation does not list, on any `params`;
+- a `read`, `items`, `id`, `page.next` or `location` pointer that is not in the operation's 2xx response schema, unless the property is `undocumented`;
+- a `read` that names a source the definition does not have;
+- `$value` outside a file `import`, or `$parent.id` with no `parent`;
+- an enum with duplicate names or wire values, compared ignoring case, or duplicate numbers;
+- a `page.param` the list operation does not accept;
+- a `flags` member whose pointer is not a boolean in the schema.
+
+Array indices in a pointer match any element of the array in the schema.
+
+A second check, run nightly against the sandbox, calls every read and confirms the fields are really there. It is what moves a property's `verified` level.
+
+## Writes
+
+Status: **Proposed**, written 2026-12-01 for milestone M5. Nothing here has been run against Roblox yet.
+
+Writes mirror reads. A read names a source and a pointer into its response; a write names a target and a pointer into its request body.
+
+```yaml
+create:
+  op: POST badges/v1/universes/{universeId}/badges
+  params: { universeId: $experience.id }
+  body: multipart
+  id: /id                       # where the new resource's ID is in the response
+  costs-robux: true
+
+update:
+  main:
+    op: PATCH badges/v1/badges/{badgeId}
+    params: { badgeId: $id }
+    body: json
+  icon:
+    op: POST publish/v1/badges/{badgeId}/icon
+    params: { badgeId: $id }
+    body: multipart
+
+remove:
+  set: { enabled: false }       # Roblox cannot delete a badge, so removal disables it
+
+properties:
+  name:
+    read: main:/name
+    write: [create:/name, main:/name]
+  enabled:
+    read: main:/enabled
+    write: [create:/isActive, main:/enabled]
+  icon:
+    type: file
+    read: main:/iconImageId
+    write: [create:/files, icon:/Files]
+```
+
+### Targets
+
+`create` is one target, named `create`. `update` holds one or more named targets. A target is one call.
+
+| Key | Meaning |
+|---|---|
+| `op`, `params` | As for a source. Writes are never `anonymous`. |
+| `body` | How the request body is built: `json`, `multipart`, `raw` or `none`. |
+| `mask` | For `json` bodies only, on `create` or an update target. The name of a query parameter that lists the fields being written, comma-separated. Cloud v2 updates need this (`updateMask`). |
+| `id` | `create` only. Pointer to the new resource's ID in the response. |
+| `identity` | Optional. Pointer in the response to the new identity of the file this target uploaded, such as a version number. |
+| `costs-robux` | `true` when the call can spend Robux. It is skipped unless `--allow-purchases` is given. |
+| `spends-money` | `create` only. `true` when the create commits real money (an ad campaign's budget, paid by a card, an invoice or ad credit), whatever it carries. It is skipped unless `--allow-spending` is given, a flag of its own. See "A guard on spending". |
+| `whole` | Update targets only. `true` when the call replaces everything it can write, as overwriting a config's draft does: a field left out is cleared. Every property written to the target is then sent on every call to it: the project's value, else the live value, else the `default`, else left out when the item has none. Not allowed with `mask`. |
+| `fixed` | Optional. Body fields sent on every call to this target, as pointer to value. A value is a constant, or `$id`, `$experience.id` or `$parent.id` as in `params`. An ID is sent as text; written as `{ value: $experience.id, type: integer }` it is sent as a JSON number, for a field the spec types as an integer. On `create` a value may also be `$idempotency`, a key made from the request ("A key bound to the request"). |
+
+Body kinds:
+
+| Kind | The body is |
+|---|---|
+| `json` | A JSON object. Each property is set at its pointer. |
+| `multipart` | A form. A pointer names a form field. A `file` property becomes a file part; every other property a text part. |
+| `raw` | The bytes of the one `file` property written to this target. The content type comes from the file's extension. The property's write pointer is not used; write it as `target:/`. |
+| `none` | Empty. The call itself is the write. |
+
+### A property's `write`
+
+`write` is `target:/pointer`, or a list of them. Each entry says: when that target runs, put this property's value there.
+
+- A property with no `write` is never written.
+- An `enum` is sent as its `wire` value.
+- A `flags` property has no `write` of its own. Each member carries one: `members: { desktop: { read: cloud:/desktopEnabled, write: cloud:/desktopEnabled } }`. A member may still be written as a plain `source:pointer` string when it is read-only.
+- A property whose value selects the call, such as activating an experience, uses `write-when`: a map from value to target name. `write-when: { true: activate, false: deactivate }`. The target must have `body: none`. A key is matched against the desired value by its text, because YAML does not keep the difference between `true` and `"true"` in a map key. A property has `write` or `write-when`, never both.
+- For a `multipart` target the pointer is a single segment: the form field's name.
+- **A value in a parameter.** Some updates take the new value in the query or the path, with no body: setting an experience's source language is `PATCH .../source-language/games/{gameId}?languageCode=fr`. Give the target `body: none` and use `$value` in its `params`; the one property that writes to it says `write: target:/`. The value is sent in its wire form, as text.
+- **A value as the body.** Some updates take the new value as the whole body: turning on automatic translation for a language is a PATCH whose body is `true`. Give the target `body: json`; the one property that writes to it says `write: target:/`, and its value is sent in its wire form, as JSON. Such a target has no `fixed`, no `mask` and no `whole`, and no other property writes to it; `create` may be one too. A null has no wire form here: it is an error when the call is built.
+- **Every call carries its companions.** Whatever puts a property into a call (a change, a mask, a `whole` target, `sent-with`, a property a create could not carry, a value that removes an item by `set`), the properties that must be written with it are added too, and theirs, until nothing more is added. For the calls that follow a create, what the create carried counts among the values to send: an overwrite after a create carries everything, not the leftover alone. The plan prints `sent with it:` under a change that takes others along, then each property it sends with its value and where the value comes from, one to a line: no suffix for a value the project sets, `(from Roblox)` for one Roblox returned, `(default)` for the definition's default (also when Roblox returned nothing for a property and the definition's `default` stands in for it: the origin is carried from the read to the plan, so a config whose `conditionalRules` reads back null shows its two carried values as `(default)`), a carried value is never cut, and a change whose own value is cut at 80 characters says `… (cut; rollout plan --json has all of it)` on its line, and, for a sealed value, `(sealed, from $NAME)`; a property's `doubt` follows its line as `in doubt: ...`. `plan --json` gives each change a `sentWith` list of `{ "name", "value", "from" }`, `from` being `project`, `roblox`, `default` or `environment` (for a sealed value, `value` is the variable's name), with the property's `doubt` when it has one. `Plan::to_json()` in the engine has `sentWith`; the binary adds only the `doubt`. Apply's report is unchanged.
+- **Properties written together.** On a `multipart` target the mask lists the document's own paths, so two properties are written together only when they share the form field and the first segment inside its document: an asset's name and its description are separate. A mask names top-level fields, so on a target with a `mask`, properties whose pointers share a first segment are one field to Roblox: a social link's title and its address both sit under `/twitchSocialLink`. Whenever one of them changes, apply sends all of them, taking the unchanged ones from the project. If the project does not set a companion, or its live value could not be read, the change is skipped with a reason, because sending one alone could clear the other. Whether Roblox would in fact clear it is not yet tested; this is the safe reading. On a target marked `whole`, every property written to it is sent on every call, but the project need not set them: a property the project sets is sent with its value, one it does not set with its live value as the plan read it, or with its `default` when Roblox has none and the definition gives one, and is left out when there is no value at all (the item does not have it, and leaving it out keeps it so). Only a property whose live value could not be read skips the change (a file is never taken from Roblox). The plan lists the properties sent with live values under `sent with it`.
+- Field names are matched as the spec spells them. The badge icon upload's field is `Files`, with a capital.
+
+### What `apply` does with them
+
+- **Create.** Build the `create` body from every desired property that writes to `create`, call it, and read the new ID at `id`. Any desired property that only writes to an update target is then written by that target. A key for `$idempotency` is made just before the call ("A key bound to the request"), and a call that spends money is made only with `--allow-spending` ("A guard on spending").
+- **Update.** Group the changed properties by target and make one call per target. The calls run in the order the targets are written under `update`, whether a property chose its target with `write` or `write-when`, so the author of a definition controls the order by where each target is written. With `mask`, list only the fields being written.
+- **The lock's lease.** The lease is counted from the moment the lock is asked for, on the monotonic clock and on the wall clock, and it has ended when either says so. Before every write, the state save included, the run must hold a lease that has not ended; if it has, or a renewal fails, nothing more is sent. A lease that has ended is not renewed: someone else may hold the lock by then. A renewal that begins while the lease holds is held to it: its requests, and the save of state's, carry the lease's end as their limit on both clocks, and a data store sends none of them, and retries none, at or after it. A renewal that returns after the lease it renews has ended, on either clock, is a lost lock: nothing more is sent or saved, a create in flight keeps its pending entry, and the run releases the record it renewed (it is its own) and says `the lease ended while the lock was being renewed; another run may have planned in the gap. Nothing was sent. Run rollout plan.` A lock counts as expired for a takeover only once 60 seconds have passed since its expiry (the grace); see "Concurrent runs" in `docs/06`.
+- **A save before the first write.** An apply that will send any write saves state once before it sends the first, with the serial raised (in the same save as the pending creates, when there are any), so that another job's plan made from the earlier version is refused however far this apply gets. An apply that sends no write saves nothing.
+- **Creates that were started.** Before the first create of an apply, state records every address the plan will create, as a pending create, and is saved. The save that records an item's ID takes its entry out. So does a create that was skipped, or that Roblox refused outright (a 4xx). An entry is left only when the run died or the outcome is unknown: a transport error, a timeout, a 5xx. A later plan does not create an address that has one: it is a skip that says to adopt the item with `rollout state bind <address> <id>` if it exists, or to clear the entry with `rollout state unbind <address>` if it does not. Without this, a run cut off between a create and the save of its ID would create the item again, and a pass cannot be deleted. Kinds named by the project need no entry: their existence is read from Roblox. A create whose answer comes back after the lease had ended is not trusted: nothing is bound and nothing is counted as created, and the entry stays. If the answer carries the new item's ID at the create's `id` pointer (after its `wait`, if it has one), the message says so, so that whoever adopts the item need not find it: `... Roblox answered with the ID <id>; if the item is there, adopt it with rollout state bind <address> <id>.`
+- **Files are sent as planned.** The plan records the hash of every local file it plans to upload. Apply hashes the file again as it reads it for the call; if it differs, the call is not made: `<path> changed after the plan was made; run rollout plan again`.
+- **Before anything is sent.** Apply takes the lock, and a plan that saw the lock expired takes over only that same record: if it is no longer there as the plan saw it (renewed, released, or another run's), nothing is sent and the run fails with `the state lock changed after this plan was made (it was <owner>'s, expired at <time>). Nothing was sent. Run again.` Apply then reads the stored state again. If it is no longer the version the plan was made from, someone else has applied since: nothing is sent, and the run fails saying so. Without this, two runs planned from the same state would each create the same item. If state cannot be saved after an item was created, the error names each such item with its ID and says how to adopt it with `rollout state bind`.
+- **A property that can only be set at creation.** A changed property of an existing item that no update target writes, and that is not `recreate`, is a skip in the plan, not a change: `<property> can only be set when the item is created`. So is a changed property that nothing writes at all: `rollout cannot write <property>`. And so is a change to a property that must be written together with another, when the project does not set the other and it cannot be read: the reason names the missing one, and every change that depends on it is skipped with it.
+- **Confirm.** After writing, read the resource again and compare. A property that still differs is reported as unconfirmed. When what Roblox now has differs from what it had before the write, it kept the value in its own form (a link without its `www.`), and the report says so: `Roblox stored <value>, not what was written; put that in rollout.yml to settle it`. Otherwise: "written, but the live value did not change". Two kinds of property are confirmed by something other than equal values: an add-only list, when the live list contains every element that was sent, and a value Roblox applies later, when the value it has queued is the one written, which the report says ("A list that can only be added to", "A change Roblox applies later").
+- **Unsetting everything under a field.** On a target with a `mask`, when every property written under one top-level field of the body is being unset, the field itself is sent as null, and the mask names it. Roblox refuses an object whose parts are all null (seen live for a social link). When only some are unset, the object is sent as before.
+- **Files.** After an upload, the identity read back is stored in state beside the local file's hash. Some identities move when anything about the item changes: an asset gets a new revision for a change to its name alone. So after any call to a target that has `identity`, the file written to that target has its stored identity brought up to date from the response, also when the file was not part of the call, provided the local file is still the one that was uploaded and the plan read the file's identity and found it equal to the stored one: without that, nothing shows that the stored identity still stood for the file. Otherwise the next plan would take the new revision for a changed file and upload the same bytes again. When such a response carries no identity, the stored one is left alone and the result says so. After an upload, the new file is recorded with an identity only on evidence that the identity is the new file's: the call returned one, or the read that follows gives one that differs from what the plan read on Roblox before the upload. What state had stored is not the comparison: Roblox may have moved since. So the plan reads the live identity of every file it may upload, unless every call that uploads it returns the new identity. A read that still gives the earlier identity, or a plan that could not read one, leaves the property `unconfirmed` and the record as it was.
+- **Remove.** A `remove` call may carry a `caution`, one sentence from Roblox's document on what removing does beyond the obvious (`Roblox's document says this is permanent and cannot be undone.`); the plan prints it under the removal. `remove: none` means the resource is only dropped from state. `remove: { set: {...} }` writes those property values first, through the update targets, and the values it sets are what their companions are taken from; the item is dropped from state only when the read that follows shows them set, or shows that Roblox's list no longer has the item (some kinds drop an emptied row; the list must have been read successfully), and otherwise it stays, so the next plan offers the removal again. Each property named there must be one an update target writes. `remove: { op: ..., params: ..., body: ..., fixed: ... }` is a target like `create`, for a resource Roblox can delete or archive: apply calls it, and drops the resource from state when the call succeeds. Its body is `none` or `json`, no property writes to it, and it takes `fixed` but not `mask`, `id` or `identity`. `remove` joins `create` and `item` as a reserved name.
+
+### Order
+
+In some kinds the order of the items is itself a setting: an experience's thumbnails are shown in order. Such a kind says how the order is written:
+
+```yaml
+order:
+  op: POST gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/images/order
+  params: { gameId: $experience.id, languageCode: $context.language }
+  body: json
+  ids: /thumbnailIds
+  type: integer
+```
+
+| Key | Meaning |
+|---|---|
+| `op`, `params`, `fixed` | As for any target. The body is always `json`. |
+| `ids` | Pointer in the body to the array of item IDs, in order. |
+| `type` | `integer` to send each ID as a number; otherwise each is sent as text. |
+
+- The order in the project is the order in which the labels are written under the kind's section in `rollout.yml`. The live order is the order in which `list` returns the items. Import writes the labels in live order.
+- The plan compares the two over the items the project manages. When they differ, or when an item of the kind is being created, replaced or removed, the plan has one more entry, for the section itself: `~ thumbnails (order)`, with the old and the new sequence of labels.
+- Apply writes the order once, after every create, update, replacement and removal of the kind, and only when the plan recorded an order change: every managed item's ID in project order, then the IDs of any live items the project does not manage, in their live order, so the list sent is complete. An item is left out only when a removal call took it off Roblox; one that removal merely switched off is still there and is still listed. It then lists the kind again to confirm.
+- When the list cannot be read, the order is unknown: no change is planned, and the plan shows the order as skipped with the reason. An order that cannot be written, because an item has no ID yet, is skipped with the reason.
+- A kind with `order` must have a `list`.
+- For a kind named by the project, the labels are the IDs in the comparison and in the call, whether or not state records the items. An item is named in the call only on evidence that it exists: the plan found it in the list, or this run created it. If one of the items has neither, the order is skipped with the reason.
+
+### Replacing an item
+
+Roblox has no call that changes a thumbnail's image: a new image is a new thumbnail with a new ID. A property marked `recreate: true` says so.
+
+- A change to such a property makes the plan's action for the resource **replace**, shown as `-/+ thumbnails.hero (replace)`, with the property's old and new value. Other changes to the same resource are folded into the new item, and a property only an update target writes is written to the new item before the old one is removed.
+- Apply creates the new item from every value the project sets for it, records its ID under the label in state at once, and only then removes the old item, by whatever `remove` says. If the creation fails, the old item is untouched. If a call that completes the new item is skipped or fails (a property only an update target writes), the old item is kept too: the label stands for the new item, the resource is reported as failed, and the message names both IDs and what was not written. The same holds when the old item is removed by setting values and the read that follows does not show them set. If the removal fails, the resource is reported as failed, the label already stands for the new item, and the message gives the old item's ID so it can be removed by hand.
+- A purchase guard on `create` applies to a replacement as it does to a creation, and so does the guard on spending ("A guard on spending"). A kind whose create commits money should not mark `recreate` at all: the replacement is a second item that spends again.
+- `recreate: true` needs a `create`, and the property must be written to it.
+
+### A guard on spending
+
+Status: **Proposed**, written 2026-12-01 (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+An ad campaign spends real money: a credit card, an invoice or ad credit, not Robux. A definition says where, and `rollout apply` does nothing that spends unless it is given `--allow-spending`.
+
+```yaml
+create:
+  op: POST apis/ads-management/v1/campaigns
+  body: json
+  id: /id
+  spends-money: true
+
+properties:
+  budget.amountMicros:
+    type: string
+    read: campaign:/budget/amountMicros
+    money: true
+    write: [create:/budget/amountMicros, money:/budget/amountMicros]
+```
+
+- **Two keys.** `spends-money: true` is a key of `create` and of no other target: the create commits money whatever it carries. `money: true` is a key of a property that has a `write`: a change to it commits money, and so does a create that carries it. A create is guarded when either says so.
+- **Apply skips the call.** A call that is marked, or carries a `money` property, is not made unless the run was given `--allow-spending`. Its resource is skipped, with the reason `this spends money; pass --allow-spending` (for a create, under `(create)`; for an update, under each property of the call). Nothing is sent for it, and a create that was skipped is not recorded as started. It is a skip like any other, so apply's exit code is the one other skips have.
+- **A flag of its own.** `--allow-spending` is not `--allow-purchases`, which is for a call marked `costs-robux` (Robux), and neither stands for the other. A call marked both needs both, and a run with neither says Robux first.
+- **A call is held as a whole.** A call carries every property written to its target, so a change that costs nothing and one that does, written to one target, are held back together. A definition that wants the free change to go through writes the two to two targets of the same operation.
+- **A replacement is a create.** It is guarded as one.
+- **The plan says what it would commit.** For a create or a replacement, one line under the resource for each `money` property the project sets, and for an update one for each `money` property that changes, as `spends money: <property> <value>`. A create that is marked and carries no `money` property says `spends money: creating this commits money`. The plan then ends with one line, `<n> resource(s) would commit money; rollout apply skips it/them unless --allow-spending is given.` In `--json`, such a resource has `"spendsMoney": true`. A plan does not take the flag, so it says the same with or without it. A resource that would only be removed, or has nothing to change, commits nothing. `rollout doctor` and `rollout check` do not look at any of this.
+
+### Waiting for an operation
+
+Some writes are not finished when the call returns. Uploading an asset returns an operation; the asset's ID exists only once the operation is done. A target says how to wait:
+
+```yaml
+create:
+  op: POST apis/assets/v1/assets
+  body: multipart
+  wait:
+    op: GET apis/assets/v1/operations/{operationId}
+    operation: /operationId
+    param: operationId
+    done: /done
+    failed: /error/message
+  id: /response/assetId
+```
+
+| Key | Meaning |
+|---|---|
+| `op` | The operation that reports progress. It must be a GET. |
+| `operation` | Pointer, in the write's own response, to the ID of the operation to wait for. |
+| `param` | The parameter of `op` that takes that ID. Other parameters are given in `params`, as for any call. |
+| `done` | Pointer that reads `true` when the operation has finished. |
+| `failed` | Optional. Pointer to the reason, present when the operation finished by failing. |
+
+- With `wait`, the target's `id` and `identity` pointers are read from the final progress response, not from the write's own.
+- If the write's own response already reads as done, no progress call is made.
+- rollout asks after 1 second, then 2, 4, 8, and every 15 from then on, for at most 5 minutes. If the operation has not finished by then, the resource is reported as failed, with the operation's ID in the message, and nothing is recorded in state for it: the item may yet appear on Roblox, and `rollout state bind` can adopt it.
+- A failed operation is a failed write, with the reason Roblox gave.
+- `wait` is allowed on `create` and on update targets. Its `params` are resolved when the write is prepared, so on `create` they cannot use `$id`: the item has none yet.
+
+### A change Roblox applies later
+
+Status: **Proposed**, written 2026-12-01 (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+Roblox applies a decrease of a running campaign's budget at the next midnight in the account's time zone. Until then a read shows the old amount, and the new one in other fields. `scheduled` says where the queued value is read, and `scheduled-at` where the time it takes effect is.
+
+```yaml
+properties:
+  budget.amountMicros:
+    type: string
+    read: campaign:/budget/amountMicros
+    scheduled: campaign:/budget/scheduledAmountMicros
+    scheduled-at: campaign:/budget/scheduledEffectiveTime
+    write: main:/budget/amountMicros
+```
+
+- **In the plan.** When the live value differs from the project's but the value at `scheduled` equals it (compared as the property compares), there is no change. The plan notes `scheduled: takes effect at <time>`, with the text at `scheduled-at` as the time; when the property has no `scheduled-at`, or the time cannot be read, it says `scheduled: takes effect later`. A queued value that is not the project's is a change, as before. A `scheduled` field that is missing or null means nothing is queued, which is no warning; one that cannot be read as the property's type is a warning, and is no queued value. The note is printed under the resource (`note: <property>: <text>`) and is in the resource's `notes` in `--json`. A resource with only a note is no change.
+- **After a write.** If the read after it still differs from what was written, but the value at `scheduled` is what was written, the write is confirmed: the property is not `unconfirmed`, and the report says it is scheduled, as a note on the resource (`note: <property> - scheduled: takes effect at <time>`; in `--json`, `notes`).
+- **The keys.** `scheduled` and `scheduled-at` are written as `read` is, `source:pointer`, and read from a source the property itself reads from, so one read has them. `scheduled` needs a `read`, and is not allowed on a `file`. `scheduled-at` needs `scheduled`. The contract checks both pointers against the response of their source (`unknown-pointer`). `rollout check` does not look for them: Roblox leaves them out while nothing is queued.
+- **What it does not do.** A live value that equals the project's, while another value is queued, is no change either: nothing here cancels a queued change.
+
+### A JSON document in a form field
+
+Some forms carry their settings as one field holding a JSON document, beside the file: an asset upload has a `request` field and a `fileContent` field. In a `multipart` target, a write pointer with more than one segment means this: the first segment names the form field, and the rest is a pointer inside the JSON document sent as that field.
+
+```yaml
+properties:
+  name:
+    type: string
+    read: main:/displayName
+    write: [create:/request/displayName, main:/request/displayName]
+```
+
+- Every property and `fixed` entry whose pointer begins with the same segment goes into the same document. The document is sent as one text field.
+- A pointer with one segment is a plain form field, as before. One form field cannot be both.
+- A multipart target may now have a `mask`. It lists what was written inside the documents, each as the path after the form field's name, with dots between segments: `/request/displayName` contributes `displayName`. `fixed` entries are not in it. When the mask names nothing, as when only a file changes, the parameter is left out.
+- A `json` property may be written into such a document.
+
+### Kinds rollout cannot list
+
+Some resources cannot be enumerated for an experience: an asset belongs to its creator, and Roblox offers no dependable list of them. Such a kind has no `list`.
+
+- rollout manages only the items of that kind recorded in its state: the ones it created, and the ones adopted with `rollout state bind <address> <id>`.
+- `rollout import` cannot discover them and says so for the kind. It still reads the ones already in state.
+- `label` is not needed, since nothing is found that needs a name. `rollout state unbind <address>` forgets an item without touching Roblox.
+- No property of such a kind may read from `item`.
+
+### Items named by the project
+
+Some items have no ID that Roblox hands out. A config repository is known by its name, a supported language by its code: the developer, or Roblox's own fixed list, names them. Such a kind says so:
+
+```yaml
+kind: config
+section: configs
+parent: experience
+id: label
+```
+
+- A label is never empty or only white space, for any kind: that is an error when the project is read.
+- An item's Roblox ID is its label, exactly as written under the section in `rollout.yml`. `$id` is that text, in `create` too. What state holds for the item is never used as its ID: state only says that rollout manages it. `rollout state bind` accepts nothing but the label as the ID, and `rollout state mv` refuses such an item, since moving a binding renames nothing on Roblox.
+- Nothing has to be recorded for rollout to find the item: the plan reads every item the project names, by its label. Whether it exists is what Roblox says. With a `list`, the list decides, after its filters: an item that is not in it does not exist, whether or not state records it, and a list that cannot be read leaves the question open, with a skip that says so. Without a `list`, the first source under `read` that is not `optional` decides: when it answers 404 the item does not exist, and any other failure leaves it an existing item whose properties could not be read. With a `create` the plan creates a missing item; without one the item is skipped, with the reason that it does not exist on Roblox and rollout cannot create it.
+- State records the item once a call for it has succeeded: a create, or the first update of one that was already there. An update that fails or is skipped records nothing, so rollout never comes to own, and later remove, an item it did not manage to change. A create with nothing to carry counts as made only when one of the update calls that stand in for it succeeded. State is what makes removing the item from the project a removal, and where its file bindings live.
+- With a `list`, import names each item by its ID, as it is, and needs no `label` rule. Without a `list`, import reads what the project or state already names, each by its label: one that exists is written into the project and recorded in state; one whose identifying read answers 404 is left as the project has it, with a skip saying it is not on Roblox yet.
+- A create with nothing to carry is not made. When every element of the lists in the create's body is left out (see "Lists in a body") and no property is written to it, there is nothing to send; the item is addressed by its label all the same, and the properties the project sets are written through the update targets, as after any create. A translation is made this way when the project sets its description and not its name. It does not apply to a create that has a `wait` or a `then`. When the project sets nothing an update target writes either, there is nothing to do, and the plan skips the item saying which properties to set.
+- `create` needs no `id` pointer: the new item's ID is its label. When the kind has a `list` and the create wrote nothing that can be read back, the list is read again to confirm it: an item that is not there is still reported as created, with `unconfirmed: Roblox's list does not have it yet`.
+
+### A follow-up call
+
+Some writes take two calls: a config change is written to a draft, and the draft is then published, quoting the hash the first call returned. A target may name one call to make straight after it:
+
+```yaml
+update:
+  main:
+    op: PUT apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft:overwrite
+    params: { universeId: $experience.id, repository: $id }
+    body: json
+    then:
+      op: POST apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/publish
+      params: { universeId: $experience.id, repository: $id }
+      body: json
+      fixed:
+        /draftHash: $response:/draftHash
+        /deploymentStrategy: Immediate
+```
+
+| Key | Meaning |
+|---|---|
+| `op`, `params` | As for any target. |
+| `body` | `json` or `none`. No property writes into it. |
+| `fixed` | Its body, as for any target. |
+
+- `$response:/pointer`, in the follow-up's `params` or `fixed`, is the value at that pointer in the response of the call it follows (after its `wait`, if it has one). `type: integer` applies as elsewhere.
+- The follow-up is made only when the first call succeeds. If the follow-up fails, or a `$response` value is not there, the resource is reported as failed, and the message says that the first call was made and the follow-up was not completed: the change may be half done.
+- The target's `id` and `identity` are still read from the first call's response.
+- `then` is allowed on `create` and on update targets, one level deep.
+
+### A fresh value in a write
+
+Some writes must quote something the item says about itself at that moment, so that two writers cannot overwrite each other: an entity tag, a draft hash. `$read.<source>:/pointer`, in a target's `params` or `fixed`, is the value at that pointer in the named source of the item, read just before the call is made, not the copy the plan read earlier.
+
+- The source is one of the kind's own, and is called once more for the write.
+- If it cannot be read, or the field is not there, the call is not made and the resource is reported as failed, with the reason.
+- It is allowed on update targets, on `remove` and in a `then` call; not on `create` or its follow-up, where there is no item yet. It cannot read from `item`: the list's copy cannot be read again.
+
+### A key bound to the request
+
+Status: **Proposed**, written 2026-12-01 (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+Roblox deduplicates the creation of a campaign by a key the caller makes up. Within 24 hours the same key gives back the campaign made the first time, and a body that differs under that key is ignored: the answer is 200, and the changes are not applied. A create with no key makes a second campaign when it is sent again. `$idempotency` gives a create a key that follows the request.
+
+```yaml
+create:
+  op: POST apis/ads-management/v1/campaigns
+  body: json
+  id: /id
+  fixed:
+    /targetUniverseId: $experience.id
+    /idempotencyKey: $idempotency
+```
+
+- **Where it is allowed.** In the `fixed` of `create`, which has `body: json`, for a field the spec types as text (the UUID Roblox asks for). Not in a parameter, in an update's or a removal's `fixed`, in a follow-up call or in `order`: loading refuses it with `` `$idempotency` is only allowed in a create's `fixed` `` where it can, and the contract check reports the rest (`bad-expression`).
+- **What it is.** A UUID of version 8, made with SHA-256 from the experience's ID, the resource's address and the rest of the body the create sends: that body as compact JSON, with the members of every map in the order of their names (a list keeps its order), and each text preceded by its length. The field the key fills is left out of what is hashed.
+- **The same request has the same key.** A create sent again (by a retry, or by a rerun after the answer was lost and a person cleared the started create with `rollout state unbind`) carries the same key, and is one item at Roblox's end for 24 hours. A body that changed by so much as the amount of a budget has another key, and is another item, which is what Roblox's rule asks.
+- **How the call is built.** The plan's body has the field, empty, so that a field Roblox requires counts as present. Apply fills it just before the request is sent. The plan does not show the key, and the key is nothing secret.
+
+### Lists in a body
+
+Some bodies are lists, or hold one: adding a supported language sends a list of changes, and a translated name is one element of a `data` list. In a `write` or `fixed` pointer on a `json` body, or inside a JSON document in a form, a segment that is a whole number is a position in a list, counted from 0.
+
+```yaml
+update:
+  name:
+    op: PATCH gameinternationalization/v1/name-description/games/{gameId}
+    params: { gameId: $experience.id }
+    body: json
+    fixed:
+      /data/0/languageCode: $id
+      /data/0/updateType: Name
+properties:
+  name:
+    type: string
+    read: item:/name
+    write: name:/data/0/name
+```
+
+- `/data/0/name` puts `name` in the first element of the list `data`, creating the list and the element as needed. Positions below the highest one written, and not written themselves, are an error when the call is built: a body never has a hole in a list.
+- When every pointer of a body begins with a number, the body itself is a list. A body that has a position and a name at the same place is an error, reported when the definition is loaded where it can be seen there.
+- **An element that properties write into is a change, and a change with no value is not sent.** Such an element is part of the body only when this call writes at least one of those properties. Otherwise it is left out together with its `fixed` entries, and the elements after it move up. Where a body has two elements, each written by one property, a change to the second property alone sends one element: the second, with its `fixed` entries, in the first position. An element that only `fixed` entries write into is always sent. If every element of a list is left out, the list is sent empty. The rule is decided from the positions as written in the definition, before any element moves, and so is a hole: a position nothing in the definition writes is an error whether or not the elements around it are sent. An element that both a property and a `fixed` entry write into counts as written by a property.
+- A position is a segment of digits with no sign and no leading zero. At most 10,000 positions are allowed in one list.
+- A mask is unaffected: it still names the first segment, and a body that is a list has none.
+- Read pointers already accept a position; this is the same meaning on the write side.
+
+### A failure inside a success
+
+Some calls answer 200 and report what went wrong in the body: a batch of translations returns the ones that failed. A target may say where to look:
+
+```yaml
+update:
+  name:
+    op: PATCH gameinternationalization/v1/name-description/games/{gameId}
+    body: json
+    failed: /failedOperations
+```
+
+- After a successful response, if the value at `failed` is anything but missing, null, `false`, an empty string, an empty list or an empty map, the write failed. The value, as compact JSON cut to 200 characters, is the reason.
+- With `wait`, `failed` on the target is read from the final progress response, after `wait.failed`.
+- It is allowed on `create`, on update targets, on a `remove` call, on `order`, and on a `then` call.
+
+### What Roblox requires
+
+Roblox's document marks some request fields as required. A definition does not repeat that: it is read from the spec, with the project's patches applied, and used in three places.
+
+- **When a definition is checked.** A required field that nothing in a target can ever write, no property and no `fixed` entry, is a problem (`missing-required`, at the target). Such a call could never be right.
+- **When a create is planned.** If the body the create would send lacks a required field, the plan shows the resource as skipped, with one line for each missing field, and nothing is sent. When a property writes exactly that field, the reason names it: `Roblox requires name: set passes.vip.name`. Otherwise it is `Roblox requires condition, which the project does not set`. What is missing inside a `json` value the project did set is left to the next check.
+- **When any call is about to be sent.** The body as built is checked at every object in it: the body itself, the elements of a list, a JSON document in a form, and the value of a `json` property. A call that lacks a required field is not sent, and the resource fails with the reason: `not sent: Roblox requires filter/1/values`. This is the net under the other two: it also catches an element of a `json` value that the project wrote incompletely.
+
+The rules behind all three:
+
+- A field is there when the body has it, whatever its value.
+- The top level of what a `mask` describes is exempt: a masked update names the fields it changes, and Roblox's document marks fields as required there that only matter when the item is created.
+- A form's required fields are checked as a body's are.
+- An operation with no request schema is not checked.
+- When the document is wrong about a field, a patch that takes it out of `required` lifts the check.
+
+### More contract rules
+
+- every write target's `op` and `params` exist in the spec;
+- every `write` names a target the definition has, and its pointer is in that operation's request schema, unless the property is `undocumented`;
+- `id` and `identity` pointers are in the response schema;
+- a `raw` target is written by exactly one property, and it is a `file`;
+- `mask` names a parameter the operation accepts;
+- a `read-only` property has no `write`;
+- a `file` property is not written into a `json` body, and a property that is not a file is not written to a form field the spec types as binary;
+- a `json` property is written only into a `json` body, and is not a `flags` member, a label source or a `write-when` selector; its `each` pointer is in the elements of the list it reads, where the spec describes them (`unknown-pointer` at `properties.<p>.each`);
+- an `omitted-when-unset` pointer is the start of every pointer the property reads (`bad-read` at `properties.<p>.omitted-when-unset`);
+- an `order` target's `op`, `params` and `fixed` exist in the spec as for any target, its `ids` pointer is an array in the request schema, and its `type` agrees with what the schema says the array holds; a kind with `order` has a `list`;
+- every pointer in `list.where` and `list.except` is a field of an item in the list's response schema, and a `$context` value there names a context value of the kind;
+- a property marked `recreate` is written to `create`, and its kind has one;
+- a `wait`'s `op` is a GET that exists, its `param` is one of its parameters, and its `done` and `failed` pointers are in its response schema; with `wait`, the target's `id` and `identity` are checked against that response;
+- in a `multipart` target no form field is written both as a plain field and as a document;
+- a kind with a `section` and no `list` is valid; it has no read from `item` and no `order`;
+- `id` is `label` or absent; a kind with `id: label` is not a singleton, and its `create`, if it has one, has no `id` pointer;
+- a `then` call's `op`, `params` and `fixed` exist in the spec as for any target; its `body` is `json` or `none`; every `$response` pointer is in the response schema of the call it follows; `$response` appears nowhere else;
+- every `$read` names a source of the kind and a pointer in its response schema, and appears only where it is allowed;
+- a position in a write pointer applies to a field the request schema types as a list, and what follows it is checked against the list's elements;
+- a target's `failed` pointer is in its response schema;
+- every field the request schema requires can be written by the target, by a property or a `fixed` entry, apart from the top level of what a `mask` describes;
+- nothing but `write-when` writes to a `body: none` target, apart from the one property of a target that takes `$value`;
+- a `remove` target's `op`, `params` and `fixed` pointers exist in the spec, as for any target;
+- a `fixed` value written with `type: integer` goes to a field the request schema types as an integer, and a plain ID goes to one it types as a string;
+- `$idempotency` appears only in the `fixed` of `create` (`bad-expression` anywhere else it can be written), the create has `body: json` (`bad-expression`), and the field it fills is one the request schema types as text (`bad-write`);
+- an `add-only` property reads and writes a field the spec types as a list (`bad-read` at `properties.<p>.read`, `bad-write` at `properties.<p>.write`);
+- the pointers of `scheduled` and `scheduled-at` are in the response schema of their source (`unknown-pointer` at `properties.<p>.scheduled` and `.scheduled-at`);
+- a definition with no `read` has a `list`, and every read in it names `item`;
+- a `sealed` property has a `write` and no `read` (`bad-read` at `properties.<p>.read`, `bad-write` at `properties.<p>.write`), is written only into fields of `json` bodies (`bad-write`), and names a context value of the kind in `seal` (`unknown-context` at `properties.<p>.seal`). It needs `seal` (at `properties.<p>.seal`), and cannot be `read-only`, have a `default`, be `recreate` or `omitted-when-unset`, or have `sent-with` of its own (another property may list it): each is an error when the definition is loaded, at its own key;
+- every `context` entry reads from a source that exists and is not `item`, whose `params` use neither `$context` nor, in a kind with a `list`, `$id`; every `$context.<name>` names an entry;
+- a selection step applies to an array in the response schema whose elements have that member;
+- a `json` target that a property writes with the pointer `/` is written by that property alone, has no `fixed`, `mask` or `whole`, and its request schema is a single value of the property's type, not an object;
+- `$id` in a selection step appears only where it is allowed, and not in a singleton;
+- a target whose `params` use `$value` has `body: none` and is written by exactly one property, with the pointer `/`; no `write-when` selects it. `$value` in the `params` of `create`, of `remove`, or of a target that sends a body is an unknown expression.

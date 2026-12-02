@@ -1,0 +1,17 @@
+[package]
+name = "rollout-overlay"
+description = "Patch files that correct the spec or a resource definition."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+rollout-spec.workspace = true
+serde_json.workspace = true
+serde_yaml_ng.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

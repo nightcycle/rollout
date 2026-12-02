@@ -1,0 +1,189 @@
+use std::future::Future;
+use std::time::Duration;
+
+use reqwest::header::{CONTENT_TYPE, HeaderName, HeaderValue};
+use reqwest::redirect::Policy;
+
+use crate::types::{Body, HttpRequest, HttpResponse, Method, TransportError};
+
+const MAX_SAME_HOST_REDIRECTS: usize = 10;
+
+/// Low-level HTTP transport.
+pub trait Transport: Send + Sync {
+    fn send(
+        &self,
+        request: &HttpRequest,
+    ) -> impl Future<Output = Result<HttpResponse, TransportError>> + Send;
+
+    /// The longest one request can last before this transport gives it up: the time after which
+    /// a request it was handed has ended, or been abandoned on this side. A caller that must not
+    /// have a request outlive some deadline stops dispatching that long before it. A transport
+    /// that does not know says zero.
+    fn request_limit(&self) -> Duration {
+        Duration::ZERO
+    }
+}
+
+/// Redirect policy for [`ReqwestTransport`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Redirects {
+    /// Follow redirects that stay on the same host; stop at one that leaves it. The default.
+    SameHost,
+    /// Follow none. A 3xx response is returned to the caller as it is.
+    None,
+}
+
+/// The real transport. Sets the user agent, a per-request timeout, and a redirect policy.
+/// Never follows a redirect to a different host with the original headers.
+#[derive(Debug, Clone)]
+pub struct ReqwestTransport {
+    client: reqwest::Client,
+    redirects: Redirects,
+    timeout: Duration,
+}
+
+impl ReqwestTransport {
+    /// Build a `ReqwestTransport` with the given user agent and per-request timeout.
+    pub fn new(user_agent: &str, timeout: Duration) -> Result<Self, TransportError> {
+        Self::with_redirects(user_agent, timeout, Redirects::SameHost)
+    }
+
+    /// Build a `ReqwestTransport` with the given user agent, per-request timeout, and redirect policy.
+    pub fn with_redirects(
+        user_agent: &str,
+        timeout: Duration,
+        redirects: Redirects,
+    ) -> Result<Self, TransportError> {
+        let client = reqwest::Client::builder()
+            .user_agent(user_agent)
+            .timeout(timeout)
+            .redirect(redirect_policy(redirects))
+            .build()
+            .map_err(|err| TransportError::Other(format!("failed to build HTTP client: {err}")))?;
+
+        Ok(Self {
+            client,
+            redirects,
+            timeout,
+        })
+    }
+
+    /// Return the redirect policy this transport was built with.
+    pub fn redirects(&self) -> Redirects {
+        self.redirects
+    }
+}
+
+fn redirect_policy(redirects: Redirects) -> Policy {
+    match redirects {
+        Redirects::SameHost => Policy::custom(|attempt| {
+            if attempt.previous().len() >= MAX_SAME_HOST_REDIRECTS {
+                return attempt.error("too many redirects");
+            }
+
+            let Some(initial) = attempt.previous().first() else {
+                return attempt.stop();
+            };
+            let next = attempt.url();
+
+            let same_host = match (initial.host_str(), next.host_str()) {
+                (Some(a), Some(b)) => a.eq_ignore_ascii_case(b),
+                _ => false,
+            };
+            let same_port = initial.port_or_known_default() == next.port_or_known_default();
+            let downgraded = initial.scheme() == "https" && next.scheme() != "https";
+
+            if !same_host || !same_port || downgraded {
+                // Stop instead of forwarding original headers to another host or insecure scheme.
+                attempt.stop()
+            } else {
+                attempt.follow()
+            }
+        }),
+        Redirects::None => Policy::none(),
+    }
+}
+
+impl Transport for ReqwestTransport {
+    fn request_limit(&self) -> Duration {
+        self.timeout
+    }
+
+    async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        let method = match request.method {
+            Method::Get => reqwest::Method::GET,
+            Method::Post => reqwest::Method::POST,
+            Method::Put => reqwest::Method::PUT,
+            Method::Patch => reqwest::Method::PATCH,
+            Method::Delete => reqwest::Method::DELETE,
+        };
+
+        let mut builder = self.client.request(method, &request.url);
+        let mut has_content_type = false;
+
+        for (name, value) in &request.headers {
+            if name.eq_ignore_ascii_case("content-type") {
+                has_content_type = true;
+            }
+            let header_name = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| TransportError::Other(format!("invalid header name: {name}")))?;
+            let header_value = HeaderValue::from_str(value).map_err(|_| {
+                TransportError::Other(format!("invalid header value for header '{name}'"))
+            })?;
+            builder = builder.header(header_name, header_value);
+        }
+
+        if let Some(body) = &request.body {
+            match body {
+                Body::Json(value) => {
+                    let bytes = serde_json::to_vec(value).map_err(|err| {
+                        TransportError::Other(format!("failed to encode JSON body: {err}"))
+                    })?;
+                    if !has_content_type {
+                        builder = builder.header(CONTENT_TYPE, "application/json");
+                    }
+                    builder = builder.body(bytes);
+                }
+                Body::Bytes { content_type, data } => {
+                    if !has_content_type && !content_type.is_empty() {
+                        let ct = HeaderValue::from_str(content_type).map_err(|_| {
+                            TransportError::Other("invalid content-type header".to_owned())
+                        })?;
+                        builder = builder.header(CONTENT_TYPE, ct);
+                    }
+                    builder = builder.body(data.clone());
+                }
+            }
+        }
+
+        let response = builder.send().await.map_err(map_reqwest_error)?;
+        let status = response.status().as_u16();
+
+        let mut headers = Vec::with_capacity(response.headers().len());
+        for (name, value) in response.headers() {
+            let value_str = match value.to_str() {
+                Ok(s) => s.to_owned(),
+                Err(_) => String::from_utf8_lossy(value.as_bytes()).into_owned(),
+            };
+            headers.push((name.as_str().to_owned(), value_str));
+        }
+
+        let body = response.bytes().await.map_err(map_reqwest_error)?.to_vec();
+
+        Ok(HttpResponse {
+            status,
+            headers,
+            body,
+        })
+    }
+}
+
+fn map_reqwest_error(err: reqwest::Error) -> TransportError {
+    if err.is_timeout() {
+        TransportError::Timeout
+    } else if err.is_connect() {
+        TransportError::Connect(err.to_string())
+    } else {
+        TransportError::Other(err.to_string())
+    }
+}

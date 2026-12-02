@@ -1,0 +1,1504 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+
+use rollout_http::HttpRequest;
+use rollout_http::testing::{FakeClock, FakeTransport};
+use rollout_state::{FileStore, State, StateStore};
+use serde_json::{Value, json};
+
+use super::run_with_patches;
+
+const KEY: &str = "sk-test-key-123456";
+const COOKIE: &str = "_|WARNING:-DO-NOT-SHARE|_cookievalue987";
+
+const BASE: &str = "\
+environments:
+  production:
+    universe: 100
+    branches: [no-such-branch-xyz]
+  staging:
+    universe: 200
+    branches: [no-such-branch-abc]
+state: local
+";
+
+struct Outcome {
+    code: i32,
+    out: String,
+    err: String,
+    transport: FakeTransport,
+}
+
+impl Outcome {
+    fn requests(&self) -> Vec<HttpRequest> {
+        self.transport.requests()
+    }
+}
+
+/// A fresh project directory under the target directory, removed on drop.
+struct Project(PathBuf);
+
+impl Project {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/w-cli/test-scratch")
+            .join(format!(
+                "plan-{}-{stamp}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn with_yml(text: &str) -> Self {
+        let project = Self::new();
+        project.write("rollout.yml", text);
+        project
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.0.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn state_dir(&self, environment: &str) -> PathBuf {
+        self.0.join(".rollout").join("state").join(environment)
+    }
+
+    fn write_state(&self, environment: &str, bindings: &[(&str, &str)]) {
+        let mut state = State::new();
+        for (label, id) in bindings {
+            state.bind(label, id);
+        }
+        let store = FileStore::new(self.state_dir(environment));
+        runtime().block_on(store.write(&state, None)).unwrap();
+    }
+
+    fn plan(&self, args: &[&str], transport: FakeTransport) -> Outcome {
+        self.plan_with(args, transport, &lookup)
+    }
+
+    fn plan_with(
+        &self,
+        args: &[&str],
+        transport: FakeTransport,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Outcome {
+        let dir = self.0.to_str().unwrap();
+        let mut argv = vec!["rollout", "plan", "--project", dir];
+        argv.extend_from_slice(args);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let clock = FakeClock::new();
+        clock.set_wall(1_800_000_000);
+        let code = runtime().block_on(run_with_patches(
+            argv.into_iter().map(str::to_owned),
+            env,
+            transport.clone(),
+            clock,
+            &mut out,
+            &mut err,
+            None,
+        ));
+        let outcome = Outcome {
+            code,
+            out: String::from_utf8_lossy(&out).into_owned(),
+            err: String::from_utf8_lossy(&err).into_owned(),
+            transport,
+        };
+        for secret in [KEY, COOKIE] {
+            assert!(!outcome.out.contains(secret), "credential on stdout");
+            assert!(!outcome.err.contains(secret), "credential on stderr");
+        }
+        outcome
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/w-cli/test-scratch");
+        if self.0.starts_with(base) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn lookup(name: &str) -> Option<String> {
+    match name {
+        "ROLLOUT_API_KEY" => Some(KEY.to_owned()),
+        "ROBLOSECURITY" => Some(COOKIE.to_owned()),
+        _ => None,
+    }
+}
+
+fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {
+    request
+        .headers
+        .iter()
+        .find(|(k, _)| k.eq_ignore_ascii_case(name))
+        .map(|(_, v)| v.as_str())
+}
+
+fn cloud_body() -> Value {
+    json!({
+        "path": "universes/100",
+        "displayName": "My Game",
+        "visibility": "PRIVATE",
+        "desktopEnabled": true,
+        "mobileEnabled": true,
+        "tabletEnabled": false,
+        "consoleEnabled": false,
+        "vrEnabled": false,
+        "voiceChatEnabled": false
+    })
+}
+
+fn pass_body(price: i64) -> Value {
+    json!({
+        "gamePassId": 555,
+        "name": "VIP",
+        "isForSale": true,
+        "priceInformation": {"defaultPriceInRobux": price},
+        "iconAssetId": 123
+    })
+}
+
+fn project_text(extra: &str) -> String {
+    format!("{BASE}{extra}")
+}
+
+const FULL: &str = "\
+experience:
+  visibility: public
+  devices: [desktop, mobile, tablet]
+  active: true
+passes:
+  shipOfTheLine:
+    name: Ship of the Line
+    price: 499
+    icon: passes/ship.png
+  vip:
+    price: 599
+";
+
+/// Experience update with a skipped property, a create, a pass update and a remove.
+fn full_project() -> Project {
+    let project = Project::with_yml(&project_text(FULL));
+    project.write("passes/ship.png", "not really a png");
+    project.write_state(
+        "production",
+        &[("passes.vip", "555"), ("badges.oldBadge", "777")],
+    );
+    project
+}
+
+fn full_transport() -> FakeTransport {
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    transport.push_json(
+        403,
+        json!({"code": "PERMISSION_DENIED", "message": "Scope not authorized."}),
+    );
+    transport.push_json(200, pass_body(499));
+    transport
+}
+
+const FULL_TEXT: &str = "\
+rollout plan: production (universe 100)
+
+~ experience
+    visibility: private \u{2192} public
+    devices: [desktop, mobile] \u{2192} [desktop, mobile, tablet]
+    ? active: skipped (HTTP 403: Scope not authorized.)
+
++ passes.shipOfTheLine (create)
+    name: \"Ship of the Line\"
+    price: 499
+    icon: passes/ship.png  (not uploaded by rollout yet)
+
+~ passes.vip
+    price: 499 \u{2192} 599
+
+- badges.oldBadge (remove)
+
+Plan: 1 to create, 2 to update, 1 to remove. 1 property skipped.
+";
+
+// ---------------------------------------------------------- errors
+
+#[test]
+fn missing_project_file_says_what_to_do() {
+    let project = Project::new();
+    let result = project.plan(&[], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains("error: no rollout.yml in"),
+        "{}",
+        result.err
+    );
+    assert!(result.err.contains("rollout import"), "{}", result.err);
+    assert!(result.out.is_empty());
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn unknown_environment_lists_the_known_ones() {
+    let project = Project::with_yml(&project_text(""));
+    let result = project.plan(&["--env", "nope"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .err
+            .contains("error: unknown environment `nope` (known: production, staging)"),
+        "{}",
+        result.err
+    );
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn a_known_branch_that_matches_no_environment_is_a_success_that_says_so() {
+    let project = Project::with_yml(&project_text("experience:\n  visibility: public\n"));
+    crate::apply_tests::git_on_branch(&project.0, "scratch-branch");
+    let result = project.plan(&["--detailed-exitcode"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "No environment deploys from branch `scratch-branch` (environments: production, staging). Nothing to do. Pass --env to choose one.\n"
+    );
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn outside_a_git_repository_plan_without_env_is_an_error_that_asks_for_env() {
+    let dir = crate::apply_tests::directory_outside_any_repository("plan-no-git");
+    let project = Project(dir.clone());
+    project.write(
+        "rollout.yml",
+        &project_text("experience:\n  visibility: public\n"),
+    );
+    let result = project.plan(&[], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains(
+            "error: cannot tell which environment to use: this directory is not in a git repository, or git could not be run. Pass --env to choose one"
+        ),
+        "{}",
+        result.err
+    );
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert!(result.requests().is_empty());
+    // Naming the environment is the way out.
+    let named = project.plan(&["--env", "production"], FakeTransport::new());
+    assert!(
+        !named.err.contains("cannot tell which environment"),
+        "{}",
+        named.err
+    );
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn on_a_detached_head_plan_without_env_is_an_error_that_asks_for_env() {
+    let project = Project::with_yml(&project_text("experience:\n  visibility: public\n"));
+    crate::apply_tests::git_detached(&project.0);
+    let result = project.plan(&[], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains(
+            "error: cannot tell which environment to use: git is on a detached HEAD, so there is no branch to look up. Pass --env to choose one"
+        ),
+        "{}",
+        result.err
+    );
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn invalid_value_prints_its_location_before_any_request() {
+    let project = Project::with_yml(&project_text("passes:\n  vip:\n    price: abc\n"));
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains("error: passes.vip.price: "),
+        "{}",
+        result.err
+    );
+    assert!(result.out.is_empty());
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn invalid_project_file_names_the_file() {
+    let project = Project::with_yml("environments: [1]\n");
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(result.err.contains("rollout.yml"), "{}", result.err);
+}
+
+// ----------------------------------------------------------- output
+
+#[test]
+fn no_changes_prints_the_header_and_exits_zero() {
+    let project = Project::with_yml(&project_text("experience:\n  visibility: private\n"));
+    for flags in [
+        &["--env", "production"][..],
+        &["--env", "production", "--detailed-exitcode"],
+    ] {
+        let transport = FakeTransport::new();
+        transport.push_json(200, cloud_body());
+        let result = project.plan(flags, transport);
+        assert_eq!(result.code, 0, "{}", result.err);
+        assert_eq!(
+            result.out,
+            "rollout plan: production (universe 100)\n\nPlan: no changes.\n"
+        );
+        assert_eq!(result.requests().len(), 1);
+    }
+}
+
+#[test]
+fn a_started_create_is_a_change_for_detailed_exitcode_and_nothing_else_does() {
+    // Round 10, fix 3. An earlier run started creating `passes.vip` and never recorded the outcome.
+    // The plan holds it back, so it has no change to apply; but it is not clean either, and a job
+    // that asks for a detailed exit code must not read it as clean. Without the flag the plan
+    // completes as it always did.
+    let project = Project::with_yml(&project_text("passes:\n  vip:\n    name: VIP\n"));
+    let mut state = State::new();
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime()
+        .block_on(FileStore::new(project.state_dir("production")).write(&state, None))
+        .unwrap();
+    let plain = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(plain.code, 0, "{}", plain.err);
+    assert!(
+        plain
+            .out
+            .contains("a previous run started creating passes.vip and did not record the outcome."),
+        "{}",
+        plain.out
+    );
+    assert!(plain.out.contains("Plan: no changes."), "{}", plain.out);
+    let detailed = project.plan(
+        &["--env", "production", "--detailed-exitcode"],
+        FakeTransport::new(),
+    );
+    assert_eq!(detailed.code, 2, "{}\n{}", detailed.out, detailed.err);
+    assert_eq!(detailed.out, plain.out);
+}
+
+#[test]
+fn full_plan_text_and_exit_codes() {
+    let project = full_project();
+    let result = project.plan(&["--env", "production"], full_transport());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, FULL_TEXT);
+    assert!(result.err.contains("state: local"), "{}", result.err);
+
+    let detailed = project.plan(
+        &["--env", "production", "--detailed-exitcode"],
+        full_transport(),
+    );
+    assert_eq!(detailed.code, 2, "{}", detailed.err);
+    assert_eq!(detailed.out, FULL_TEXT);
+}
+
+#[test]
+fn skipped_only_resource_is_listed_with_no_changes_and_exits_zero() {
+    let project = Project::with_yml(&project_text("experience:\n  active: true\n"));
+    let transport = FakeTransport::new();
+    transport.push_json(
+        403,
+        json!({"code": "PERMISSION_DENIED", "message": "Scope not authorized."}),
+    );
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\n~ experience\n    ? active: skipped (HTTP 403: Scope not authorized.)\n\nPlan: no changes. 1 property skipped.\n"
+    );
+}
+
+#[test]
+fn json_output_holds_only_the_plan_with_environment_and_summary() {
+    let project = full_project();
+    let result = project.plan(&["--env", "production", "--json"], full_transport());
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(value["environment"], "production");
+    assert_eq!(value["universe"], "100");
+    assert_eq!(
+        value["summary"],
+        json!({"create": 1, "replace": 0, "update": 2, "remove": 1, "order": 0, "skipped": 1})
+    );
+    let addresses: Vec<&str> = value["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| r["address"].as_str().unwrap())
+        .collect();
+    assert!(addresses.contains(&"passes.vip"));
+    assert!(addresses.contains(&"badges.oldBadge"));
+    assert!(value["warnings"].is_array());
+    assert!(!result.out.contains("rollout plan:"));
+
+    let detailed = project.plan(
+        &["--env", "production", "--json", "--detailed-exitcode"],
+        full_transport(),
+    );
+    assert_eq!(detailed.code, 2);
+}
+
+#[test]
+fn prose_required_fields_skip_incomplete_creates_but_allow_complete_projects() {
+    for (section, complete, parent, field, property) in [
+        (
+            "assets",
+            json!({"name": "Logo", "description": "Logo image", "type": "decal", "file": "logo.png"}),
+            "",
+            "description",
+            "description",
+        ),
+        (
+            "analyticsAlerts",
+            json!({
+                "name": "Traffic", "metric": "dau", "severity": "SEV_0",
+                "interval": "OneHour", "consecutiveOccurrences": 1,
+                "condition": {"operator": "Gt", "threshold": 1.5, "evaluationMode": "Absolute"}
+            }),
+            "/condition",
+            "threshold",
+            "condition.threshold",
+        ),
+        (
+            "events",
+            json!({
+                "title": "Launch", "subtitle": "Join us",
+                "startTime": "2026-12-02T10:00:00.000Z", "endTime": "2026-12-02T11:00:00.000Z"
+            }),
+            "",
+            "subtitle",
+            "subtitle",
+        ),
+    ] {
+        let project = Project::new();
+        project.write("logo.png", "fake local upload");
+        for missing in [false, true] {
+            let mut desired = complete.clone();
+            if missing {
+                assert!(
+                    desired
+                        .pointer_mut(parent)
+                        .unwrap()
+                        .as_object_mut()
+                        .unwrap()
+                        .remove(field)
+                        .is_some()
+                );
+            }
+            let sections = serde_yaml_ng::to_string(&json!({section: {"new": desired}})).unwrap();
+            project.write("rollout.yml", &project_text(&sections));
+            let result = project.plan(&["--env", "production", "--json"], FakeTransport::new());
+            assert_eq!(result.code, 0, "{section}: {}", result.err);
+            assert!(
+                result.requests().is_empty(),
+                "{section}: plan needs no calls"
+            );
+            let plan: Value = serde_json::from_str(&result.out).unwrap();
+            assert_eq!(
+                plan["summary"]["create"],
+                json!(usize::from(!missing)),
+                "{section}: {plan}"
+            );
+            assert_eq!(
+                plan["summary"]["skipped"],
+                json!(usize::from(missing)),
+                "{section}: {plan}"
+            );
+            if missing {
+                assert!(
+                    result
+                        .out
+                        .contains(&format!("set {section}.new.{property}")),
+                    "{}",
+                    result.out
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn values_are_shown_bare_or_as_json() {
+    use super::plan::show_value;
+    assert_eq!(show_value(&json!("public"), false), "public");
+    assert_eq!(show_value(&json!("Two words"), false), "\"Two words\"");
+    assert_eq!(show_value(&json!("499"), false), "\"499\"");
+    assert_eq!(show_value(&json!("true"), false), "\"true\"");
+    assert_eq!(show_value(&json!(499), false), "499");
+    assert_eq!(show_value(&json!(false), false), "false");
+    assert_eq!(show_value(&json!(null), false), "null");
+    assert_eq!(show_value(&json!(["a", "b"]), false), "[a, b]");
+    assert_eq!(show_value(&json!({"a": 1}), false), "{\"a\":1}");
+    assert_eq!(show_value(&json!("a/b.png"), true), "a/b.png");
+    assert_eq!(show_value(&json!("123"), true), "123");
+    assert_eq!(show_value(&json!("a b.png"), true), "\"a b.png\"");
+}
+
+// ------------------------------------------------- what is planned
+
+#[test]
+fn environment_overrides_change_what_is_planned() {
+    let text = "\
+environments:
+  production:
+    universe: 100
+    overrides:
+      experience:
+        visibility: private
+state: local
+experience:
+  visibility: public
+";
+    let project = Project::with_yml(text);
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.ends_with("Plan: no changes.\n"),
+        "{}",
+        result.out
+    );
+
+    // Without the override the same live values differ.
+    let plain = Project::with_yml(
+        "environments:\n  production:\n    universe: 100\nstate: local\nexperience:\n  visibility: public\n",
+    );
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = plain.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 2, "{}", result.err);
+    assert!(result.out.contains("visibility: private \u{2192} public"));
+}
+
+const COOKIE_ONLY_PATCH: &str = "rollout-patch: {reason: Needs a cookie}
+operations:
+  'GET develop/v1/universes/{universeId}': {security: [{roblox-legacy-cookie: []}]}
+";
+const KEY_PATCH: &str = "rollout-patch: {reason: Takes an API key}
+operations:
+  'GET develop/v1/universes/{universeId}': {security: [{roblox-api-key: []}]}
+";
+
+#[test]
+fn key_only_skips_a_cookie_only_read_with_the_reason() {
+    let text = project_text(
+        "auth: key-only
+experience:
+  active: true
+",
+    );
+    let project = Project::with_yml(&text);
+    project.write("patches/cookie-only.yml", COOKIE_ONLY_PATCH);
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.requests().is_empty());
+    assert!(result.out.contains("? active: skipped ("), "{}", result.out);
+    assert!(result.out.contains("key-only"), "{}", result.out);
+
+    // Without key-only the cookie is used.
+    let project = Project::with_yml(&project_text(
+        "experience:
+  active: true
+",
+    ));
+    project.write("patches/cookie-only.yml", COOKIE_ONLY_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, json!({"isActive": true}));
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let requests = result.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(
+        header(&requests[0], "cookie"),
+        Some(format!(".ROBLOSECURITY={COOKIE}").as_str())
+    );
+}
+
+#[test]
+fn project_overlay_changes_the_credential_of_a_request() {
+    let project = Project::with_yml(&project_text(
+        "experience:
+  active: true
+",
+    ));
+    let transport = FakeTransport::new();
+    transport.push_json(200, json!({"isActive": true}));
+    let before = project.plan(&["--env", "production"], transport);
+    assert_eq!(before.requests().len(), 1);
+    assert_eq!(header(&before.requests()[0], "x-api-key"), None);
+    assert_eq!(header(&before.requests()[0], "cookie"), None);
+
+    project.write("patches/key.yml", KEY_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, json!({"isActive": true}));
+    let after = project.plan(&["--env", "production"], transport);
+    assert_eq!(after.code, 0, "{}", after.err);
+    let requests = after.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(header(&requests[0], "x-api-key"), Some(KEY));
+    assert_eq!(header(&requests[0], "cookie"), None);
+}
+
+#[test]
+fn broken_project_overlay_is_an_error_before_any_request() {
+    let project = Project::with_yml(&project_text("experience:\n  active: true\n"));
+    project.write("patches/broken.yml", "[");
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(result.err.contains("broken.yml"), "{}", result.err);
+    assert!(result.requests().is_empty());
+}
+
+// ------------------------------------------------------------ state
+
+fn directory_listing(dir: &Path) -> Vec<(String, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        let Ok(entries) = std::fs::read_dir(&path) else {
+            continue;
+        };
+        for entry in entries {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                let name = path.strip_prefix(dir).unwrap().display().to_string();
+                found.push((name, std::fs::read(&path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+#[test]
+fn state_is_read_from_the_environment_path_and_never_written() {
+    let project = Project::with_yml(&project_text("passes:\n  vip:\n    price: 599\n"));
+    project.write_state("production", &[("passes.vip", "555")]);
+    // Another environment's state must not be used.
+    project.write_state("staging", &[("passes.vip", "999")]);
+    let before = directory_listing(&project.0);
+    assert!(before.iter().any(|(name, _)| name.contains("production")));
+
+    let transport = FakeTransport::new();
+    transport.push_json(200, pass_body(499));
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.out.contains("~ passes.vip"), "{}", result.out);
+    let requests = result.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(requests[0].url.contains("/555/"), "{}", requests[0].url);
+    assert!(result.err.contains("state: local"));
+    assert!(result.err.contains("production"));
+
+    assert_eq!(directory_listing(&project.0), before);
+}
+
+#[test]
+fn no_state_means_everything_is_created_and_nothing_is_written() {
+    let project = Project::with_yml(&project_text(
+        "passes:\n  vip:\n    name: VIP\n    price: 599\n",
+    ));
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains("+ passes.vip (create)"),
+        "{}",
+        result.out
+    );
+    assert!(result.requests().is_empty());
+    assert!(!project.0.join(".rollout").exists());
+}
+
+// --------------------------------------------------------- warnings
+
+#[test]
+fn warnings_go_to_stderr_after_the_plan_and_are_grouped() {
+    let project = Project::with_yml(&project_text(
+        "passes:\n  a:\n    price: 1\n  b:\n    price: 1\n",
+    ));
+    project.write_state("production", &[("passes.a", "1"), ("passes.b", "2")]);
+    let transport = FakeTransport::new();
+    let bad =
+        json!({"gamePassId": 1, "name": "X", "priceInformation": {"defaultPriceInRobux": "free"}});
+    transport.push_json(200, bad.clone());
+    transport.push_json(200, bad);
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let warnings: Vec<&str> = result
+        .err
+        .lines()
+        .filter(|line| line.starts_with("warning: "))
+        .collect();
+    assert!(!warnings.is_empty(), "{}", result.err);
+    assert!(result.out.lines().all(|line| !line.starts_with("warning:")));
+    assert!(
+        result.err.lines().any(|line| line.contains("(x2)")) || warnings.len() == 2,
+        "{}",
+        result.err
+    );
+}
+
+const HINT: &str = "If Roblox renamed a field, rollout patch new writes a patch for it.";
+
+#[test]
+fn the_rename_hint_follows_the_warnings_and_only_when_there_are_some() {
+    let project = Project::with_yml(&project_text("passes:\n  a:\n    price: 1\n"));
+    project.write_state("production", &[("passes.a", "1")]);
+    let transport = FakeTransport::new();
+    transport.push_json(
+        200,
+        json!({"gamePassId": 1, "name": "X", "priceInformation": {"defaultPriceInRobux": "free"}}),
+    );
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let lines: Vec<&str> = result.err.lines().collect();
+    assert_eq!(lines.last(), Some(&HINT), "{}", result.err);
+    assert!(lines.iter().filter(|l| l.starts_with("warning: ")).count() >= 1);
+    assert!(!result.out.contains(HINT));
+
+    let clean = Project::with_yml(&project_text("experience:\n  visibility: private\n"));
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = clean.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(!result.err.contains(HINT), "{}", result.err);
+}
+
+// ---------------------------------------------------------- undocumented
+
+const TRIAL_PATCH: &str =
+    "rollout-patch: {reason: Roblox returns trialDays but does not document it}
+resources:
+  experience:
+    properties:
+      trialDays:
+        type: integer
+        read: cloud:/trialDays
+        write: cloud:/trialDays
+        undocumented: true
+";
+
+fn trial_body(days: i64) -> Value {
+    let mut body = cloud_body();
+    body["trialDays"] = json!(days);
+    body
+}
+
+#[test]
+fn a_changed_undocumented_property_is_labelled_and_the_plan_says_why() {
+    let project = Project::with_yml(&project_text("experience:\n  trialDays: 7\n"));
+    project.write("patches/trial.yml", TRIAL_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, trial_body(3));
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        concat!(
+            "rollout plan: production (universe 100)\n\n",
+            "~ experience\n",
+            "    trialDays (undocumented): 3 \u{2192} 7\n\n",
+            "Plan: 1 to update.\n",
+            "Some of these properties use fields or operations Roblox does not document. They may change without notice.\n"
+        )
+    );
+}
+
+#[test]
+fn json_marks_each_change_as_undocumented_or_not() {
+    let project = Project::with_yml(&project_text(
+        "experience:\n  trialDays: 7\n  visibility: public\n",
+    ));
+    project.write("patches/trial.yml", TRIAL_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, trial_body(3));
+    let result = project.plan(&["--env", "production", "--json"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let changes = value["resources"][0]["changes"].as_array().unwrap();
+    assert_eq!(changes.len(), 2, "{changes:?}");
+    for change in changes {
+        let expected = change["name"] == "trialDays";
+        assert_eq!(change["undocumented"], json!(expected), "{change}");
+    }
+}
+
+#[test]
+fn a_plan_with_no_undocumented_change_shows_none_of_it() {
+    // The patch is in place, but the property it adds does not change.
+    let project = Project::with_yml(&project_text(
+        "experience:\n  trialDays: 3\n  visibility: public\n",
+    ));
+    project.write("patches/trial.yml", TRIAL_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, trial_body(3));
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(!result.out.contains("undocumented"), "{}", result.out);
+    assert!(!result.out.contains("does not document"), "{}", result.out);
+    assert!(result.out.contains("visibility: private"), "{}", result.out);
+
+    let project = Project::with_yml(&project_text(
+        "experience:\n  trialDays: 3\n  visibility: public\n",
+    ));
+    project.write("patches/trial.yml", TRIAL_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, trial_body(3));
+    let result = project.plan(&["--env", "production", "--json"], transport);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(value["resources"][0]["changes"][0]["undocumented"], false);
+}
+
+const DOUBT_PATCH: &str = "rollout-patch: {reason: Roblox may refuse the write}
+resources:
+  experience:
+    properties:
+      visibility:
+        doubt: Roblox may refuse this.
+";
+
+#[test]
+fn a_changed_property_in_doubt_says_so_in_the_text_and_in_json() {
+    let project = Project::with_yml(&project_text("experience:\n  visibility: public\n"));
+    project.write("patches/doubt.yml", DOUBT_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        concat!(
+            "rollout plan: production (universe 100)\n\n",
+            "~ experience\n",
+            "    visibility: private \u{2192} public\n",
+            "        in doubt: Roblox may refuse this.\n\n",
+            "Plan: 1 to update.\n",
+            "Some of these writes are in doubt and have not been tried against Roblox; each says why.\n"
+        )
+    );
+
+    let project = Project::with_yml(&project_text("experience:\n  visibility: public\n"));
+    project.write("patches/doubt.yml", DOUBT_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = project.plan(&["--env", "production", "--json"], transport);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(
+        value["resources"][0]["changes"][0]["doubt"],
+        "Roblox may refuse this."
+    );
+}
+
+#[test]
+fn a_property_in_doubt_that_does_not_change_leaves_the_plan_as_it_was() {
+    let project = Project::with_yml(&project_text("experience:\n  visibility: private\n"));
+    project.write("patches/doubt.yml", DOUBT_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(!result.out.contains("doubt"), "{}", result.out);
+}
+
+const TRIAL_OPERATION_PATCH: &str =
+    "rollout-patch: {reason: Read the trial days from an endpoint Roblox does not document}
+spec:
+  paths:
+    /v1/rollout-trial:
+      get:
+        operationId: RolloutTrial
+        servers: [{url: https://develop.roblox.com}]
+        security: []
+        x-rollout-source: undocumented
+";
+
+const TRIAL_READ_PATCH: &str = "resources:
+  experience:
+    read:
+      trial: {op: 'GET develop/v1/rollout-trial'}
+    properties:
+      trialDays:
+        type: integer
+        read: trial:/trialDays
+";
+
+/// The same, with a call that writes the trial days, which Roblox does not document either.
+const TRIAL_WRITE_PATCH: &str =
+    "rollout-patch: {reason: Write the trial days with an endpoint Roblox does not document}
+spec:
+  paths:
+    /v1/rollout-trial:
+      patch:
+        operationId: RolloutTrialSet
+        servers: [{url: https://develop.roblox.com}]
+        security: []
+        x-rollout-source: undocumented
+resources:
+  experience:
+    update:
+      trial:
+        op: 'PATCH develop/v1/rollout-trial'
+        body: json
+    properties:
+      trialDays:
+        write: trial:/trialDays
+";
+
+#[test]
+fn a_property_read_through_an_undocumented_operation_is_labelled_too() {
+    let project = Project::with_yml(&project_text("experience:\n  trialDays: 7\n"));
+    project.write(
+        "patches/trial.yml",
+        &format!("{TRIAL_OPERATION_PATCH}{TRIAL_READ_PATCH}"),
+    );
+    project.write("patches/trial-write.yml", TRIAL_WRITE_PATCH);
+    let transport = FakeTransport::new();
+    transport.push_json(200, json!({"trialDays": 3}));
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .out
+            .contains("    trialDays (undocumented): 3 \u{2192} 7\n"),
+        "{}",
+        result.out
+    );
+    assert!(result.out.contains("does not document"), "{}", result.out);
+}
+
+#[test]
+fn a_property_that_nothing_can_write_is_skipped_not_shown_as_a_change() {
+    let project = Project::with_yml(&project_text("experience:\n  trialDays: 7\n"));
+    project.write(
+        "patches/trial.yml",
+        &format!("{TRIAL_OPERATION_PATCH}{TRIAL_READ_PATCH}"),
+    );
+    let transport = FakeTransport::new();
+    transport.push_json(200, json!({"trialDays": 3}));
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .out
+            .contains("    ? trialDays: skipped (rollout cannot write trialDays)\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains("Plan: no changes. 1 property skipped."),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn a_property_that_is_sent_with_a_change_is_named_under_it() {
+    let project = Project::with_yml(&project_text(
+        "experience:\n  paidAccess:\n    enabled: true\n",
+    ));
+    let transport = FakeTransport::new();
+    transport.push_json(200, json!({"isForSale": false, "price": 50}));
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains(
+            "    paidAccess.enabled: false \u{2192} true\n        sent with it:\n            paidAccess.price: 50  (from Roblox)\n"
+        ),
+        "{}",
+        result.out
+    );
+}
+
+// ------------------------------------------------ translators and plugins
+
+const TRANSLATORS: &str = "https://translationroles.roblox.com/v1/game-localization-roles/games/100/roles/translator/assignees";
+
+#[test]
+fn a_translator_to_add_is_planned_as_a_create_at_its_address_and_nothing_is_written() {
+    // The key is a whole number in YAML, which is read as its digits.
+    let project = Project::with_yml(&project_text("translators:\n  200: {}\n"));
+    let transport = FakeTransport::new();
+    transport.push_json(
+        200,
+        json!({"data": [{"id": 156, "type": "user", "name": "alice"}]}),
+    );
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 2, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\n+ translators.200 (create)\n\nPlan: 1 to create.\n"
+    );
+    // One read of the list, and nothing that changes anything.
+    let requests = result.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert_eq!(requests[0].method, rollout_http::Method::Get);
+    assert_eq!(requests[0].url, TRANSLATORS);
+}
+
+#[test]
+fn an_icon_to_add_is_planned_as_a_create_at_its_language_and_nothing_is_written() {
+    let project = Project::with_yml(&project_text(
+        "icons:
+  fr:
+    image: assets/icon-fr.png
+",
+    ));
+    project.write("assets/icon-fr.png", "not really a png");
+    let transport = FakeTransport::new();
+    // The source language, then the list of icons, which leaves it out.
+    transport.push_json(200, json!({"languageCode": "en"}));
+    transport.push_json(
+        200,
+        json!({"data": [
+            {"languageCode": "en", "imageId": "100", "imageUrl": "https://t0.rbxcdn.com/a"},
+            {"languageCode": "es", "imageId": "555", "imageUrl": "https://t0.rbxcdn.com/b"}
+        ]}),
+    );
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 2, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)
+
++ icons.fr (create)
+    image: assets/icon-fr.png  (not uploaded by rollout yet)
+
+Plan: 1 to create.
+"
+    );
+    let requests = result.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.method == rollout_http::Method::Get)
+    );
+}
+
+#[test]
+fn a_plugin_bound_by_hand_is_read_by_its_id_and_its_change_is_planned() {
+    let project = Project::with_yml(&project_text(
+        "plugins:\n  editor:\n    name: Editor 2\n    commentsEnabled: false\n",
+    ));
+    // Binding is a command of its own, with no request.
+    let dir = project.0.to_str().unwrap();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let code = runtime().block_on(run_with_patches(
+        [
+            "rollout",
+            "state",
+            "bind",
+            "plugins.editor",
+            "4242",
+            "--project",
+            dir,
+            "--env",
+            "production",
+        ]
+        .into_iter()
+        .map(str::to_owned),
+        &lookup,
+        FakeTransport::new(),
+        FakeClock::new(),
+        &mut out,
+        &mut err,
+        None,
+    ));
+    assert_eq!(code, 0, "{}", String::from_utf8_lossy(&err));
+
+    let transport = FakeTransport::new();
+    transport.push_json(
+        200,
+        json!({"data": [
+            {"id": 1, "name": "Other", "description": "x", "commentsEnabled": true,
+             "versionId": 1, "created": "2026-01-01T00:00:00Z", "updated": "2026-01-01T00:00:00Z"},
+            {"id": 4242, "name": "Editor", "description": "x", "commentsEnabled": true,
+             "versionId": 9, "created": "2026-01-01T00:00:00Z", "updated": "2026-02-01T00:00:00Z"}
+        ]}),
+    );
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\n~ plugins.editor\n    name: Editor \u{2192} \"Editor 2\"\n    commentsEnabled: true \u{2192} false\n\nPlan: 1 to update.\n"
+    );
+    let requests = result.requests();
+    assert_eq!(requests.len(), 1, "{requests:?}");
+    assert!(
+        requests[0].url.ends_with("/v1/plugins?pluginIds=4242"),
+        "{}",
+        requests[0].url
+    );
+}
+
+#[test]
+fn a_plan_under_a_lock_another_apply_holds_warns_once_and_still_prints_its_plan() {
+    let p = Project::with_yml(&format!(
+        "{BASE}experience:
+  visibility: public
+"
+    ));
+    runtime()
+        .block_on(rollout_state::acquire_lock(
+            &FileStore::new(p.state_dir("production")),
+            "other-run",
+            1_800_000_000,
+            600,
+            None,
+        ))
+        .unwrap();
+    let t = FakeTransport::new();
+    t.push_response(200, vec![], r#"{"visibility":"PRIVATE"}"#);
+    let held = p.plan(&["--env", "production"], t);
+    assert_eq!(held.code, 0, "{}", held.err);
+    assert_eq!(
+        held.err
+            .matches("warning: another apply is running on production; this plan may be out of date before it is read")
+            .count(),
+        1,
+        "{}",
+        held.err
+    );
+    assert!(held.out.contains("visibility: private"), "{}", held.out);
+    // The exit code is the one the plan alone would give.
+    let t = FakeTransport::new();
+    t.push_response(200, vec![], r#"{"visibility":"PRIVATE"}"#);
+    let q = Project::with_yml(&format!(
+        "{BASE}experience:
+  visibility: public
+"
+    ));
+    let free = q.plan(&["--env", "production", "--detailed-exitcode"], t);
+    assert!(!free.err.contains("another apply"));
+    let t = FakeTransport::new();
+    t.push_response(200, vec![], r#"{"visibility":"PRIVATE"}"#);
+    let held_exit = p.plan(&["--env", "production", "--detailed-exitcode"], t);
+    assert_eq!(held_exit.code, free.code);
+}
+
+#[test]
+fn a_plan_under_an_expired_lock_does_not_warn() {
+    let p = Project::with_yml(&format!(
+        "{BASE}experience:
+  visibility: public
+"
+    ));
+    runtime()
+        .block_on(rollout_state::acquire_lock(
+            &FileStore::new(p.state_dir("production")),
+            "dead-run",
+            1_800_000_000 - 2000,
+            600,
+            None,
+        ))
+        .unwrap();
+    let t = FakeTransport::new();
+    t.push_response(200, vec![], r#"{"visibility":"PRIVATE"}"#);
+    let outcome = p.plan(&["--env", "production"], t);
+    assert_eq!(outcome.code, 0, "{}", outcome.err);
+    assert!(!outcome.err.contains("another apply"), "{}", outcome.err);
+}
+
+// ------------------------------------------------ round 8, fix 5: where a carried value is from
+
+/// A config whose `conditionalRules` Roblox returns as null, planned through the real planner and
+/// printed by the binary.
+fn config_plan(args: &[&str]) -> Outcome {
+    let project = Project::with_yml(&project_text(
+        "configs:\n  InExperienceConfig:\n    entries: { enabled: true }\n",
+    ));
+    let transport = FakeTransport::new();
+    // The published repository, then its draft: both say the same.
+    for _ in 0..4 {
+        transport.push_json(200, json!({"entries": {}, "conditionalRules": null}));
+    }
+    let mut argv = vec!["--env", "production"];
+    argv.extend_from_slice(args);
+    project.plan(&argv, transport)
+}
+
+#[test]
+fn values_the_definition_supplied_are_printed_as_defaults_not_as_from_roblox() {
+    let result = config_plan(&[]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .out
+            .contains("            conditionalRules.rules: {}  (default)\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result
+            .out
+            .contains("            conditionalRules.rulesOrder: []  (default)\n"),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("(from Roblox)"), "{}", result.out);
+}
+
+#[test]
+fn the_json_of_a_plan_says_default_for_those_values() {
+    let result = config_plan(&["--json"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let config = value["resources"]
+        .as_array()
+        .and_then(|all| {
+            all.iter()
+                .find(|r| r["address"] == "configs.InExperienceConfig")
+        })
+        .unwrap_or_else(|| panic!("no config resource: {value}"));
+    let sent = config["changes"][0]["sentWith"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no sentWith: {value}"));
+    assert_eq!(sent.len(), 2, "{value}");
+    assert!(
+        sent.iter().all(|entry| entry["from"] == "default"),
+        "{value}"
+    );
+}
+
+#[test]
+fn a_carried_value_longer_than_eighty_characters_is_printed_whole() {
+    let project = Project::with_yml(&project_text(
+        "configs:\n  InExperienceConfig:\n    entries: { enabled: true }\n",
+    ));
+    let transport = FakeTransport::new();
+    let long = "x".repeat(200);
+    let body = json!({"entries": {}, "conditionalRules": {"rules": {"r": {"note": long}}, "rulesOrder": ["r"]}});
+    for _ in 0..4 {
+        transport.push_json(200, body.clone());
+    }
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.out.contains(&long), "{}", result.out);
+    assert!(!result.out.contains('\u{2026}'), "{}", result.out);
+}
+
+#[test]
+fn a_changed_value_that_is_cut_says_so_on_its_line() {
+    // `categories` is a JSON property of an event; both sides are long.
+    let project = Project::with_yml(&project_text(
+        "configs:\n  InExperienceConfig:\n    entries: { enabled: true }\n",
+    ));
+    let transport = FakeTransport::new();
+    let long = "y".repeat(200);
+    for _ in 0..4 {
+        transport.push_json(
+            200,
+            json!({"entries": {"old": long}, "conditionalRules": null}),
+        );
+    }
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let line = result
+        .out
+        .lines()
+        .find(|line| line.starts_with("    entries:"))
+        .unwrap();
+    assert!(line.contains('\u{2026}'), "{line}");
+    assert!(
+        line.ends_with("\u{2026} (cut; rollout plan --json has all of it)"),
+        "{line}"
+    );
+    // The JSON has all of it.
+    let (json_project, transport) = (
+        Project::with_yml(&project_text(
+            "configs:\n  InExperienceConfig:\n    entries: { enabled: true }\n",
+        )),
+        FakeTransport::new(),
+    );
+    for _ in 0..4 {
+        transport.push_json(
+            200,
+            json!({"entries": {"old": long}, "conditionalRules": null}),
+        );
+    }
+    let as_json = json_project.plan(&["--env", "production", "--json"], transport);
+    assert!(as_json.out.contains(&long), "{}", as_json.out);
+}
+
+// -------------------------------------------------------- ad campaigns
+
+/// A campaign that spends in two ways: its budget, and the credit it reloads by itself.
+const CAMPAIGN: &str = "\
+adCampaigns:
+  summer:
+    name: Summer Sale
+    objective: plays
+    paymentType: creditCard
+    budget:
+      type: daily
+      amountMicros: \"5000000\"
+    schedule:
+      startTime: \"2027-01-01T00:00:00Z\"
+      durationInDays: 7
+    autoReloadAdCreditEnabled: true
+    creativeAssetIds: [\"111\"]
+";
+
+#[test]
+fn the_plan_of_a_campaign_create_says_every_money_property_and_ends_with_the_count() {
+    let project = Project::with_yml(&project_text(CAMPAIGN));
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    // A create reads nothing from Roblox.
+    assert!(result.requests().is_empty());
+    let out = &result.out;
+    assert!(
+        out.starts_with(
+            "rollout plan: production (universe 100)\n\n+ adCampaigns.summer (create)\n"
+        ),
+        "{out}"
+    );
+    for line in [
+        "    name: \"Summer Sale\"\n",
+        "    objective: plays\n",
+        "    paymentType: creditCard\n",
+        "    budget.type: daily\n",
+        "    budget.amountMicros: \"5000000\"\n",
+        "    schedule.durationInDays: 7\n",
+        "    autoReloadAdCreditEnabled: true\n",
+        "    creativeAssetIds: [\"111\"]\n",
+    ] {
+        assert!(out.contains(line), "{line:?} not in {out}");
+    }
+    // One line for each money property the create carries, with its value, and no other.
+    let spends: Vec<&str> = out
+        .lines()
+        .filter(|line| line.contains("spends money:"))
+        .collect();
+    assert_eq!(
+        spends,
+        [
+            "    spends money: budget.amountMicros \"5000000\"",
+            "    spends money: autoReloadAdCreditEnabled true"
+        ]
+    );
+    // What Roblox's document says of the budget is under it, and the plan ends with the count.
+    assert!(
+        out.contains("caution: Roblox's document says a budget increase"),
+        "{out}"
+    );
+    assert!(
+        out.ends_with("1 resource would commit money; rollout apply skips it unless --allow-spending is given.\n"),
+        "{out}"
+    );
+    assert_eq!(out.matches("would commit money").count(), 1);
+}
+
+#[test]
+fn the_json_of_a_campaign_create_marks_the_resource_that_spends() {
+    let project = Project::with_yml(&project_text(CAMPAIGN));
+    let result = project.plan(&["--env", "production", "--json"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let campaign = value["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(campaign["address"], "adCampaigns.summer");
+    assert_eq!(campaign["action"], "create");
+    assert_eq!(campaign["spendsMoney"], json!(true));
+    let names: Vec<&str> = campaign["changes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|c| c["name"].as_str().unwrap())
+        .collect();
+    assert!(names.contains(&"budget.amountMicros"));
+    assert_eq!(campaign["notes"], json!([]));
+}
+
+#[test]
+fn a_plan_that_commits_no_money_says_nothing_of_it() {
+    let project = Project::with_yml(&project_text("experience:\n  visibility: public\n"));
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = project.plan(&["--env", "production"], transport);
+    assert!(!result.out.contains("money"), "{}", result.out);
+}
+
+#[test]
+fn a_campaign_taken_out_of_the_project_is_planned_as_a_cancellation_with_its_caution() {
+    // The state binds a campaign that the project no longer lists. Roblox cannot delete one:
+    // the removal cancels it, and the plan says that is permanent, and that it spends nothing.
+    let project = Project::with_yml(&project_text(""));
+    project.write_state("production", &[("adCampaigns.summer", "555")]);
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    // A removal reads nothing from Roblox.
+    assert!(result.requests().is_empty());
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\n- adCampaigns.summer (remove)\n    caution: Roblox's document says cancelling a campaign is permanent: any other edit to a cancelled campaign is refused, so it cannot be undone.\n\nPlan: 1 to remove.\n"
+    );
+    assert!(!result.out.contains("money"), "{}", result.out);
+
+    let as_json = project.plan(&["--env", "production", "--json"], FakeTransport::new());
+    assert_eq!(as_json.code, 0, "{}", as_json.err);
+    let value: Value = serde_json::from_str(&as_json.out).unwrap();
+    let campaign = value["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(campaign["action"], "remove");
+    assert_eq!(
+        campaign["caution"],
+        json!(
+            "Roblox's document says cancelling a campaign is permanent: any other edit to a cancelled campaign is refused, so it cannot be undone."
+        )
+    );
+    assert!(campaign.get("spendsMoney").is_none(), "{campaign}");
+}
+
+#[test]
+fn a_creative_taken_out_of_the_project_is_planned_as_an_archive_with_its_caution() {
+    let project = Project::with_yml(&project_text(""));
+    project.write_state("production", &[("adCreatives.1234567890", "1234567890")]);
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.requests().is_empty());
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\n- adCreatives.1234567890 (remove)\n    caution: Roblox's document says archiving a creative returns 409 if an enabled ad uses the asset; pause or archive that ad first.\n\nPlan: 1 to remove.\n"
+    );
+}

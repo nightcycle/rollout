@@ -1,0 +1,27 @@
+rollout-patch:
+  reason: A live call on 2026-12-01 returned items with the fields id, universeId, name and description.
+  verified: 2026-12-01
+
+operations:
+  "GET develop/v1/universes/{universeId}/places":
+    responses:
+      "200":
+        content:
+          application/json:
+            schema: &place-list-schema
+              $ref: null
+              allOf:
+                - $ref: "#/components/schemas/Roblox.Web.WebAPI.Models.ApiPageResponse_Roblox.Api.Develop.Models.IPlaceModel_"
+                - type: object
+                  properties:
+                    data:
+                      type: array
+                      items:
+                        type: object
+                        properties:
+                          id: {type: integer}
+                          universeId: {type: integer}
+                          name: {type: string}
+                          description: {type: string}
+          text/json:
+            schema: *place-list-schema

@@ -1,0 +1,314 @@
+# Getting started
+
+This page takes you from nothing to a clean plan, then through one change. The examples use an invented experience called Harbor Run, with universe ID `5678901234`. Every ID and number below is made up.
+
+Three terms first:
+
+- A **plan** is a comparison of your project file with what Roblox holds now. It changes nothing.
+- A **label** is the name your project file gives a resource, such as `vip` for a game pass. Roblox knows the pass by a number; the label is yours.
+- **State** is rollout's record of which Roblox ID each label stands for. It is described in [State](state.md).
+
+## 1. Build rollout
+
+There are no release downloads yet. Build from source with `cargo` (Rust 1.90 or later):
+
+```
+git clone https://github.com/nightcycle/rollout
+cd rollout
+cargo build --release -p rollout
+```
+
+The binary is `target/release/rollout` (`rollout.exe` on Windows). Put it on your `PATH`, or install it:
+
+```
+cargo install --path crates/rollout
+```
+
+Check it runs:
+
+```
+rollout --version
+```
+
+## 2. Create an API key and set credentials
+
+Create an Open Cloud API key for your experience by following [Roblox's guide](https://create.roblox.com/docs/cloud/auth/api-keys). The key needs access to your experience and the scopes for the things you manage. It also needs read and write on the experience's data stores, because rollout keeps its state there by default (see [State](state.md#where-it-is-kept)). You do not have to work out the scopes by hand. Once you have a key and a project, `rollout doctor` lists them (step 4).
+
+Make a folder for your project and put the key in a file called `.env` inside it:
+
+```
+ROLLOUT_API_KEY=<your API key>
+```
+
+rollout reads `.env` from the folder you run it in, or a parent folder. A variable already set in your shell wins over `.env`. Add `.env` to your `.gitignore` now. The [authentication](authentication.md) page covers the optional cookie and what rollout prints.
+
+## 3. Import your experience
+
+`rollout import` reads an existing experience and writes a project from it. It changes none of the experience's resources: the one thing it writes to Roblox is rollout's own state, in the experience's data store, and the lock it holds while it saves that state (more on that below). In your project folder:
+
+```
+rollout import --env production --universe 5678901234
+```
+
+`--env` names the environment, which is one target experience in your project file. You pick the name. `--universe` is needed the first time, while the environment is not in `rollout.yml` yet.
+
+Output:
+
+```
+rollout import: production (universe 5678901234)
+
+experience: 4 properties
+places: 1 (start)
+passes: 1 (vip)
+products: 1 (fiftyCoins)
+badges: none
+secrets: none
+notifications: none
+events: none
+playerAttributes: none
+serverAttributes: none
+scoringConfigurations: none
+analyticsAlerts: none
+logAttributeRules: none
+thumbnails: none
+assets: none in state (Roblox cannot list these; adopt one with rollout state bind)
+configs: none named (Roblox cannot list these; name one in rollout.yml)
+languages: none
+translations: none
+translators: none
+translatorGroups: none
+translatorGroupRoles: none
+plugins: none in state (Roblox cannot list these; adopt one with rollout state bind)
+dashboards: none
+icons: none
+groupEvents: none
+
+Files: 2 downloaded
+  places.start.file -> assets/places/start/file.rbxl
+  passes.vip.icon -> assets/passes/vip/icon.png
+
+Wrote rollout.yml (14 values added) and state for production.
+```
+
+Each line is a kind of resource and what was found. `skipped` in place of `none` means rollout could not list that kind, usually because the key lacks a scope; a `Skipped:` block after the files says why. The rest of the import still goes ahead.
+
+`none in state` means Roblox has no list for that kind and rollout has no bindings to read: import reads the assets and plugins already bound in state, and cannot discover others. A config repository is known by its name, so writing that name under `configs` in `rollout.yml` is enough: the next import reads it. One that has nothing published yet is left as you wrote it.
+
+On standard error, rollout also prints a line such as `` state: data store `rollout` in universe 5678901234 ``. That is where state is kept: in a data store in your experience, so the import needs the key to be able to write there. If the key cannot, the error says to grant it read and write on the experience's data stores, or to add `state: local` to keep state in the project folder.
+
+Import leaves three things behind:
+
+**`rollout.yml`**, the project file:
+
+```yaml
+environments:
+  production:
+    universe: 5678901234
+experience:
+  visibility: public
+  active: true
+  devices:
+  - desktop
+  - mobile
+  voiceChat: false
+places:
+  start:
+    name: Harbor Run
+    maxPlayers: 24
+    file: assets/places/start/file.rbxl
+passes:
+  vip:
+    name: VIP
+    forSale: true
+    price: 499
+    icon: assets/passes/vip/icon.png
+products:
+  fiftyCoins:
+    name: 50 Coins
+    forSale: true
+    price: 25
+```
+
+On a first import, `vip` and `fiftyCoins` come from the names on Roblox, and the experience's root place is labelled `start`. Later imports preserve labels still bound in state; languages and translations always use their exact language codes. You can keep these labels. Import leaves out properties that sit at their default value. The file's every key is explained in [The project file](project-file.md).
+
+**`assets/`**, the files import downloaded: the place file and any icons. A line ending `(thumbnail copy)` means Roblox would only give a re-rendered, size-capped image, not the file that was uploaded.
+
+**The state for this environment**, in the data store `rollout` in the experience. It is not in the project folder, so there is nothing to commit and nothing here to delete. To keep state in the folder instead, put `state: local` in `rollout.yml` before the first import (`rollout init` writes a file to start from): the state is then `.rollout/state/production/`, and you must not delete it.
+
+Import more environments the same way, with `--env staging --universe <id>`. Once the project describes one environment, importing another leaves the shared sections alone: only what differs from the project goes into `environments.staging.overrides`, and its downloaded files go under `assets/staging/` (a file identical to one the project already has is not kept twice). See [Importing a second environment](project-file.md#importing-a-second-environment).
+
+Add a `branches` list to the environment so rollout can pick it from your git branch. This is optional; without it you pass `--env` each time.
+
+```yaml
+environments:
+  production:
+    universe: 5678901234
+    branches: [main]
+```
+
+## 4. Check your setup
+
+```
+rollout doctor
+```
+
+`rollout doctor` writes nothing. It makes one request with your API key to read the experience, one with the key to read the state entry in the data store, and one with the cookie if you have set one. It then prints the API key scopes your project needs, the properties that need a cookie, and whether any of your patches are stale (see [When Roblox changes](when-roblox-changes.md)). Its last line is the result:
+
+```
+Result: ok
+```
+
+It does not test which scopes your key has, apart from the state entry: if Roblox refuses the key for the data store, doctor fails and says to grant the key read and write on the experience's data stores, or to add `state: local`. For the rest it lists the scopes the project needs, so you can compare them with your key. If a read is refused for a missing scope, rollout retries with the cookie when the operation accepts it and the project allows it, and says so. Without a successful fallback, the property is skipped with the key's error, such as `HTTP 403: Scope not authorized.` Localization needs the cookie: no key can have the localization scopes Roblox's document asks for. See [Authentication](authentication.md).
+
+## 5. Plan
+
+```
+rollout plan
+```
+
+With no `--env`, rollout picks the environment whose `branches` match your current git branch. If nothing matches the branch, rollout prints which branch it looked up and which environments exist, says there is nothing to do, and exits 0. When you are not in a git repository, or the branch is detached, rollout cannot tell which environment you mean and exits 1; use `--env production`.
+
+Right after an import the plan is clean:
+
+```
+rollout plan: production (universe 5678901234)
+
+Plan: no changes.
+```
+
+That is the goal of this page: your file and Roblox agree.
+
+## 6. Change one value and plan again
+
+Open `rollout.yml` and change the VIP pass price from `499` to `599`:
+
+```yaml
+passes:
+  vip:
+    price: 599
+```
+
+```
+rollout plan
+```
+
+```
+rollout plan: production (universe 5678901234)
+
+~ passes.vip
+    price: 499 → 599
+
+Plan: 1 to update.
+```
+
+### Reading a plan
+
+| Mark | Meaning |
+|---|---|
+| `+ passes.x (create)` | The label is in your file and has no entry in state, so rollout plans a create. Kinds whose labels are Roblox names are checked live first; see [Labels](project-file.md#labels). |
+| `~ passes.x` | The resource exists. The lines under it are the properties that differ, as `live → wanted`. |
+| `-/+ thumbnails.hero (replace)` | The image changed: a new item is created and the old one removed. No built-in kind offers this now: Roblox refused the per-language thumbnail calls for the source language live on 2026-12-01, so thumbnails are read only. |
+| `~ thumbnails (order)` | The order of the labels of a kind that has an order write changed. rollout does not offer one for thumbnails: Roblox refused the source-language order write live on 2026-12-01. |
+| `- passes.x (remove)` | The label is in state but no longer in your file. What removal does depends on the kind; see [The project file](project-file.md#removing-a-resource). |
+| `? price: skipped (reason)` | rollout could not read the live value, so it did not compare it. Nothing will be written for that property, unless the item is replaced: a replacement is a new item, and gets everything your file sets. |
+
+A new file shows a note, such as `icon: passes/ship.png  (not uploaded by rollout yet)`. The other notes are `the local file changed` and `changed on Roblox since the last apply`.
+
+A property is skipped when:
+
+- the key lacks a scope and no fallback read succeeds: `? active: skipped (HTTP 403: Scope not authorized.)`;
+- the property needs a cookie to be read and you have none: `? genre: skipped (this operation only accepts a cookie; set ROBLOSECURITY)`;
+- the project says `auth: key-only` and the property needs a cookie to be read;
+- Roblox did not return the field. This is the case [When Roblox changes](when-roblox-changes.md) is about.
+
+Skips do not fail the plan, and everything else is still compared. The last line counts them: `Plan: no changes. 1 property skipped.`
+
+A change may carry a line that begins `in doubt:`. It marks a write that Roblox's document or live calls give a reason to think will be refused. Some remain untried. A write Roblox was seen to refuse is not offered at all (the source-language icon and thumbnail calls, refused live on 2026-12-01), so a line like this is about a write that may be refused, not one known to be. The README's table lists every such property.
+
+A change may also carry a line that begins `caution:`. It is a sentence from Roblox's document about what else the change does: changing a private server price cancels every subscription, deleting a secret is permanent. Nothing is in doubt there; rollout tells you before you apply.
+
+A line that begins `sent with it:` is followed by one line for every other property the same call sends, with its value and where the value comes from: nothing after it for a value your file sets, `(from Roblox)` for one rollout read, `(default)` for the definition's default, and `(sealed, from $NAME)` for a secret's value, never its content. Turning paid access on sends the price too; a whole-item update such as a scoring configuration's sends every weight it has. A property in doubt says so under its line. `rollout plan --json` has the same list as `sentWith` on each change. If one of them could not be read, the change is skipped, and the reason says which.
+
+Two more skips say that a change cannot happen at all: `<property> can only be set when the item is created`, and `rollout cannot write <property>`. Neither counts as a change.
+
+A create is also skipped when it would lack a field Roblox requires. The reason names the property to set when rollout knows it, for example `Roblox requires name: set passes.vip.name`. The missing fields come from the pinned spec with patches applied.
+
+Warnings print on standard error after the plan, one per line, starting `warning: `. They name the resource, the field and what was found. When there are warnings, the plan ends with a hint to run `rollout patch new`.
+
+Useful flags: `--env <name>` chooses the environment, `--json` prints the plan as JSON on standard output, and `--detailed-exitcode` makes the exit code 2 when the plan has changes, or when it holds back a create that an earlier run started and never recorded (see [State](state.md#rollout-state-bind-and-rollout-state-unbind); the default is 0). `--project <dir>` points at a project folder other than the current one.
+
+Exit 2 means only that `plan --detailed-exitcode` found changes, or a create an earlier run started that is still to be settled. A command used wrongly, such as an unknown flag or a missing argument, exits 64. A command that runs and fails exits 1.
+
+A mistake in your file, such as a misspelled property, stops the plan before it reads the managed resources. State is kept in a data store by default, so it may already have been read from Roblox:
+
+```
+error: passes.vip.pric: unknown property; did you mean `price`?
+```
+
+## 7. Apply
+
+`rollout apply` makes Roblox match your file.
+
+**What has been tested.** The first live writes ran under supervision in one sandbox experience on 2026-12-01. The [coverage table](../../README.md#what-rollout-implements-today) marks completed write/read-back round trips as `verified`; everything else remains `documented` or `probed`. Some writes were refused, including the source-language icon and thumbnail calls; see the [verification report](../09-verification.md#first-live-writes-on-2026-12-01). State in a data store ran for one job at a time, and with two and three applies started at the same moment, where the lock let exactly one through each time. Run one job at a time, try your changes on a sandbox experience before using a live game, and run `rollout plan` afterwards to check the result.
+
+```
+rollout apply
+```
+
+Apply makes the same plan, prints it, and asks:
+
+```
+rollout plan: production (universe 5678901234)
+
+~ passes.vip
+    price: 499 → 599
+
+Plan: 1 to update.
+Apply these changes to production (universe 5678901234)? Type "yes" to continue: 
+```
+
+Only `yes`, in lower case, continues. Anything else, including an empty answer, prints `Cancelled. Nothing was changed.` and exits 1. Apply carries out the plan it printed, not a fresh one. The question is asked only when standard input is a terminal. In a script or a CI job without `--yes`, apply prints the plan and `Not applying: there is no terminal to ask. Run again with --yes to apply this plan without asking.`, and exits 1 without writing anything.
+
+After the changes, it prints a report:
+
+```
+passes.vip: updated
+    wrote: price
+Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.
+```
+
+### Reading the report
+
+Each resource that changed gets a line with its outcome: `created` or `replaced` (with the new ID), `updated`, `removed`, `skipped` or `failed`. Under it:
+
+- `wrote:` lists the properties rollout sent.
+- `unconfirmed:` marks a property that was sent, but whose live value still differed or could not be read back. Run `rollout plan` to see what differs. When it says `Roblox stored <value>, not what was written`, Roblox keeps the value in its own form: write that form in `rollout.yml` and the difference goes away.
+- `skipped:` marks something rollout chose not to do, with the reason.
+- `error:` gives the reason for a failure.
+
+An order write gets its own line, such as `thumbnails: order written` or `thumbnails: order failed`; the source-language thumbnail order write was refused live on 2026-12-01. The completed apply exits 1 if any resource or order write failed, or if the plan held back a create that an earlier run started and never recorded (a lost lock or a killed run leaves one; see [State](state.md#rollout-state-bind-and-rollout-state-unbind)), and 0 otherwise. In that second case the report ends with the line `N create(s) started by an earlier run need settling: see above.`, where `N` is how many addresses wait, and a plan with nothing else in it prints that line and exits 1 as well. Other skips and unconfirmed items do not make it 1.
+
+Before sending each write, apply checks the built body for required fields, including fields inside a JSON value. A call that lacks one is not sent and the resource fails, for example `not sent: Roblox requires filter/1/values`. A response with HTTP 200 can also be a failed write: when the definition names a failure field, rollout checks it. Translations use `failedOperations` for this.
+
+### Flags
+
+| Flag | What it does |
+|---|---|
+| `--yes` | Skip the question. Needed in scripts and CI, where there is no terminal to ask. |
+| `--publish` | Include changed place files. Without it, a changed place file is skipped with `file - needs --publish`. A published place file becomes the live version of that place. |
+| `--allow-purchases` | Allow creates marked as potentially costing Robux: badges and assets. Both built-in definitions request a cost of zero; the flag does not enable a paid upload. Without it, the create is skipped with `creating this can cost Robux; pass --allow-purchases`. |
+| `--allow-spending` | Allow writes that commit real money: creating an ad campaign, and changing its budget or its automatic reload of credit. Without it, each is skipped with `this spends money; pass --allow-spending`, and the plan lists every amount under `spends money:`. Independent of `--allow-purchases`. |
+| `--json` | Print one JSON object on standard output, and the readable report on standard error. Needs `--yes`. |
+| `--universe <id>` | Stop with an error if the chosen environment's universe is not this one. A guard against applying to the wrong experience. |
+| `--env`, `--project` | As for `plan`. |
+
+rollout uses a lock to reject another apply with `another apply holds the lock`. With state in a data store, two and three applies started at the same moment were tried live on 2026-12-01, and the lock let exactly one through each time. Faults are still known that need other timings, such as a machine that sleeps past its lease; run one job at a time. If a run is dead, see `rollout state unlock` in [State](state.md).
+
+If apply stops partway, some changes may already be made. Run `rollout plan` to see where things stand.
+
+## Where next
+
+- [The project file](project-file.md) for everything you can write in `rollout.yml`.
+- [Authentication](authentication.md) if `rollout doctor` says you need a cookie.
+- [When Roblox changes](when-roblox-changes.md) when a plan skips a property you expected to compare.
+- [State](state.md) for `rollout outputs`, which gives your game scripts the Roblox IDs.

@@ -1,0 +1,27 @@
+rollout-patch:
+  reason: >-
+    The document's words require title, subtitle, startTime and endTime on create,
+    but its schema does not mark them required. CreateGameEventRequest describes
+    title as "Event title. Clients must provide a non-empty value."
+    and subtitle as "Event subtitle. Clients must provide a non-empty value."
+    It describes startTime as "Event start time. Clients must provide a timestamp such as
+    `yyyy-MM-ddTHH:mm:ss.fffzzz` or `yyyy-MM-ddTHH:mm:ss.fffZ`."
+    and endTime as "Event end time. Clients must provide a timestamp such as
+    `yyyy-MM-ddTHH:mm:ss.fffzzz` or `yyyy-MM-ddTHH:mm:ss.fffZ`, and it must be after
+    VirtualEventsApi.Models.V3.Request.CreateGameEventRequest.StartTime."
+    This corrects the create request from the document itself, not from a live call.
+    Required records presence only, not non-empty values or timestamp validation.
+
+operations:
+  "POST apis/virtual-events/v3/universes/{universeId}/game-events":
+    requestBody:
+      content:
+        application/json-patch+json:
+          schema: &event-create-required
+            required: [title, subtitle, startTime, endTime]
+        application/json:
+          schema: *event-create-required
+        text/json:
+          schema: *event-create-required
+        application/*+json:
+          schema: *event-create-required

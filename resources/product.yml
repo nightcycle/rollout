@@ -1,0 +1,78 @@
+# A developer product sold in the experience.
+# The format is documented in docs/13-resource-definitions.md.
+kind: product
+section: products
+parent: experience
+
+label:
+  from: main:/name
+
+list:
+  op: GET apis/developer-products/v2/universes/{universeId}/developer-products/creator
+  params: { universeId: $experience.id }
+  items: /developerProducts
+  id: /productId
+  page: { param: pageToken, next: /nextPageToken }
+
+read:
+  main:
+    op: GET apis/developer-products/v2/universes/{universeId}/developer-products/{productId}/creator
+    params: { universeId: $experience.id, productId: $id }
+
+create:
+  op: POST apis/developer-products/v2/universes/{universeId}/developer-products
+  params: { universeId: $experience.id }
+  body: multipart
+  id: /productId
+
+update:
+  main:
+    op: PATCH apis/developer-products/v2/universes/{universeId}/developer-products/{productId}
+    params: { universeId: $experience.id, productId: $id }
+    body: multipart
+
+# Removal takes the product off sale; Roblox cannot delete a developer product.
+remove: { set: { forSale: false } }
+
+properties:
+  name:
+    verified: verified
+    type: string
+    read: main:/name
+    write: [create:/name, main:/name]
+  description:
+    verified: verified
+    type: string
+    read: main:/description
+    write: [create:/description, main:/description]
+    default: ""
+  forSale:
+    verified: verified
+    type: boolean
+    read: main:/isForSale
+    write: [create:/isForSale, main:/isForSale]
+  price:
+    verified: verified
+    type: integer
+    read: main:/priceInformation/defaultPriceInRobux
+    write: [create:/price, main:/price]
+  regionalPricing:
+    type: boolean
+    read: main:/isManagedPricingEnabled
+    write: [create:/isManagedPricingEnabled, main:/isManagedPricingEnabled]
+  icon:
+    verified: verified
+    type: file
+    read: main:/iconImageAssetId
+    write: [create:/imageFile, main:/imageFile]
+    extension: png
+    import:
+      - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
+        params: { assetId: $value }
+        location: /location
+      - op: GET thumbnails/v1/developer-products/icons
+        params: { developerProductIds: $id, size: 420x420, format: Png }
+        location: /data/0/imageUrl
+        lossy: true
+        # Labelled cookie-only in the spec; answered without credentials on 2026-12-01.
+        anonymous: true

@@ -1,0 +1,50 @@
+# A notification string an experience can send to players.
+# The format is documented in docs/13-resource-definitions.md.
+kind: notification
+section: notifications
+parent: experience
+
+label:
+  from: main:/name
+
+list:
+  op: GET apis/notifications/v1/developer-configuration/experience-notifications-list
+  params: { UniverseId: $experience.id, Count: 100 }
+  items: /notificationStringConfigs
+  id: /id
+  page: { param: Cursor, next: /nextPageCursor }
+
+read:
+  main:
+    op: GET apis/notifications/v1/developer-configuration/experience-notification
+    params: { Id: $id }
+
+create:
+  op: POST apis/notifications/v1/developer-configuration/create-notification
+  body: json
+  id: /id
+  fixed: { /universeId: { value: $experience.id, type: integer } }  # an integer in the spec
+
+update:
+  main:
+    op: POST apis/notifications/v1/developer-configuration/update-notification
+    body: json
+    fixed: { /id: $id }
+
+# Roblox archives a notification instead of deleting it.
+remove:
+  op: POST apis/notifications/v1/developer-configuration/archive-notification
+  body: json
+  fixed: { /id: $id }
+
+properties:
+  name:
+    verified: verified
+    type: string
+    read: main:/name
+    write: [create:/name, main:/name]
+  content:
+    verified: verified
+    type: string
+    read: main:/content
+    write: [create:/content, main:/content]

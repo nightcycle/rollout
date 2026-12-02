@@ -1,0 +1,860 @@
+//! Runs a definition's `list` and `read` calls and collects what they return.
+//!
+//! Everything here is read-only: it only issues `GET`-style operations named by a definition.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+
+use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
+use rollout_http::{Clock, Transport};
+use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
+use rollout_resources::{
+    ContextValues, Definition, FreshValue, ListDef, ParamContext, PropertyDef, ReadRef, SourceDef,
+    Sources, context_sources, list_filters_resolve, list_item_matches, read_failure,
+    resolve_context, resolve_params, resolve_pointer,
+};
+use serde_json::{Map, Value, json};
+
+/// The most pages `list_items` follows before it gives up.
+const MAX_PAGES: usize = 1_000;
+
+/// An error from the engine.
+#[derive(Debug, Clone, PartialEq, thiserror::Error)]
+pub enum EngineError {
+    /// A definition or project problem the user must fix. `location` is like "passes.vip.price".
+    #[error("{location}: {message}")]
+    Invalid { location: String, message: String },
+    /// A list call failed. Listing cannot be partial.
+    #[error("could not list {kind}: {message}")]
+    List { kind: String, message: String },
+    /// A file could not be read.
+    #[error("{path}: {message}")]
+    File { path: String, message: String },
+    /// The state store failed: a lock, a save or a conflict.
+    #[error("state: {message}")]
+    State { message: String },
+    /// Someone else holds the state lock.
+    #[error("state is locked by {holder} (until {expires_at})")]
+    Locked { holder: String, expires_at: u64 },
+    /// The state lock record is damaged: only a person can say whether another run holds it.
+    #[error("the state lock record is damaged")]
+    LockDamaged,
+    /// The command line asked for something that cannot be done, such as `--rewrite` naming an item
+    /// that does not exist. A usage error, not a failure of the run.
+    #[error("{message}")]
+    Usage { message: String },
+}
+
+/// Values the `$experience.id` and `$parent.id` expressions stand for.
+#[derive(Debug, Clone, Copy)]
+pub struct ReadContext<'a> {
+    pub experience_id: &'a str,
+    pub parent_id: Option<&'a str>,
+}
+
+/// What reading a kind's context values came to: the values, and the responses of the sources
+/// they were read from, which a property that reads the same source reuses instead of calling it
+/// again. See "Context values" in `docs/13`.
+///
+/// It also carries the kind's shared sources (see `SharedSources`). Whoever holds one value of
+/// this type for a kind, and passes it to every item's read, gets each shared source called once.
+/// A clone shares them; a value built with `ContextRead::default()` starts with none.
+#[derive(Debug, Clone, Default)]
+pub struct ContextRead {
+    pub values: ContextValues,
+    pub sources: Sources,
+    pub shared: SharedSources,
+}
+
+/// The responses of a kind's shared sources: those under `read` whose `params` do not use `$id`,
+/// in a kind that is not a singleton. They answer the same for every item, so the first item that
+/// needs one calls it and the others take its response, a failure included, with the HTTP status
+/// of a failure. See "Sources" in `docs/13`.
+///
+/// It lives as long as the `ContextRead` it is part of, which is the kind's `ContextCache` in a
+/// plan and in an apply, and the one `ContextRead` made for the kind in an import or a check. The
+/// read that confirms a write is given a `ContextRead` with an empty one, so it calls again.
+#[derive(Debug, Clone, Default)]
+pub struct SharedSources {
+    inner: Arc<Mutex<SharedEntries>>,
+}
+
+#[derive(Debug, Default)]
+struct SharedEntries {
+    sources: Sources,
+    statuses: Vec<(String, u16)>,
+}
+
+impl SharedSources {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    fn entries(&self) -> MutexGuard<'_, SharedEntries> {
+        // A panic elsewhere cannot leave a half-written entry: each is inserted whole.
+        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Copy what was recorded under `name` into `sources`, and the status of its failure into
+    /// `statuses`. False when nothing was recorded.
+    fn serve(&self, name: &str, sources: &mut Sources, statuses: &mut Vec<(String, u16)>) -> bool {
+        let entries = self.entries();
+        if !sources.copy_entry(&entries.sources, name) {
+            return false;
+        }
+        statuses.extend(entries.statuses.iter().filter(|(n, _)| n == name).cloned());
+        true
+    }
+
+    /// Record what `sources` holds under `name`, with the status of its failure, if any.
+    fn store(&self, name: &str, sources: &Sources, status: Option<u16>) {
+        let mut entries = self.entries();
+        if entries.sources.copy_entry(sources, name) {
+            entries.statuses.retain(|(n, _)| n != name);
+            if let Some(status) = status {
+                entries.statuses.push((name.to_owned(), status));
+            }
+        }
+    }
+}
+
+/// A kind's context, read the first time something needs it and then kept.
+#[derive(Debug, Default)]
+pub struct ContextCache {
+    read: Option<ContextRead>,
+    shared: SharedSources,
+    /// `retry_failed` has run.
+    retried: bool,
+}
+
+impl ContextCache {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// The context, reading it on the first call. See `read_context_full` for `id`.
+    pub async fn get<T: Transport, C: Clock>(
+        &mut self,
+        client: &Client<T, C>,
+        definition: &Definition,
+        id: Option<&str>,
+        context: &ReadContext<'_>,
+        warnings: &mut Warnings,
+    ) -> &ContextRead {
+        if self.read.is_none() {
+            let mut read = read_context_full(client, definition, id, context, warnings).await;
+            read.shared = self.shared.clone();
+            self.read = Some(read);
+        }
+        let shared = self.shared.clone();
+        self.read.get_or_insert_with(|| ContextRead {
+            shared,
+            ..ContextRead::default()
+        })
+    }
+
+    /// A cache that already holds these values, as if they had been read. Their sources are not
+    /// kept, so a read that wants a source calls it afresh.
+    pub fn seeded(values: ContextValues) -> Self {
+        let shared = SharedSources::new();
+        Self {
+            read: Some(ContextRead {
+                values,
+                sources: Sources::new(),
+                shared: shared.clone(),
+            }),
+            shared,
+            retried: false,
+        }
+    }
+
+    /// The values read so far, when they were read and at least one of them could be. Each value
+    /// stands on its own: one that could not be read is in the result as an error, beside the ones
+    /// that could, and is read again by `retry_failed`.
+    pub fn values(&self) -> Option<ContextValues> {
+        let read = self.read.as_ref()?;
+        read.values
+            .iter()
+            .any(|(_, value)| value.is_ok())
+            .then(|| read.values.clone())
+    }
+
+    /// Read the sources again, once, for the values that could not be read, and take from that
+    /// read only those values. A value that was read is kept as it was, whatever the sources say
+    /// now: an apply that changes what a value is read from must not retarget its later calls.
+    pub async fn retry_failed<T: Transport, C: Clock>(
+        &mut self,
+        client: &Client<T, C>,
+        definition: &Definition,
+        id: Option<&str>,
+        context: &ReadContext<'_>,
+        warnings: &mut Warnings,
+    ) {
+        if self.retried {
+            return;
+        }
+        self.retried = true;
+        let failed = self
+            .read
+            .as_ref()
+            .is_some_and(|read| read.values.iter().any(|(_, value)| value.is_err()));
+        if !failed {
+            return;
+        }
+        let again = read_context_full(client, definition, id, context, warnings).await;
+        if let Some(read) = self.read.as_mut() {
+            for (name, value) in &mut read.values {
+                if value.is_err()
+                    && let Some((_, fresh)) = again.values.iter().find(|(n, _)| n == name)
+                {
+                    *value = fresh.clone();
+                }
+            }
+        }
+    }
+
+    /// For a read that needs no context value: no values, and the kind's shared sources.
+    pub fn without_context(&self) -> ContextRead {
+        ContextRead {
+            shared: self.shared.clone(),
+            ..ContextRead::default()
+        }
+    }
+}
+
+/// One existing item found by a list call.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LiveItem {
+    pub id: String,
+    pub item: Value,
+}
+
+/// What reading `item` came to for one resource. A kind Roblox can list but cannot read one at
+/// a time has its properties read from the list.
+#[derive(Debug, Clone, PartialEq)]
+pub enum ItemRead {
+    /// None of the properties wanted reads from `item`.
+    NotNeeded,
+    Found(Value),
+    /// The list failed, or no longer has the resource. The text says which.
+    Missing(String),
+}
+
+impl ItemRead {
+    /// Find one resource in the result of listing its kind.
+    pub fn from_list(listed: &Result<Vec<LiveItem>, String>, id: &str) -> Self {
+        match listed {
+            Ok(items) => match items.iter().find(|i| i.id == id) {
+                Some(found) => ItemRead::Found(found.item.clone()),
+                None => ItemRead::Missing("Roblox's list no longer has it".to_owned()),
+            },
+            Err(reason) => ItemRead::Missing(reason.clone()),
+        }
+    }
+
+    /// The item, to hand to `read_sources`.
+    pub fn value(&self) -> Option<&Value> {
+        match self {
+            ItemRead::Found(item) => Some(item),
+            _ => None,
+        }
+    }
+
+    /// Record why `item` could not be read, so a skipped property can say so.
+    pub fn note_failure(&self, sources: &mut Sources) {
+        if let ItemRead::Missing(reason) = self {
+            sources.insert_failure("item", reason);
+        }
+    }
+}
+
+fn failure_reason(error: &ClientError) -> String {
+    match error {
+        ClientError::NeedsCredential { reason, .. } => reason.clone(),
+        ClientError::Http {
+            status, message, ..
+        } => format!("HTTP {status}: {message}"),
+        other => other.to_string(),
+    }
+}
+
+fn auth_for(anonymous: bool) -> CallOptions {
+    CallOptions {
+        auth: if anonymous {
+            AuthOverride::Anonymous
+        } else {
+            AuthOverride::Auto
+        },
+        ..CallOptions::default()
+    }
+}
+
+/// Call the sources this kind's context values read from, and resolve the values.
+/// `id` is the resource's ID for a singleton and `None` for a kind with a list.
+pub async fn read_context<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    id: Option<&str>,
+    context: &ReadContext<'_>,
+    warnings: &mut Warnings,
+) -> ContextValues {
+    read_context_full(client, definition, id, context, warnings)
+        .await
+        .values
+}
+
+/// As `read_context`, and keeps what the sources returned.
+pub async fn read_context_full<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    id: Option<&str>,
+    context: &ReadContext<'_>,
+    warnings: &mut Warnings,
+) -> ContextRead {
+    if definition.context.is_empty() {
+        return ContextRead::default();
+    }
+    let param_context = ParamContext {
+        id,
+        experience_id: Some(context.experience_id),
+        parent_id: context.parent_id,
+        ..ParamContext::default()
+    };
+    let mut sources = Sources::new();
+    for name in context_sources(definition) {
+        call_source(
+            client,
+            definition,
+            &name,
+            &param_context,
+            &mut sources,
+            warnings,
+        )
+        .await;
+    }
+    let values = resolve_context(definition, &sources, warnings);
+    ContextRead {
+        values,
+        sources,
+        shared: SharedSources::new(),
+    }
+}
+
+/// Every existing item of a kind, following pages until the cursor is absent or empty. Stops with
+/// an error after 1,000 pages, or when a cursor comes back and the list has not come round through
+/// an empty page (see [`list_read`]).
+pub async fn list_items<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    context: &ReadContext<'_>,
+    ctx: &ContextRead,
+    warnings: &mut Warnings,
+) -> Result<Vec<LiveItem>, EngineError> {
+    list_read(client, definition, context, ctx, warnings)
+        .await
+        .map(|read| read.items)
+}
+
+/// As [`list_items`], for a caller that concludes an item does not exist when it is not listed. A
+/// row of the kind whose ID could not be read might be that item, so such a list is a failed list.
+/// (A page with no list field is still no items: Roblox leaves an empty list out.)
+pub async fn list_items_whole<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    context: &ReadContext<'_>,
+    ctx: &ContextRead,
+    warnings: &mut Warnings,
+) -> Result<Vec<LiveItem>, EngineError> {
+    let read = list_read(client, definition, context, ctx, warnings).await?;
+    if !read.items_whole {
+        return Err(EngineError::List {
+            kind: definition.kind.clone(),
+            message: "a row of the list had no usable ID, so the list could not be read in full"
+                .to_owned(),
+        });
+    }
+    Ok(read.items)
+}
+
+/// What listing a kind came to, with what is needed to tell whether an item is really absent.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ListRead {
+    /// The items of the kind: rows that pass the list's `where` and `except` and have a readable
+    /// ID, as `list_items` gives them.
+    pub items: Vec<LiveItem>,
+    /// The ID of every row as Roblox returned it, before any filter, in order. A row whose ID
+    /// could not be read is not here, and makes `complete` false.
+    pub row_ids: Vec<String>,
+    /// Every page had its list field, as a list, and every row's ID could be read. Only then does
+    /// an ID missing from `row_ids` mean the item is not on Roblox.
+    pub complete: bool,
+    /// Every row that passes the list's filters had a usable ID. A row that is not one of the
+    /// kind's does not count against it, and neither does a page with no list field (Roblox
+    /// leaves an empty list out).
+    pub items_whole: bool,
+}
+
+impl ListRead {
+    /// The list shows the item is gone: it was read in full, and no row has the ID, filtered or
+    /// not.
+    pub fn shows_absent(&self, id: &str) -> bool {
+        self.complete && !self.row_ids.iter().any(|row| row == id)
+    }
+}
+
+/// What a page cursor that comes back says when the list is not at its end: the page brought rows
+/// not listed before, so the list goes on without end. No cursor text: Roblox chose it.
+const CURSOR_BROUGHT_ROWS: &str =
+    "the page cursor came back with rows not listed before; the list does not end";
+/// What a page cursor that comes back says when it brought nothing new and no page of the way round
+/// was empty: a server that ignores the cursor and answers with a page it already gave.
+const CURSOR_NEVER_EMPTY: &str = "the page cursor came back with nothing new and the list never reached an empty page; it does not end";
+
+/// What identifies a row among the rows of one read: its ID and the values it has at the list's
+/// `where` and `except` pointers. Two rows of one list can share an ID and still be two rows (a
+/// user and a group among the translators), and those pointers are what tell them apart. Any other
+/// field can change between two pages of one read, and the row is still the one already listed. A
+/// row with no usable ID is compared whole.
+fn row_identity(list: &ListDef, row: &Value, context: &str) -> String {
+    let id = Reader::new(row, context.to_owned(), &mut Warnings::new()).id(&list.id);
+    match id {
+        Lookup::Known(id) => {
+            let at_pointers: Vec<&Value> = list
+                .filters
+                .iter()
+                .chain(list.except.iter())
+                .map(|(pointer, _)| row.pointer(pointer).unwrap_or(&Value::Null))
+                .collect();
+            format!("id:{}", json!([id, at_pointers]))
+        }
+        _ => format!("row:{row}"),
+    }
+}
+
+/// As [`list_items`], and also what the unfiltered rows were and whether the read was complete.
+///
+/// A list ends at a missing, null or empty cursor. It also ends at a cursor that was already used
+/// or returned in this read, but only if nothing new came with it and the pages since that cursor
+/// was first followed include one with no rows: the list came round through its end. That is the
+/// end actually seen live for Roblox's list of secrets. A server that ignores the cursor and
+/// answers with a page it already gave comes round without an empty page, and calling its list whole
+/// would be calling a short list whole, so that is a loop and the list fails.
+pub async fn list_read<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    context: &ReadContext<'_>,
+    ctx: &ContextRead,
+    warnings: &mut Warnings,
+) -> Result<ListRead, EngineError> {
+    let kind = definition.kind.clone();
+    let list_error = |message: String| EngineError::List {
+        kind: kind.clone(),
+        message,
+    };
+    let Some(list) = &definition.list else {
+        return Err(EngineError::Invalid {
+            location: format!("{kind}.list"),
+            message: "the definition has no list call".to_owned(),
+        });
+    };
+    let param_context = ParamContext {
+        experience_id: Some(context.experience_id),
+        parent_id: context.parent_id,
+        context: &ctx.values,
+        ..ParamContext::default()
+    };
+    let base = resolve_params(&list.params, &param_context).map_err(list_error)?;
+    let items_pointer = resolve_pointer(&list.items, &ctx.values).map_err(list_error)?;
+    // A filter that names a context value that cannot be read cannot be applied, so the list fails:
+    // no item is taken to pass or to fail it.
+    list_filters_resolve(list, &ctx.values).map_err(list_error)?;
+    let options = auth_for(list.anonymous);
+    let read_context = format!("list {kind}");
+
+    let mut items = Vec::new();
+    let mut row_ids: Vec<String> = Vec::new();
+    let mut complete = true;
+    let mut items_whole = true;
+    let mut seen_cursors: BTreeSet<String> = BTreeSet::new();
+    // For each cursor, how many pages had been read when it was first followed: the page it asked
+    // for is the one at that number. With `page_was_empty`, this says whether the way round to a
+    // cursor that comes back passed through an empty page.
+    let mut followed_at: BTreeMap<String, usize> = BTreeMap::new();
+    // Whether each page read so far had no rows (a missing list field counts: Roblox leaves an
+    // empty list out).
+    let mut page_was_empty: Vec<bool> = Vec::new();
+    // What identifies every row so far (see `row_identity`), so that a row returned a second time
+    // is not listed twice and a page of rows already listed is known to have brought nothing new.
+    let mut seen_rows: BTreeSet<String> = BTreeSet::new();
+    let mut cursor: Option<String> = None;
+    for _ in 0..MAX_PAGES {
+        let mut params: Map<String, Value> = base.clone();
+        if let (Some(page), Some(cursor)) = (&list.page, &cursor) {
+            params.insert(page.param.clone(), Value::String(cursor.clone()));
+        }
+        let outcome = client
+            .call(&list.op, &params, CallBody::None, &options)
+            .await
+            .map_err(|e| list_error(failure_reason(&e)))?;
+        warnings.extend(outcome.warnings);
+        let Some(body) = outcome.json else {
+            return Err(list_error("the response was not JSON".to_owned()));
+        };
+
+        let array = Reader::new(&body, read_context.clone(), warnings).array(&items_pointer);
+        // Whether this page listed a row that was not already listed.
+        let mut page_brought_something = false;
+        page_was_empty.push(!matches!(&array, Lookup::Known(rows) if !rows.is_empty()));
+        match array {
+            Lookup::Known(array) => {
+                for item in array {
+                    if !seen_rows.insert(row_identity(list, item, &read_context)) {
+                        // The same row again: it is the item already listed.
+                        continue;
+                    }
+                    page_brought_something = true;
+                    let passes = list_item_matches(list, item, &ctx.values).map_err(list_error)?;
+                    // A row that is not one of the kind's is read quietly: it matters only for
+                    // knowing whether the list shows an item to be gone.
+                    let mut scratch = Warnings::new();
+                    let sink = if passes { &mut *warnings } else { &mut scratch };
+                    let id = Reader::new(item, read_context.clone(), sink).id(&list.id);
+                    match id {
+                        Lookup::Known(id) => {
+                            row_ids.push(id.clone());
+                            if passes {
+                                items.push(LiveItem {
+                                    id,
+                                    item: item.clone(),
+                                });
+                            }
+                        }
+                        _ => {
+                            // Whether the row is the item asked about is not known.
+                            complete = false;
+                            if passes {
+                                items_whole = false;
+                                warnings.push(Warning {
+                                    context: read_context.clone(),
+                                    pointer: list.id.clone(),
+                                    expected: "an item ID".to_owned(),
+                                    found: "no usable ID; the item was skipped".to_owned(),
+                                });
+                            }
+                        }
+                    }
+                }
+            }
+            // A missing list field reads as no items, and proves nothing about any item.
+            Lookup::Absent => complete = false,
+            Lookup::Unknown => {
+                return Err(list_error(format!(
+                    "`{}` in the response is not a list",
+                    list.items
+                )));
+            }
+        }
+
+        let Some(page) = &list.page else {
+            return Ok(ListRead {
+                items,
+                row_ids,
+                complete,
+                items_whole,
+            });
+        };
+        // A missing or null cursor, or an empty one, is the end. A cursor of any other type is a
+        // page that cannot be followed: ending the list there would report a short list as whole.
+        let next = match body.pointer(&page.next) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) if text.is_empty() => None,
+            Some(Value::String(text)) => Some(text.clone()),
+            Some(other) => {
+                let mut found = other.to_string();
+                if found.chars().count() > 60 {
+                    found = found.chars().take(60).collect::<String>() + "...";
+                }
+                return Err(list_error(format!(
+                    "the next-page cursor could not be read ({found} at `{}` is not text)",
+                    page.next
+                )));
+            }
+        };
+        let Some(next) = next else {
+            return Ok(ListRead {
+                items,
+                row_ids,
+                complete,
+                items_whole,
+            });
+        };
+        if !seen_cursors.insert(next.clone()) {
+            // Asking again with a cursor already used or returned in this read can only return
+            // what was already returned. When the page that brought such a cursor listed nothing
+            // that was not already listed, and the way round to it passed through an empty page,
+            // the list has been read to its end and has come round. Roblox's list of secrets goes
+            // round: followed by hand on 2026-12-01, the page after the last is empty, and its
+            // cursor leads back to the first page (with no secrets, every page is empty and has
+            // the same cursor). Without an empty page it is not that: a server that ignores the
+            // cursor answers with the first page again and the same cursor, and what is on the
+            // pages it never gives is not known. A page that brought something new under a
+            // cursor already seen is a loop with no end. A page that brought nothing under a
+            // cursor not seen before is followed.
+            if page_brought_something {
+                return Err(list_error(CURSOR_BROUGHT_ROWS.to_owned()));
+            }
+            let from = followed_at.get(&next).copied().unwrap_or(0);
+            let came_round_through_an_empty_page = page_was_empty
+                .get(from..)
+                .is_some_and(|pages| pages.iter().any(|empty| *empty));
+            if !came_round_through_an_empty_page {
+                return Err(list_error(CURSOR_NEVER_EMPTY.to_owned()));
+            }
+            return Ok(ListRead {
+                items,
+                row_ids,
+                complete,
+                items_whole,
+            });
+        }
+        followed_at.insert(next.clone(), page_was_empty.len());
+        cursor = Some(next);
+    }
+    Err(list_error(format!("more than {MAX_PAGES} pages; stopped")))
+}
+
+/// Call one named source and record what it returns, or why it failed, in `sources`. Returns the
+/// HTTP status when Roblox answered with a failure, so a caller can tell a 404 from the rest.
+async fn call_source<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    name: &str,
+    param_context: &ParamContext<'_>,
+    sources: &mut Sources,
+    warnings: &mut Warnings,
+) -> Option<u16> {
+    let Some(source): Option<&SourceDef> = definition.source(name) else {
+        sources.insert_failure(name, &format!("the definition has no source `{name}`"));
+        return None;
+    };
+    let params = match resolve_params(&source.params, param_context) {
+        Ok(params) => params,
+        Err(reason) => {
+            sources.insert_failure(name, &reason);
+            return None;
+        }
+    };
+    match client
+        .call(
+            &source.op,
+            &params,
+            CallBody::None,
+            &auth_for(source.anonymous),
+        )
+        .await
+    {
+        Ok(outcome) => {
+            warnings.extend(outcome.warnings);
+            match outcome.json {
+                Some(json) => sources.insert(name, json),
+                None => sources.insert_failure(name, "the response was not JSON"),
+            }
+            None
+        }
+        Err(error) => {
+            sources.insert_failure(name, &failure_reason(&error));
+            match error {
+                ClientError::Http { status, .. } => Some(status),
+                _ => None,
+            }
+        }
+    }
+}
+
+/// Call the named sources for one resource and collect what they return.
+/// `item`, when given, is stored as the `item` source without a call.
+/// A source that fails is recorded with `Sources::insert_failure`; this function itself does not fail.
+///
+/// `ctx` is the kind's context. A source it already holds is not called again, and a source whose
+/// parameters need a context value that could not be read is recorded as failed with that reason,
+/// without a call. The context values are attached to the result, so a pointer with a selection
+/// step can be read from it.
+#[allow(clippy::too_many_arguments)]
+pub async fn read_sources<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    id: &str,
+    context: &ReadContext<'_>,
+    ctx: &ContextRead,
+    item: Option<&Value>,
+    names: &[String],
+    warnings: &mut Warnings,
+) -> Sources {
+    read_sources_status(client, definition, id, context, ctx, item, names, warnings)
+        .await
+        .0
+}
+
+/// As `read_sources`, and also the HTTP status of every source whose call Roblox answered with a
+/// failure.
+#[allow(clippy::too_many_arguments)]
+pub async fn read_sources_status<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    id: &str,
+    context: &ReadContext<'_>,
+    ctx: &ContextRead,
+    item: Option<&Value>,
+    names: &[String],
+    warnings: &mut Warnings,
+) -> (Sources, Vec<(String, u16)>) {
+    let mut statuses = Vec::new();
+    let mut sources = Sources::new();
+    sources.set_context(ctx.values.clone());
+    sources.set_item_id(id);
+    if let Some(item) = item {
+        sources.insert("item", item.clone());
+    }
+    let param_context = ParamContext {
+        id: Some(id),
+        experience_id: Some(context.experience_id),
+        parent_id: context.parent_id,
+        value: None,
+        context: &ctx.values,
+        fresh: &[],
+    };
+    for name in names {
+        if name == "item" {
+            continue;
+        }
+        // A context source takes no `$id` and no `$context`, so one response serves every item.
+        if context_sources(definition).contains(name) && sources.copy_entry(&ctx.sources, name) {
+            continue;
+        }
+        // A source that does not use `$id` answers the same for every item: the first item calls
+        // it, and the others take what it returned.
+        let shared = definition.source_is_shared(name);
+        if shared && ctx.shared.serve(name, &mut sources, &mut statuses) {
+            sources.mark_shared(name);
+            continue;
+        }
+        let status = call_source(
+            client,
+            definition,
+            name,
+            &param_context,
+            &mut sources,
+            warnings,
+        )
+        .await;
+        if shared {
+            ctx.shared.store(name, &sources, status);
+            sources.mark_shared(name);
+        }
+        if let Some(status) = status {
+            statuses.push((name.clone(), status));
+        }
+    }
+    (sources, statuses)
+}
+
+/// Read what a write's `$read` values name, afresh: each source is called once more for the item
+/// (the response the plan read is not reused), and each value is taken from its response. A
+/// source that fails, or a field that is missing or null, gives the reason in place of a value.
+///
+/// `ctx` holds the kind's context values; the sources it was read from are called again too.
+pub async fn read_fresh<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    id: &str,
+    context: &ReadContext<'_>,
+    ctx: &ContextRead,
+    reads: &[ReadRef],
+    warnings: &mut Warnings,
+) -> Vec<FreshValue> {
+    if reads.is_empty() {
+        return Vec::new();
+    }
+    let mut names: Vec<String> = Vec::new();
+    for read in reads {
+        if !names.contains(&read.source) {
+            names.push(read.source.clone());
+        }
+    }
+    let again = ContextRead {
+        values: ctx.values.clone(),
+        ..ContextRead::default()
+    };
+    let sources = read_sources(
+        client, definition, id, context, &again, None, &names, warnings,
+    )
+    .await;
+    reads
+        .iter()
+        .map(|read| FreshValue {
+            source: read.source.clone(),
+            pointer: read.pointer.clone(),
+            value: fresh_from(&sources, read),
+        })
+        .collect()
+}
+
+/// Why a property's live value is unknown: a source that failed, or a context value that could
+/// not be read, or a selection step that matched no element (said with what was looked for), or,
+/// failing those, the plain statement that it could not be read.
+pub(crate) fn unread_reason(property: &PropertyDef, sources: &Sources) -> String {
+    const PLAIN: &str = "the live value could not be read";
+    if let Some(reason) = read_failure(property, sources) {
+        return reason;
+    }
+    let mut scratch = Warnings::new();
+    for reference in property.read_refs() {
+        let (Some(root), Ok(pointer)) = (
+            sources.get(&reference.source),
+            sources.resolve(&reference.pointer),
+        ) else {
+            continue;
+        };
+        if let Some(detail) = Reader::new(root, "", &mut scratch).selection_miss(&pointer) {
+            return format!("{PLAIN}: {detail}");
+        }
+    }
+    PLAIN.to_owned()
+}
+
+fn fresh_from(sources: &Sources, read: &ReadRef) -> Result<Value, String> {
+    if let Some(reason) = sources.failure(&read.source) {
+        return Err(reason.to_owned());
+    }
+    let Some(root) = sources.get(&read.source) else {
+        return Err(format!("source `{}` was not read", read.source));
+    };
+    let mut scratch = Warnings::new();
+    let mut reader = Reader::new(root, format!("read {}", read.source), &mut scratch);
+    match reader.value(&read.pointer) {
+        Lookup::Known(value) if !value.is_null() => Ok(value.clone()),
+        Lookup::Known(_) => Err(format!("the field `{}` is null", read.pointer)),
+        Lookup::Absent => {
+            if reader.presence(&read.pointer) == Presence::Null {
+                Err(format!("the field `{}` is null", read.pointer))
+            } else if let Some(detail) = reader.selection_miss(&read.pointer) {
+                Err(format!(
+                    "the field `{}` is not in the response: {detail}",
+                    read.pointer
+                ))
+            } else {
+                Err(format!(
+                    "the field `{}` is not in the response",
+                    read.pointer
+                ))
+            }
+        }
+        Lookup::Unknown => Err(format!(
+            "the response could not be read at `{}`",
+            read.pointer
+        )),
+    }
+}
+
+#[cfg(test)]
+mod tests;

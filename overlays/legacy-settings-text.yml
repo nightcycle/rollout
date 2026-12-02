@@ -1,0 +1,19 @@
+rollout-patch:
+  reason: A live call on 2026-12-01 to GET develop/v1/universes/{universeId}/configuration returned genre, universeAvatarType, universeAnimationType, universeCollisionType, universeJointPositioningType, universeScaleType and universeBodyType as text. The document types them as integers. Where the same settings are written the document is left as it is, since that write is untested.
+  verified: 2026-12-01
+
+# The model is shared by the response of the v1 read and of the v1 update, and by nothing else.
+# Patching the model, and not a copy of it, keeps any field Roblox adds, and lets this file be
+# reported as no longer needed once the document is corrected.
+spec:
+  components:
+    schemas:
+      Roblox.Api.Develop.Models.UniverseSettingsResponse:
+        properties:
+          genre: { type: string, enum: null, format: null }
+          universeAvatarType: { type: string, enum: null, format: null }
+          universeAnimationType: { type: string, enum: null, format: null }
+          universeCollisionType: { type: string, enum: null, format: null }
+          universeJointPositioningType: { type: string, enum: null, format: null }
+          universeScaleType: { type: string, enum: null, format: null }
+          universeBodyType: { type: string, enum: null, format: null }

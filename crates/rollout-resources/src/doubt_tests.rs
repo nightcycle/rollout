@@ -1,0 +1,167 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use serde_json::json;
+
+use crate::{Definition, DefinitionError, builtin, builtin_definition, builtin_with_patches};
+
+fn definition(property: &str) -> String {
+    format!(
+        "kind: thing\nsingleton: true\nread:\n  main: {{ op: 'GET x/{{id}}' }}\nupdate:\n  main: {{ op: 'PATCH x/{{id}}', body: json }}\nproperties:\n{property}"
+    )
+}
+
+fn parse_err(text: &str) -> (String, String) {
+    match Definition::from_yaml_str(text) {
+        Err(DefinitionError::Invalid { location, message }) => (location, message),
+        other => panic!("expected an Invalid error, got {other:?}"),
+    }
+}
+
+#[test]
+fn a_doubt_is_parsed_onto_a_property_with_a_write_or_a_write_when() {
+    let written = Definition::from_yaml_str(&definition(
+        "  p: { type: string, read: 'main:/v', write: 'main:/v', doubt: 'It may be refused.' }\n  q: { type: string, read: 'main:/w', write: 'main:/w' }\n",
+    ))
+    .unwrap();
+    assert_eq!(
+        written.property("p").unwrap().doubt.as_deref(),
+        Some("It may be refused.")
+    );
+    assert_eq!(written.property("q").unwrap().doubt, None);
+
+    let chosen = Definition::from_yaml_str(&definition(
+        "  p: { type: boolean, read: 'main:/v', write-when: { true: main, false: main }, doubt: 'Maybe.' }\n",
+    ))
+    .unwrap();
+    assert_eq!(
+        chosen.property("p").unwrap().doubt.as_deref(),
+        Some("Maybe.")
+    );
+}
+
+#[test]
+fn an_empty_doubt_is_rejected_at_its_location() {
+    let (location, message) = parse_err(&definition(
+        "  p: { type: string, read: 'main:/v', write: 'main:/v', doubt: '' }\n",
+    ));
+    assert_eq!(location, "properties.p.doubt");
+    assert_eq!(message, "must not be empty");
+}
+
+#[test]
+fn a_doubt_that_is_not_text_is_rejected_at_its_location() {
+    let (location, message) = parse_err(&definition(
+        "  p: { type: string, read: 'main:/v', write: 'main:/v', doubt: 7 }\n",
+    ));
+    assert_eq!(location, "properties.p.doubt");
+    assert!(message.starts_with("expected text"), "{message}");
+}
+
+#[test]
+fn a_doubt_on_a_property_with_no_write_is_rejected_at_its_location() {
+    let (location, message) = parse_err(&definition(
+        "  p: { type: string, read: 'main:/v', doubt: 'Maybe.' }\n",
+    ));
+    assert_eq!(location, "properties.p.doubt");
+    assert_eq!(
+        message,
+        "a doubt is about a write, and this property has none"
+    );
+}
+
+#[test]
+fn a_patch_can_add_a_doubt_and_a_null_removes_it() {
+    let sentence = "Roblox's document says this is refused.";
+    let add = json!({"properties": {"visibility": {"doubt": sentence}}});
+    let definitions = builtin_with_patches(&[("experience", &add)]).unwrap();
+    let experience = definitions.iter().find(|d| d.kind == "experience").unwrap();
+    assert_eq!(
+        experience.property("visibility").unwrap().doubt.as_deref(),
+        Some(sentence)
+    );
+
+    // A property that already has one loses it to a null.
+    let remove = json!({"properties": {"file": {"doubt": null}}});
+    let definitions = builtin_with_patches(&[("asset", &remove)]).unwrap();
+    let asset = definitions.iter().find(|d| d.kind == "asset").unwrap();
+    assert_eq!(asset.property("file").unwrap().doubt, None);
+    // The patch changes nothing else.
+    let original = builtin().unwrap();
+    let original = original.iter().find(|d| d.kind == "asset").unwrap();
+    assert!(original.property("file").unwrap().doubt.is_some());
+
+    // A patch that adds one where there is no write is refused.
+    let bad = json!({"properties": {"startPlace": {"doubt": sentence}}});
+    assert!(builtin_with_patches(&[("experience", &bad)]).is_err());
+}
+
+#[test]
+fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
+    let file = "Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.";
+    let custom = "Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried.";
+    // The three after those are from Roblox's document alone, not from a live write.
+    let experience = "Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience.";
+    let published = "Roblox's document describes `published` as whether to publish the version a request creates, and says to set it to true when a Place's content is updated; it does not say that a request which changes no content publishes the current revision, or that false withdraws it.";
+    let group = "Roblox's document says a create without groupId is hosted by the authenticated user, and gives for a create the error `Caller lacks permission or quota is exhausted`; it does not say what permission in the group the caller needs, or whether an API key can host an event for a group.";
+    // The five of an ad campaign are from the document too, and none has been tried: the test
+    // account has no ad account.
+    let schedule = "Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused.";
+    let status = "The spec does not say a campaign can be created paused, so a status set for a new campaign is an update straight after the create, and Roblox's document says any other edit to a cancelled campaign is refused.";
+    let targeting = "Roblox's update schema lists targeting, but its prose says targeting is fixed after creation and a request that includes it returns 400, so rollout writes it only when the campaign is created.";
+    let video = "Roblox's document says a request with video returns 400 when the campaign's billing account does not allow it.";
+    let expected = [
+        ("asset", "file", file),
+        ("scoringConfiguration", "customSignalWeights", custom),
+        ("asset", "creator.experience", experience),
+        ("asset", "published", published),
+        ("groupEvent", "groupId", group),
+        ("adCampaign", "schedule.startTime", schedule),
+        ("adCampaign", "schedule.durationInDays", schedule),
+        ("adCampaign", "status", status),
+        ("adCampaign", "targeting", targeting),
+        ("adCampaign", "video.source", video),
+    ];
+    for (kind, property, sentence) in expected {
+        let definition = builtin_definition(kind).unwrap().unwrap();
+        let found = definition.property(property).unwrap();
+        assert_eq!(found.doubt.as_deref(), Some(sentence), "{kind}.{property}");
+    }
+    // The icon and the thumbnails are read only, and the attributes' own updates ran live on
+    // 2026-12-01 (a player attribute at 15:51, a server attribute at 16:07): none has a doubt.
+    for name in [
+        "genre",
+        "avatar.type",
+        "avatar.animation",
+        "avatar.collision",
+        "avatar.jointPositioning",
+        "icon",
+    ] {
+        assert_eq!(
+            builtin_definition("experience")
+                .unwrap()
+                .unwrap()
+                .property(name)
+                .unwrap()
+                .doubt,
+            None,
+            "{name}"
+        );
+    }
+    for kind in ["playerAttribute", "serverAttribute", "thumbnail"] {
+        let definition = builtin_definition(kind).unwrap().unwrap();
+        for (name, property) in &definition.properties {
+            assert_eq!(property.doubt, None, "{kind}.{name}");
+        }
+    }
+    // What is left: the asset's file, and the scoring configuration's custom weights, seen only
+    // empty, three that the document alone puts in doubt: an asset's creator experience and
+    // its publication, and the group that hosts an event, and the five of an ad campaign. A
+    // secret's domain has a caution instead: it is sent with the value.
+    let count: usize = builtin()
+        .unwrap()
+        .iter()
+        .flat_map(|d| &d.properties)
+        .filter(|(_, p)| p.doubt.is_some())
+        .count();
+    assert_eq!(count, 10);
+}

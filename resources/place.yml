@@ -1,0 +1,98 @@
+# A place within the experience.
+# The format is documented in docs/13-resource-definitions.md.
+kind: place
+section: places
+parent: experience
+
+label:
+  fixed:
+    - { when: main:/root, equals: true, use: start }
+  from: main:/displayName
+
+list:
+  op: GET develop/v1/universes/{universeId}/places
+  params: { universeId: $experience.id, limit: 100 }
+  items: /data
+  id: /id
+  page: { param: cursor, next: /nextPageCursor }
+
+read:
+  main:
+    op: GET apis/cloud/v2/universes/{universeId}/places/{placeId}
+    params: { universeId: $experience.id, placeId: $id }
+  history:
+    op: GET apis/place-version-history-api/v1/{placeId}/history
+    params: { placeId: $id, pageSize: 1 }
+    optional: true
+  # Accepts only a cookie. Properties read from it are skipped when no cookie is set.
+  legacy:
+    op: GET develop/v2/places/{placeId}
+    params: { placeId: $id }
+    optional: true
+
+update:
+  main:
+    op: PATCH apis/cloud/v2/universes/{universeId}/places/{placeId}
+    params: { universeId: $experience.id, placeId: $id }
+    body: json
+    mask: updateMask
+  # Accepts only a cookie.
+  legacy:
+    op: PATCH develop/v2/places/{placeId}
+    params: { placeId: $id }
+    body: json
+  publish:
+    op: POST apis/universes/v1/{universeId}/places/{placeId}/versions
+    params: { universeId: $experience.id, placeId: $id, versionType: Published }
+    body: raw
+    identity: /versionNumber
+
+properties:
+  name:
+    type: string
+    verified: probed
+    read: main:/displayName
+    write: main:/displayName
+    caution: "Roblox's document says the experience's name and description can be updated by updating the root place's, so changing these on the root place changes the experience's."
+  description:
+    type: string
+    verified: probed
+    read: main:/description
+    write: main:/description
+    default: ""
+    caution: "Roblox's document says the experience's name and description can be updated by updating the root place's, so changing these on the root place changes the experience's."
+  maxPlayers:
+    caution: "In a live check, changing the maximum players changed the reserved slots too."
+    type: integer
+    verified: verified
+    read: main:/serverSize
+    write: main:/serverSize
+  serverFill:
+    type: enum
+    verified: probed
+    read: legacy:/socialSlotType
+    write: legacy:/socialSlotType
+    values:
+      - { name: robloxOptimized, wire: Automatic }
+      - { name: maximum, wire: Empty }
+      - { name: reservedSlots, wire: Custom }
+  reservedSlots:
+    type: integer
+    verified: verified
+    read: legacy:/customSocialSlotsCount
+    write: legacy:/customSocialSlotsCount
+  allowCopying:
+    type: boolean
+    verified: probed
+    read: legacy:/allowCopying
+    write: legacy:/allowCopying
+  file:
+    type: file
+    verified: verified
+    read: history:/placeVersions/0/version
+    write: publish:/
+    extension: rbxl
+    import:
+      - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
+        params: { assetId: $id }
+        location: /location

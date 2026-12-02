@@ -1,0 +1,3195 @@
+//! Makes Roblox match the project: plans, then creates, updates and removes what differs, reads
+//! each change back, and records in state what Roblox cannot report.
+//!
+//! See `docs/02-architecture.md` and the "Writes" section of `docs/13-resource-definitions.md`.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+use std::time::Duration;
+
+use rollout_client::{
+    CallBody, CallOptions, CallOutcome, Client, ClientError, FormFile, content_type_for,
+};
+use rollout_http::{Clock, Transport};
+use rollout_lenient::{Presence, Reader, Warning, Warnings};
+use rollout_resources::{
+    Definition, Difference, FreshValue, Observed, ParamContext, PropertyKind, ReadRef, RemoveDef,
+    Sources, WaitCall, WriteBody, WriteCall, compare, create_carries_nothing, finish_then,
+    fresh_reads, listing_uses_context, missing_required, observe_property, plan_create, plan_order,
+    plan_remove, plan_update_target, reading_uses_context, reads_item, reported_failure,
+    resolve_params, sealed_variable, sent_with, sources_needed, then_reads, update_targets,
+    writing_uses_context,
+};
+use rollout_state::{
+    FileBinding, SeenLock, SendLimit, State, StateStore, StoreError, acquire_lock_over,
+    release_lock, renew_lock_by, rfc3339_utc,
+};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::companions::{Known, together, unread_names};
+use crate::plan::{
+    Action, LiveFile, LockSeen, Note, OrderPlan, Plan, PlanInput, PlannedUpload, ResourcePlan,
+    Skipped, plan_for_apply, scheduled_text,
+};
+use crate::reader::{
+    ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items, list_read,
+    read_fresh, read_sources, unread_reason,
+};
+use crate::seal::{Sealing, not_set_reason, seal};
+
+const PURCHASE_REASON: &str = "creating this can cost Robux; pass --allow-purchases";
+const SPENDING_REASON: &str = "this spends money; pass --allow-spending";
+const PUBLISH_REASON: &str = "needs --publish";
+const CANNOT_WRITE_REASON: &str = "this property cannot be written";
+const UNCONFIRMED_REASON: &str = "written, but the live value did not change";
+const NO_IDENTITY_REASON: &str = "uploaded, but its new identity could not be read";
+/// The `name` of a skip that concerns the whole resource, not one property.
+const RESOURCE_CREATE: &str = "(create)";
+const RESOURCE_REMOVE: &str = "(remove)";
+/// How long to wait before each progress call on an operation: 1, 2, 4 and 8 seconds, then every
+/// 15, until `WAIT_LIMIT` of waiting has passed in total ("Waiting for an operation" in
+/// `docs/13`).
+const WAIT_STEPS: [u64; 4] = [1, 2, 4, 8];
+const WAIT_EVERY: u64 = 15;
+const WAIT_LIMIT: u64 = 5 * 60;
+/// The `name` of a skip that concerns the whole run.
+const RUN_LOCK: &str = "(apply)";
+/// What apply says when the stored state is not the one the plan was made from.
+/// What apply says of a plan that does not record what it saw of the state lock.
+pub const NOT_PROTECTED_MESSAGE: &str = "this plan was not made under the engine's protection: it does not record whether another run held the state lock while it was made, so it may be out of date. Nothing was sent. Make the plan with plan_for_apply, or run rollout apply.";
+pub const STALE_PLAN_MESSAGE: &str = "state changed after this plan was made (someone else applied). Nothing was sent. Run rollout apply again.";
+/// Why a removal made by setting values stays unconfirmed when the list does not settle it.
+const REMOVAL_NOT_CONFIRMED: &str =
+    "the list could not be read in full, so the removal is not confirmed";
+const LOCK_LOST: &str =
+    "the state lock was lost, so another run may be writing; apply stopped before its next write";
+/// What a run says when a renewal of its lock came back after the lease it renewed had ended: the
+/// run still owns the record it renewed, and releases it, but another run may have looked at the
+/// lock in the gap, seen it expired, and planned. This is for a resource of which nothing was sent
+/// ("Nothing was sent" is true of it). A resource that had been written to says another thing
+/// ([`RENEWED_LATE_AFTER_WRITES`]), and one whose write is in flight a third
+/// ([`renewed_late_after`]).
+const RENEWED_LATE: &str = "the lease ended while the lock was being renewed; another run may have planned in the gap. Nothing was sent. Run rollout plan.";
+/// As [`RENEWED_LATE`], for a resource that an earlier call of this run had already written to,
+/// whose outcome is known and is in its report: only what comes after is not sent or saved.
+const RENEWED_LATE_AFTER_WRITES: &str = "the lease ended while the lock was being renewed; another run may have planned in the gap. Calls for this resource were sent before that, and what they wrote is listed with it; nothing more was sent or saved. Run rollout plan.";
+/// What a run says when a call ran out of the time its lease allowed, and the lease itself still
+/// holds: nothing more is sent to Roblox, but the state is still saved.
+const OUT_OF_TIME: &str = "the time allowed for the call ran out (the lock's lease is too near its end for another attempt), so apply stopped before its next write; the lock was not lost";
+/// What is taken off the lease, on the client's clock, for the whole seconds `ApplyOptions::now`
+/// and the lock's expiry are in: `now` is the wall clock cut to the second, so the real time was
+/// up to a second later, and the lease up to a second shorter than it reads.
+const WALL_ROUNDING: Duration = Duration::from_secs(1);
+/// What a run says of a call that came back after its lease had ended: whatever it returned, a
+/// run that held no lock may have been planned around.
+const LEASE_ENDED_IN_FLIGHT: &str = "the lease ended while this call was in flight; another run may have planned without seeing it. Run rollout plan.";
+
+/// What apply may do beyond the ordinary.
+pub struct ApplyOptions<'a> {
+    /// Permit calls marked `costs-robux`.
+    pub allow_purchases: bool,
+    /// Permit calls that commit money: a create marked `spends-money`, and any call that carries a
+    /// property marked `money`. A guard of its own, apart from `allow_purchases`.
+    pub allow_spending: bool,
+    /// Permit `raw` uploads, which is how a place file is published. When false, a change that
+    /// needs one is skipped with a reason.
+    pub publish: bool,
+    /// Recorded in state on every save.
+    pub written_by: &'a str,
+    pub written_at: &'a str,
+    /// Lock owner, the current Unix time in seconds, and how long the lock lasts.
+    pub lock_owner: &'a str,
+    pub now: u64,
+    pub lock_seconds: u64,
+}
+
+/// What `apply` needs.
+pub struct ApplyInput<'a> {
+    pub definitions: &'a [Definition],
+    pub sections: &'a Map<String, Value>,
+    pub universe: &'a str,
+    pub project_dir: &'a Path,
+    pub options: ApplyOptions<'a>,
+}
+
+/// Why a call's sealed values could not be made.
+enum Unsealable {
+    /// The variable has nothing in it: the call is not made.
+    Skip { property: String, reason: String },
+    /// The value could not be sealed, or the key could not be read.
+    Fail(String),
+}
+
+/// What a failed call that carried a sealed value adds: Roblox may have refused the key, which
+/// changes now and then.
+fn rotated_key_hint(definition: &Definition, call: &WriteCall) -> &'static str {
+    if call.properties.iter().any(|name| {
+        definition
+            .property(name)
+            .is_some_and(|p| matches!(p.kind, PropertyKind::Sealed { .. }))
+    }) {
+        "; if Roblox refused the public key, run rollout plan again"
+    } else {
+        ""
+    }
+}
+
+/// What happened to one resource.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Outcome {
+    Unchanged,
+    Created,
+    /// The item was created anew and the old one removed.
+    Replaced,
+    Updated,
+    Removed,
+    Skipped,
+    Failed,
+}
+
+impl Outcome {
+    fn name(self) -> &'static str {
+        match self {
+            Outcome::Unchanged => "unchanged",
+            Outcome::Created => "created",
+            Outcome::Replaced => "replaced",
+            Outcome::Updated => "updated",
+            Outcome::Removed => "removed",
+            Outcome::Skipped => "skipped",
+            Outcome::Failed => "failed",
+        }
+    }
+}
+
+/// The result for one resource.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResourceResult {
+    pub address: String,
+    pub kind: String,
+    pub id: Option<String>,
+    pub outcome: Outcome,
+    /// Properties written successfully, in the order written.
+    pub written: Vec<String>,
+    /// Written, but the value read back afterwards did not match.
+    pub unconfirmed: Vec<Skipped>,
+    /// Not attempted, with the reason.
+    pub skipped: Vec<Skipped>,
+    /// Written, and said to be so by something other than the value read back: a change that
+    /// Roblox applies later, whose pending value is what was written.
+    pub notes: Vec<Note>,
+    /// Why it failed, when the outcome is `Failed`.
+    pub error: Option<String>,
+}
+
+/// What happened when the order of a section's items was written.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum OrderOutcome {
+    /// The call was made, and Roblox's list shows the items in that order.
+    Written,
+    /// The call was made, but the list read afterwards could not confirm it. The text says why.
+    Unconfirmed(String),
+    /// The call was made and failed, or could not be built. The text says why.
+    Failed(String),
+    /// The call was not made. The text says why.
+    Skipped(String),
+}
+
+impl OrderOutcome {
+    fn name(&self) -> &'static str {
+        match self {
+            OrderOutcome::Written => "written",
+            OrderOutcome::Unconfirmed(_) => "unconfirmed",
+            OrderOutcome::Failed(_) => "failed",
+            OrderOutcome::Skipped(_) => "skipped",
+        }
+    }
+
+    /// The reason, for every outcome but `Written`.
+    pub fn reason(&self) -> Option<&str> {
+        match self {
+            OrderOutcome::Written => None,
+            OrderOutcome::Unconfirmed(reason)
+            | OrderOutcome::Failed(reason)
+            | OrderOutcome::Skipped(reason) => Some(reason),
+        }
+    }
+}
+
+/// The result of writing the order of one section's items.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OrderResult {
+    /// The section key, such as `thumbnails`.
+    pub section: String,
+    pub kind: String,
+    pub outcome: OrderOutcome,
+}
+
+/// The result of an apply.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ApplyReport {
+    pub resources: Vec<ResourceResult>,
+    /// One for each order the plan called for, in plan order.
+    pub orders: Vec<OrderResult>,
+    pub warnings: Warnings,
+    pub state_saves: u32,
+}
+
+impl ApplyReport {
+    /// True when no resource failed and no order write failed. Skips and unconfirmed values do
+    /// not make it false.
+    pub fn succeeded(&self) -> bool {
+        self.resources.iter().all(|r| r.outcome != Outcome::Failed)
+            && self
+                .orders
+                .iter()
+                .all(|o| !matches!(o.outcome, OrderOutcome::Failed(_)))
+    }
+
+    /// A stable shape another program can read.
+    pub fn to_json(&self) -> Value {
+        let reasons = |items: &[Skipped]| -> Vec<Value> {
+            items
+                .iter()
+                .map(|s| json!({"name": s.name, "reason": s.reason}))
+                .collect()
+        };
+        let resources: Vec<Value> = self
+            .resources
+            .iter()
+            .map(|r| {
+                json!({
+                    "address": r.address,
+                    "kind": r.kind,
+                    "id": r.id,
+                    "outcome": r.outcome.name(),
+                    "written": r.written,
+                    "unconfirmed": reasons(&r.unconfirmed),
+                    "skipped": reasons(&r.skipped),
+                    "notes": r.notes.iter().map(|n| json!({"name": n.name, "text": n.text})).collect::<Vec<_>>(),
+                    "error": r.error,
+                })
+            })
+            .collect();
+        let orders: Vec<Value> = self
+            .orders
+            .iter()
+            .map(|o| {
+                json!({
+                    "section": o.section,
+                    "kind": o.kind,
+                    "outcome": o.outcome.name(),
+                    "reason": o.outcome.reason(),
+                })
+            })
+            .collect();
+        let warnings: Vec<String> = self.warnings.iter().map(|w| w.to_string()).collect();
+        json!({
+            "succeeded": self.succeeded(),
+            "resources": resources,
+            "orders": orders,
+            "warnings": warnings,
+            "stateSaves": self.state_saves,
+        })
+    }
+}
+
+fn unchanged(rp: &ResourcePlan) -> ResourceResult {
+    ResourceResult {
+        address: rp.address.clone(),
+        kind: rp.kind.clone(),
+        id: rp.id.clone(),
+        outcome: Outcome::Unchanged,
+        written: Vec::new(),
+        unconfirmed: Vec::new(),
+        skipped: rp.skipped.clone(),
+        notes: Vec::new(),
+        error: None,
+    }
+}
+
+/// The results for `planned.resources[from..]` of a run that must stop because its lock is lost:
+/// the first resource that had a change fails, and every one after it is skipped, so nothing more
+/// is written. `reason` says why the run stops.
+fn stop_run(planned: &Plan, from: usize, out: &mut Vec<ResourceResult>, reason: &str) {
+    let mut first = true;
+    for rp in planned.resources.iter().skip(from) {
+        let mut result = unchanged(rp);
+        if rp.action != Action::None {
+            if first {
+                first = false;
+                result.outcome = Outcome::Failed;
+                result.error = Some(reason.to_owned());
+            } else {
+                result.outcome = Outcome::Skipped;
+                result.skipped.push(Skipped {
+                    name: RUN_LOCK.to_owned(),
+                    reason: reason.to_owned(),
+                });
+            }
+        }
+        out.push(result);
+    }
+}
+
+/// Makes Roblox match the project: plans, then carries the plan out with `apply_plan`.
+///
+/// `state` is the state as read; `version` is the store's version for it, or `None` if there was
+/// none. Both are updated in place as apply saves.
+pub async fn apply<T: Transport, C: Clock, S: StateStore>(
+    client: &Client<T, C>,
+    input: &ApplyInput<'_>,
+    state: &mut State,
+    version: &mut Option<String>,
+    store: &S,
+) -> Result<ApplyReport, EngineError> {
+    apply_with(client, input, state, version, store, &Sealing::none()).await
+}
+
+/// As `apply`, with the environment sealed values are taken from and the `--rewrite` arguments.
+pub async fn apply_with<T: Transport, C: Clock, S: StateStore>(
+    client: &Client<T, C>,
+    input: &ApplyInput<'_>,
+    state: &mut State,
+    version: &mut Option<String>,
+    store: &S,
+    sealing: &Sealing<'_>,
+) -> Result<ApplyReport, EngineError> {
+    // The lock is read before Roblox is, and a run that holds it is refused here: the plan could
+    // be out of date before it is read.
+    let planned = plan_for_apply(
+        client,
+        &PlanInput {
+            definitions: input.definitions,
+            sections: input.sections,
+            state,
+            universe: input.universe,
+            project_dir: input.project_dir,
+        },
+        store,
+        sealing,
+    )
+    .await?;
+    apply_plan_with(client, input, &planned, state, version, store, sealing).await
+}
+
+/// Carries out a plan that was already made, so a caller can show it and ask before anything is
+/// written. `planned` must come from `plan` over the same definitions, sections, universe and
+/// state as `input` and `state` here.
+///
+/// Apply never retries a write itself, and it sends nothing the plan did not call for.
+///
+/// The lock is held for as long as the run lasts: when less than half of its length remains,
+/// apply renews it before the next resource, write or wait. If the lock has been taken by someone
+/// else, apply stops before its next write and does not release it.
+///
+/// The lease is measured on two clocks, and it has ended when either says so. One is the client's
+/// ([`Client::clock_now`]), which is monotonic and is the clock the sender holds every request to,
+/// counted from the moment this function starts: `options.now` must be the wall clock, cut to the
+/// second, read immediately before the call. The other is the wall clock
+/// (`Client::wall_secs`), read at each check and compared with the lock's `expires_at`: a
+/// monotonic clock stops while the machine sleeps, and the wall clock then shows the time that
+/// passed. A wall clock set forward ends the lease early, which is safe; one set back cannot
+/// extend it, because the monotonic clock still counts. A wall clock that cannot be read counts
+/// as a lease that has ended. Every request carries both limits, and the sender checks both
+/// before each dispatch.
+pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
+    client: &Client<T, C>,
+    input: &ApplyInput<'_>,
+    planned: &Plan,
+    state: &mut State,
+    version: &mut Option<String>,
+    store: &S,
+) -> Result<ApplyReport, EngineError> {
+    apply_plan_with(
+        client,
+        input,
+        planned,
+        state,
+        version,
+        store,
+        &Sealing::none(),
+    )
+    .await
+}
+
+/// As `apply_plan`, with the environment sealed values are taken from. The value of a variable is
+/// read only when the call that sends it is built ("A sealed value" in `docs/13`).
+pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
+    client: &Client<T, C>,
+    input: &ApplyInput<'_>,
+    planned: &Plan,
+    state: &mut State,
+    version: &mut Option<String>,
+    store: &S,
+    sealing: &Sealing<'_>,
+) -> Result<ApplyReport, EngineError> {
+    if !planned.has_changes() {
+        return Ok(ApplyReport {
+            resources: planned.resources.iter().map(unchanged).collect(),
+            orders: Vec::new(),
+            warnings: planned.warnings.clone(),
+            state_saves: 0,
+        });
+    }
+
+    refuse_unprotected_plan(planned)?;
+
+    let options = &input.options;
+    // A lease cannot be measured without the wall clock: with the clock unreadable it has ended
+    // before it began, so nothing is sent.
+    if client.wall_secs().is_none() {
+        return Err(EngineError::State {
+            message: "the system clock cannot be read, so the lock's lease cannot be measured; nothing was sent".to_owned(),
+        });
+    }
+    // The lease is counted from here, before the lock is asked for, so that nothing that takes
+    // time after this (the lock, the check of the state, any read) is left out of it.
+    let locked_at = client.clock_now();
+    // A plan that saw the lock expired is carried out only over that same record: if it was
+    // renewed, released or taken by another run since, a run may have written without the plan
+    // seeing it (the holder's clock and this one may differ).
+    let over = match &planned.lock {
+        Some(LockSeen::Expired { owner, expires_at }) => Some(SeenLock {
+            owner,
+            expires_at: *expires_at,
+        }),
+        _ => None,
+    };
+    match acquire_lock_over(
+        store,
+        options.lock_owner,
+        options.now,
+        options.lock_seconds,
+        None,
+        over,
+    )
+    .await
+    {
+        Ok(_) => {}
+        Err(StoreError::Locked { holder }) => {
+            return Err(EngineError::Locked {
+                holder: holder.owner,
+                expires_at: holder.expires_at,
+            });
+        }
+        Err(StoreError::LockMoved { owner, expires_at }) => {
+            return Err(EngineError::State {
+                message: format!(
+                    "the state lock changed after this plan was made (it was {owner}'s, expired at {}). Nothing was sent. Run again.",
+                    rfc3339_utc(expires_at)
+                ),
+            });
+        }
+        Err(other) => {
+            return Err(EngineError::State {
+                message: format!("could not take the state lock: {other}"),
+            });
+        }
+    }
+
+    // The plan was made from the state as it was read before the lock. Someone may have applied
+    // and saved since, and this plan would then create what they already created. Nothing has
+    // been sent yet, so this is the last moment it costs nothing.
+    if let Err(error) = check_state_unmoved(store, version.as_deref()).await {
+        let _ = release_lock(store, options.lock_owner).await;
+        return Err(error);
+    }
+
+    let mut applier = Applier {
+        client,
+        input,
+        sealing,
+        store,
+        state,
+        version,
+        saves: 0,
+        moved: false,
+        warnings: planned.warnings.clone(),
+        // The context values the plan read stand for the whole run.
+        caches: planned
+            .contexts
+            .iter()
+            .map(|(kind, values)| (kind.clone(), ContextCache::seeded(values.clone())))
+            .collect(),
+        deleted: BTreeSet::new(),
+        changed: BTreeSet::new(),
+        locked_at,
+        lease_end: lease_end(
+            locked_at,
+            options.now,
+            options.now.saturating_add(options.lock_seconds),
+        ),
+        expires_at: options.now.saturating_add(options.lock_seconds),
+        lock_lost: false,
+        renewed_late: false,
+        late_create_id: None,
+        out_of_time: false,
+        hand: Hand {
+            address: String::new(),
+            writes_before: client.writes_dispatched(),
+        },
+        unsaved_creates: Vec::new(),
+        expected: Vec::new(),
+        pending_added: Vec::new(),
+        unknown_outcome: BTreeSet::new(),
+        pending_dirty: false,
+        created: BTreeSet::new(),
+    };
+    let result = applier.run(planned).await;
+    let Applier {
+        mut warnings,
+        saves,
+        lock_lost,
+        renewed_late,
+        out_of_time,
+        ..
+    } = applier;
+    if out_of_time && !lock_lost {
+        warnings.push(lock_warning(
+            "a call ran out of the time its lease allowed, so apply stopped sending writes; the lock was held to the end and is released",
+        ));
+    }
+
+    // A lock someone else holds is not this run's to release. A lock whose renewal landed late is
+    // still this run's record, so it is released (as every release is, only if it is still the
+    // record this run wrote).
+    if lock_lost && !renewed_late {
+        warnings.push(lock_warning(
+            "the lock was lost during the run; it was left as it is",
+        ));
+    } else {
+        match release_lock(store, options.lock_owner).await {
+            Ok(true) => {}
+            Ok(false) => warnings.push(lock_warning("the lock was no longer held by this run")),
+            Err(error) => warnings.push(lock_warning(&format!(
+                "could not release the lock: {error}"
+            ))),
+        }
+    }
+
+    let (resources, orders) = result?;
+    Ok(ApplyReport {
+        resources,
+        orders,
+        warnings,
+        state_saves: saves,
+    })
+}
+
+/// Fails for a plan that was not made under the engine's protection: one that does not say what
+/// it saw of the state lock, or was made while another run held it. Such a plan may not show what
+/// that run changed, and the lock cannot make it so afterwards.
+fn refuse_unprotected_plan(planned: &Plan) -> Result<(), EngineError> {
+    let message = match &planned.lock {
+        Some(LockSeen::Free | LockSeen::Expired { .. }) => return Ok(()),
+        None => NOT_PROTECTED_MESSAGE.to_owned(),
+        Some(LockSeen::Held { owner, expires_at }) => format!(
+            "this plan was made while another run held the state lock (owner {owner}, until {expires_at}), so it may not show what that run changed. Nothing was sent. Run rollout plan again."
+        ),
+        Some(LockSeen::Damaged) => "this plan was made while the state lock record was damaged, so it may not show what another run changed. Nothing was sent. Run rollout plan again.".to_owned(),
+        Some(LockSeen::Unreadable(reason)) => format!(
+            "this plan was made while the state lock could not be read ({reason}), so it may not show what another run changed. Nothing was sent. Run rollout plan again."
+        ),
+    };
+    Err(EngineError::State { message })
+}
+
+/// Fails when the stored state is not the version the plan's state was read at.
+async fn check_state_unmoved<S: StateStore>(
+    store: &S,
+    expected: Option<&str>,
+) -> Result<(), EngineError> {
+    match store.read().await {
+        Ok(stored) => {
+            let found = stored.as_ref().map(|v| v.version.as_str());
+            if found == expected {
+                Ok(())
+            } else {
+                Err(EngineError::State {
+                    message: STALE_PLAN_MESSAGE.to_owned(),
+                })
+            }
+        }
+        Err(error) => Err(EngineError::State {
+            message: format!("could not read the state to check it before writing: {error}"),
+        }),
+    }
+}
+
+/// The latest moment, on the client's clock, that a lease ending at Unix second `expires_at` can
+/// still be used. The run began at `locked_at` on that clock, when the wall clock, cut to the
+/// second, read `now`. The wall clock was up to a second later than `now` (it was cut down), and
+/// in the other direction the clock is not read again, so the lease's length from `locked_at` is
+/// at most `expires_at - now`, less the second that rounding can hide. Precision is kept (the
+/// result is a `Duration`), and every approximation is made against the run: the time returned is
+/// never later than the lease's real end.
+pub(crate) fn lease_end(locked_at: Duration, now: u64, expires_at: u64) -> Duration {
+    let length = Duration::from_secs(expires_at.saturating_sub(now));
+    locked_at
+        .saturating_add(length)
+        .saturating_sub(WALL_ROUNDING)
+}
+
+/// What a run says when a renewal of its lock landed late while it was waiting to learn what became
+/// of a write it had sent. `op` is the call; `operation` is the operation Roblox started for it
+/// when it started one (an upload does). `create` is the address when the call is the one that
+/// makes a new item: its pending entry stays, and a person settles it once they have looked on
+/// Roblox. The wording of the operation follows the wait that gives up after five minutes
+/// (`operation <id> had not finished ...`).
+fn renewed_late_after(op: &str, operation: Option<&str>, create: Option<&str>) -> String {
+    let mut text = format!(
+        "the lease ended while the lock was being renewed, after {op} was sent; whether it was carried out is not known"
+    );
+    if let Some(operation) = operation {
+        text.push_str(&format!(", operation {operation}"));
+    }
+    text.push('.');
+    if let Some(address) = create {
+        text.push_str(&format!(
+            " It is kept as a create that was started: check on Roblox, then rollout state bind {address} <id> if it is there, or rollout state unbind {address} if it is not."
+        ));
+    }
+    text.push_str(" Run rollout plan.");
+    text
+}
+
+fn lock_warning(found: &str) -> Warning {
+    Warning {
+        context: "state lock".to_owned(),
+        pointer: String::new(),
+        expected: "the lock to be released".to_owned(),
+        found: found.to_owned(),
+    }
+}
+
+/// Whether a request may be dispatched now, and under what limits.
+enum Dispatch {
+    Go(CallOptions),
+    /// The lease has ended.
+    Lost,
+    /// The lease holds, with less left than one request can last.
+    TooShort,
+}
+
+/// A file a write call uploaded, waiting for its identity to be confirmed and recorded.
+struct PendingFile {
+    property: String,
+    hash: String,
+    /// From the write call's response, when the call has an `identity` pointer.
+    identity: Option<String>,
+    /// What the plan read of the file's identity on Roblox before the upload. A read-back that
+    /// gives the same one is no evidence that the upload took, and with none read there is nothing
+    /// to tell the new file's identity from.
+    live: LiveFile,
+}
+
+/// What is known of a write call that failed: whether the request left, and if so whether what it
+/// asked for can have happened.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Fate {
+    /// The request was never sent.
+    NotSent,
+    /// Roblox answered that it refused the request (a 4xx): nothing was made.
+    Refused,
+    /// The request may have reached Roblox and its outcome is not known: a transport error, a
+    /// timeout, a 5xx, a failure reported after the call was accepted.
+    Unknown,
+}
+
+/// What one write call came to.
+enum Sent {
+    /// The response, the files the call uploaded, and the identity its `identity` pointer found.
+    Made(CallOutcome, Vec<PendingFile>, Option<String>),
+    NotMade(String),
+    /// The message, the HTTP status when the server answered, and what became of the request.
+    Failed(String, Option<u16>, Fate),
+}
+
+/// The resource now in hand, and a mark from which what was sent for it can be counted, so that
+/// what the run says when its lock is lost is true of that resource ([`Applier::lost_message`]).
+struct Hand {
+    /// The resource's address, which a person settles by hand if its create was started.
+    address: String,
+    /// What [`Client::writes_dispatched`] read when the resource came into hand: the writes the
+    /// client has dispatched since are the resource's, whatever became of them.
+    writes_before: usize,
+}
+
+/// Why a save of state did not happen.
+enum SaveStop {
+    /// A renewal of the lock landed after the lease it renewed had ended: nothing more is sent or
+    /// saved, and the resource in hand is what fails, with the report of the run kept.
+    RenewedLate,
+    /// Any other reason, as the error the run ends with.
+    Error(EngineError),
+}
+
+/// Bookkeeping for one resource while its calls run.
+#[derive(Default)]
+struct Work {
+    /// The values the resource's writes were asked to make.
+    values: Vec<(String, Value)>,
+    /// Every value the project sets for the resource, so a file the call did not carry can still
+    /// be found.
+    desired: Vec<(String, Value)>,
+    pending: Vec<PendingFile>,
+    /// The file properties whose live identity the plan read and found equal to the one state
+    /// holds: the only ones whose stored identity a call that did not upload them may bring up to
+    /// date.
+    current: Vec<String>,
+    /// Calls that succeeded, creating included.
+    made: usize,
+    created: bool,
+    unbound: bool,
+    failed: bool,
+    /// Something was not attempted.
+    blocked: bool,
+    /// The run lost its lock to a renewal that landed late while saving this resource's state, and
+    /// the failure has been recorded: nothing more of the resource is done.
+    stopped: bool,
+    /// State changed since the last save.
+    unsaved: bool,
+    /// The item is being removed by setting values, so a read of its kind's list that no longer
+    /// has it is the evidence that it is gone.
+    removal: bool,
+    /// What the plan read for each changed property before anything was written; `None` when the
+    /// property was not set on Roblox.
+    before: Vec<(String, Option<Value>)>,
+}
+
+impl Work {
+    /// What the property was before the writes: `Some(None)` when it was not set, and `None` when
+    /// nothing says.
+    fn before_write(&self, name: &str) -> Option<Option<Value>> {
+        match self.before.iter().find(|(n, _)| n == name) {
+            Some((_, from)) => Some(from.clone()),
+            None if self.created => Some(None),
+            None => None,
+        }
+    }
+}
+
+struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
+    client: &'a Client<T, C>,
+    input: &'a ApplyInput<'i>,
+    /// Where a sealed value's variable is looked up, only when its call is built.
+    sealing: &'a Sealing<'a>,
+    store: &'a S,
+    state: &'a mut State,
+    version: &'a mut Option<String>,
+    saves: u32,
+    /// A save has been made in this run, so the stored version is no longer the plan's.
+    moved: bool,
+    warnings: Warnings,
+    /// Each kind's context values: the ones the plan read, or else read before the first write
+    /// ("Context values" in `docs/13`).
+    caches: BTreeMap<String, ContextCache>,
+    /// The kind and ID of every item a `remove` call took off Roblox, so a later order write
+    /// does not send it.
+    deleted: BTreeSet<(String, String)>,
+    /// The kinds that had an item created or taken off Roblox in this run.
+    changed: BTreeSet<String>,
+    /// The client's clock just before the lock was asked for: the lease is counted from here.
+    locked_at: Duration,
+    /// The latest moment, on the client's clock, that a request may still be dispatched: the end
+    /// of the lease as the lock record stands, less what rounding to whole seconds could hide.
+    lease_end: Duration,
+    /// The lock's expiry as the lock record stands, in Unix seconds: the lease on the wall clock.
+    expires_at: u64,
+    /// The lock is lost: the lease ran out by the clock, or a renewal found the lock gone or
+    /// someone else's, or came back after the lease it asked for, or the lease it renewed, had
+    /// ended. Nothing more is written, to Roblox or to state.
+    lock_lost: bool,
+    /// The lock is lost because a renewal landed after the lease it renewed had ended. Unlike
+    /// any other lost lock, the record in the store is then this run's own (the renewal replaced
+    /// it), so the run releases it.
+    renewed_late: bool,
+    /// The ID a create's answer carried when the answer came back after the lease had ended: it is
+    /// not trusted and not bound, but whoever adopts the item is told it, by the create's message.
+    late_create_id: Option<String>,
+    /// A call ran out of the time the lease allowed (`SendError::TooLate`), and the lease itself
+    /// had not ended. Nothing more is sent to Roblox, but the lock is still held, so state is
+    /// still saved and the lock released.
+    out_of_time: bool,
+    /// The resource now in hand, and what has been sent for it.
+    hand: Hand,
+    /// The address and ID of each item created in this run whose binding no save has stored yet.
+    unsaved_creates: Vec<(String, String)>,
+    /// What the plan saw of the local files of the resource now being written.
+    expected: Vec<PlannedUpload>,
+    /// The addresses this run wrote into the state's pending creates before its first create.
+    pending_added: Vec<String>,
+    /// Of those, the ones whose create may have happened: they stay pending.
+    unknown_outcome: BTreeSet<String>,
+    /// An entry of the pending creates was removed and no save has stored that yet.
+    pending_dirty: bool,
+    /// The addresses of the items whose create succeeded in this run.
+    created: BTreeSet<String>,
+}
+
+impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
+    /// Make sure the run still holds its lock, renewing it when less than half its length is left.
+    /// False when the lock is lost: its time has run out by the clock, or a renewal found it gone
+    /// or someone else's, or came back after the lease it asked for had already run out. The run
+    /// must then write nothing more.
+    ///
+    /// A lease that has run out is not renewed: another run may have taken the lock and written,
+    /// and nothing here can know it did not.
+    async fn keep_lock(&mut self) -> bool {
+        if self.lock_lost {
+            return false;
+        }
+        let options = &self.input.options;
+        let now = self.client.clock_now();
+        let end = self.deadline(now);
+        if now >= end {
+            self.lock_lost = true;
+            return false;
+        }
+        let remaining = end.saturating_sub(now);
+        // Less than half the lease, or no more than one request can last: renew. A request sent
+        // with less than its own limit left could outlive the lease.
+        if remaining.saturating_mul(2) >= Duration::from_secs(options.lock_seconds)
+            && remaining > self.client.request_limit()
+        {
+            return true;
+        }
+        // The lock record is in whole Unix seconds: the wall clock the run began at, and the whole
+        // seconds that have passed on the client's clock since, or the wall clock as it reads
+        // now when that is later. A wall clock set back cannot take the lock's expiry back.
+        let counted = options
+            .now
+            .saturating_add(now.saturating_sub(self.locked_at).as_secs());
+        let Some(read) = self.wall_now() else {
+            self.lock_lost = true;
+            return false;
+        };
+        let wall = read.max(counted);
+        let expires_at = wall.saturating_add(options.lock_seconds);
+        // The renewal is held to the lease it renews, as any dispatch is: a store that sends
+        // requests sends none, and retries none, at or after its end, on either clock. A renewal
+        // that cannot be sent in time fails, and the lock is counted lost.
+        let limit = self.store_limit(now);
+        match renew_lock_by(
+            self.store,
+            options.lock_owner,
+            wall,
+            options.lock_seconds,
+            &limit,
+        )
+        .await
+        {
+            Ok(true) => {
+                let after = self.client.clock_now();
+                // The renewal landed (it replaced this run's own record), but it may have taken
+                // longer than the lease it renews. Judged by the clocks as they are now, and by the
+                // lease as it stood before the renewal, that lease may be over: another run may
+                // then have read the lock in the gap, seen it expired, and planned, and what this
+                // run has done since is not in its plan. Nothing more is sent or saved. The record
+                // is this run's own, so it is released at the end.
+                if after >= self.deadline(after) {
+                    self.lock_lost = true;
+                    self.renewed_late = true;
+                    return false;
+                }
+                let end = lease_end(now, wall, expires_at);
+                self.expires_at = expires_at;
+                // The renewal counts from the time it was asked for, and it may have taken
+                // longer than the lease it asked for: judged by the clocks as they are now, that
+                // lease may be over, and another run may already hold the lock.
+                if after >= end.min(self.wall_deadline(after)) {
+                    self.lock_lost = true;
+                    return false;
+                }
+                self.lease_end = self.lease_end.max(end);
+                true
+            }
+            Ok(false) | Err(_) => {
+                self.lock_lost = true;
+                false
+            }
+        }
+    }
+
+    /// What a run says when its lock is lost and the call or the save in hand was not sent: the
+    /// renewal that landed late has a message of its own, because the lease had ended while it was
+    /// in flight, and the message says what is true of the resource in hand. "Nothing was sent"
+    /// is said only when nothing of it was; when an earlier call of the resource was sent, that
+    /// call's outcome is known and is in the resource's report, and the message says so.
+    fn lost_message(&self) -> String {
+        if !self.renewed_late {
+            LOCK_LOST.to_owned()
+        } else if !self.hand_was_written_to() {
+            RENEWED_LATE.to_owned()
+        } else {
+            RENEWED_LATE_AFTER_WRITES.to_owned()
+        }
+    }
+
+    /// Put the resource at `address` in hand: nothing of it has been sent yet. An order, and the
+    /// end of a run, have no resource, and put the empty address in hand.
+    fn take_in_hand(&mut self, address: &str) {
+        self.hand = Hand {
+            address: address.to_owned(),
+            writes_before: self.client.writes_dispatched(),
+        };
+    }
+
+    /// Whether a write has been dispatched for the resource in hand. The client counts the
+    /// requests it puts on the wire, so a call that was not made (no credential for it, a body that
+    /// could not be built, a time that ran out before it left) is not among them.
+    fn hand_was_written_to(&self) -> bool {
+        self.client.writes_dispatched() > self.hand.writes_before
+    }
+
+    /// What a run says when its lock is lost while it waits for the operation `operation` that the
+    /// write `call` started: the write was sent, so a renewal that landed late cannot say that
+    /// nothing was. Any other loss of the lock says what it always said.
+    fn lost_while_waiting(&self, call: &WriteCall, operation: &str) -> String {
+        if !self.renewed_late {
+            return LOCK_LOST.to_owned();
+        }
+        // Only the call that makes a new item leaves a create to be settled by hand.
+        let create = call
+            .id_pointer
+            .is_some()
+            .then_some(self.hand.address.as_str());
+        renewed_late_after(&call.op, Some(operation), create)
+    }
+
+    /// The limit a call to the state store carries: the end of the lease as it stands, on both
+    /// clocks, with the second the clocks' rounding can hide taken off, as for any dispatch. The
+    /// store sends no request, and retries none, at or after it.
+    fn store_limit(&self, now: Duration) -> SendLimit {
+        SendLimit {
+            monotonic: Some(self.deadline(now)),
+            wall: Some(self.expires_at.saturating_sub(WALL_ROUNDING.as_secs())),
+        }
+    }
+
+    /// The wall clock, in Unix seconds, read through the client; `None` when it cannot be read.
+    fn wall_now(&self) -> Option<u64> {
+        self.client.wall_secs()
+    }
+
+    /// The end of the lease on the client's clock, judged on both clocks: the monotonic end, or the
+    /// moment the wall clock will reach the lock's expiry less the second rounding can hide,
+    /// counted from `now`, whichever is earlier.
+    fn deadline(&self, now: Duration) -> Duration {
+        self.lease_end.min(self.wall_deadline(now))
+    }
+
+    /// When the wall clock will have reached the lock's expiry, less the rounding second, counted
+    /// on the client's clock from `now`. A wall clock that cannot be read ends the lease: the
+    /// deadline is then no later than any moment.
+    fn wall_deadline(&self, now: Duration) -> Duration {
+        match self.wall_now() {
+            Some(wall) => now.saturating_add(Duration::from_secs(
+                self.expires_at
+                    .saturating_sub(WALL_ROUNDING.as_secs())
+                    .saturating_sub(wall),
+            )),
+            None => Duration::ZERO,
+        }
+    }
+
+    /// The time on the client's clock by which a request sent after the last `keep_lock` may still
+    /// be dispatched: the end of the lease on both clocks. `None`, with the lock counted as lost,
+    /// when the lease is over.
+    ///
+    /// It is a fixed time on the clock the sender checks, so the time that passes before the
+    /// request is sent does not move it. Every write carries it, so the sender, which retries and
+    /// waits on its own, does not dispatch a request after the lease ran out ("Locks" in
+    /// `docs/06`).
+    ///
+    /// Nothing is dispatched that could outlive the lease: the time is the end of the lease less
+    /// the longest one request can last ([`Client::request_limit`]), on both clocks, so that by the
+    /// end of the lease a request has ended or been given up on this side. The sender holds every
+    /// retry to the same time.
+    fn dispatch_by(&mut self) -> Dispatch {
+        if self.lock_lost {
+            return Dispatch::Lost;
+        }
+        let now = self.client.clock_now();
+        let end = self.deadline(now);
+        if now >= end {
+            self.lock_lost = true;
+            return Dispatch::Lost;
+        }
+        let limit = self.client.request_limit();
+        let latest = end.saturating_sub(limit);
+        if now >= latest {
+            // The lease holds, and holds too little for a request: nothing is sent, and the lock
+            // is not lost.
+            self.out_of_time = true;
+            return Dispatch::TooShort;
+        }
+        let whole_limit = limit.as_secs() + u64::from(limit.subsec_nanos() > 0);
+        Dispatch::Go(CallOptions {
+            dispatch_by: Some(latest),
+            // The sender checks the wall clock too, down to the dispatch: a suspended machine
+            // moves the wall clock and hardly the monotonic one.
+            dispatch_by_wall: Some(
+                self.expires_at
+                    .saturating_sub(WALL_ROUNDING.as_secs())
+                    .saturating_sub(whole_limit),
+            ),
+            ..CallOptions::default()
+        })
+    }
+
+    /// Whether the lease has ended, on either clock, as of now. A call that returns after that
+    /// has a result that cannot be trusted: another run may have planned without seeing it. The
+    /// lock is then counted as lost, so nothing more is sent or saved.
+    fn lease_ended(&mut self) -> bool {
+        let now = self.client.clock_now();
+        if now >= self.deadline(now) {
+            self.lock_lost = true;
+        }
+        self.lock_lost
+    }
+
+    /// A call came back with `SendError::TooLate`: say what that means. The sender refuses an
+    /// attempt that could not be dispatched before the lease's end; the lease itself ends later,
+    /// so it may still be good. True when it has in fact ended (the lock is then lost, and
+    /// nothing is saved); false when it holds, and the run only stops sending writes.
+    fn too_late(&mut self) -> bool {
+        let now = self.client.clock_now();
+        if now >= self.deadline(now) {
+            self.lock_lost = true;
+        }
+        self.out_of_time = true;
+        self.lock_lost
+    }
+
+    /// The context values of this resource's kind, read once for the kind.
+    async fn context_for(&mut self, definition: &Definition, rp: &ResourcePlan) -> ContextRead {
+        let id = if definition.singleton {
+            rp.id.as_deref()
+        } else {
+            None
+        };
+        self.context_for_kind(definition, id).await
+    }
+
+    /// As `context_for`, for a call that belongs to the kind and not to one resource. `id` is the
+    /// resource's ID for a singleton and `None` for a kind with a list.
+    async fn context_for_kind(&mut self, definition: &Definition, id: Option<&str>) -> ContextRead {
+        if definition.context.is_empty() {
+            let cache = self.caches.entry(definition.kind.clone()).or_default();
+            return cache.without_context();
+        }
+        let universe = self.input.universe;
+        let read_context = ReadContext {
+            experience_id: universe,
+            parent_id: parent_id(definition, universe),
+        };
+        let cache = self.caches.entry(definition.kind.clone()).or_default();
+        cache
+            .get(
+                self.client,
+                definition,
+                id,
+                &read_context,
+                &mut self.warnings,
+            )
+            .await
+            .clone()
+    }
+
+    /// Read, before anything is written, the context values the plan did not carry and the run
+    /// will need, so that a write that changes the property one is read from (the source
+    /// language) cannot change what the calls after it are addressed by.
+    async fn read_contexts(&mut self, planned: &Plan) {
+        let input = self.input;
+        for rp in planned
+            .resources
+            .iter()
+            .filter(|r| r.action != Action::None)
+        {
+            if let Some(definition) = input.definitions.iter().find(|d| d.kind == rp.kind)
+                && needs_context(definition, rp)
+            {
+                // The values the plan read stay as they were; only the ones that failed are read
+                // again, once, before anything is written.
+                let id = if definition.singleton {
+                    rp.id.as_deref()
+                } else {
+                    None
+                };
+                self.retry_context(definition, id).await;
+                self.context_for(definition, rp).await;
+            }
+        }
+        for order in planned.orders.iter().filter(|o| o.is_change()) {
+            if let Some(definition) = input.definitions.iter().find(|d| d.kind == order.kind) {
+                self.retry_context(definition, None).await;
+                self.context_for_kind(definition, None).await;
+            }
+        }
+    }
+
+    /// Read again the context values of a kind that the plan could not read.
+    async fn retry_context(&mut self, definition: &Definition, id: Option<&str>) {
+        if definition.context.is_empty() {
+            return;
+        }
+        let read_context = ReadContext {
+            experience_id: self.input.universe,
+            parent_id: parent_id(definition, self.input.universe),
+        };
+        let cache = self.caches.entry(definition.kind.clone()).or_default();
+        cache
+            .retry_failed(
+                self.client,
+                definition,
+                id,
+                &read_context,
+                &mut self.warnings,
+            )
+            .await;
+    }
+
+    /// Write every address the plan will create into the state's pending creates, and save, before
+    /// the first create is sent. False when the lock ran out first: nothing was written.
+    ///
+    /// An item named by the project (`id: label`) needs no entry: its label is its ID, and Roblox
+    /// says whether it exists, so a run that died before recording it creates nothing twice.
+    async fn record_pending(&mut self, planned: &Plan) -> Result<bool, EngineError> {
+        let input = self.input;
+        let creating: Vec<&str> = planned
+            .resources
+            .iter()
+            .filter(|rp| matches!(rp.action, Action::Create | Action::Replace))
+            .filter(|rp| {
+                input
+                    .definitions
+                    .iter()
+                    .find(|d| d.kind == rp.kind)
+                    .is_some_and(|d| !d.id_is_label() && d.create.is_some())
+            })
+            .map(|rp| rp.address.as_str())
+            .collect();
+        if creating.is_empty() {
+            return Ok(true);
+        }
+        if !self.keep_lock().await {
+            return Ok(false);
+        }
+        let at = input.options.written_at;
+        for address in creating {
+            self.state.add_pending(address, at);
+            self.pending_added.push(address.to_owned());
+        }
+        match self.save().await {
+            Ok(()) => Ok(true),
+            // A renewal that landed late. Nothing has been sent, so the run stops as it does when
+            // the lock is lost just before: no resource is begun.
+            Err(SaveStop::RenewedLate) => Ok(false),
+            Err(SaveStop::Error(error)) => Err(error),
+        }
+    }
+
+    /// A create for `address` is over. When nothing was made, its pending entry goes at the next
+    /// save; when it may have been made, the entry stays.
+    fn settle_pending(&mut self, address: &str, may_have_happened: bool) {
+        if may_have_happened {
+            self.unknown_outcome.insert(address.to_owned());
+        } else if self.state.clear_pending(address) {
+            self.pending_dirty = true;
+        }
+    }
+
+    /// At the end of a run: an entry of an address this run wrote down and did not attempt, or
+    /// attempted with nothing made, is removed, and one save stores that. A failure to save is a
+    /// warning: the entry stays and the next plan says so.
+    async fn finish_pending(&mut self) {
+        for address in std::mem::take(&mut self.pending_added) {
+            if !self.unknown_outcome.contains(&address) && self.state.clear_pending(&address) {
+                self.pending_dirty = true;
+            }
+        }
+        if !self.pending_dirty {
+            return;
+        }
+        let why = match self.save().await {
+            Ok(()) => return,
+            Err(SaveStop::RenewedLate) => {
+                // No resource is in hand at the end of a run: this is a save, and nothing of it
+                // was sent.
+                self.take_in_hand("");
+                self.lost_message()
+            }
+            Err(SaveStop::Error(error)) => error.to_string(),
+        };
+        self.warnings.push(Warning {
+            context: "state".to_owned(),
+            pointer: String::new(),
+            expected: "the pending creates that made nothing to be cleared".to_owned(),
+            found: format!("could not save that: {why}"),
+        });
+    }
+
+    async fn run(
+        &mut self,
+        planned: &Plan,
+    ) -> Result<(Vec<ResourceResult>, Vec<OrderResult>), EngineError> {
+        let mut out: Vec<ResourceResult> = Vec::with_capacity(planned.resources.len());
+        let mut orders: Vec<OrderResult> = Vec::new();
+        let mut written = vec![false; planned.orders.len()];
+        self.read_contexts(planned).await;
+        if !self.record_pending(planned).await? {
+            stop_run(planned, 0, &mut out, &self.lost_message());
+            return Ok((out, orders));
+        }
+        for (index, rp) in planned.resources.iter().enumerate() {
+            // This resource is the one in hand, and nothing of it has been sent yet: a lock lost
+            // before its first call says so, whatever the resource before it had sent.
+            self.take_in_hand(&rp.address);
+            if rp.action == Action::None {
+                out.push(unchanged(rp));
+            } else if !self.keep_lock().await {
+                // Stop here: this resource and every one after it are left alone.
+                stop_run(planned, index, &mut out, &self.lost_message());
+                return Ok((out, orders));
+            } else if self.out_of_time {
+                // A call ran out of time and the lock is still held: nothing more is sent, but
+                // what is known to be safe is saved.
+                stop_run(planned, index, &mut out, OUT_OF_TIME);
+                self.finish_pending().await;
+                return Ok((out, orders));
+            } else {
+                out.push(self.resource(rp).await?);
+            }
+            // A kind's order is written once everything else of the kind is done.
+            let last = planned
+                .resources
+                .get(index + 1)
+                .is_none_or(|next| next.kind != rp.kind);
+            if last {
+                self.write_orders(planned, Some(&rp.kind), &mut written, &mut orders)
+                    .await;
+            }
+        }
+        // An order whose kind has no resource in the plan.
+        self.write_orders(planned, None, &mut written, &mut orders)
+            .await;
+        self.finish_pending().await;
+        Ok((out, orders))
+    }
+
+    /// Write the orders of `kind` (every order not yet written, when `None`).
+    async fn write_orders(
+        &mut self,
+        planned: &Plan,
+        kind: Option<&str>,
+        written: &mut [bool],
+        orders: &mut Vec<OrderResult>,
+    ) {
+        for (index, order) in planned.orders.iter().enumerate() {
+            if written[index] || !order.is_change() || kind.is_some_and(|k| k != order.kind) {
+                continue;
+            }
+            written[index] = true;
+            if let Some(result) = self.write_order(order).await {
+                orders.push(result);
+            }
+        }
+    }
+
+    async fn save(&mut self) -> Result<(), SaveStop> {
+        // A save is a write like any other: it is made only under a lease that has not run out.
+        if !self.keep_lock().await {
+            // A renewal that landed late is reported through the resource in hand, so that the
+            // run's report is kept. Any other loss of the lock ends the run with this error.
+            return Err(if self.renewed_late {
+                SaveStop::RenewedLate
+            } else {
+                SaveStop::Error(EngineError::State {
+                    message: format!("{}{}", self.lost_message(), self.orphans()),
+                })
+            });
+        }
+        let options = &self.input.options;
+        self.state.stamp(options.written_by, options.written_at);
+        // A store that sends requests sends none, and retries none, past the end of the lease.
+        let limit = self.store_limit(self.client.clock_now());
+        match self
+            .store
+            .write_by(&*self.state, self.version.as_deref(), &limit)
+            .await
+        {
+            Ok(new_version) => {
+                *self.version = Some(new_version);
+                self.saves += 1;
+                self.moved = true;
+                self.unsaved_creates.clear();
+                self.pending_dirty = false;
+                Ok(())
+            }
+            Err(StoreError::Conflict { .. }) => Err(SaveStop::Error(EngineError::State {
+                message: format!(
+                    "the state changed while apply was running; someone else saved it{}",
+                    self.orphans()
+                ),
+            })),
+            Err(other) => Err(SaveStop::Error(EngineError::State {
+                message: format!("could not save the state: {other}{}", self.orphans()),
+            })),
+        }
+    }
+
+    /// Save the state of the resource in hand. When a renewal of the lock lands late while it is
+    /// saved, the run is not lost with an error: the resource fails, with a message that is true of
+    /// it, and the resources done before it are reported as they are in any other failed run.
+    /// `created` is the create call whose answer has just been bound, when the save is to record
+    /// the ID that answer gave. `Ok(false)` says the resource failed that way (`work.stopped`), and
+    /// nothing more of it is to be done.
+    async fn save_resource(
+        &mut self,
+        result: &mut ResourceResult,
+        work: &mut Work,
+        created: Option<&WriteCall>,
+    ) -> Result<bool, EngineError> {
+        match self.save().await {
+            Ok(()) => Ok(true),
+            Err(SaveStop::Error(error)) => Err(error),
+            Err(SaveStop::RenewedLate) => {
+                // When the resource has already failed, its message is about the call that met the
+                // late renewal first, and says what was sent: this save only found the lock lost
+                // again, and says nothing of its own.
+                if !work.failed {
+                    let message = match created {
+                        Some(call) => self.renewed_late_after_create(call),
+                        None => self.lost_message(),
+                    };
+                    fail(result, work, message);
+                }
+                work.stopped = true;
+                Ok(false)
+            }
+        }
+    }
+
+    /// What a run says when a renewal landed late at the save of a create's answer: the create was
+    /// sent and answered, and the ID is in the answer but in no saved state. Each item created in
+    /// this run and not saved is listed with the command that adopts it, as for any failed save.
+    fn renewed_late_after_create(&self, call: &WriteCall) -> String {
+        format!(
+            "the lease ended while the lock was being renewed, after {} was sent and answered; another run may have planned in the gap{}. Run rollout plan.",
+            call.op,
+            self.orphans()
+        )
+    }
+
+    /// What to add to a save error: each item this run created that no saved state names, with
+    /// the command that adopts it.
+    fn orphans(&self) -> String {
+        if self.unsaved_creates.is_empty() {
+            return String::new();
+        }
+        let items: Vec<String> = self
+            .unsaved_creates
+            .iter()
+            .map(|(address, id)| {
+                format!("{address} is ID {id} (rollout state bind {address} {id})")
+            })
+            .collect();
+        format!(
+            ". These items were created in this run and are not in the saved state: {}. Adopt each with rollout state bind <address> <id>, or it will be created again",
+            items.join("; ")
+        )
+    }
+
+    async fn resource(&mut self, rp: &ResourcePlan) -> Result<ResourceResult, EngineError> {
+        let mut result = unchanged(rp);
+        let mut work = Work {
+            desired: rp.desired.clone(),
+            before: rp
+                .changes
+                .iter()
+                .map(|c| (c.name.clone(), c.from.clone()))
+                .collect(),
+            ..Work::default()
+        };
+        let input = self.input;
+        // The files this resource may upload, as the plan saw them. A create or a replacement
+        // makes a new item, which has no file of its own to tell the upload from.
+        let new_item = matches!(rp.action, Action::Create | Action::Replace);
+        self.expected = rp
+            .uploads
+            .iter()
+            .map(|upload| PlannedUpload {
+                live: if new_item {
+                    LiveFile::Absent
+                } else {
+                    upload.live.clone()
+                },
+                ..upload.clone()
+            })
+            .collect();
+        if rp.action == Action::Update
+            && let Some(definition) = input.definitions.iter().find(|d| d.kind == rp.kind)
+        {
+            // A file the project sets that is neither a change nor skipped was read by the plan
+            // and found to be what state says it is.
+            work.current = rp
+                .desired
+                .iter()
+                .map(|(name, _)| name)
+                .filter(|name| {
+                    definition
+                        .property(name)
+                        .is_some_and(|p| matches!(p.kind, PropertyKind::File { .. }))
+                        && !rp.changes.iter().any(|c| c.name == **name)
+                        && !rp.skipped.iter().any(|s| s.name == **name)
+                })
+                .cloned()
+                .collect();
+        }
+        let Some(definition) = input.definitions.iter().find(|d| d.kind == rp.kind) else {
+            fail(
+                &mut result,
+                &mut work,
+                format!("no definition for the kind `{}`", rp.kind),
+            );
+            result.outcome = Outcome::Failed;
+            return Ok(result);
+        };
+
+        let ctx = if needs_context(definition, rp) {
+            self.context_for(definition, rp).await
+        } else {
+            ContextRead::default()
+        };
+        let ctx = &ctx;
+
+        match rp.action {
+            Action::None => {}
+            Action::Create => {
+                self.create(definition, rp, ctx, &mut result, &mut work)
+                    .await?;
+            }
+            Action::Replace => {
+                self.replace(definition, rp, ctx, &mut result, &mut work)
+                    .await?;
+            }
+            Action::Update => {
+                match rp.id.as_deref() {
+                    Some(_) if rp.changes.is_empty() => {}
+                    Some(id) => {
+                        let values: Vec<(String, Value)> = rp
+                            .changes
+                            .iter()
+                            .map(|c| (c.name.clone(), c.to.clone()))
+                            .collect();
+                        let unread = unread_names(&rp.skipped);
+                        let known = Known {
+                            desired: &rp.desired,
+                            live: &rp.live,
+                            unread: &unread,
+                            address: &rp.address,
+                        };
+                        self.update_calls(
+                            definition,
+                            id,
+                            ctx,
+                            &values,
+                            known,
+                            &mut result,
+                            &mut work,
+                        )
+                        .await;
+                        // An item named by the project is bound once a write for it has
+                        // succeeded, so that taking it out of the project is noticed later. One
+                        // that no call reached is not rollout's yet.
+                        if definition.id_is_label()
+                            && work.made > 0
+                            && self.state.resource(&rp.address).is_none()
+                        {
+                            self.state.bind(&rp.address, id);
+                            work.unsaved = true;
+                        }
+                    }
+                    None => fail(&mut result, &mut work, "the plan has no ID".to_owned()),
+                }
+            }
+            Action::Remove => match (&definition.remove, rp.id.as_deref()) {
+                (RemoveDef::Set(values), Some(id)) => {
+                    work.removal = true;
+                    // The values that remove the item are the project's values for the calls
+                    // that write them: what one is sent with is found among them.
+                    let known = Known {
+                        desired: values,
+                        ..Known::default()
+                    };
+                    self.update_calls(definition, id, ctx, values, known, &mut result, &mut work)
+                        .await;
+                }
+                (RemoveDef::Call(_), Some(id)) => {
+                    self.remove_call(definition, id, ctx, &mut result, &mut work)
+                        .await;
+                }
+                // Roblox has no call to remove it, or a call it is known to refuse: the item is
+                // only forgotten, and still there.
+                (RemoveDef::None, _) => self.warnings.push(Warning {
+                    context: rp.address.clone(),
+                    pointer: String::new(),
+                    expected: "the item to be removed".to_owned(),
+                    found: format!(
+                        "rollout cannot remove a {}: it is forgotten here, and Roblox still has it",
+                        definition.kind
+                    ),
+                }),
+                _ => {}
+            },
+        }
+
+        if work.stopped {
+            // The lock was lost to a renewal that landed late while this resource's state was
+            // being saved. The failure is recorded; nothing more is read, sent or saved for it.
+            result.outcome = Outcome::Failed;
+            return Ok(result);
+        }
+
+        if let Some(id) = result.id.clone() {
+            self.finish_files(definition, &mut result, &mut work);
+            self.confirm(definition, &id, ctx, &mut result, &mut work)
+                .await;
+        }
+
+        // A removal by setting values is evidenced by reading them back: while they are not as
+        // set, or could not be read, the item stays in state and the next plan offers the removal
+        // again. A removal by a call has its response for evidence.
+        let removal_unconfirmed =
+            matches!(definition.remove, RemoveDef::Set(_)) && !result.unconfirmed.is_empty();
+        if rp.action == Action::Remove && !work.failed && !work.blocked && !removal_unconfirmed {
+            self.state.unbind(&rp.address);
+            work.unbound = true;
+            work.unsaved = true;
+        }
+        if work.unsaved && !self.save_resource(&mut result, &mut work, None).await? {
+            // The lock was lost at the save: what the resource's calls did is in its report, and
+            // the state they changed was not saved.
+            result.outcome = Outcome::Failed;
+            return Ok(result);
+        }
+
+        result.outcome = if work.failed {
+            Outcome::Failed
+        } else if work.unbound {
+            Outcome::Removed
+        } else if work.created && rp.action == Action::Replace {
+            Outcome::Replaced
+        } else if work.created {
+            Outcome::Created
+        } else if work.made > 0 {
+            Outcome::Updated
+        } else {
+            Outcome::Skipped
+        };
+        Ok(result)
+    }
+
+    /// The values a call is built from, with each sealed value's `{ env: NAME }` replaced by the
+    /// variable's value sealed to the public key and encoded in base64. The variable is read here,
+    /// now, and the plaintext lives only until it has been sealed: what comes back, and what the
+    /// plan and state hold, never has it.
+    fn seal_values(
+        &self,
+        definition: &Definition,
+        values: &[(String, Value)],
+        context: &ParamContext<'_>,
+    ) -> Result<Vec<(String, Value)>, Unsealable> {
+        let mut out = Vec::with_capacity(values.len());
+        for (name, value) in values {
+            let Some(PropertyKind::Sealed { seal: key }) =
+                definition.property(name).map(|p| &p.kind)
+            else {
+                out.push((name.clone(), value.clone()));
+                continue;
+            };
+            let Some(variable) = sealed_variable(value) else {
+                return Err(Unsealable::Fail(format!(
+                    "{name}: expected the environment variable that holds the value: value: {{ env: NAME }}"
+                )));
+            };
+            let Some(secret) = self.sealing.secret(variable) else {
+                return Err(Unsealable::Skip {
+                    property: name.clone(),
+                    reason: not_set_reason(variable),
+                });
+            };
+            let public_key = resolve_params(&[("seal".to_owned(), key.clone())], context)
+                .map_err(|message| Unsealable::Fail(format!("{name}: {message}")))?
+                .remove("seal")
+                .and_then(|key| key.as_str().map(str::to_owned))
+                .ok_or_else(|| {
+                    Unsealable::Fail(format!("{name}: the public key to seal to has no text"))
+                })?;
+            let sealed = seal(&public_key, &secret)
+                .map_err(|error| Unsealable::Fail(format!("{name}: {error}")))?;
+            out.push((name.clone(), Value::String(sealed)));
+        }
+        Ok(out)
+    }
+
+    /// Create an item, and settle its pending create: when the item's ID was bound, the entry went
+    /// with that save; when nothing was made, it goes at the next save; when the create may have
+    /// been made (no answer, a 5xx), it stays, and a plan will not create the address again.
+    async fn create(
+        &mut self,
+        definition: &Definition,
+        rp: &ResourcePlan,
+        ctx: &ContextRead,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) -> Result<(), EngineError> {
+        self.create_item(definition, rp, ctx, result, work).await?;
+        if !work.created {
+            let unknown = self.unknown_outcome.contains(&rp.address);
+            self.settle_pending(&rp.address, unknown);
+        }
+        Ok(())
+    }
+
+    async fn create_item(
+        &mut self,
+        definition: &Definition,
+        rp: &ResourcePlan,
+        ctx: &ContextRead,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) -> Result<(), EngineError> {
+        if definition.create.is_none() {
+            skip(
+                result,
+                work,
+                RESOURCE_CREATE,
+                crate::plan::cannot_create(definition, &rp.address),
+            );
+            return Ok(());
+        }
+        // A replacement is made from every value the project sets, not only the ones that changed.
+        let desired: Vec<(String, Value)> = if rp.action == Action::Replace {
+            rp.desired.clone()
+        } else {
+            rp.changes
+                .iter()
+                .map(|c| (c.name.clone(), c.to.clone()))
+                .collect()
+        };
+        // A property listed under `sent-with` goes in the create call too, with the project's
+        // value, and so does whatever it lists in turn. A new item has no live value to take.
+        let mut desired = desired;
+        let mut next = 0;
+        while let Some((name, _)) = desired.get(next).cloned() {
+            next += 1;
+            for listed in sent_with(definition, &name, true) {
+                if desired.iter().any(|(n, _)| *n == listed) {
+                    continue;
+                }
+                match rp.desired.iter().find(|(n, _)| *n == listed) {
+                    Some((_, value)) => desired.push((listed, value.clone())),
+                    None => {
+                        skip(
+                            result,
+                            work,
+                            RESOURCE_CREATE,
+                            format!(
+                                "`{listed}` is sent with `{name}`, and the project does not set it"
+                            ),
+                        );
+                        return Ok(());
+                    }
+                }
+            }
+        }
+        work.values = desired.clone();
+        // An item named by the project has its ID before it exists: its label.
+        let named_id = if definition.id_is_label() {
+            rp.id.as_deref()
+        } else {
+            None
+        };
+        let context = ParamContext {
+            id: named_id,
+            experience_id: Some(self.input.universe),
+            parent_id: parent_id(definition, self.input.universe),
+            value: None,
+            context: &ctx.values,
+            fresh: &[],
+        };
+        // A create with nothing to carry is not made: the item is addressed by its label, and
+        // what the project sets is written through the update targets.
+        if create_carries_nothing(definition, &desired) {
+            let Some(new_id) = named_id.map(str::to_owned) else {
+                let message =
+                    "the plan named no ID for the new resource, so it could not be recorded"
+                        .to_owned();
+                fail(result, work, message);
+                return Ok(());
+            };
+            // The item is recorded only once a call for it has succeeded: nothing here creates
+            // it, so the update calls that stand in for the create are the evidence.
+            let before = result.id.replace(new_id.clone());
+            if !desired.is_empty() {
+                let known = Known {
+                    desired: &rp.desired,
+                    ..Known::default()
+                };
+                self.update_calls(definition, &new_id, ctx, &desired, known, result, work)
+                    .await;
+            }
+            if work.made > 0 {
+                self.state.bind(&rp.address, &new_id);
+                self.unsaved_creates
+                    .push((rp.address.clone(), new_id.clone()));
+                self.changed.insert(definition.kind.clone());
+                self.created.insert(rp.address.clone());
+                work.created = true;
+                self.save_resource(result, work, None).await?;
+            } else {
+                result.id = before;
+            }
+            return Ok(());
+        }
+        let to_send = match self.seal_values(definition, &desired, &context) {
+            Ok(values) => values,
+            Err(Unsealable::Skip { reason, .. }) => {
+                skip(result, work, RESOURCE_CREATE, reason);
+                return Ok(());
+            }
+            Err(Unsealable::Fail(message)) => {
+                fail(result, work, message);
+                return Ok(());
+            }
+        };
+        let (mut call, left) = match plan_create(definition, &to_send, &context) {
+            Ok(found) => found,
+            Err(message) => {
+                fail(result, work, message);
+                return Ok(());
+            }
+        };
+        drop(to_send);
+        // A create that carries `$idempotency` gets a key made from the request: the same create
+        // sent again is one item at Roblox's end, and a changed one is another.
+        if let Err(message) = crate::idempotency::fill(&mut call, self.input.universe, &rp.address)
+        {
+            fail(result, work, message);
+            return Ok(());
+        }
+        let (outcome, files, identity) = match self.send(&call).await {
+            Sent::Made(outcome, files, identity) => (outcome, files, identity),
+            Sent::NotMade(reason) => {
+                skip(result, work, RESOURCE_CREATE, reason);
+                return Ok(());
+            }
+            Sent::Failed(message, _, fate) => {
+                // A request that may have reached Roblox may have made the item.
+                if fate == Fate::Unknown {
+                    self.unknown_outcome.insert(rp.address.clone());
+                }
+                // A create that came back after the lease ended is not trusted, but the ID in its
+                // answer is what whoever adopts the item would otherwise have to find.
+                let adopt = self.late_create_id.take().map_or_else(String::new, |id| {
+                    format!(
+                        " Roblox answered with the ID {id}; if the item is there, adopt it with rollout state bind {} {id}.",
+                        rp.address
+                    )
+                });
+                fail(
+                    result,
+                    work,
+                    format!("{message}{adopt}{}", rotated_key_hint(definition, &call)),
+                );
+                return Ok(());
+            }
+        };
+        let new_id = if definition.id_is_label() {
+            named_id.map(str::to_owned)
+        } else {
+            match (&call.id_pointer, &outcome.json) {
+                (Some(pointer), Some(body)) => {
+                    Reader::new(body, call.op.clone(), &mut self.warnings)
+                        .id(pointer)
+                        .known()
+                }
+                _ => None,
+            }
+        };
+        let Some(new_id) = new_id else {
+            // The create was made and its ID is not known: the entry stays, for a person to adopt
+            // the item.
+            self.unknown_outcome.insert(rp.address.clone());
+            let message = if definition.id_is_label() {
+                format!(
+                    "{}: the create call succeeded, but the plan named no ID for the new resource, so it could not be recorded",
+                    call.op
+                )
+            } else {
+                format!(
+                    "{}: the create call succeeded, but its response has no usable ID at `{}`, so the new resource could not be recorded",
+                    call.op,
+                    call.id_pointer.as_deref().unwrap_or("(none)")
+                )
+            };
+            fail(result, work, message);
+            return Ok(());
+        };
+
+        // Bind and save before anything else can fail, so the new resource is never orphaned.
+        self.state.bind(&rp.address, &new_id);
+        self.unsaved_creates
+            .push((rp.address.clone(), new_id.clone()));
+        self.changed.insert(definition.kind.clone());
+        self.created.insert(rp.address.clone());
+        result.id = Some(new_id.clone());
+        work.created = true;
+        work.made += 1;
+        if !self.save_resource(result, work, Some(&call)).await? {
+            // The lock was lost at the save. The create was made and answered, and its ID is in
+            // the message, not in any saved state: nothing more of the resource is done.
+            return Ok(());
+        }
+
+        // The follow-up call, if the target has one. The resource is recorded already; when the
+        // follow-up does not complete, the properties are not counted as written.
+        if let Err(message) = self
+            .follow_up(definition, &new_id, ctx, &call, &outcome)
+            .await
+        {
+            fail(result, work, message);
+            return Ok(());
+        }
+        note_written(result, &call);
+        self.refresh_identities(definition, &call, (&files, identity), result, work);
+        work.pending.extend(files);
+
+        let left_values: Vec<(String, Value)> = desired
+            .into_iter()
+            .filter(|(name, _)| left.contains(name))
+            .collect();
+        if !left_values.is_empty() {
+            // The values the create already carried count as the project's for the companions of
+            // what is left: an overwrite that follows must carry everything.
+            let known = Known {
+                desired: &rp.desired,
+                ..Known::default()
+            };
+            self.update_calls(definition, &new_id, ctx, &left_values, known, result, work)
+                .await;
+        }
+        Ok(())
+    }
+
+    /// Replace an item: create the new one, which binds its ID in state at once, and only then
+    /// remove the old one, by whatever the definition's `remove` says.
+    async fn replace(
+        &mut self,
+        definition: &Definition,
+        rp: &ResourcePlan,
+        ctx: &ContextRead,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) -> Result<(), EngineError> {
+        let Some(old_id) = rp.id.clone() else {
+            fail(result, work, "the plan has no ID".to_owned());
+            return Ok(());
+        };
+        self.create(definition, rp, ctx, result, work).await?;
+        if !work.created {
+            // Nothing was made, so the old binding and the old item stand.
+            return Ok(());
+        }
+        if work.stopped {
+            // The new item was made, and the lock was lost before its ID was saved: the item is
+            // not recorded, so nothing is said of its replacing the old one, which stands.
+            return Ok(());
+        }
+        let new_id = result.id.clone().unwrap_or_default();
+        if work.failed {
+            let reason = result.error.take().unwrap_or_default();
+            result.error = Some(format!(
+                "the new item (ID {new_id}) is recorded, but writing it failed, so the old item {old_id} was not removed: {reason}"
+            ));
+            return Ok(());
+        }
+        if work.blocked {
+            // A write that was not made protects the old item exactly as one that failed does.
+            let unwritten: Vec<String> = result
+                .skipped
+                .iter()
+                .map(|s| format!("{} ({})", s.name, s.reason))
+                .collect();
+            fail(
+                result,
+                work,
+                format!(
+                    "the replacement is incomplete: the new item (ID {new_id}) is recorded, but not everything was written to it, so the old item {old_id} was not removed. Not written: {}",
+                    unwritten.join("; ")
+                ),
+            );
+            return Ok(());
+        }
+        // The removal reports into its own record, so its failure can say which item it was.
+        let mut gone = unchanged(rp);
+        gone.id = Some(old_id.clone());
+        let mut gone_work = Work::default();
+        match &definition.remove {
+            RemoveDef::None => {}
+            RemoveDef::Call(_) => {
+                self.remove_call(definition, &old_id, ctx, &mut gone, &mut gone_work)
+                    .await;
+            }
+            RemoveDef::Set(values) => {
+                let known = Known {
+                    desired: values,
+                    ..Known::default()
+                };
+                self.update_calls(
+                    definition,
+                    &old_id,
+                    ctx,
+                    values,
+                    known,
+                    &mut gone,
+                    &mut gone_work,
+                )
+                .await;
+                // Removing by setting values is evidenced by reading them back, as it is for an
+                // item that is only removed.
+                if !gone_work.failed && !gone_work.blocked {
+                    self.confirm(definition, &old_id, ctx, &mut gone, &mut gone_work)
+                        .await;
+                }
+            }
+        }
+        if gone_work.failed || gone_work.blocked || !gone.unconfirmed.is_empty() {
+            let why = match (&gone.error, gone.skipped.first(), gone.unconfirmed.first()) {
+                (Some(error), _, _) => error.clone(),
+                (None, Some(skipped), _) => skipped.reason.clone(),
+                (None, None, Some(unconfirmed)) => format!(
+                    "the values that remove it were written, but reading them back did not show them set ({}: {})",
+                    unconfirmed.name, unconfirmed.reason
+                ),
+                (None, None, None) => "it was not attempted".to_owned(),
+            };
+            fail(
+                result,
+                work,
+                format!(
+                    "the new item (ID {new_id}) is recorded, but the old item {old_id} could not be removed: {why}"
+                ),
+            );
+        }
+        Ok(())
+    }
+
+    /// Write these properties to an existing resource through its update targets.
+    ///
+    /// Each property goes with the ones that must be written with it, and those with theirs
+    /// ("Properties written together" and `sent-with` in `docs/13`), whoever asked for it: a
+    /// change, a property left over from a create, a value that removes an item. `known` says
+    /// where their values come from. A property whose companions cannot be found is skipped, and
+    /// the rest are written.
+    #[allow(clippy::too_many_arguments)]
+    async fn update_calls(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        ctx: &ContextRead,
+        wanted: &[(String, Value)],
+        known: Known<'_>,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let mut values: Vec<(String, Value)> = Vec::new();
+        for (name, value) in wanted {
+            match together(definition, name, value, known) {
+                Ok(group) => {
+                    for (n, v) in group {
+                        if !values.iter().any(|(have, _)| *have == n) {
+                            values.push((n, v));
+                        }
+                    }
+                }
+                Err(refused) => skip(result, work, name, refused.reason),
+            }
+        }
+        for (n, v) in &values {
+            if !work.values.iter().any(|(have, _)| have == n) {
+                work.values.push((n.clone(), v.clone()));
+            }
+        }
+        let values = &values[..];
+        if values.is_empty() {
+            return;
+        }
+        let (targets, left) = match update_targets(definition, values) {
+            Ok(found) => found,
+            Err(message) => {
+                fail(result, work, message);
+                return;
+            }
+        };
+        // Build every call once with stand-in fresh values, so a call that cannot be built stops
+        // the resource before anything is written. The real values are read call by call below.
+        let mut stand_ins: Vec<FreshValue> = Vec::new();
+        for name in &targets {
+            for read in fresh_reads(definition, name) {
+                if !stand_ins
+                    .iter()
+                    .any(|f| f.source == read.source && f.pointer == read.pointer)
+                {
+                    stand_ins.push(FreshValue {
+                        source: read.source,
+                        pointer: read.pointer,
+                        value: Ok(Value::String("0".to_owned())),
+                    });
+                }
+            }
+        }
+        let probe = ParamContext {
+            id: Some(id),
+            experience_id: Some(self.input.universe),
+            parent_id: parent_id(definition, self.input.universe),
+            value: None,
+            context: &ctx.values,
+            fresh: &stand_ins,
+        };
+        for name in &targets {
+            if let Err(message) = plan_update_target(definition, values, name, &probe) {
+                fail(result, work, message);
+                return;
+            }
+        }
+        for name in left {
+            skip(result, work, &name, CANNOT_WRITE_REASON.to_owned());
+        }
+        for name in &targets {
+            // What the call quotes from the item is read now, not taken from the plan.
+            let reads = fresh_reads(definition, name);
+            let fresh = self.fresh(definition, id, ctx, &reads).await;
+            let context = ParamContext {
+                id: Some(id),
+                experience_id: Some(self.input.universe),
+                parent_id: parent_id(definition, self.input.universe),
+                value: None,
+                context: &ctx.values,
+                fresh: &fresh,
+            };
+            let to_send = match self.seal_values(definition, values, &context) {
+                Ok(sealed) => sealed,
+                Err(Unsealable::Skip { property, reason }) => {
+                    skip(result, work, &property, reason);
+                    work.blocked = true;
+                    continue;
+                }
+                Err(Unsealable::Fail(message)) => {
+                    fail(result, work, message);
+                    return;
+                }
+            };
+            let call = match plan_update_target(definition, &to_send, name, &context) {
+                Ok(call) => call,
+                Err(message) => {
+                    fail(result, work, message);
+                    return;
+                }
+            };
+            drop(to_send);
+            match self.send(&call).await {
+                Sent::Made(outcome, files, identity) => {
+                    if let Err(message) = self.follow_up(definition, id, ctx, &call, &outcome).await
+                    {
+                        fail(result, work, message);
+                        return;
+                    }
+                    work.made += 1;
+                    note_written(result, &call);
+                    self.refresh_identities(definition, &call, (&files, identity), result, work);
+                    work.pending.extend(files);
+                }
+                Sent::NotMade(reason) => {
+                    for property in &call.properties {
+                        skip(result, work, property, reason.clone());
+                    }
+                    work.blocked = true;
+                }
+                Sent::Failed(message, _, _) => {
+                    fail(
+                        result,
+                        work,
+                        format!("{message}{}", rotated_key_hint(definition, &call)),
+                    );
+                    return;
+                }
+            }
+        }
+    }
+
+    /// Read what a call's `$read` values name, afresh, for the item `id`.
+    async fn fresh(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        ctx: &ContextRead,
+        reads: &[ReadRef],
+    ) -> Vec<FreshValue> {
+        if reads.is_empty() {
+            return Vec::new();
+        }
+        let read_context = ReadContext {
+            experience_id: self.input.universe,
+            parent_id: parent_id(definition, self.input.universe),
+        };
+        read_fresh(
+            self.client,
+            definition,
+            id,
+            &read_context,
+            ctx,
+            reads,
+            &mut self.warnings,
+        )
+        .await
+    }
+
+    /// Make the call a write's target says to make straight after it, if it has one. `outcome` is
+    /// the response of the write, after its `wait`. `Err` is the whole message for the resource: the
+    /// first call was made, and the follow-up was not completed.
+    async fn follow_up(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        ctx: &ContextRead,
+        call: &WriteCall,
+        outcome: &CallOutcome,
+    ) -> Result<(), String> {
+        let Some(then) = &call.then else {
+            return Ok(());
+        };
+        let reads = then_reads(then);
+        let fresh = self.fresh(definition, id, ctx, &reads).await;
+        let nothing = Value::Null;
+        let response = outcome.json.as_ref().unwrap_or(&nothing);
+        let reason = match finish_then(then, response, &fresh) {
+            Ok(follow_up) => match self.send(&follow_up).await {
+                Sent::Made(..) => return Ok(()),
+                Sent::NotMade(reason) => reason,
+                Sent::Failed(message, _, _) => message,
+            },
+            Err(reason) => reason,
+        };
+        Err(format!(
+            "{} succeeded, but its follow-up {} did not: {}. The change may be half done.",
+            call.op,
+            then.op,
+            reason.trim_end_matches('.')
+        ))
+    }
+
+    /// Remove a resource by calling the operation its definition names for that.
+    async fn remove_call(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        ctx: &ContextRead,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let reads = fresh_reads(definition, "remove");
+        let fresh = self.fresh(definition, id, ctx, &reads).await;
+        let context = ParamContext {
+            id: Some(id),
+            experience_id: Some(self.input.universe),
+            parent_id: parent_id(definition, self.input.universe),
+            value: None,
+            context: &ctx.values,
+            fresh: &fresh,
+        };
+        let call = match plan_remove(definition, &context) {
+            Ok(Some(call)) => call,
+            Ok(None) => return,
+            Err(message) => {
+                fail(result, work, message);
+                return;
+            }
+        };
+        match self.send(&call).await {
+            Sent::Made(..) => {
+                work.made += 1;
+                self.deleted
+                    .insert((definition.kind.clone(), id.to_owned()));
+                self.changed.insert(definition.kind.clone());
+            }
+            Sent::NotMade(reason) => skip(result, work, RESOURCE_REMOVE, reason),
+            // Nothing is left to remove, so state may forget it. Said aloud, in case the
+            // operation's address is what was wrong.
+            Sent::Failed(message, Some(404), _) => {
+                self.deleted
+                    .insert((definition.kind.clone(), id.to_owned()));
+                self.changed.insert(definition.kind.clone());
+                self.warnings.push(Warning {
+                    context: result.address.clone(),
+                    pointer: String::new(),
+                    expected: "the resource to be there to remove".to_owned(),
+                    found: format!("it was already gone ({message})"),
+                });
+            }
+            Sent::Failed(message, _, _) => fail(result, work, message),
+        }
+    }
+
+    /// Write the order of one section's items, then list them again to confirm it.
+    ///
+    /// The list sent holds every managed item's current ID in project order, then the IDs of the
+    /// live items the project does not manage, in their live order, so Roblox is given all of
+    /// them. An item a `remove` call took off Roblox is left out. An order call changes nothing
+    /// in state.
+    ///
+    /// `None` when nothing needed writing after all: the items already stood in the project's
+    /// order, and no item of the kind was created, replaced or removed.
+    async fn write_order(&mut self, order: &OrderPlan) -> Option<OrderResult> {
+        if order.from == order.to && !self.changed.contains(&order.kind) {
+            return None;
+        }
+        let outcome = self.write_order_outcome(order).await;
+        Some(OrderResult {
+            section: order.section.clone(),
+            kind: order.kind.clone(),
+            outcome,
+        })
+    }
+
+    async fn write_order_outcome(&mut self, order: &OrderPlan) -> OrderOutcome {
+        // An order is not a resource, and none is in hand: what a lost lock says of the order's
+        // call is about that call.
+        self.take_in_hand("");
+        let input = self.input;
+        let Some(definition) = input.definitions.iter().find(|d| d.kind == order.kind) else {
+            return OrderOutcome::Failed(format!("no definition for the kind `{}`", order.kind));
+        };
+        let mut managed: Vec<String> = Vec::with_capacity(order.to.len());
+        for label in &order.to {
+            let address = format!("{}.{label}", order.section);
+            // An item named by the project has its label for an ID, whatever state holds. It is
+            // on Roblox only on evidence: the plan found it in the kind's list, or its create
+            // succeeded in this run. An item whose creation was skipped or failed is not sent, and
+            // an order that cannot name it is not written.
+            if definition.id_is_label() {
+                if order.live.contains(label) || self.created.contains(&address) {
+                    managed.push(label.clone());
+                    continue;
+                }
+                return OrderOutcome::Skipped(format!(
+                    "`{address}` is not on Roblox (the plan did not find it, and it was not created in this run), so the order cannot be written"
+                ));
+            }
+            match self.state.resource(&address) {
+                Some(bound) => managed.push(bound.id.clone()),
+                None => {
+                    return OrderOutcome::Skipped(format!(
+                        "`{address}` has no ID, so the order cannot be written"
+                    ));
+                }
+            }
+        }
+        let mut ids = managed.clone();
+        ids.extend(
+            order
+                .live
+                .iter()
+                .filter(|id| {
+                    !managed.contains(id)
+                        && !self.deleted.contains(&(order.kind.clone(), (*id).clone()))
+                })
+                .cloned(),
+        );
+        let ctx = self.context_for_kind(definition, None).await;
+        let context = ParamContext {
+            id: None,
+            experience_id: Some(input.universe),
+            parent_id: parent_id(definition, input.universe),
+            value: None,
+            context: &ctx.values,
+            fresh: &[],
+        };
+        let call = match plan_order(definition, &ids, &context) {
+            Ok(Some(call)) => call,
+            Ok(None) => {
+                return OrderOutcome::Failed(format!(
+                    "the kind `{}` has no `order`",
+                    definition.kind
+                ));
+            }
+            Err(message) => return OrderOutcome::Failed(message),
+        };
+        match self.send(&call).await {
+            Sent::Made(..) => {}
+            Sent::NotMade(reason) => return OrderOutcome::Skipped(reason),
+            Sent::Failed(message, _, _) => return OrderOutcome::Failed(message),
+        }
+
+        let read_context = ReadContext {
+            experience_id: input.universe,
+            parent_id: parent_id(definition, input.universe),
+        };
+        let listed = match list_items(
+            self.client,
+            definition,
+            &read_context,
+            &ctx,
+            &mut self.warnings,
+        )
+        .await
+        {
+            Ok(items) => items,
+            Err(error) => {
+                return OrderOutcome::Unconfirmed(format!(
+                    "the order was sent, but listing the items to confirm it failed: {error}"
+                ));
+            }
+        };
+        let seen: Vec<&str> = listed
+            .iter()
+            .map(|item| item.id.as_str())
+            .filter(|id| managed.iter().any(|m| m == id))
+            .collect();
+        if seen.len() == managed.len() && seen.iter().zip(&managed).all(|(a, b)| *a == b) {
+            return OrderOutcome::Written;
+        }
+        let labels: Vec<&str> = seen
+            .iter()
+            .filter_map(|id| {
+                let index = managed.iter().position(|m| m == id)?;
+                order.to.get(index).map(String::as_str)
+            })
+            .collect();
+        OrderOutcome::Unconfirmed(format!(
+            "written, but Roblox lists the items as: {}",
+            labels.join(", ")
+        ))
+    }
+
+    /// Make one write call, unless a rule says it must not be made.
+    async fn send(&mut self, call: &WriteCall) -> Sent {
+        self.late_create_id = None;
+        let options = &self.input.options;
+        if matches!(call.body, WriteBody::Raw { .. }) && !options.publish {
+            return Sent::NotMade(PUBLISH_REASON.to_owned());
+        }
+        if call.costs_robux && !options.allow_purchases {
+            return Sent::NotMade(PURCHASE_REASON.to_owned());
+        }
+        // A guard of its own, apart from the one on Robux: a call that commits money is made only
+        // when the run was given `--allow-spending`.
+        if call.spends_money && !options.allow_spending {
+            return Sent::NotMade(SPENDING_REASON.to_owned());
+        }
+        // The net under the plan and the contract check: a call that lacks a field Roblox requires
+        // is not made, so a bad body is found before anything is sent.
+        let missing = missing_required(call, self.client.spec());
+        if !missing.is_empty() {
+            let fields: Vec<&str> = missing
+                .iter()
+                .map(|m| m.pointer.trim_start_matches('/'))
+                .collect();
+            return Sent::Failed(
+                format!("not sent: Roblox requires {}", fields.join(", ")),
+                None,
+                Fate::NotSent,
+            );
+        }
+        if !self.keep_lock().await {
+            return Sent::Failed(self.lost_message(), None, Fate::NotSent);
+        }
+        if self.out_of_time {
+            return Sent::Failed(OUT_OF_TIME.to_owned(), None, Fate::NotSent);
+        }
+        let (body, hashes) = match self.prepare(&call.body) {
+            Ok(prepared) => prepared,
+            Err(message) => return Sent::Failed(message, None, Fate::NotSent),
+        };
+        // The first write of a run is preceded by a save with the serial raised, so that every
+        // other plan made from the version before it is refused, however far this run gets. A
+        // run that sends no write saves nothing.
+        if !self.moved
+            && let Err(stop) = self.save().await
+        {
+            let message = match stop {
+                // Nothing has been sent yet: this is the first write of the run.
+                SaveStop::RenewedLate => self.lost_message(),
+                SaveStop::Error(error) => error.to_string(),
+            };
+            return Sent::Failed(message, None, Fate::NotSent);
+        }
+        // Every write is held to the lease down to the request: see `dispatch_by`.
+        let held = match self.dispatch_by() {
+            Dispatch::Go(held) => held,
+            Dispatch::Lost => {
+                return Sent::Failed(self.lost_message(), None, Fate::NotSent);
+            }
+            Dispatch::TooShort => {
+                return Sent::Failed(OUT_OF_TIME.to_owned(), None, Fate::NotSent);
+            }
+        };
+        match self.client.call(&call.op, &call.params, body, &held).await {
+            Ok(outcome) if self.lease_ended() => {
+                // It was dispatched in time and came back too late: what it says is not trusted,
+                // and what it did is not known. The ID it names, if a create's answer names one,
+                // is kept for the message.
+                self.note_late_create_id(call, &outcome);
+                Sent::Failed(LEASE_ENDED_IN_FLIGHT.to_owned(), None, Fate::Unknown)
+            }
+            Ok(outcome) => {
+                // With `wait`, what the write returned is only a receipt: the ID and the identity
+                // are read from the response of the finished operation.
+                let outcome = match &call.wait {
+                    Some(wait) => match self.wait_for(call, wait, outcome).await {
+                        Ok(finished) if self.lease_ended() => {
+                            self.note_late_create_id(call, &finished);
+                            return Sent::Failed(
+                                LEASE_ENDED_IN_FLIGHT.to_owned(),
+                                None,
+                                Fate::Unknown,
+                            );
+                        }
+                        Ok(finished) => finished,
+                        Err(message) => return Sent::Failed(message, None, Fate::Unknown),
+                    },
+                    None => outcome,
+                };
+                // A call can answer 200 and say in its body that it failed.
+                if let Some(pointer) = &call.failed
+                    && let Some(json) = &outcome.json
+                    && let Some(reason) = reported_failure(json, pointer)
+                {
+                    return Sent::Failed(
+                        format!(
+                            "{} answered successfully but reported a failure: {reason}",
+                            call.op
+                        ),
+                        None,
+                        Fate::Unknown,
+                    );
+                }
+                let identity = match (&call.identity_pointer, &outcome.json) {
+                    (Some(pointer), Some(json)) => {
+                        Reader::new(json, call.op.clone(), &mut self.warnings)
+                            .id(pointer)
+                            .known()
+                    }
+                    _ => None,
+                };
+                let files: Vec<PendingFile> = hashes
+                    .into_iter()
+                    .map(|(property, hash)| PendingFile {
+                        property,
+                        hash,
+                        identity: identity.clone(),
+                        live: LiveFile::Unread,
+                    })
+                    .collect();
+                Sent::Made(outcome, files, identity)
+            }
+            // Nothing was sent: no credential can make this call, which the plan said.
+            Err(ClientError::NeedsCredential { reason, .. }) => Sent::NotMade(reason),
+            // The lease ran out while the sender was retrying or waiting: what it sent before that
+            // may have been acted on (a transport error, a 5xx), or was only refused, or nothing
+            // was sent. Nothing more is sent by this run.
+            Err(error) if error.ran_out_of_time().is_some() => {
+                let fate = if error.ran_out_of_time() == Some(true) {
+                    Fate::Unknown
+                } else {
+                    Fate::NotSent
+                };
+                let reason = if self.too_late() {
+                    self.lost_message()
+                } else {
+                    OUT_OF_TIME.to_owned()
+                };
+                Sent::Failed(format!("{error}. {reason}"), None, fate)
+            }
+            Err(error) => {
+                let (status, fate) = match &error {
+                    // A 4xx is Roblox refusing the request; a request that timed out (408) says
+                    // nothing of what became of it.
+                    ClientError::Http { status, .. }
+                        if (400..500).contains(status) && *status != 408 =>
+                    {
+                        (Some(*status), Fate::Refused)
+                    }
+                    ClientError::Http { status, .. } => (Some(*status), Fate::Unknown),
+                    // The request was never built, so it was never sent.
+                    ClientError::UnknownOperation { .. }
+                    | ClientError::MissingParameter { .. }
+                    | ClientError::Body { .. } => (None, Fate::NotSent),
+                    _ => (None, Fate::Unknown),
+                };
+                Sent::Failed(error.to_string(), status, fate)
+            }
+        }
+    }
+
+    /// Keep the ID a create's answer carries at the create's `id` pointer (after its `wait`, when
+    /// the call has one), for the message of a create whose answer came back too late to be trusted.
+    /// The ID is not bound, and nothing is counted as created.
+    fn note_late_create_id(&mut self, call: &WriteCall, outcome: &CallOutcome) {
+        if let (Some(pointer), Some(body)) = (&call.id_pointer, &outcome.json) {
+            self.late_create_id = Reader::new(body, call.op.clone(), &mut self.warnings)
+                .id(pointer)
+                .known();
+        }
+    }
+
+    /// Wait for the operation a write started, and return the response of the finished operation.
+    /// `Err` is why the write failed: the operation said so, a progress call failed for good, or
+    /// the operation had not finished in time.
+    async fn wait_for(
+        &mut self,
+        call: &WriteCall,
+        wait: &WaitCall,
+        written: CallOutcome,
+    ) -> Result<CallOutcome, String> {
+        let mut finished = written;
+        let mut operation: Option<String> = None;
+        if !self.is_done(&finished, &call.op, wait) {
+            let named = finished.json.as_ref().and_then(|json| {
+                Reader::new(json, call.op.clone(), &mut self.warnings)
+                    .id(&wait.operation)
+                    .known()
+            });
+            let Some(named) = named else {
+                return Err(format!(
+                    "{}: the response named no operation at `{}`, so there is nothing to wait for",
+                    call.op, wait.operation
+                ));
+            };
+            finished = self.poll(call, wait, &named).await?;
+            operation = Some(named);
+        }
+        let reason = match (&wait.failed, &finished.json) {
+            (Some(pointer), Some(json)) => {
+                let mut reader = Reader::new(json, wait.op.clone(), &mut self.warnings);
+                if reader.presence(pointer) == Presence::Present {
+                    reader.value(pointer).known().map(text_of)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        };
+        if let Some(reason) = reason {
+            return Err(match operation {
+                Some(id) => format!("{}: operation {id} failed: {reason}", call.op),
+                None => format!("{}: the operation failed: {reason}", call.op),
+            });
+        }
+        Ok(finished)
+    }
+
+    /// Whether a response reads `true` at the wait's `done` pointer.
+    fn is_done(&mut self, outcome: &CallOutcome, context: &str, wait: &WaitCall) -> bool {
+        let Some(json) = &outcome.json else {
+            return false;
+        };
+        let mut reader = Reader::new(json, context.to_owned(), &mut self.warnings);
+        reader.presence(&wait.done) == Presence::Present
+            && reader.boolean(&wait.done).known() == Some(true)
+    }
+
+    /// Ask the wait's operation until it is done: after 1 second, then 2, 4, 8, then every 15,
+    /// sleeping through the client's clock, for at most five minutes of waiting in all. A progress
+    /// call that fails in a way that could pass (429, 5xx, no answer) is asked again. `call` is the
+    /// write that started the operation: it was sent, so a lock lost while waiting is said so of it.
+    async fn poll(
+        &mut self,
+        call: &WriteCall,
+        wait: &WaitCall,
+        operation: &str,
+    ) -> Result<CallOutcome, String> {
+        let mut waited: u64 = 0;
+        let mut step = 0;
+        loop {
+            let delay = WAIT_STEPS.get(step).copied().unwrap_or(WAIT_EVERY);
+            if waited + delay > WAIT_LIMIT {
+                return Err(format!(
+                    "operation {operation} had not finished after {} minutes. The item may still appear on Roblox; if it does, `rollout state bind` can adopt it",
+                    WAIT_LIMIT / 60
+                ));
+            }
+            if !self.keep_lock().await {
+                return Err(self.lost_while_waiting(call, operation));
+            }
+            if self.out_of_time {
+                return Err(OUT_OF_TIME.to_owned());
+            }
+            // A progress call is a request like the others: held to the lease.
+            let held = match self.dispatch_by() {
+                Dispatch::Go(held) => held,
+                Dispatch::Lost => return Err(self.lost_message()),
+                Dispatch::TooShort => return Err(OUT_OF_TIME.to_owned()),
+            };
+            self.client.sleep(Duration::from_secs(delay)).await;
+            waited += delay;
+            step += 1;
+            let mut params = wait.params.clone();
+            params.insert(wait.param.clone(), Value::String(operation.to_owned()));
+            match self
+                .client
+                .call(&wait.op, &params, CallBody::None, &held)
+                .await
+            {
+                Ok(outcome) => {
+                    if self.is_done(&outcome, &wait.op, wait) {
+                        return Ok(outcome);
+                    }
+                }
+                Err(error) if error.ran_out_of_time().is_some() => {
+                    let reason = if self.too_late() {
+                        self.lost_message()
+                    } else {
+                        OUT_OF_TIME.to_owned()
+                    };
+                    return Err(format!(
+                        "waiting for operation {operation} failed: {error}. {reason}"
+                    ));
+                }
+                Err(ClientError::Http { status, .. }) if status == 429 || status >= 500 => {}
+                Err(ClientError::Transport { .. }) => {}
+                Err(error) => {
+                    return Err(format!("waiting for operation {operation} failed: {error}"));
+                }
+            }
+        }
+    }
+
+    /// Build the body of a call, reading files from the project. Also returns the hash of each
+    /// file read, with its property.
+    ///
+    /// A file is read once, and the bytes sent are the bytes hashed. They must be the bytes the
+    /// plan saw: a file that has changed since is not sent, whoever changed it and however long
+    /// the person reading the plan took.
+    fn prepare(&self, body: &WriteBody) -> Result<(CallBody, Vec<(String, String)>), String> {
+        let dir = self.input.project_dir;
+        match body {
+            WriteBody::None => Ok((CallBody::None, Vec::new())),
+            WriteBody::Json(value) => Ok((CallBody::Json(value.clone()), Vec::new())),
+            WriteBody::Multipart { fields, files } => {
+                let mut parts = Vec::new();
+                let mut hashes = Vec::new();
+                for part in files {
+                    let data = read_file(dir, &part.path)?;
+                    let hash = sha256_hex(&data);
+                    self.matches_plan(&part.property, &part.path, &hash)?;
+                    hashes.push((part.property.clone(), hash));
+                    let file_name = file_name_of(&part.path);
+                    parts.push(FormFile {
+                        field: part.field.clone(),
+                        content_type: content_type_for(&file_name).to_owned(),
+                        file_name,
+                        data,
+                    });
+                }
+                Ok((
+                    CallBody::Multipart {
+                        fields: fields.clone(),
+                        files: parts,
+                    },
+                    hashes,
+                ))
+            }
+            WriteBody::Raw { property, path } => {
+                let data = read_file(dir, path)?;
+                let hash = sha256_hex(&data);
+                self.matches_plan(property, path, &hash)?;
+                let content_type = content_type_for(&file_name_of(path)).to_owned();
+                Ok((
+                    CallBody::Bytes { content_type, data },
+                    vec![(property.clone(), hash)],
+                ))
+            }
+        }
+    }
+
+    /// `Ok` when the plan saw this file with this hash.
+    fn matches_plan(&self, property: &str, path: &str, hash: &str) -> Result<(), String> {
+        match self.expected.iter().find(|u| u.property == property) {
+            Some(planned) if planned.sha256 == hash => Ok(()),
+            _ => Err(format!(
+                "{path} changed after the plan was made; run rollout plan again"
+            )),
+        }
+    }
+
+    /// After a call to a target with an `identity`, bring the stored identity of each file written
+    /// to that target up to date, also when the file was not part of the call: some identities
+    /// move when anything about the item changes (an asset's revision). Only when the plan read
+    /// the file's identity and found it equal to the stored one, and while the local file is
+    /// still the one that was uploaded. Otherwise the binding is left alone, so the next plan
+    /// still sees the file as it would have: the file could differ on Roblox, and a revision that
+    /// followed some other change says nothing about it.
+    fn refresh_identities(
+        &mut self,
+        definition: &Definition,
+        call: &WriteCall,
+        (uploaded, identity): (&[PendingFile], Option<String>),
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        if call.identity_pointer.is_none() {
+            return;
+        }
+        let address = result.address.clone();
+        for (name, property) in &definition.properties {
+            if !matches!(property.kind, PropertyKind::File { .. })
+                || !property.write.iter().any(|r| r.target == call.target)
+                || uploaded.iter().any(|f| f.property == *name)
+                || !work.current.contains(name)
+            {
+                continue;
+            }
+            let Some(binding) = self
+                .state
+                .resource(&address)
+                .and_then(|r| r.files.get(name))
+                .cloned()
+            else {
+                continue;
+            };
+            let Some((_, Value::String(path))) = work.desired.iter().find(|(n, _)| n == name)
+            else {
+                continue;
+            };
+            let unchanged = read_file(self.input.project_dir, path)
+                .is_ok_and(|data| sha256_hex(&data) == binding.sha256);
+            if !unchanged {
+                continue;
+            }
+            let Some(identity) = &identity else {
+                unconfirmed(
+                    result,
+                    name,
+                    "the call gave no identity, so the file's recorded identity was not brought up to date"
+                        .to_owned(),
+                );
+                continue;
+            };
+            if *identity != binding.remote_id {
+                let fresh = FileBinding::new(&binding.sha256, identity, binding.lossy);
+                if self.state.bind_file(&address, name, fresh) {
+                    work.unsaved = true;
+                }
+            }
+        }
+    }
+
+    /// Record the uploads whose identity the write call already gave. The rest wait for
+    /// `confirm`.
+    fn finish_files(
+        &mut self,
+        definition: &Definition,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let address = result.address.clone();
+        let pending = std::mem::take(&mut work.pending);
+        let mut waiting = Vec::new();
+        for mut file in pending {
+            // What Roblox had for the file before the upload is what the plan read live, not what
+            // state remembers: state may be behind Roblox.
+            file.live = self
+                .expected
+                .iter()
+                .find(|u| u.property == file.property)
+                .map_or(LiveFile::Unread, |u| u.live.clone());
+            match file.identity {
+                Some(_) => self.bind_file(&address, file, result, work),
+                None if definition
+                    .property(&file.property)
+                    .is_some_and(|p| p.read_refs().next().is_some()) =>
+                {
+                    waiting.push(file);
+                }
+                None => unconfirmed(result, &file.property, NO_IDENTITY_REASON.to_owned()),
+            }
+        }
+        work.pending = waiting;
+    }
+
+    fn bind_file(
+        &mut self,
+        address: &str,
+        file: PendingFile,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let Some(identity) = file.identity else {
+            unconfirmed(result, &file.property, NO_IDENTITY_REASON.to_owned());
+            return;
+        };
+        // A singleton has no state entry until it has something to record. Give it one now.
+        if self.state.resource(address).is_none()
+            && let Some(id) = result.id.as_deref()
+        {
+            self.state.bind(address, id);
+        }
+        let binding = FileBinding::new(&file.hash, &identity, false);
+        if self.state.bind_file(address, &file.property, binding) {
+            work.unsaved = true;
+        } else {
+            unconfirmed(
+                result,
+                &file.property,
+                "uploaded, but the resource has no ID, so the upload could not be recorded"
+                    .to_owned(),
+            );
+        }
+    }
+
+    /// Read the resource back and compare it with what was written. Files that had no identity
+    /// from their write call take it from this read.
+    async fn confirm(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        ctx: &ContextRead,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let is_file = |name: &str| {
+            definition
+                .property(name)
+                .is_some_and(|p| matches!(p.kind, PropertyKind::File { .. }))
+        };
+        // A sealed value has no read: there is nothing to confirm it with.
+        let is_sealed = |name: &str| {
+            definition
+                .property(name)
+                .is_some_and(|p| matches!(p.kind, PropertyKind::Sealed { .. }))
+        };
+        let mut names: Vec<&str> = result
+            .written
+            .iter()
+            .map(String::as_str)
+            .filter(|n| !is_file(n) && !is_sealed(n))
+            .collect();
+        names.extend(work.pending.iter().map(|f| f.property.as_str()));
+        // An item named by the project that has a list is confirmed by the list, so a create
+        // that wrote nothing that can be read back still has evidence. One list request is made for
+        // each such item. A create that wrote properties is confirmed by reading them back, and
+        // does not read the list again.
+        let verify_listed = work.created && definition.id_is_label() && definition.list.is_some();
+        if names.is_empty() {
+            if verify_listed {
+                let context = ReadContext {
+                    experience_id: self.input.universe,
+                    parent_id: parent_id(definition, self.input.universe),
+                };
+                let listed = list_items(self.client, definition, &context, ctx, &mut self.warnings)
+                    .await
+                    .map_err(|e| e.to_string());
+                check_listed(result, &listed, id);
+            }
+            return;
+        }
+        let needed = sources_needed(definition, Some(&names));
+        let context = ReadContext {
+            experience_id: self.input.universe,
+            parent_id: parent_id(definition, self.input.universe),
+        };
+        // A kind read from its list is listed again, to see what the write left behind.
+        let item = if reads_item(definition, Some(&names)) {
+            let read = list_read(self.client, definition, &context, ctx, &mut self.warnings)
+                .await
+                .map_err(|e| e.to_string());
+            // A removal made by setting values is confirmed when the list, as Roblox returned it,
+            // shows the item gone: the list field was there, every row's ID could be read and none
+            // is the item's, before any filter. Then there is nothing left to compare. A list that
+            // could not be read, or was filtered or damaged, confirms nothing.
+            if work.removal
+                && let Ok(read) = &read
+            {
+                if read.shows_absent(id) {
+                    return;
+                }
+                if !read.items.iter().any(|item| item.id == id) {
+                    let named: Vec<String> = names.iter().map(|n| (*n).to_owned()).collect();
+                    for name in &named {
+                        unconfirmed(result, name, REMOVAL_NOT_CONFIRMED.to_owned());
+                    }
+                    return;
+                }
+            }
+            let listed = read.map(|read| read.items);
+            ItemRead::from_list(&listed, id)
+        } else {
+            ItemRead::NotNeeded
+        };
+        // The read-back must see what the write left behind, so a source that was read for the
+        // context is called again. The context values themselves are kept: they are read once.
+        // No shared source is carried over either: the confirming read calls every one again.
+        let fresh = ContextRead {
+            values: ctx.values.clone(),
+            ..ContextRead::default()
+        };
+        let mut sources = read_sources(
+            self.client,
+            definition,
+            id,
+            &context,
+            &fresh,
+            item.value(),
+            &needed,
+            &mut self.warnings,
+        )
+        .await;
+        item.note_failure(&mut sources);
+
+        let written = result.written.clone();
+        for name in &written {
+            let Some(property) = definition.property(name) else {
+                continue;
+            };
+            if is_file(name) || is_sealed(name) {
+                continue;
+            }
+            let Some((_, desired)) = work.values.iter().find(|(n, _)| n == name) else {
+                continue;
+            };
+            let observed = observe_property(
+                name,
+                property,
+                &sources,
+                &result.address,
+                &mut self.warnings,
+            );
+            match compare(property, desired, &observed) {
+                Difference::Same => {}
+                Difference::Changed { from, .. } => {
+                    // The read does not show what was written, but shows it queued: Roblox applies
+                    // this one later. That confirms the write, and the report says when.
+                    if let Some(text) = scheduled_text(
+                        property,
+                        desired,
+                        &sources,
+                        &result.address,
+                        &mut self.warnings,
+                    ) {
+                        result.notes.push(Note {
+                            name: name.clone(),
+                            text,
+                        });
+                        continue;
+                    }
+                    let reason = match (from, work.before_write(name)) {
+                        // Roblox kept something other than what was written, and other than
+                        // what it had: it stored the value in its own form.
+                        (Some(stored), Some(before))
+                            if !property.add_only
+                                && compare(
+                                    property,
+                                    before.as_ref().unwrap_or(&Value::Null),
+                                    &observed,
+                                ) != Difference::Same =>
+                        {
+                            format!(
+                                "Roblox stored {}, not what was written; put that in rollout.yml to settle it",
+                                show_value(&stored, false)
+                            )
+                        }
+                        _ => UNCONFIRMED_REASON.to_owned(),
+                    };
+                    unconfirmed(result, name, reason);
+                }
+                Difference::Unknown => {
+                    unconfirmed(result, name, unknown_reason(definition, name, &sources));
+                }
+            }
+        }
+
+        let waiting = std::mem::take(&mut work.pending);
+        for mut file in waiting {
+            let Some(property) = definition.property(&file.property) else {
+                continue;
+            };
+            let observed = observe_property(
+                &file.property,
+                property,
+                &sources,
+                &result.address,
+                &mut self.warnings,
+            );
+            match observed {
+                Observed::Known(Value::String(identity)) if !identity.is_empty() => {
+                    match &file.live {
+                        // What the plan read before the upload is the only thing the read after
+                        // it can be compared with. Without it, any identity could be the old
+                        // file's.
+                        LiveFile::Unread => unconfirmed(
+                            result,
+                            &file.property,
+                            "uploaded, but the plan could not read the file's identity before the upload, so the identity read now cannot be told from the old file's; nothing was recorded"
+                                .to_owned(),
+                        ),
+                        // The identity Roblox still reports is the one from before the upload:
+                        // there is no evidence the new file reached it.
+                        LiveFile::Identity(before) if *before == identity => unconfirmed(
+                            result,
+                            &file.property,
+                            format!(
+                                "uploaded, but Roblox still reports the previous file (identity {identity}), so the upload was not recorded"
+                            ),
+                        ),
+                        LiveFile::Identity(_) | LiveFile::Absent => {
+                            file.identity = Some(identity);
+                            let address = result.address.clone();
+                            self.bind_file(&address, file, result, work);
+                        }
+                    }
+                }
+                _ => unconfirmed(result, &file.property, NO_IDENTITY_REASON.to_owned()),
+            }
+        }
+    }
+}
+
+/// Whether the calls for this resource use the kind's context values.
+fn needs_context(definition: &Definition, rp: &ResourcePlan) -> bool {
+    let mut names: Vec<&str> = rp.changes.iter().map(|c| c.name.as_str()).collect();
+    if let (Action::Remove | Action::Replace, RemoveDef::Set(values)) =
+        (rp.action, &definition.remove)
+    {
+        names.extend(values.iter().map(|(n, _)| n.as_str()));
+    }
+    writing_uses_context(
+        definition,
+        &names,
+        matches!(rp.action, Action::Create | Action::Replace),
+        matches!(rp.action, Action::Remove | Action::Replace),
+    ) || reading_uses_context(definition, Some(&names))
+        || (reads_item(definition, Some(&names)) && listing_uses_context(definition))
+        // A create of an item named by the project is confirmed by its kind's list.
+        || (matches!(rp.action, Action::Create | Action::Replace)
+            && definition.id_is_label()
+            && definition.list.is_some()
+            && listing_uses_context(definition))
+}
+
+/// A value as text for a message: a string by itself, anything else as JSON.
+fn text_of(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+fn parent_id<'u>(definition: &Definition, universe: &'u str) -> Option<&'u str> {
+    match definition.parent.as_deref() {
+        Some("experience") => Some(universe),
+        _ => None,
+    }
+}
+
+fn unknown_reason(definition: &Definition, name: &str, sources: &Sources) -> String {
+    definition
+        .property(name)
+        .map(|p| unread_reason(p, sources))
+        .unwrap_or_else(|| "the live value could not be read".to_owned())
+}
+
+fn note_written(result: &mut ResourceResult, call: &WriteCall) {
+    for property in &call.properties {
+        if !result.written.contains(property) {
+            result.written.push(property.clone());
+        }
+    }
+}
+
+fn skip(result: &mut ResourceResult, work: &mut Work, name: &str, reason: String) {
+    work.blocked = true;
+    result.skipped.push(Skipped {
+        name: name.to_owned(),
+        reason,
+    });
+}
+
+/// Say, in `unconfirmed`, that the kind's list does not show a newly created item.
+fn check_listed(result: &mut ResourceResult, listed: &Result<Vec<LiveItem>, String>, id: &str) {
+    let reason = match listed {
+        Ok(items) if items.iter().any(|i| i.id == id) => return,
+        Ok(_) => "Roblox's list does not have it yet".to_owned(),
+        Err(reason) => format!("could not read Roblox's list to confirm it: {reason}"),
+    };
+    unconfirmed(result, "(list)", reason);
+}
+
+fn unconfirmed(result: &mut ResourceResult, name: &str, reason: String) {
+    result.unconfirmed.push(Skipped {
+        name: name.to_owned(),
+        reason,
+    });
+}
+
+fn fail(result: &mut ResourceResult, work: &mut Work, message: String) {
+    work.failed = true;
+    result.error = Some(message);
+}
+
+fn read_file(dir: &Path, path: &str) -> Result<Vec<u8>, String> {
+    std::fs::read(dir.join(path)).map_err(|e| format!("{path}: could not read the file: {e}"))
+}
+
+fn file_name_of(path: &str) -> String {
+    Path::new(path)
+        .file_name()
+        .and_then(|n| n.to_str())
+        .unwrap_or(path)
+        .to_owned()
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    Sha256::digest(data)
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+#[cfg(test)]
+mod tests;
+
+/// How a value is shown, in a plan and in what apply reports. Strings are bare when they are
+/// plain words or, for a file property (`is_file`), any path; everything else is compact JSON.
+/// Lists show their items the same way, separated by `, `.
+pub fn show_value(value: &Value, is_file: bool) -> String {
+    match value {
+        Value::String(text) if is_file && is_path(text) => text.clone(),
+        Value::String(text) if is_plain_word(text) => text.clone(),
+        Value::Array(items) => format!(
+            "[{}]",
+            items
+                .iter()
+                .map(|item| show_value(item, false))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        other => serde_json::to_string(other).unwrap_or_default(),
+    }
+}
+
+fn is_path(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "/._-".contains(c))
+}
+
+/// A string that cannot be mistaken for a number, boolean or null, and has nothing in it that
+/// needs quoting.
+fn is_plain_word(text: &str) -> bool {
+    is_path(text) && serde_json::from_str::<Value>(text).is_err()
+}

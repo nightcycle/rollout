@@ -1,0 +1,78 @@
+# The experience's name and description in one of its other languages.
+# The format is documented in docs/13-resource-definitions.md.
+kind: translation
+section: translations
+parent: experience
+id: label
+example-label: es
+
+# The label is the language's code as Roblox writes it, such as es. It must be a language the
+# experience supports: see languages.
+# Roblox answers with a row for the source language too, holding the experience's own name and
+# description (seen live on 2026-12-01). It is left out here: those are experience.name and
+# experience.description.
+# No API key can read these: Roblox's document asks for a scope that Roblox does not offer to a
+# key (overlays/localization-scope-not-offered.yml). They are read with the cookie.
+list:
+  op: GET gameinternationalization/v1/name-description/games/{gameId}
+  params: { gameId: $experience.id }
+  items: /data
+  id: /languageCode
+  except: { /languageCode: $context.language }
+
+read:
+  language:
+    op: GET gameinternationalization/v1/source-language/games/{gameId}
+    params: { gameId: $experience.id }
+
+context:
+  language: language:/languageCode
+
+# One call carries one change for a language: its name or its description, and it says which.
+# Roblox refuses two changes for one language in a call (error 49, duplicate language codes),
+# so a change to both is two calls. It reports a change it refused inside a 200, in
+# failedOperations.
+# The spec does not say whether a language with nothing translated has a row. If it has none,
+# the first translation is a create, which is the call that sets the name.
+create:
+  op: PATCH gameinternationalization/v1/name-description/games/{gameId}
+  params: { gameId: $experience.id }
+  body: json
+  fixed:
+    /data/0/languageCode: $id
+    /data/0/updateType: Name
+  failed: /failedOperations
+
+update:
+  name:
+    op: PATCH gameinternationalization/v1/name-description/games/{gameId}
+    params: { gameId: $experience.id }
+    body: json
+    fixed:
+      /data/0/languageCode: $id
+      /data/0/updateType: Name
+    failed: /failedOperations
+  description:
+    op: PATCH gameinternationalization/v1/name-description/games/{gameId}
+    params: { gameId: $experience.id }
+    body: json
+    fixed:
+      /data/0/languageCode: $id
+      /data/0/updateType: Description
+    failed: /failedOperations
+
+# Roblox has no call that deletes a translation, so removing one blanks it, in two calls. Whether
+# Roblox accepts an empty name is untested.
+remove: { set: { name: "", description: "" } }
+
+properties:
+  name:
+    type: string
+    read: item:/name
+    write: [create:/data/0/name, name:/data/0/name]
+    default: ""
+  description:
+    type: string
+    read: item:/description
+    write: description:/data/0/description
+    default: ""

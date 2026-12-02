@@ -1,0 +1,78 @@
+# An image asset registered as a creative for the experience's ads, in the ads account's library.
+# The format is documented in docs/13-resource-definitions.md.
+#
+# The label is the asset's ID, as written: the ID that Roblox's paths take for a creative is the
+# asset's, and not the UUID of its registration. The asset must already exist as an image that the
+# caller may use. A campaign names its creatives by the same IDs, and the creatives are applied
+# before the campaigns in one run.
+#
+# Registering commits no money. A creative that is archived is not listed, and registering it again
+# unarchives it. One that is registered for no experience, or for another, is not in this list, and
+# Roblox refuses to register it again (409).
+#
+# Scopes: ad.campaign:read and ad.campaign:write, which Roblox offers to an API key but not to one
+# owned by a group.
+kind: adCreative
+section: adCreatives
+parent: experience
+id: label
+example-label: 1234567890
+
+# The creatives of this experience that are not archived. Nothing here reads one creative: the list
+# has all that Roblox says of it.
+list:
+  op: GET apis/ads-management/v1/creatives
+  params: { universeId: $experience.id, isArchived: false, maxPageSize: 500 }
+  items: /creatives
+  id: /assetId
+  page: { param: pageToken, next: /nextPageToken }
+
+# The asset is the label, and the experience is the one the creative is registered for.
+create:
+  op: POST apis/ads-management/v1/creatives
+  body: json
+  fixed:
+    /assetId: $id
+    /universeId: $experience.id
+
+# Roblox cannot delete a creative. Removing one archives it, and `isArchived` is the only field of
+# that request: Roblox refuses it beside any other.
+remove:
+  op: PATCH apis/ads-management/v1/creatives/{id}
+  params: { id: $id }
+  body: json
+  fixed: { /isArchived: true }
+  caution: "Roblox's document says archiving a creative returns 409 if an enabled ad uses the asset; pause or archive that ad first."
+
+properties:
+  assetName:
+    type: string
+    read: item:/assetName
+    read-only: true
+  # Whether Roblox has approved the image.
+  moderationStatus:
+    type: enum
+    read: item:/moderationStatus
+    read-only: true
+    values:
+      - { name: pendingReview, wire: PENDING_REVIEW }
+      - { name: approved, wire: APPROVED }
+      - { name: rejected, wire: REJECTED }
+  # Roblox leaves the size out when it does not know it.
+  width:
+    type: integer
+    read: item:/width
+    omitted-when-unset: true
+    read-only: true
+  height:
+    type: integer
+    read: item:/height
+    omitted-when-unset: true
+    read-only: true
+  source:
+    type: enum
+    read: item:/source
+    read-only: true
+    values:
+      - { name: upload, wire: UPLOAD }
+      - { name: inHouseGenAi, wire: IN_HOUSE_GEN_AI }

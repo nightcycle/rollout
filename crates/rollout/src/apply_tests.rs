@@ -1,0 +1,1706 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::cell::{Cell, RefCell};
+use std::io::{BufRead, Cursor, Read, Write};
+use std::path::{Path, PathBuf};
+use std::rc::Rc;
+
+use rollout_http::testing::{FakeClock, RoutedTransport};
+use rollout_http::{Body, HttpRequest, Method};
+use rollout_state::{FileStore, State, StateStore, acquire_lock};
+use serde_json::{Value, json};
+
+use super::run_with_input_and_patches;
+
+const KEY: &str = "fake-apply-key-never-real";
+const COOKIE: &str = "fake-apply-cookie-never-real";
+pub(crate) const BASE: &str = "environments:\n  production:\n    universe: 100\n    branches: [no-such-branch-apply]\n  staging:\n    universe: 200\n    branches: [no-such-branch-outputs]\n";
+const UNIVERSE: &str = "https://apis.roblox.com/cloud/v2/universes/100";
+const PATCH: &str = "https://apis.roblox.com/cloud/v2/universes/100?updateMask=visibility";
+const UPLOAD: &str =
+    "https://apis.roblox.com/universes/v1/100/places/5/versions?versionType=Published";
+const NOW: u64 = 1_800_000_000;
+const QUESTION: &str =
+    "Apply these changes to production (universe 100)? Type \"yes\" to continue: ";
+const PLAN: &str = "rollout plan: production (universe 100)\n\n~ experience\n    visibility: private → public\n\nPlan: 1 to update.\n";
+const REPORT: &str = "experience: updated\n    wrote: visibility\nApply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.\n";
+const CAUTION: &str = "Some changes may have been made before this error. Run rollout plan to see where things stand.\n";
+
+pub(crate) struct Project(pub(crate) PathBuf);
+
+impl Project {
+    pub(crate) fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../target/w-spec/test-scratch")
+            .join(format!(
+                "commands-{}-{stamp}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    /// A project that keeps its state in its folder, unless `extra` says where it lives. Most tests
+    /// here are about something else and need a state that needs no credentials; a file that says
+    /// nothing now means a data store, which [`Project::undecided`] is for.
+    pub(crate) fn with(extra: &str) -> Self {
+        let project = Self::new();
+        let state = if extra.contains("state:") {
+            ""
+        } else {
+            "state: local\n"
+        };
+        project.write("rollout.yml", &format!("{BASE}{state}{extra}"));
+        project
+    }
+
+    /// A project whose file says nothing about where its state lives, so the default applies.
+    pub(crate) fn undecided(extra: &str) -> Self {
+        let project = Self::new();
+        project.write("rollout.yml", &format!("{BASE}{extra}"));
+        project
+    }
+
+    pub(crate) fn write(&self, name: &str, text: &str) {
+        let path = self.0.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    pub(crate) fn store(&self) -> FileStore {
+        FileStore::new(self.0.join(".rollout/state/production"))
+    }
+
+    pub(crate) fn bind(&self, bindings: &[(&str, &str)]) {
+        let mut state = State::new();
+        for (address, id) in bindings {
+            state.bind(address, id);
+        }
+        runtime()
+            .block_on(self.store().write(&state, None))
+            .unwrap();
+    }
+
+    fn apply(
+        &self,
+        flags: &[&str],
+        answer: &str,
+        transport: &RoutedTransport,
+        expected: &[(Method, &str)],
+    ) -> Result {
+        self.apply_with_reader(
+            flags,
+            &mut Cursor::new(answer),
+            transport,
+            expected,
+            Output::default(),
+        )
+    }
+
+    fn apply_with_reader(
+        &self,
+        flags: &[&str],
+        reader: &mut dyn BufRead,
+        transport: &RoutedTransport,
+        expected: &[(Method, &str)],
+        mut out: Output,
+    ) -> Result {
+        let mut argv = vec!["rollout", "apply", "--project", self.0.to_str().unwrap()];
+        argv.extend_from_slice(flags);
+        let mut err = Vec::new();
+        let clock = FakeClock::new();
+        clock.set_wall(NOW);
+        let code = runtime().block_on(run_with_input_and_patches(
+            argv.into_iter().map(str::to_owned),
+            &lookup,
+            transport.clone(),
+            clock,
+            reader,
+            &mut out,
+            &mut err,
+            None,
+            &|| NOW,
+        ));
+        let result = Result {
+            code,
+            out: out.text(),
+            err: String::from_utf8(err).unwrap(),
+            requests: transport.requests(),
+        };
+        let actual: Vec<_> = result
+            .requests
+            .iter()
+            .filter(|r| r.method != Method::Get)
+            .map(|r| (r.method, r.url.as_str()))
+            .collect();
+        assert_eq!(actual, expected, "unexpected write requests");
+        assert!(transport.unmatched().is_empty(), "unmatched fake request");
+        for secret in [KEY, COOKIE] {
+            assert!(!result.out.contains(secret), "credential on stdout");
+            assert!(!result.err.contains(secret), "credential on stderr");
+        }
+        result
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        let base = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/w-spec/test-scratch");
+        if self.0.starts_with(base) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+pub(crate) fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn lookup(name: &str) -> Option<String> {
+    match name {
+        "ROLLOUT_API_KEY" => Some(KEY.to_owned()),
+        "ROBLOSECURITY" => Some(COOKIE.to_owned()),
+        _ => None,
+    }
+}
+
+struct Result {
+    code: i32,
+    out: String,
+    err: String,
+    requests: Vec<HttpRequest>,
+}
+
+#[derive(Clone, Default)]
+struct Output {
+    bytes: Rc<RefCell<Vec<u8>>>,
+    flushed: Rc<Cell<bool>>,
+}
+
+impl Output {
+    fn text(&self) -> String {
+        String::from_utf8(self.bytes.borrow().clone()).unwrap()
+    }
+}
+
+impl Write for Output {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.bytes.borrow_mut().extend_from_slice(bytes);
+        Ok(bytes.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.flushed.set(true);
+        Ok(())
+    }
+}
+
+struct OnRead<F: FnMut()> {
+    cursor: Cursor<Vec<u8>>,
+    check: F,
+}
+impl<F: FnMut()> Read for OnRead<F> {
+    fn read(&mut self, buf: &mut [u8]) -> std::io::Result<usize> {
+        self.cursor.read(buf)
+    }
+}
+impl<F: FnMut()> BufRead for OnRead<F> {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        (self.check)();
+        self.cursor.fill_buf()
+    }
+    fn consume(&mut self, amt: usize) {
+        self.cursor.consume(amt);
+    }
+}
+
+fn transport() -> RoutedTransport {
+    let t = RoutedTransport::new();
+    t.route_json_times(
+        Method::Get,
+        UNIVERSE,
+        200,
+        json!({"visibility":"PRIVATE"}),
+        1,
+    );
+    t.route_json(Method::Get, UNIVERSE, 200, json!({"visibility":"PUBLIC"}));
+    t.route_json(Method::Patch, PATCH, 200, json!({"visibility":"PUBLIC"}));
+    t
+}
+
+#[test]
+fn no_changes_never_asks_or_takes_the_lock() {
+    let p = Project::with("experience:\n  visibility: private\n");
+    let result = p.apply(&["--env", "production"], "", &transport(), &[]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\nPlan: no changes.\n"
+    );
+    assert_eq!(result.requests.len(), 1);
+    assert!(!p.0.join(".rollout").exists());
+}
+
+#[test]
+fn yes_applies_the_displayed_plan_once_and_reports_exactly() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &transport(),
+        &[(Method::Patch, PATCH)],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, format!("{PLAN}{REPORT}"));
+    assert_eq!(
+        result.requests.iter().map(|r| r.method).collect::<Vec<_>>(),
+        [Method::Get, Method::Patch, Method::Get]
+    );
+    assert_eq!(result.requests[0].url, UNIVERSE);
+    assert_eq!(
+        result.requests[1].body,
+        Some(Body::Json(json!({"visibility":"PUBLIC"})))
+    );
+    assert!(runtime().block_on(p.store().read_lock()).unwrap().is_none());
+}
+
+#[test]
+fn confirmation_is_flushed_before_reading_and_before_any_write() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    let t = transport();
+    let out = Output::default();
+    let checked = Cell::new(false);
+    let mut reader = OnRead {
+        cursor: Cursor::new(b"  yes \r\n".to_vec()),
+        check: || {
+            assert_eq!(out.text(), format!("{PLAN}{QUESTION}"));
+            assert!(out.flushed.get());
+            assert_eq!(t.requests().len(), 1);
+            assert_eq!(t.requests()[0].method, Method::Get);
+            checked.set(true);
+        },
+    };
+    let result = p.apply_with_reader(
+        &["--env", "production"],
+        &mut reader,
+        &t,
+        &[(Method::Patch, PATCH)],
+        out.clone(),
+    );
+    assert!(checked.get());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, format!("{PLAN}{QUESTION}{REPORT}"));
+}
+
+#[test]
+fn only_lowercase_yes_confirms() {
+    for answer in ["no\n", "\n", "YES\n", ""] {
+        let p = Project::with("experience:\n  visibility: public\n");
+        let result = p.apply(&["--env", "production"], answer, &transport(), &[]);
+        assert_eq!(result.code, 1);
+        assert_eq!(
+            result.out,
+            format!("{PLAN}{QUESTION}Cancelled. Nothing was changed.\n")
+        );
+        assert!(!result.err.contains(CAUTION));
+        assert!(!p.0.join(".rollout").exists());
+    }
+}
+
+#[test]
+fn write_failure_reports_one_failure_without_leaking_credentials() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    let t = RoutedTransport::new();
+    t.route_json(Method::Get, UNIVERSE, 200, json!({"visibility":"PRIVATE"}));
+    t.route_json(
+        Method::Patch,
+        PATCH,
+        500,
+        json!({"message": format!("failed {KEY} {COOKIE}")}),
+    );
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        // The existing client marks PATCH as idempotent; the shared sender tries four times.
+        &[(Method::Patch, PATCH); 4],
+    );
+    assert_eq!(result.code, 1);
+    assert!(
+        result.out.contains(
+            "experience: failed\n    error: PATCH apis/cloud/v2/universes/{universeId}: HTTP 500:"
+        ),
+        "{}",
+        result.out
+    );
+    assert!(result.out.ends_with(
+        "Apply complete: 0 created, 0 replaced, 0 updated, 0 removed, 0 skipped, 1 failed.\n"
+    ));
+}
+
+#[test]
+fn json_is_one_object_and_reuses_the_plan_json_shape() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    let result = p.apply(
+        &["--env", "production", "--json", "--yes"],
+        "",
+        &transport(),
+        &[(Method::Patch, PATCH)],
+    );
+    assert_eq!(result.code, 0);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(value.as_object().unwrap().len(), 2);
+    assert_eq!(value["plan"]["environment"], "production");
+    assert_eq!(
+        value["plan"]["summary"],
+        json!({"create":0,"replace":0,"update":1,"remove":0,"order":0,"skipped":0})
+    );
+    assert_eq!(value["apply"]["succeeded"], true);
+    assert_eq!(
+        value["apply"]["resources"][0]["written"],
+        json!(["visibility"])
+    );
+    assert!(result.err.contains(PLAN));
+    assert!(result.err.contains(REPORT));
+    assert!(!result.err.contains(QUESTION));
+}
+
+#[test]
+fn json_requires_yes_even_if_the_project_does_not_exist() {
+    let p = Project::new();
+    let result = p.apply(&["--json"], "yes\n", &RoutedTransport::new(), &[]);
+    assert_eq!(result.code, 64);
+    assert_eq!(result.err, "error: --json needs --yes\n");
+    assert!(result.out.is_empty());
+}
+
+#[test]
+fn json_no_changes_has_null_apply() {
+    let p = Project::with("experience:\n  visibility: private\n");
+    let result = p.apply(
+        &["--env", "production", "--json", "--yes"],
+        "",
+        &transport(),
+        &[],
+    );
+    assert_eq!(result.code, 0);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert!(value["apply"].is_null());
+    assert!(value["plan"].is_object());
+    assert!(result.err.contains("Plan: no changes.\n"));
+    assert!(!p.0.join(".rollout").exists());
+}
+
+#[test]
+fn a_lock_held_by_another_run_stops_apply_before_roblox_is_read() {
+    let p = Project::with(
+        "experience:
+  visibility: public
+",
+    );
+    runtime()
+        .block_on(acquire_lock(&p.store(), "other-run", NOW, 600, None))
+        .unwrap();
+    let result = p.apply(&["--env", "production", "--yes"], "", &transport(), &[]);
+    assert_eq!(result.code, 1);
+    assert_eq!(
+        result.err.lines().last().unwrap(),
+        format!(
+            "error: another apply is running on production (owner other-run, until {}). Wait for it to finish and run again.",
+            crate::import::rfc3339_utc(NOW + 600)
+        )
+    );
+    // Nothing is read from Roblox, nothing printed of a plan, and no line about changes.
+    assert!(result.requests.is_empty(), "{:?}", result.requests);
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert!(!result.err.contains("Some changes may have been made"));
+    assert_eq!(
+        runtime()
+            .block_on(p.store().read_lock())
+            .unwrap()
+            .unwrap()
+            .owner,
+        "other-run"
+    );
+}
+
+#[test]
+fn a_lock_that_ran_out_a_moment_ago_still_stops_apply_and_says_when_it_can_be_taken_over() {
+    // Round 9, fix 3: the lock ran out 30 seconds ago. The run that holds it may have a clock
+    // behind this one's and still be sending, so it is held for a grace of 60 seconds more.
+    let p = Project::with(
+        "experience:
+  visibility: public
+",
+    );
+    runtime()
+        .block_on(acquire_lock(&p.store(), "other-run", NOW - 630, 600, None))
+        .unwrap();
+    let result = p.apply(&["--env", "production", "--yes"], "", &transport(), &[]);
+    assert_eq!(result.code, 1);
+    assert_eq!(
+        result.err.lines().last().unwrap(),
+        format!(
+            "error: another apply is running on production (owner other-run, expired at {}; it can be taken over at {}). Wait for it to finish and run again.",
+            crate::import::rfc3339_utc(NOW - 30),
+            crate::import::rfc3339_utc(NOW + 30)
+        )
+    );
+    assert!(result.requests.is_empty(), "{:?}", result.requests);
+    assert_eq!(
+        runtime()
+            .block_on(p.store().read_lock())
+            .unwrap()
+            .unwrap()
+            .owner,
+        "other-run"
+    );
+}
+
+#[test]
+fn a_lock_that_ran_out_a_minute_ago_is_taken_over() {
+    let p = Project::with(
+        "experience:
+  visibility: public
+",
+    );
+    runtime()
+        .block_on(acquire_lock(&p.store(), "dead-run", NOW - 660, 600, None))
+        .unwrap();
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &transport(),
+        &[(Method::Patch, PATCH)],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+}
+
+#[test]
+fn a_lock_that_has_expired_does_not_refuse_apply() {
+    let p = Project::with(
+        "experience:
+  visibility: public
+",
+    );
+    runtime()
+        .block_on(acquire_lock(&p.store(), "dead-run", NOW - 1000, 600, None))
+        .unwrap();
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &transport(),
+        &[(Method::Patch, PATCH)],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(!result.err.contains("another apply is running"));
+}
+
+/// A transport that, when Roblox is first read, has another run take the lock: the lock was free
+/// when `apply` looked, and is held by the time it asks for it.
+#[derive(Clone)]
+struct LockWhileReading {
+    inner: RoutedTransport,
+    store: std::sync::Arc<FileStore>,
+    taken: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl rollout_http::Transport for LockWhileReading {
+    async fn send(
+        &self,
+        request: &HttpRequest,
+    ) -> std::result::Result<rollout_http::HttpResponse, rollout_http::TransportError> {
+        if !self.taken.swap(true, std::sync::atomic::Ordering::SeqCst) {
+            acquire_lock(&*self.store, "other-run", NOW, 600, None)
+                .await
+                .unwrap();
+        }
+        self.inner.send(request).await
+    }
+}
+
+fn apply_while_another_run_takes_the_lock(p: &Project, flags: &[&str]) -> (i32, String, String) {
+    let t = LockWhileReading {
+        inner: transport(),
+        store: std::sync::Arc::new(p.store()),
+        taken: std::sync::Arc::default(),
+    };
+    let mut argv = vec!["rollout", "apply", "--project", p.0.to_str().unwrap()];
+    argv.extend_from_slice(flags);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let clock = FakeClock::new();
+    clock.set_wall(NOW);
+    let code = runtime().block_on(run_with_input_and_patches(
+        argv.into_iter().map(str::to_owned),
+        &lookup,
+        t.clone(),
+        clock,
+        &mut Cursor::new(
+            "yes
+",
+        ),
+        &mut out,
+        &mut err,
+        None,
+        &|| NOW,
+    ));
+    assert!(
+        t.inner.requests().iter().all(|r| r.method == Method::Get),
+        "{:?}",
+        t.inner.requests()
+    );
+    (
+        code,
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    )
+}
+
+#[test]
+fn a_lock_taken_after_the_plan_is_refused_with_the_force_hint_and_no_changes_line() {
+    let p = Project::with(
+        "experience:
+  visibility: public
+",
+    );
+    let (code, _, err) = apply_while_another_run_takes_the_lock(&p, &["--env", "production"]);
+    assert_eq!(code, 1);
+    assert!(
+        err.contains(&format!(
+            "error: another apply holds the lock on production (owner other-run, expires {}). If that run is dead, run rollout state unlock --env production --force.
+",
+            crate::import::rfc3339_utc(NOW + 600)
+        )),
+        "{err}"
+    );
+    assert!(!err.contains("Some changes may have been made"), "{err}");
+}
+
+/// A transport that has another writer save the state when the first write is sent, so that the
+/// run's save after its create is refused.
+#[derive(Clone)]
+struct StateMovesOnWrite {
+    inner: RoutedTransport,
+    store: std::sync::Arc<FileStore>,
+    moved: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+
+impl rollout_http::Transport for StateMovesOnWrite {
+    async fn send(
+        &self,
+        request: &HttpRequest,
+    ) -> std::result::Result<rollout_http::HttpResponse, rollout_http::TransportError> {
+        if request.method == Method::Post
+            && !self.moved.swap(true, std::sync::atomic::Ordering::SeqCst)
+        {
+            let stored = self.store.read().await.unwrap().unwrap();
+            let mut other = stored.value.clone();
+            other.serial += 1;
+            self.store
+                .write(&other, Some(&stored.version))
+                .await
+                .unwrap();
+        }
+        self.inner.send(request).await
+    }
+}
+
+#[test]
+fn a_run_that_sent_a_write_before_it_failed_says_changes_may_have_been_made() {
+    let p = Project::with(
+        "passes:
+  vip:
+    name: VIP
+",
+    );
+    let inner = RoutedTransport::new();
+    inner.route_json(
+        Method::Post,
+        "game-passes/v1/universes/100/game-passes",
+        200,
+        json!({"gamePassId": 11}),
+    );
+    inner.route_json(
+        Method::Get,
+        "game-passes/11/creator",
+        200,
+        json!({"name": "VIP"}),
+    );
+    let t = StateMovesOnWrite {
+        inner: inner.clone(),
+        store: std::sync::Arc::new(p.store()),
+        moved: std::sync::Arc::default(),
+    };
+    let argv = [
+        "rollout",
+        "apply",
+        "--project",
+        p.0.to_str().unwrap(),
+        "--env",
+        "production",
+        "--yes",
+    ];
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let clock = FakeClock::new();
+    clock.set_wall(NOW);
+    let code = runtime().block_on(run_with_input_and_patches(
+        argv.into_iter().map(str::to_owned),
+        &lookup,
+        t,
+        clock,
+        &mut Cursor::new(""),
+        &mut out,
+        &mut err,
+        None,
+        &|| NOW,
+    ));
+    let err = String::from_utf8(err).unwrap();
+    assert!(
+        inner.requests().iter().any(|r| r.method == Method::Post),
+        "the create was sent: {err}"
+    );
+    assert_eq!(code, 1, "{err}");
+    assert!(
+        err.contains("someone else saved it") && err.ends_with(CAUTION),
+        "{err}"
+    );
+}
+
+#[test]
+fn publish_controls_the_builtin_place_upload_and_stamps_state() {
+    for publish in [false, true] {
+        let p = Project::with("places:\n  start:\n    file: build/start.rbxl\n");
+        p.write("build/start.rbxl", "binary-place-fixture");
+        p.bind(&[("places.start", "5")]);
+        let t = RoutedTransport::new();
+        t.route_json(
+            Method::Get,
+            "/place-version-history-api/v1/5/history",
+            200,
+            json!({"placeVersions":[{"version":1}]}),
+        );
+        t.route_json(Method::Post, UPLOAD, 200, json!({"versionNumber":2}));
+        let mut flags = vec!["--env", "production", "--yes"];
+        let expected = if publish {
+            flags.push("--publish");
+            vec![(Method::Post, UPLOAD)]
+        } else {
+            vec![]
+        };
+        let result = p.apply(&flags, "", &t, &expected);
+        assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+        let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+        if publish {
+            assert!(
+                result
+                    .out
+                    .contains("places.start: updated\n    wrote: file\n")
+            );
+            assert_eq!(state.written_at, crate::import::rfc3339_utc(NOW));
+            assert_eq!(
+                state.written_by,
+                format!("rollout {}", env!("CARGO_PKG_VERSION"))
+            );
+            assert_eq!(
+                state.resource("places.start").unwrap().files["file"].remote_id,
+                "2"
+            );
+            assert!(
+                matches!(&result.requests.last().unwrap().body, Some(Body::Bytes { data, .. }) if data == b"binary-place-fixture")
+            );
+        } else {
+            assert!(
+                result
+                    .out
+                    .contains("places.start: skipped\n    skipped: file - needs --publish\n")
+            );
+            assert!(result.out.ends_with(
+                "Apply complete: 0 created, 0 replaced, 0 updated, 0 removed, 1 skipped, 0 failed.\n"
+            ));
+            assert!(state.resource("places.start").unwrap().files.is_empty());
+        }
+    }
+}
+
+// ------------------------------------- a create started by an earlier run (round 10, fix 3)
+
+/// The line `apply` ends with while a create that an earlier run started is still to be settled.
+const SETTLING: &str = "1 create(s) started by an earlier run need settling: see above.\n";
+
+/// A project that wants the pass `vip` (and `extra`), and a state in which an earlier run started
+/// creating it and never recorded the outcome: the run lost its lock, or was killed.
+fn with_a_started_create(extra: &str) -> Project {
+    let p = Project::with(&format!("{extra}passes:\n  vip:\n    name: VIP\n"));
+    let mut state = State::new();
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime().block_on(p.store().write(&state, None)).unwrap();
+    p
+}
+
+#[test]
+fn an_apply_that_finds_only_a_started_create_exits_1_and_says_so_on_its_last_line() {
+    let p = with_a_started_create("");
+    let result = p.apply(&["--env", "production"], "", &RoutedTransport::new(), &[]);
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    // The plan says what waits, in the skip's own words, and the last line says that it does.
+    assert!(
+        result
+            .out
+            .contains("a previous run started creating passes.vip and did not record the outcome."),
+        "{}",
+        result.out
+    );
+    assert!(result.out.ends_with(SETTLING), "{}", result.out);
+    assert_eq!(result.out.matches("need settling").count(), 1);
+    // Nothing was asked, sent or saved: the pending entry is what it was.
+    assert!(result.requests.is_empty(), "{:?}", result.requests);
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert!(state.is_pending("passes.vip"));
+    assert_eq!(state.serial, 1);
+    assert!(runtime().block_on(p.store().read_lock()).unwrap().is_none());
+}
+
+#[test]
+fn an_apply_that_counts_each_started_create() {
+    let p = Project::with("passes:\n  vip:\n    name: VIP\n  plus:\n    name: Plus\n");
+    let mut state = State::new();
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    state.add_pending("passes.plus", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime().block_on(p.store().write(&state, None)).unwrap();
+    let result = p.apply(&["--env", "production"], "", &RoutedTransport::new(), &[]);
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .ends_with("2 create(s) started by an earlier run need settling: see above.\n"),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn an_apply_that_does_its_changes_and_leaves_a_started_create_exits_1_with_the_line_last() {
+    // The experience is updated, as asked. The pass is held back, and the run does not end green.
+    let p = with_a_started_create("experience:\n  visibility: public\n");
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &transport(),
+        &[(Method::Patch, PATCH)],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .contains("experience: updated\n    wrote: visibility\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.ends_with(&format!(
+            "Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.\n{SETTLING}"
+        )),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn with_json_the_settling_line_is_on_standard_error_and_standard_output_stays_one_object() {
+    let p = with_a_started_create("");
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &RoutedTransport::new(),
+        &[],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert!(value["apply"].is_null());
+    assert!(value["plan"].is_object());
+    assert!(!result.out.contains("need settling"), "{}", result.out);
+    assert!(result.err.ends_with(SETTLING), "{}", result.err);
+}
+
+#[test]
+fn an_ordinary_skip_keeps_apply_green_and_prints_no_settling_line() {
+    // A place file that needs `--publish` is skipped, and the run is as green as it was: only a
+    // create started by an earlier run makes a run that carried out its plan end in 1.
+    let p = Project::with("places:\n  start:\n    file: build/start.rbxl\n");
+    p.write("build/start.rbxl", "binary-place-fixture");
+    p.bind(&[("places.start", "5")]);
+    let t = RoutedTransport::new();
+    t.route_json(
+        Method::Get,
+        "/place-version-history-api/v1/5/history",
+        200,
+        json!({"placeVersions":[{"version":1}]}),
+    );
+    let result = p.apply(&["--env", "production", "--yes"], "", &t, &[]);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .contains("places.start: skipped\n    skipped: file - needs --publish\n"),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("need settling"), "{}", result.out);
+    assert!(!result.err.contains("need settling"), "{}", result.err);
+}
+
+#[test]
+fn allow_purchases_controls_builtin_badge_creation() {
+    const CREATE: &str = "https://apis.roblox.com/legacy-badges/v1/universes/100/badges";
+    for allow in [false, true] {
+        let p = Project::with("badges:\n  first:\n    name: First\n    icon: badge.png\n");
+        p.write("badge.png", "fake-png");
+        let t = RoutedTransport::new();
+        t.route_json(Method::Post, CREATE, 200, json!({"id":123}));
+        t.route_json(
+            Method::Get,
+            "https://badges.roblox.com/v1/badges/123",
+            200,
+            json!({"name":"First", "iconImageId":456}),
+        );
+        let mut flags = vec!["--env", "production", "--yes"];
+        let expected = if allow {
+            flags.push("--allow-purchases");
+            vec![(Method::Post, CREATE)]
+        } else {
+            vec![]
+        };
+        let result = p.apply(&flags, "", &t, &expected);
+        assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+        if allow {
+            assert!(
+                result
+                    .out
+                    .contains("badges.first: created (id 123)\n    wrote: name, icon\n"),
+                "{}",
+                result.out
+            );
+            assert_eq!(
+                runtime()
+                    .block_on(p.store().read())
+                    .unwrap()
+                    .unwrap()
+                    .value
+                    .resource("badges.first")
+                    .unwrap()
+                    .id,
+                "123"
+            );
+        } else {
+            assert!(result.out.contains("badges.first: skipped\n    skipped: (create) - creating this can cost Robux; pass --allow-purchases\n"));
+        }
+    }
+}
+
+#[test]
+fn invalid_project_value_fails_before_asking_or_reading() {
+    let p = Project::with("experience:\n  visibility: invalid\n");
+    let result = p.apply(
+        &["--env", "production"],
+        "yes\n",
+        &RoutedTransport::new(),
+        &[],
+    );
+    assert_eq!(result.code, 1);
+    assert!(result.err.contains("error: experience.visibility:"));
+    assert!(!result.err.contains(CAUTION));
+    assert!(result.out.is_empty());
+    assert!(result.requests.is_empty());
+}
+
+#[test]
+fn a_damaged_lock_record_stops_apply_before_roblox_is_read_and_says_what_to_do() {
+    for content in ["not json", "", "{\"owner\": \"x\", \"acquiredAt\": 1"] {
+        let p = Project::with(
+            "experience:
+  visibility: public
+",
+        );
+        p.write(".rollout/state/production/lock.json", content);
+        let result = p.apply(
+            &["--env", "production"],
+            "yes
+",
+            &transport(),
+            &[],
+        );
+        assert_eq!(result.code, 1);
+        assert_eq!(
+            result.err.lines().last().unwrap(),
+            "error: the lock record for production is damaged; run rollout state unlock --env production --force"
+        );
+        assert!(result.requests.is_empty());
+        assert!(!result.err.contains("Some changes may have been made"));
+    }
+}
+
+#[test]
+fn unconfirmed_values_are_reported_and_still_succeed() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    let t = RoutedTransport::new();
+    t.route_json(Method::Get, UNIVERSE, 200, json!({"visibility":"PRIVATE"}));
+    t.route_json(Method::Patch, PATCH, 200, json!({}));
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[(Method::Patch, PATCH)],
+    );
+    assert_eq!(result.code, 0);
+    assert_eq!(
+        result.out,
+        format!(
+            "{PLAN}experience: updated\n    wrote: visibility\n    unconfirmed: visibility - written, but the live value did not change\nApply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.\nSome values could not be confirmed. Run rollout plan to see what differs.\n"
+        )
+    );
+}
+
+#[test]
+fn report_formats_every_outcome_and_partial_failure() {
+    use rollout_engine::{ApplyReport, Outcome, ResourceResult, Skipped};
+    let resource = |address: &str, outcome| ResourceResult {
+        address: address.to_owned(),
+        kind: "pass".to_owned(),
+        id: Some("123456".to_owned()),
+        outcome,
+        written: vec![],
+        unconfirmed: vec![],
+        skipped: vec![],
+        notes: vec![],
+        error: None,
+    };
+    let mut created = resource("passes.vip", Outcome::Created);
+    created.written = ["name", "price", "icon"].map(str::to_owned).to_vec();
+    created.unconfirmed.push(Skipped {
+        name: "icon".to_owned(),
+        reason: "uploaded, but its new identity could not be read".to_owned(),
+    });
+    created.skipped.push(Skipped {
+        name: "trial".to_owned(),
+        reason: "this property cannot be written".to_owned(),
+    });
+    let mut failed = resource("places.start", Outcome::Failed);
+    failed.written.push("name".to_owned());
+    failed.error = Some("PATCH apis/cloud/v2/example: HTTP 500: failed".to_owned());
+    let report = ApplyReport {
+        resources: vec![
+            created,
+            failed,
+            resource("passes.old", Outcome::Removed),
+            resource("passes.skipped", Outcome::Skipped),
+            resource("passes.same", Outcome::Unchanged),
+        ],
+        orders: vec![],
+        warnings: rollout_lenient::Warnings::new(),
+        state_saves: 0,
+    };
+    let mut out = Vec::new();
+    crate::apply::print_report(&report, &mut out);
+    crate::apply::print_summary(&report, &mut out);
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "passes.vip: created (id 123456)\n    wrote: name, price, icon\n    unconfirmed: icon - uploaded, but its new identity could not be read\n    skipped: trial - this property cannot be written\nplaces.start: failed\n    wrote: name\n    error: PATCH apis/cloud/v2/example: HTTP 500: failed\npasses.old: removed\npasses.skipped: skipped\nApply complete: 1 created, 0 replaced, 0 updated, 1 removed, 1 skipped, 1 failed.\nSome values could not be confirmed. Run rollout plan to see what differs.\n"
+    );
+}
+
+#[test]
+fn the_report_prints_the_notes_of_a_resource_below_what_was_written() {
+    use rollout_engine::{ApplyReport, Note, Outcome, ResourceResult};
+    let report = ApplyReport {
+        resources: vec![ResourceResult {
+            address: "adCampaigns.summer".to_owned(),
+            kind: "adCampaign".to_owned(),
+            id: Some("555".to_owned()),
+            outcome: Outcome::Updated,
+            written: vec!["budget.amountMicros".to_owned()],
+            unconfirmed: vec![],
+            skipped: vec![],
+            notes: vec![Note {
+                name: "budget.amountMicros".to_owned(),
+                text: "scheduled: takes effect at 2026-12-02T08:00:00Z".to_owned(),
+            }],
+            error: None,
+        }],
+        orders: vec![],
+        warnings: rollout_lenient::Warnings::new(),
+        state_saves: 1,
+    };
+    let mut out = Vec::new();
+    crate::apply::print_report(&report, &mut out);
+    crate::apply::print_summary(&report, &mut out);
+    assert_eq!(
+        String::from_utf8(out).unwrap(),
+        "adCampaigns.summer: updated
+    wrote: budget.amountMicros
+    note: budget.amountMicros - scheduled: takes effect at 2026-12-02T08:00:00Z
+Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.
+"
+    );
+    // The same note is in the report's JSON.
+    assert_eq!(
+        report.to_json()["resources"][0]["notes"],
+        json!([{"name": "budget.amountMicros", "text": "scheduled: takes effect at 2026-12-02T08:00:00Z"}])
+    );
+}
+
+#[test]
+fn confirmation_read_errors_do_not_write() {
+    struct BrokenReader;
+    impl Read for BrokenReader {
+        fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+            Err(std::io::Error::other("broken input"))
+        }
+    }
+    impl BufRead for BrokenReader {
+        fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+            Err(std::io::Error::other("broken input"))
+        }
+        fn consume(&mut self, _: usize) {}
+    }
+    let p = Project::with("experience:\n  visibility: public\n");
+    let result = p.apply_with_reader(
+        &["--env", "production"],
+        &mut BrokenReader,
+        &transport(),
+        &[],
+        Output::default(),
+    );
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .err
+            .ends_with("error: could not read confirmation: broken input\n")
+    );
+    assert!(!result.err.contains(CAUTION));
+}
+
+#[test]
+fn apply_honors_environment_overrides() {
+    let p = Project::new();
+    p.write("rollout.yml", "environments:\n  production:\n    universe: 100\n    overrides:\n      experience:\n        visibility: private\nstate: local\nexperience:\n  visibility: public\n");
+    let result = p.apply(&["--env", "production"], "", &transport(), &[]);
+    assert_eq!(result.code, 0);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\nPlan: no changes.\n"
+    );
+}
+
+#[test]
+fn universe_is_an_assertion_and_mismatches_fail_before_any_request() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    let result = p.apply(
+        &["--env", "production", "--universe", "100", "--yes"],
+        "",
+        &transport(),
+        &[(Method::Patch, PATCH)],
+    );
+    assert_eq!(result.code, 0);
+    for universe in ["200", "invalid", ""] {
+        let result = p.apply(
+            &["--env", "production", "--universe", universe, "--yes"],
+            "",
+            &RoutedTransport::new(),
+            &[],
+        );
+        // A universe that is not the project's is a failed run; one that is not digits is usage.
+        let expected = if universe == "200" { 1 } else { 64 };
+        assert_eq!(result.code, expected, "{universe}");
+        assert!(result.err.contains("error: --universe"));
+        assert!(result.out.is_empty());
+        assert!(result.requests.is_empty());
+    }
+}
+
+#[test]
+fn post_confirmation_errors_keep_json_stdout_machine_readable() {
+    let p = Project::with(
+        "experience:
+  visibility: public
+",
+    );
+    let (code, out, err) =
+        apply_while_another_run_takes_the_lock(&p, &["--env", "production", "--json", "--yes"]);
+    assert_eq!(code, 1);
+    let value: Value = serde_json::from_str(&out).unwrap();
+    assert!(value["plan"].is_object());
+    assert!(value["apply"].is_null());
+    assert!(!err.contains("Some changes may have been made"));
+}
+
+// ------------------------------------------------ choosing the environment by git branch
+
+/// Runs git in `dir`, with an identity, so a test can make its own repository.
+pub(crate) fn git(dir: &Path, args: &[&str]) {
+    let output = std::process::Command::new("git")
+        .args([
+            "-c",
+            "user.name=rollout-test",
+            "-c",
+            "user.email=test@example.invalid",
+        ])
+        .args(args)
+        .current_dir(dir)
+        .output()
+        .unwrap();
+    assert!(
+        output.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+/// Makes `dir` a repository of its own on this branch.
+pub(crate) fn git_on_branch(dir: &Path, branch: &str) {
+    git(
+        dir,
+        &["init", "--quiet", &format!("--initial-branch={branch}")],
+    );
+}
+
+/// Makes `dir` a repository of its own whose `HEAD` is detached.
+pub(crate) fn git_detached(dir: &Path) {
+    git_on_branch(dir, "main");
+    git(dir, &["commit", "--quiet", "--allow-empty", "-m", "first"]);
+    git(dir, &["checkout", "--quiet", "--detach"]);
+}
+
+/// A directory under the system temporary directory, which is in no repository.
+pub(crate) fn directory_outside_any_repository(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir()
+        .join("rollout-cli-no-git-tests")
+        .join(format!("{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+const NO_MATCH: &str = "No environment deploys from branch `scratch-branch` (environments: production, staging). Nothing to do. Pass --env to choose one.\n";
+
+#[test]
+fn a_known_branch_that_matches_no_environment_says_which_branch_and_which_environments() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    git_on_branch(&p.0, "scratch-branch");
+    let result = p.apply(&[], "yes\n", &RoutedTransport::new(), &[]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, NO_MATCH);
+    assert!(result.requests.is_empty());
+    let result = p.apply(&["--json", "--yes"], "", &RoutedTransport::new(), &[]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.err, NO_MATCH);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.out).unwrap(),
+        json!({"plan":null,"apply":null})
+    );
+}
+
+#[test]
+fn outside_a_git_repository_apply_without_env_is_an_error_that_asks_for_env() {
+    let dir = directory_outside_any_repository("apply-no-git");
+    let p = Project(dir.clone());
+    p.write(
+        "rollout.yml",
+        &format!("{BASE}experience:\n  visibility: public\n"),
+    );
+    let result = p.apply(&[], "yes\n", &RoutedTransport::new(), &[]);
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains(
+            "error: cannot tell which environment to use: this directory is not in a git repository, or git could not be run. Pass --env to choose one"
+        ),
+        "{}",
+        result.err
+    );
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert!(result.requests.is_empty());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn on_a_detached_head_apply_without_env_is_an_error_that_asks_for_env() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    git_detached(&p.0);
+    let result = p.apply(&[], "yes\n", &RoutedTransport::new(), &[]);
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains(
+            "error: cannot tell which environment to use: git is on a detached HEAD, so there is no branch to look up. Pass --env to choose one"
+        ),
+        "{}",
+        result.err
+    );
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert!(result.requests.is_empty());
+}
+
+#[test]
+fn replacements_and_order_writes_are_printed_and_counted() {
+    use rollout_engine::{ApplyReport, OrderOutcome, OrderResult, Outcome, ResourceResult};
+    let resource = |address: &str, outcome, id: &str| ResourceResult {
+        address: address.to_owned(),
+        kind: "thumbnail".to_owned(),
+        id: Some(id.to_owned()),
+        outcome,
+        written: vec![],
+        unconfirmed: vec![],
+        skipped: vec![],
+        notes: vec![],
+        error: None,
+    };
+    let mut replaced = resource("thumbnails.hero", Outcome::Replaced, "501");
+    replaced.written.push("image".to_owned());
+    let order = |outcome| OrderResult {
+        section: "thumbnails".to_owned(),
+        kind: "thumbnail".to_owned(),
+        outcome,
+    };
+    let report = |orders: Vec<OrderResult>| ApplyReport {
+        resources: vec![
+            resource("thumbnails.new", Outcome::Created, "502"),
+            replaced.clone(),
+            resource("thumbnails.a", Outcome::Updated, "1"),
+            resource("thumbnails.b", Outcome::Updated, "2"),
+        ],
+        orders,
+        warnings: rollout_lenient::Warnings::new(),
+        state_saves: 0,
+    };
+    let print = |report: &ApplyReport| {
+        let mut out = Vec::new();
+        crate::apply::print_report(report, &mut out);
+        crate::apply::print_summary(report, &mut out);
+        String::from_utf8(out).unwrap()
+    };
+    let resources = "thumbnails.new: created (id 502)\nthumbnails.hero: replaced (id 501)\n    wrote: image\nthumbnails.a: updated\nthumbnails.b: updated\n";
+    let summary =
+        "Apply complete: 1 created, 1 replaced, 2 updated, 0 removed, 0 skipped, 0 failed.\n";
+
+    let written = report(vec![order(OrderOutcome::Written)]);
+    assert_eq!(
+        print(&written),
+        format!("{resources}thumbnails: order written\n{summary}")
+    );
+    assert!(written.succeeded());
+
+    let unconfirmed = report(vec![order(OrderOutcome::Unconfirmed(
+        "written, but Roblox lists the items as: b, a".to_owned(),
+    ))]);
+    assert_eq!(
+        print(&unconfirmed),
+        format!(
+            "{resources}thumbnails: order unconfirmed - written, but Roblox lists the items as: b, a\n{summary}Some values could not be confirmed. Run rollout plan to see what differs.\n"
+        )
+    );
+    assert!(unconfirmed.succeeded());
+
+    let failed = report(vec![order(OrderOutcome::Failed(
+        "HTTP 500: boom".to_owned(),
+    ))]);
+    assert_eq!(
+        print(&failed),
+        format!("{resources}thumbnails: order failed\n    error: HTTP 500: boom\n{summary}")
+    );
+    assert!(!failed.succeeded());
+
+    let skipped = report(vec![order(OrderOutcome::Skipped("no cookie".to_owned()))]);
+    assert_eq!(
+        print(&skipped),
+        format!("{resources}thumbnails: order skipped - no cookie\n{summary}")
+    );
+    assert!(skipped.succeeded());
+
+    // The JSON gives the replacement and the order result under clear keys.
+    let value = written.to_json();
+    assert_eq!(value["resources"][1]["outcome"], "replaced");
+    assert_eq!(value["resources"][1]["id"], "501");
+    assert_eq!(
+        value["orders"],
+        json!([{"section": "thumbnails", "kind": "thumbnail", "outcome": "written", "reason": null}])
+    );
+    assert_eq!(failed.to_json()["orders"][0]["reason"], "HTTP 500: boom");
+}
+
+/// A reader that records that something read it.
+struct Untouched(Rc<Cell<bool>>);
+impl Read for Untouched {
+    fn read(&mut self, _: &mut [u8]) -> std::io::Result<usize> {
+        self.0.set(true);
+        Ok(0)
+    }
+}
+impl BufRead for Untouched {
+    fn fill_buf(&mut self) -> std::io::Result<&[u8]> {
+        self.0.set(true);
+        Ok(&[])
+    }
+    fn consume(&mut self, _: usize) {}
+}
+
+fn apply_without_a_terminal(p: &Project, flags: &[&str], t: &RoutedTransport) -> (Result, bool) {
+    let read = Rc::new(Cell::new(false));
+    let mut reader = Untouched(read.clone());
+    let mut argv = vec!["rollout", "apply", "--project", p.0.to_str().unwrap()];
+    argv.extend_from_slice(flags);
+    let mut out = Output::default();
+    let mut err = Vec::new();
+    let code = runtime().block_on(crate::run_command(
+        argv.into_iter().map(str::to_owned),
+        &lookup,
+        t.clone(),
+        FakeClock::new(),
+        &mut reader,
+        false,
+        &mut out,
+        &mut err,
+        None,
+        &|| NOW,
+    ));
+    let result = Result {
+        code,
+        out: out.text(),
+        err: String::from_utf8(err).unwrap(),
+        requests: t.requests(),
+    };
+    (result, read.get())
+}
+
+#[test]
+fn without_a_terminal_apply_prints_the_plan_and_says_why_it_does_not_ask() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    let t = transport();
+    let (result, read) = apply_without_a_terminal(&p, &["--env", "production"], &t);
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert_eq!(
+        result.out,
+        format!(
+            "{PLAN}Not applying: there is no terminal to ask. Run again with --yes to apply this plan without asking.\n"
+        )
+    );
+    assert!(!read, "the input was read");
+    assert!(
+        result.requests.iter().all(|r| r.method == Method::Get),
+        "a write was sent"
+    );
+    assert!(!result.out.contains(QUESTION));
+    assert!(!p.0.join(".rollout").exists());
+}
+
+#[test]
+fn without_a_terminal_yes_still_applies() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    let t = transport();
+    let (result, read) = apply_without_a_terminal(&p, &["--env", "production", "--yes"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.out, format!("{PLAN}{REPORT}"));
+    assert!(!read);
+    assert_eq!(
+        result
+            .requests
+            .iter()
+            .filter(|r| r.method == Method::Patch)
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn without_a_terminal_and_nothing_to_change_apply_says_nothing_extra() {
+    let p = Project::with("experience:\n  visibility: private\n");
+    let t = transport();
+    let (result, read) = apply_without_a_terminal(&p, &["--env", "production"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\nPlan: no changes.\n"
+    );
+    assert!(!read);
+}
+
+// ------------------------------------------------ translators
+
+const ROLES: &str = "https://translationroles.roblox.com/v1/game-localization-roles/games/100";
+const ASSIGNEES: &str = "https://translationroles.roblox.com/v1/game-localization-roles/games/100/roles/translator/assignees";
+
+#[test]
+fn a_translator_to_add_is_shown_as_a_create_and_reported_as_created_with_its_one_patch() {
+    let p = Project::with("translators:\n  200: {}\n");
+    let t = RoutedTransport::new();
+    // The list lacks the user when the plan reads it, and has the user when the write is confirmed.
+    t.route_json_times(Method::Get, ASSIGNEES, 200, json!({"data": []}), 1);
+    t.route_json(
+        Method::Get,
+        ASSIGNEES,
+        200,
+        json!({"data": [{"id": 200, "type": "user", "name": "carol"}]}),
+    );
+    t.route_json(Method::Patch, ROLES, 200, json!({}));
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[(Method::Patch, ROLES)],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\n+ translators.200 (create)\n\nPlan: 1 to create.\ntranslators.200: created (id 200)\nApply complete: 1 created, 0 replaced, 0 updated, 0 removed, 0 skipped, 0 failed.\n"
+    );
+    let writes: Vec<_> = result
+        .requests
+        .iter()
+        .filter(|r| r.method != Method::Get)
+        .collect();
+    assert_eq!(
+        writes[0].body,
+        Some(Body::Json(json!({
+            "assigneeId": 200,
+            "assigneeType": "user",
+            "role": "translator",
+            "revoke": false
+        })))
+    );
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert_eq!(state.resource("translators.200").unwrap().id, "200");
+}
+
+#[test]
+fn a_translator_the_list_does_not_show_after_the_write_is_created_with_a_note() {
+    let p = Project::with("translators:\n  200: {}\n");
+    let t = RoutedTransport::new();
+    t.route_json(Method::Get, ASSIGNEES, 200, json!({"data": []}));
+    t.route_json(Method::Patch, ROLES, 200, json!({}));
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[(Method::Patch, ROLES)],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains(
+            "translators.200: created (id 200)\n    unconfirmed: (list) - Roblox's list does not have it yet\n"
+        ),
+        "{}",
+        result.out
+    );
+}
+
+// Finding 4 (fourth review): an owner another machine's run could also have.
+
+#[test]
+fn a_lock_held_under_the_name_an_older_run_would_have_had_is_not_taken() {
+    // Two CI containers started in the same second with the same process ID used to share the
+    // owner `rollout-<pid>-<second>`, and a matching owner replaced a live lock. This lock is the
+    // other container's, under exactly that name.
+    let p = Project::with("experience:\n  visibility: public\n");
+    let other = format!("rollout-{}-{NOW}", std::process::id());
+    runtime()
+        .block_on(acquire_lock(&p.store(), &other, NOW, 600, None))
+        .unwrap();
+    let result = p.apply(&["--env", "production", "--yes"], "", &transport(), &[]);
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert!(
+        result.err.contains("another apply is running"),
+        "{}",
+        result.err
+    );
+    let held = runtime().block_on(p.store().read_lock()).unwrap().unwrap();
+    assert_eq!(held.owner, other);
+    assert_eq!(held.expires_at, NOW + 600);
+}
+
+// -------------------------------------------------------- ad campaigns
+
+const CAMPAIGNS_URL: &str = "https://apis.roblox.com/ads-management/v1/campaigns";
+
+/// A campaign that needs nothing but what Roblox requires.
+const SUMMER: &str = "\
+adCampaigns:
+  summer:
+    name: Summer Sale
+    objective: plays
+    paymentType: creditCard
+    budget:
+      type: daily
+      amountMicros: \"5000000\"
+    schedule:
+      startTime: \"2027-01-01T00:00:00Z\"
+      durationInDays: 7
+    creativeAssetIds: [\"111\"]
+";
+
+const SKIPPED_FOR_SPENDING: &str = "adCampaigns.summer: skipped\n    skipped: (create) - this spends money; pass --allow-spending\n";
+
+fn campaign_transport() -> RoutedTransport {
+    let t = RoutedTransport::new();
+    t.route_json(Method::Post, CAMPAIGNS_URL, 200, json!({"id": "555"}));
+    t.route_json(
+        Method::Get,
+        &format!("{CAMPAIGNS_URL}/555"),
+        200,
+        json!({
+            "id": "555",
+            "name": "Summer Sale",
+            "objective": "PLAYS",
+            "paymentType": "CREDIT_CARD",
+            "billingAccountId": "7",
+            "budget": {"type": "DAILY", "amountMicros": "5000000"},
+            "schedule": {"startTime": "2027-01-01T00:00:00Z", "durationInDays": 7},
+            "status": "ACTIVE",
+            "autoReloadAdCreditEnabled": false,
+            "creativeAssetIds": ["111"],
+            "targeting": {"audienceType": "ALL_PLAYERS"},
+            "video": {"source": "IMAGE_ONLY"},
+            "deliveryStatus": "IN_REVIEW"
+        }),
+    );
+    t
+}
+
+#[test]
+fn a_campaign_create_is_skipped_without_allow_spending_and_the_run_does_not_fail() {
+    let p = Project::with(SUMMER);
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &campaign_transport(),
+        &[],
+    );
+    // A skip is a skip: the exit code is the one any other skip has.
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.out.contains(SKIPPED_FOR_SPENDING), "{}", result.out);
+    assert!(
+        result.out.contains(
+            "Apply complete: 0 created, 0 replaced, 0 updated, 0 removed, 1 skipped, 0 failed.\n"
+        ),
+        "{}",
+        result.out
+    );
+    // The plan the person confirmed said what it would commit.
+    assert!(
+        result
+            .out
+            .contains("    spends money: budget.amountMicros \"5000000\"\n"),
+        "{}",
+        result.out
+    );
+    assert!(result.requests.iter().all(|r| r.method == Method::Get));
+}
+
+#[test]
+fn allow_spending_lets_the_create_through_with_a_key_and_the_experience() {
+    let p = Project::with(SUMMER);
+    let result = p.apply(
+        &["--env", "production", "--yes", "--allow-spending"],
+        "",
+        &campaign_transport(),
+        &[(Method::Post, CAMPAIGNS_URL)],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .out
+            .contains("adCampaigns.summer: created (id 555)\n"),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("skipped:"), "{}", result.out);
+    let post = result
+        .requests
+        .iter()
+        .find(|r| r.method == Method::Post)
+        .unwrap();
+    let Some(Body::Json(body)) = &post.body else {
+        panic!("expected a JSON body, found {:?}", post.body);
+    };
+    assert_eq!(body["targetUniverseId"], json!("100"));
+    assert_eq!(
+        body["budget"],
+        json!({"type": "DAILY", "amountMicros": "5000000"})
+    );
+    let key = body["idempotencyKey"].as_str().unwrap();
+    assert_eq!(key.len(), 36, "{key}");
+    assert_eq!(key.as_bytes()[14], b'8', "{key}");
+}
+
+#[test]
+fn allow_purchases_does_not_stand_for_allow_spending() {
+    let p = Project::with(SUMMER);
+    let result = p.apply(
+        &["--env", "production", "--yes", "--allow-purchases"],
+        "",
+        &campaign_transport(),
+        &[],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.out.contains(SKIPPED_FOR_SPENDING), "{}", result.out);
+}
+
+#[test]
+fn allow_spending_is_a_flag_of_apply_and_not_of_plan() {
+    let p = Project::with("experience:\n  visibility: private\n");
+    let result = p.apply(
+        &["--env", "production", "--allow-spending"],
+        "",
+        &transport(),
+        &[],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\nPlan: no changes.\n"
+    );
+}
+
+#[test]
+fn the_json_of_an_apply_marks_the_plan_that_spends_and_reports_the_skip() {
+    let p = Project::with(SUMMER);
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &campaign_transport(),
+        &[],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let plan = value["plan"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(plan["spendsMoney"], json!(true));
+    let applied = value["apply"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(applied["outcome"], "skipped");
+    assert_eq!(
+        applied["skipped"],
+        json!([{"name": "(create)", "reason": "this spends money; pass --allow-spending"}])
+    );
+    assert_eq!(applied["notes"], json!([]));
+    // The human text, with its closing line, went to standard error.
+    assert!(
+        result.err.contains("1 resource would commit money; rollout apply skips it unless --allow-spending is given."),
+        "{}",
+        result.err
+    );
+}

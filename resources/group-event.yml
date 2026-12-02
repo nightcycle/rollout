@@ -1,0 +1,120 @@
+# A scheduled event of an experience, shown to players, hosted by a group.
+# The format is documented in docs/13-resource-definitions.md.
+kind: groupEvent
+section: groupEvents
+parent: experience
+
+# An event has one host field, which holds a user or a group. This kind manages the events whose
+# host is a group, and `events` the others, so that no event has two owners.
+label:
+  from: main:/title
+
+list:
+  op: GET apis/virtual-events/v3/universes/{universeId}/game-events
+  # Without an end bound the list covers only events ending after now, so ask for all of them.
+  params: { universeId: $experience.id, pageSize: 100, endsAfter: "1970-01-01T00:00:00Z" }
+  items: /gameEvents
+  id: /id
+  page: { param: pageToken, next: /nextPageToken }
+  where: { /host/hostType: group }
+
+read:
+  main:
+    op: GET apis/virtual-events/v3/game-events/{eventId}
+    params: { eventId: $id }
+
+create:
+  op: POST apis/virtual-events/v3/universes/{universeId}/game-events
+  params: { universeId: $experience.id }
+  body: json
+  id: /id
+
+update:
+  main:
+    op: PATCH apis/virtual-events/v3/game-events/{eventId}
+    params: { eventId: $id }
+    body: json
+
+# Roblox deletes an event for good; it cannot be undone.
+remove:
+  op: DELETE apis/virtual-events/v3/game-events/{eventId}
+  params: { eventId: $id }
+  body: none
+
+properties:
+  # The group that hosts the event, set when it is created and not changeable after. A create
+  # without it is hosted by the authenticated user, and that event is then listed under `events`.
+  groupId:
+    type: integer
+    read: main:/host/hostId
+    write: create:/groupId
+    doubt: "Roblox's document says a create without groupId is hosted by the authenticated user, and gives for a create the error `Caller lacks permission or quota is exhausted`; it does not say what permission in the group the caller needs, or whether an API key can host an event for a group."
+  title:
+    type: string
+    read: main:/title
+    write: [create:/title, main:/title]
+  subtitle:
+    type: string
+    read: main:/subtitle
+    write: [create:/subtitle, main:/subtitle]
+  description:
+    type: string
+    read: main:/description
+    write: [create:/description, main:/description]
+  tagline:
+    type: string
+    read: main:/tagline
+    write: [create:/tagline, main:/tagline]
+  startTime:
+    type: time
+    read: main:/startTime
+    write: [create:/startTime, main:/startTime]
+  endTime:
+    type: time
+    read: main:/endTime
+    write: [create:/endTime, main:/endTime]
+  visibility:
+    type: enum
+    read: main:/visibility
+    write: [create:/visibility, main:/visibility]
+    values:
+      - { name: private }
+      - { name: public }
+      - { name: moderated, read-only: true }
+  featuringStatus:
+    type: enum
+    read: main:/featuringStatus
+    write: [create:/featuringStatus, main:/featuringStatus]
+    values:
+      - { name: enabled }
+      - { name: disabled }
+  placeId:
+    type: integer
+    read: main:/placeId
+    write: [create:/placeId, main:/placeId]
+  categories:
+    # PATCH leaves null/omitted values unchanged; the spec does not say whether [] clears the list.
+    type: json
+    read: main:/categories
+    write: [create:/categories, main:/categories]
+  thumbnails:
+    # PATCH leaves null/omitted values unchanged; the spec does not say whether [] clears the list.
+    type: json
+    read: main:/thumbnails
+    write: [create:/thumbnails, main:/thumbnails]
+  displayTitle:
+    type: string
+    read: main:/displayTitle
+    read-only: true
+  displaySubtitle:
+    type: string
+    read: main:/displaySubtitle
+    read-only: true
+  displayDescription:
+    type: string
+    read: main:/displayDescription
+    read-only: true
+  allThumbnailsCreated:
+    type: boolean
+    read: main:/allThumbnailsCreated
+    read-only: true

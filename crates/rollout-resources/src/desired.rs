@@ -1,0 +1,351 @@
+//! Values written in `rollout.yml`: checking, canonical form and comparison.
+
+use serde_json::{Number, Value};
+
+use crate::definition::{PropertyDef, PropertyKind};
+use crate::instant::parse_instant;
+use crate::observe::Observed;
+
+/// A number in canonical form: whole values become integers.
+pub(crate) fn canonical_number(f: f64) -> Option<Value> {
+    if !f.is_finite() {
+        return None;
+    }
+    if f.fract() == 0.0 && f.abs() < 9.0e15 {
+        return Some(Value::from(f as i64));
+    }
+    Number::from_f64(f).map(Value::Number)
+}
+
+/// Preserve a whole value's structure and spelling, canonicalizing only its numbers.
+pub(crate) fn canonical_json(value: &Value) -> Value {
+    match value {
+        Value::Number(n) => n
+            .as_f64()
+            .and_then(canonical_number)
+            .unwrap_or_else(|| value.clone()),
+        Value::Array(items) => Value::Array(items.iter().map(canonical_json).collect()),
+        Value::Object(members) => Value::Object(
+            members
+                .iter()
+                .map(|(key, value)| (key.clone(), canonical_json(value)))
+                .collect(),
+        ),
+        _ => value.clone(),
+    }
+}
+
+fn found(value: &Value) -> String {
+    let text = value.to_string();
+    if text.chars().count() > 60 {
+        let short: String = text.chars().take(60).collect();
+        format!("{short}...")
+    } else {
+        text
+    }
+}
+
+fn whole(value: &Value) -> Option<i64> {
+    let Value::Number(n) = value else {
+        return None;
+    };
+    if let Some(i) = n.as_i64() {
+        return Some(i);
+    }
+    if n.is_u64() {
+        return None;
+    }
+    let f = n.as_f64()?;
+    if f.fract() == 0.0 && f.abs() < 9.0e15 {
+        Some(f as i64)
+    } else {
+        None
+    }
+}
+
+/// Check a value from `rollout.yml` against the property's type and put it in canonical form.
+///
+/// `null` means "unset" for existing types; a `json` desired value must be non-null.
+/// Nested nulls in `json` are preserved. `Err` is a message for the user.
+pub fn normalize_desired(
+    name: &str,
+    property: &PropertyDef,
+    value: &Value,
+) -> Result<Value, String> {
+    let _ = name;
+    if let PropertyKind::Sealed { .. } = &property.kind {
+        return normalize_sealed(value);
+    }
+    if value.is_null() {
+        if matches!(property.kind, PropertyKind::Json) {
+            return Err("expected a non-null JSON value; found null".to_owned());
+        }
+        return Ok(Value::Null);
+    }
+    match &property.kind {
+        PropertyKind::String => match value {
+            Value::String(_) => Ok(value.clone()),
+            other => Err(format!("expected text; found {}", found(other))),
+        },
+        PropertyKind::Integer => whole(value)
+            .map(Value::from)
+            .ok_or_else(|| format!("expected a whole number; found {}", found(value))),
+        PropertyKind::Number => match value {
+            Value::Number(n) => n
+                .as_f64()
+                .and_then(canonical_number)
+                .ok_or_else(|| format!("expected a number; found {}", found(value))),
+            other => Err(format!("expected a number; found {}", found(other))),
+        },
+        PropertyKind::Boolean => match value {
+            Value::Bool(_) => Ok(value.clone()),
+            other => Err(format!("expected true or false; found {}", found(other))),
+        },
+        PropertyKind::Time => match value {
+            Value::String(text) if parse_instant(text).is_some() => Ok(value.clone()),
+            Value::String(_) => Err(format!(
+                "expected an RFC 3339 date and time, like 2026-12-20T18:00:00Z; found {}",
+                found(value)
+            )),
+            other => Err(format!(
+                "expected an RFC 3339 date and time, like 2026-12-20T18:00:00Z; found {}",
+                found(other)
+            )),
+        },
+        PropertyKind::Json if property.add_only && !value.is_array() => Err(format!(
+            "expected a list, which Roblox can only add to; found {}",
+            found(value)
+        )),
+        PropertyKind::Json => Ok(canonical_json(value)),
+        PropertyKind::Sealed { .. } => normalize_sealed(value),
+        PropertyKind::Enum { values } => {
+            let names: Vec<&str> = values.iter().map(|v| v.name.as_str()).collect();
+            let Value::String(text) = value else {
+                return Err(format!(
+                    "expected one of {}; found {}",
+                    names.join(", "),
+                    found(value)
+                ));
+            };
+            let chosen = values
+                .iter()
+                .find(|v| v.name == *text)
+                .or_else(|| values.iter().find(|v| v.name.eq_ignore_ascii_case(text)))
+                .ok_or_else(|| {
+                    format!(
+                        "expected one of {}; found {}",
+                        names.join(", "),
+                        found(value)
+                    )
+                })?;
+            if chosen.read_only && property.is_written() {
+                return Err(format!(
+                    "{} is set by Roblox and cannot be written",
+                    chosen.name
+                ));
+            }
+            Ok(Value::String(chosen.name.clone()))
+        }
+        PropertyKind::Flags { members } => {
+            let Value::Array(items) = value else {
+                return Err(format!("expected a list of names; found {}", found(value)));
+            };
+            let names: Vec<&str> = members.iter().map(|(n, _)| n.as_str()).collect();
+            let mut chosen: Vec<String> = Vec::new();
+            for item in items {
+                let Value::String(text) = item else {
+                    return Err(format!("expected a name; found {}", found(item)));
+                };
+                if !names.contains(&text.as_str()) {
+                    return Err(format!(
+                        "unknown name \"{text}\"; expected any of {}",
+                        names.join(", ")
+                    ));
+                }
+                if chosen.contains(text) {
+                    return Err(format!("\"{text}\" is listed more than once"));
+                }
+                chosen.push(text.clone());
+            }
+            chosen.sort();
+            Ok(Value::Array(
+                chosen.into_iter().map(Value::String).collect(),
+            ))
+        }
+        PropertyKind::File { .. } => match value {
+            Value::String(path) if !path.trim().is_empty() => Ok(value.clone()),
+            Value::String(_) => Err("expected a path; found an empty string".to_owned()),
+            other => Err(format!("expected a path; found {}", found(other))),
+        },
+    }
+}
+
+/// What the project says for a sealed value: `{ env: NAME }`. A literal is refused, and what it
+/// was is not repeated: it may be the secret.
+fn normalize_sealed(value: &Value) -> Result<Value, String> {
+    match value {
+        Value::Object(members) => match (members.len(), members.get("env")) {
+            (1, Some(Value::String(name))) if is_variable_name(name) => Ok(value.clone()),
+            (1, Some(Value::String(_))) => Err(
+                "the environment variable's name is letters, digits and underscores, and does not start with a digit"
+                    .to_owned(),
+            ),
+            _ => Err(
+                "expected the environment variable that holds the value: value: { env: NAME }"
+                    .to_owned(),
+            ),
+        },
+        Value::Null => Err(
+            "expected the environment variable that holds the value: value: { env: NAME }"
+                .to_owned(),
+        ),
+        _ => Err(
+            "a secret's value is not written in rollout.yml; name an environment variable: value: { env: NAME }"
+                .to_owned(),
+        ),
+    }
+}
+
+/// Whether text can name an environment variable in `rollout.yml`.
+pub fn is_variable_name(name: &str) -> bool {
+    let mut chars = name.chars();
+    chars
+        .next()
+        .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The environment variable a sealed value names, when `value` is one the project may hold.
+pub fn sealed_variable(value: &Value) -> Option<&str> {
+    value
+        .get("env")
+        .and_then(Value::as_str)
+        .filter(|name| is_variable_name(name))
+}
+
+/// How many elements of the live list an add-only property's desired list does not list: what
+/// Roblox holds that the project leaves out, and that Roblox cannot remove. Zero when either side
+/// is not a list.
+pub fn add_only_extra(desired: &Value, observed: &Observed) -> usize {
+    let (Value::Array(wanted), Observed::Known(Value::Array(live))) = (desired, observed) else {
+        return 0;
+    };
+    live.iter()
+        .filter(|item| !wanted.iter().any(|w| value_eq(w, item)))
+        .count()
+}
+
+/// An add-only list is the same when the live list contains every element the project lists, and
+/// otherwise changes by the elements the live list lacks: the ones a write sends. A list Roblox
+/// leaves out reads as empty; one it cannot read, or that is not a list, is unknown.
+fn compare_add_only(wanted: &[Value], observed: &Observed) -> Difference {
+    let (live, items): (Option<&Value>, &[Value]) = match observed {
+        Observed::Unknown => return Difference::Unknown,
+        Observed::Absent | Observed::Known(Value::Null) => (None, &[]),
+        Observed::Known(list @ Value::Array(items)) => (Some(list), items.as_slice()),
+        Observed::Known(_) => return Difference::Unknown,
+    };
+    let mut missing: Vec<Value> = Vec::new();
+    for item in wanted {
+        let held = items.iter().any(|have| value_eq(have, item));
+        if !held && !missing.iter().any(|m| value_eq(m, item)) {
+            missing.push(item.clone());
+        }
+    }
+    if missing.is_empty() {
+        Difference::Same
+    } else {
+        Difference::Changed {
+            from: live.cloned(),
+            to: Value::Array(missing),
+        }
+    }
+}
+
+/// The result of comparing a desired value with a live one.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Difference {
+    Same,
+    /// `from` is `None` when the live value is absent. `to` is `null` for "unset".
+    Changed {
+        from: Option<Value>,
+        to: Value,
+    },
+    Unknown,
+}
+
+/// Equality by value: numbers by value, objects by key, and arrays in order.
+pub(crate) fn value_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::Number(x), Value::Number(y)) => match (x.as_i64(), y.as_i64()) {
+            (Some(i), Some(j)) => i == j,
+            _ => match (x.as_f64(), y.as_f64()) {
+                (Some(p), Some(q)) => p == q,
+                _ => x == y,
+            },
+        },
+        (Value::Array(x), Value::Array(y)) => {
+            x.len() == y.len() && x.iter().zip(y).all(|(p, q)| value_eq(p, q))
+        }
+        (Value::Object(x), Value::Object(y)) => {
+            x.len() == y.len()
+                && x.iter()
+                    .all(|(key, value)| y.get(key).is_some_and(|other| value_eq(value, other)))
+        }
+        _ => a == b,
+    }
+}
+
+/// Compare a canonical desired value with what was read.
+///
+/// A desired `null`, or a value equal to the property's default, means "not set on Roblox" and
+/// equals an absent live value. Files are never comparable this way.
+pub fn compare(property: &PropertyDef, desired: &Value, observed: &Observed) -> Difference {
+    if matches!(
+        property.kind,
+        PropertyKind::File { .. } | PropertyKind::Sealed { .. }
+    ) {
+        return Difference::Unknown;
+    }
+    if property.add_only
+        && let Value::Array(wanted) = desired
+    {
+        return compare_add_only(wanted, observed);
+    }
+    let live = match observed {
+        Observed::Unknown => return Difference::Unknown,
+        Observed::Absent => None,
+        Observed::Known(v) if v.is_null() => None,
+        Observed::Known(v) => Some(v),
+    };
+    let is_default = |v: &Value| property.default.as_ref().is_some_and(|d| value_eq(d, v));
+    let desired_unset = desired.is_null() || is_default(desired);
+    let live_unset = live.is_none_or(is_default);
+    let same = if desired_unset || live_unset {
+        desired_unset && live_unset
+    } else {
+        live.is_some_and(|l| match property.kind {
+            PropertyKind::Time => times_eq(l, desired),
+            _ => value_eq(l, desired),
+        })
+    };
+    if same {
+        Difference::Same
+    } else {
+        Difference::Changed {
+            from: live.cloned(),
+            to: desired.clone(),
+        }
+    }
+}
+
+/// Two times are equal when they are the same instant; text that is not a time is compared as text.
+fn times_eq(a: &Value, b: &Value) -> bool {
+    match (a, b) {
+        (Value::String(x), Value::String(y)) => match (parse_instant(x), parse_instant(y)) {
+            (Some(p), Some(q)) => p == q,
+            _ => x == y,
+        },
+        _ => value_eq(a, b),
+    }
+}

@@ -1,0 +1,332 @@
+//! What every command that works on a project needs: the project, the chosen
+//! environment, the spec and resource definitions with overlays applied, a
+//! client, and the environment's state. Shared by `plan`, `import` and `apply`.
+
+use std::io::Write;
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use rollout_client::{Client, CookiePolicy, Credentials};
+use rollout_engine::project::StateBackend;
+use rollout_engine::{AuthMode, Environment, Head, Project, git_head, select_environment_for_head};
+use rollout_http::{Clock, RetryPolicy, Sender, Transport};
+use rollout_resources::Definition;
+use rollout_state::{DataStoreBackend, DataStoreNames, FileStore, State, StateStore};
+use serde_json::{Map, Value};
+
+use crate::state_store::ProjectStore;
+
+pub(crate) const DATA_STORE_KEY_ERROR: &str = "this project keeps its state in a Roblox data store, which needs ROLLOUT_API_KEY. Set it and grant the key read and write on the experience's data stores, or add `state: local` to rollout.yml to keep state in the project folder.";
+
+/// Everything steps 1 to 5 produce.
+pub(crate) struct Context<T: Transport, C: Clock> {
+    pub(crate) dir: PathBuf,
+    pub(crate) environment: Environment,
+    /// The project's sections with the environment's overrides applied.
+    pub(crate) sections: Map<String, Value>,
+    pub(crate) definitions: Vec<Definition>,
+    pub(crate) client: Arc<Client<T, C>>,
+    pub(crate) state: State,
+    /// The store the state was read from, for commands that write it back.
+    pub(crate) store: ProjectStore<T, C>,
+    /// The version the state was read at; `None` when there was no state yet.
+    pub(crate) state_version: Option<String>,
+}
+
+/// The outcome of loading a context.
+pub(crate) enum Loaded<T: Transport, C: Clock> {
+    Ready(Box<Context<T, C>>),
+    /// No environment was named and none deploys from the current branch: nothing to do.
+    NoEnvironment {
+        branch: String,
+        /// The project's environments, in file order.
+        environments: Vec<String>,
+    },
+}
+
+/// Loads the project in `dir`, chooses the environment (`env`, or else by git
+/// branch), loads the spec and definitions with the project's overlays, builds
+/// the client and reads the environment's state. Reads only; writes nothing.
+/// Errors are the text to print after `error: `.
+pub(crate) async fn load_context<T: Transport, C: Clock>(
+    dir: &Path,
+    env: Option<&str>,
+    credentials: Credentials,
+    transport: T,
+    clock: C,
+    err: &mut dyn Write,
+) -> Result<Loaded<T, C>, String> {
+    let project = load_project(dir)?;
+    let head = if env.is_none() {
+        git_head(dir)
+    } else {
+        Head::Unavailable
+    };
+    let environment = match select_environment_for_head(&project, env, &head) {
+        Ok(Some(environment)) => environment.clone(),
+        Ok(None) => {
+            let branch = match head {
+                Head::Branch(branch) => branch,
+                Head::Detached | Head::Unavailable => String::new(),
+            };
+            let environments = project
+                .environments
+                .iter()
+                .map(|e| e.name.clone())
+                .collect();
+            return Ok(Loaded::NoEnvironment {
+                branch,
+                environments,
+            });
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    let context = build_context(
+        dir,
+        &project,
+        environment,
+        credentials,
+        transport,
+        clock,
+        err,
+    )
+    .await?;
+    Ok(Loaded::Ready(Box::new(context)))
+}
+
+/// Builds the context for a project and environment already in hand: loads the
+/// spec and definitions with the project's overlays, builds the client and
+/// reads the environment's state. Reads only; writes nothing.
+pub(crate) async fn build_context<T: Transport, C: Clock>(
+    dir: &Path,
+    project: &Project,
+    environment: Environment,
+    credentials: Credentials,
+    transport: T,
+    clock: C,
+    err: &mut dyn Write,
+) -> Result<Context<T, C>, String> {
+    let backend = project.state_backend();
+    require_state_key(backend, &credentials)?;
+    let sections = project.resolved_sections(&environment);
+
+    let patches = dir.join("patches");
+    let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
+        .map_err(|error| error.to_string())?;
+    let definitions = definitions(&loaded.overlays)?;
+
+    let spec = Arc::new(loaded.spec);
+    let sender = Sender::new(transport, clock, RetryPolicy::default());
+    let mut client = Client::new(spec, sender, credentials);
+    if project.auth == AuthMode::KeyOnly {
+        client = client.with_cookie_policy(CookiePolicy::KeyOnly);
+    }
+
+    let client = Arc::new(client);
+    let store = open_state(dir, backend, &environment, Some(Arc::clone(&client)), err)?;
+    let (state, state_version) = match store
+        .read()
+        .await
+        .map_err(|error| format!("cannot read state: {error}"))?
+    {
+        Some(versioned) => (versioned.value, Some(versioned.version)),
+        None => {
+            // The data store has none. A project that has state in its folder and has not said where
+            // its state lives stops here, before anything of Roblox's resources is read.
+            stop_if_left_behind(dir, project, &environment.name).await?;
+            (State::new(), None)
+        }
+    };
+
+    Ok(Context {
+        dir: dir.to_path_buf(),
+        environment,
+        sections,
+        definitions,
+        client,
+        state,
+        store,
+        state_version,
+    })
+}
+
+/// Reads `rollout.yml` in `dir`. `None` when there is no such file.
+pub(crate) fn read_project(dir: &Path) -> Result<Option<Project>, String> {
+    let path = dir.join("rollout.yml");
+    let text = match std::fs::read_to_string(&path) {
+        Ok(text) => text,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
+    };
+    Project::from_yaml_str(&text)
+        .map(Some)
+        .map_err(|error| format!("{}: {error}", path.display()))
+}
+
+pub(crate) fn load_project(dir: &Path) -> Result<Project, String> {
+    read_project(dir)?.ok_or_else(|| {
+        format!(
+            "no rollout.yml in {}; run `rollout import` to make one from an existing experience, or create the file",
+            dir.display()
+        )
+    })
+}
+
+/// The built-in definitions with every overlay's resource patches applied.
+pub(crate) fn definitions(
+    overlays: &[rollout_overlay::Overlay],
+) -> Result<Vec<Definition>, String> {
+    let kinds: Vec<String> = rollout_resources::builtin()
+        .map_err(|error| error.to_string())?
+        .into_iter()
+        .map(|definition| definition.kind)
+        .collect();
+    let mut patches: Vec<(&str, &Value)> = Vec::new();
+    for kind in &kinds {
+        for overlay in overlays {
+            if let Some(patch) = overlay.resource_patch(kind) {
+                patches.push((kind.as_str(), patch));
+            }
+        }
+    }
+    rollout_resources::builtin_with_patches(&patches).map_err(|error| error.to_string())
+}
+
+/// The folder that holds an environment's state when the project keeps it locally.
+fn local_state_dir(dir: &Path, environment: &str) -> PathBuf {
+    dir.join(".rollout").join("state").join(environment)
+}
+
+/// The single backend selection point, also used with explicit choices by push/pull.
+pub(crate) fn open_state<T: Transport, C: Clock>(
+    dir: &Path,
+    backend: StateBackend,
+    environment: &Environment,
+    client: Option<Arc<Client<T, C>>>,
+    err: &mut dyn Write,
+) -> Result<ProjectStore<T, C>, String> {
+    match backend {
+        StateBackend::Local => {
+            let path = local_state_dir(dir, &environment.name);
+            let _ = writeln!(err, "state: local ({})", path.display());
+            Ok(ProjectStore::Local(FileStore::new(path)))
+        }
+        StateBackend::DataStore => {
+            let client = client.ok_or_else(|| DATA_STORE_KEY_ERROR.to_owned())?;
+            let names = DataStoreNames::default();
+            let _ = writeln!(
+                err,
+                "state: data store `{}` in universe {}",
+                names.data_store, environment.universe
+            );
+            Ok(ProjectStore::DataStore(DataStoreBackend::new(
+                client,
+                &environment.universe,
+                names,
+            )))
+        }
+    }
+}
+
+/// What a project is told when it has state in its folder, none in its data store, and has not
+/// said where its state lives. Three lines; the first follows `error: ` when it is printed.
+pub(crate) fn left_behind_message(environment: &str) -> String {
+    format!(
+        "This project has state in .rollout/state/{environment}/ and none in its data store. Leaving out `state` in rollout.yml now means the data store.\nTo keep the state where it is, add `state: local` to rollout.yml.\nTo move it, run: rollout state push --env {environment}"
+    )
+}
+
+/// Whether the project folder holds state for this environment. A state file that cannot be read
+/// is still something somebody left there, so it counts: the point is not to walk away from state.
+/// Reads only. It makes no folder and no lock file.
+async fn holds_local_state(dir: &Path, environment: &str) -> bool {
+    !matches!(
+        FileStore::new(local_state_dir(dir, environment))
+            .read()
+            .await,
+        Ok(None)
+    )
+}
+
+/// A project whose file leaves out `state` keeps its state in a data store. When the data store
+/// has none for this environment, and the project folder has some, the project is stopped, with
+/// what to do, instead of being moved there without a word: the state in the folder would be left
+/// behind, and the next apply would plan to create everything again.
+///
+/// The caller has found the data store empty. Nothing is read from Roblox here.
+pub(crate) async fn stop_if_left_behind(
+    dir: &Path,
+    project: &Project,
+    environment: &str,
+) -> Result<(), String> {
+    if project.state.is_none() && holds_local_state(dir, environment).await {
+        return Err(left_behind_message(environment));
+    }
+    Ok(())
+}
+
+/// As [`stop_if_left_behind`], for a command that has opened the project's store and not read it
+/// yet. The folder is looked at first, so a project with nothing in it asks the data store nothing
+/// more than the command would.
+pub(crate) async fn stop_if_left_behind_in<T: Transport, C: Clock>(
+    dir: &Path,
+    project: &Project,
+    environment: &str,
+    store: &ProjectStore<T, C>,
+) -> Result<(), String> {
+    if project.state.is_some() || !holds_local_state(dir, environment).await {
+        return Ok(());
+    }
+    match store.read().await {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(left_behind_message(environment)),
+        Err(error) => Err(format!("cannot read state: {error}")),
+    }
+}
+
+pub(crate) fn require_state_key(
+    backend: StateBackend,
+    credentials: &Credentials,
+) -> Result<(), String> {
+    if backend == StateBackend::DataStore && credentials.api_key.is_none() {
+        return Err(DATA_STORE_KEY_ERROR.to_owned());
+    }
+    Ok(())
+}
+
+/// State-only commands load neither credentials nor overlays for local state.
+/// Transfers explicitly request DataStore even if the project's default is local.
+pub(crate) fn state_client<T: Transport, C: Clock>(
+    dir: &Path,
+    project: &Project,
+    backend: StateBackend,
+    lookup: &dyn Fn(&str) -> Option<String>,
+    transport: T,
+    clock: C,
+) -> Result<Option<Arc<Client<T, C>>>, String> {
+    if backend == StateBackend::Local {
+        return Ok(None);
+    }
+    let credentials = Credentials::from_lookup(lookup);
+    require_state_key(backend, &credentials)?;
+    let patches = dir.join("patches");
+    let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
+        .map_err(|error| error.to_string())?;
+    let mut client = Client::new(
+        Arc::new(loaded.spec),
+        Sender::new(transport, clock, RetryPolicy::default()),
+        credentials,
+    );
+    if project.auth == AuthMode::KeyOnly {
+        client = client.with_cookie_policy(CookiePolicy::KeyOnly);
+    }
+    Ok(Some(Arc::new(client)))
+}
+
+/// What `plan` and `apply` say when no `--env` was given and the branch matches no environment.
+pub(crate) fn no_environment_message(branch: &str, environments: &[String]) -> String {
+    format!(
+        "No environment deploys from branch `{branch}` (environments: {}). Nothing to do. Pass --env to choose one.",
+        environments.join(", ")
+    )
+}

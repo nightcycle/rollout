@@ -1,0 +1,352 @@
+# The experience (universe): its settings and links. One per project.
+# The format is documented in docs/13-resource-definitions.md.
+kind: experience
+singleton: true
+
+read:
+  cloud:
+    op: GET apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+  public:
+    op: GET develop/v1/universes/{universeId}
+    params: { universeId: $id }
+  # Accepts only a cookie. Properties read from it are skipped when no cookie is set.
+  legacy:
+    op: GET develop/v1/universes/{universeId}/configuration
+    params: { universeId: $id }
+    optional: true
+  teamCreate:
+    op: GET develop/v1/universes/{universeId}/teamcreate
+    params: { universeId: $id }
+    optional: true
+  # No API key can read this: Roblox's document asks for a scope that Roblox does not offer to a
+  # key (overlays/localization-scope-not-offered.yml). It is read with the cookie.
+  language:
+    op: GET gameinternationalization/v1/source-language/games/{gameId}
+    params: { gameId: $id }
+    optional: true
+  icons:
+    op: GET gameinternationalization/v1/game-icon/games/{gameId}
+    params: { gameId: $id }
+    optional: true
+
+# Roblox keeps an icon per language. rollout manages the one for the source language.
+context:
+  language: language:/languageCode
+
+update:
+  cloud:
+    op: PATCH apis/cloud/v2/universes/{universeId}
+    params: { universeId: $id }
+    body: json
+    mask: updateMask
+  # Accepts only a cookie.
+  legacy:
+    op: PATCH develop/v2/universes/{universeId}/configuration
+    params: { universeId: $id }
+    body: json
+  teamCreate:
+    op: PATCH develop/v1/universes/{universeId}/teamcreate
+    params: { universeId: $id }
+    body: json
+  activate:
+    op: POST develop/v1/universes/{universeId}/activate
+    params: { universeId: $id }
+    body: none
+  deactivate:
+    op: POST develop/v1/universes/{universeId}/deactivate
+    params: { universeId: $id }
+    body: none
+  sourceLanguage:
+    op: PATCH gameinternationalization/v1/source-language/games/{gameId}
+    params: { gameId: $id, languageCode: $value }
+    body: none
+
+properties:
+  name:
+    type: string
+    verified: probed
+    read: cloud:/displayName
+    read-only: true
+  description:
+    type: string
+    verified: probed
+    read: cloud:/description
+    read-only: true
+  visibility:
+    type: enum
+    verified: probed
+    read: cloud:/visibility
+    write: cloud:/visibility
+    values:
+      - { name: public, wire: PUBLIC }
+      - { name: private, wire: PRIVATE }
+  active:
+    type: boolean
+    verified: probed
+    read: public:/isActive
+    write-when: { true: activate, false: deactivate }
+  devices:
+    type: flags
+    verified: verified
+    members:
+      desktop: { read: cloud:/desktopEnabled, write: cloud:/desktopEnabled }
+      mobile: { read: cloud:/mobileEnabled, write: cloud:/mobileEnabled }
+      tablet: { read: cloud:/tabletEnabled, write: cloud:/tabletEnabled }
+      console: { read: cloud:/consoleEnabled, write: cloud:/consoleEnabled }
+      vr: { read: cloud:/vrEnabled, write: cloud:/vrEnabled }
+  voiceChat:
+    type: boolean
+    verified: probed
+    read: cloud:/voiceChatEnabled
+    write: cloud:/voiceChatEnabled
+    caution: "Roblox's document says updating this value will not affect active servers."
+  privateServers.price:
+    type: integer
+    read: cloud:/privateServerPriceRobux
+    omitted-when-unset: true
+    write: cloud:/privateServerPriceRobux
+    caution: "Roblox's document says changing the price cancels all private server subscriptions, and unsetting it disables all active private servers."
+  socialLinks.facebook.title:
+    type: string
+    read: cloud:/facebookSocialLink/title
+    omitted-when-unset: true
+    write: cloud:/facebookSocialLink/title
+  socialLinks.facebook.uri:
+    type: string
+    read: cloud:/facebookSocialLink/uri
+    omitted-when-unset: true
+    write: cloud:/facebookSocialLink/uri
+  socialLinks.twitter.title:
+    type: string
+    read: cloud:/twitterSocialLink/title
+    omitted-when-unset: true
+    write: cloud:/twitterSocialLink/title
+  socialLinks.twitter.uri:
+    type: string
+    read: cloud:/twitterSocialLink/uri
+    omitted-when-unset: true
+    write: cloud:/twitterSocialLink/uri
+  socialLinks.youtube.title:
+    type: string
+    read: cloud:/youtubeSocialLink/title
+    omitted-when-unset: true
+    write: cloud:/youtubeSocialLink/title
+  socialLinks.youtube.uri:
+    type: string
+    read: cloud:/youtubeSocialLink/uri
+    omitted-when-unset: true
+    write: cloud:/youtubeSocialLink/uri
+  socialLinks.twitch.title:
+    verified: verified
+    type: string
+    read: cloud:/twitchSocialLink/title
+    omitted-when-unset: true
+    write: cloud:/twitchSocialLink/title
+  socialLinks.twitch.uri:
+    verified: verified
+    type: string
+    read: cloud:/twitchSocialLink/uri
+    omitted-when-unset: true
+    write: cloud:/twitchSocialLink/uri
+  socialLinks.discord.title:
+    type: string
+    read: cloud:/discordSocialLink/title
+    omitted-when-unset: true
+    write: cloud:/discordSocialLink/title
+  socialLinks.discord.uri:
+    type: string
+    read: cloud:/discordSocialLink/uri
+    omitted-when-unset: true
+    write: cloud:/discordSocialLink/uri
+  socialLinks.robloxGroup.title:
+    type: string
+    read: cloud:/robloxGroupSocialLink/title
+    omitted-when-unset: true
+    write: cloud:/robloxGroupSocialLink/title
+  socialLinks.robloxGroup.uri:
+    type: string
+    read: cloud:/robloxGroupSocialLink/uri
+    omitted-when-unset: true
+    write: cloud:/robloxGroupSocialLink/uri
+  socialLinks.guilded.title:
+    type: string
+    read: cloud:/guildedSocialLink/title
+    omitted-when-unset: true
+    write: cloud:/guildedSocialLink/title
+  socialLinks.guilded.uri:
+    type: string
+    read: cloud:/guildedSocialLink/uri
+    omitted-when-unset: true
+    write: cloud:/guildedSocialLink/uri
+  ageRating:
+    type: string
+    verified: probed
+    read: cloud:/ageRating
+    read-only: true
+  owner.user:
+    type: string
+    read: cloud:/user
+    omitted-when-unset: true
+    read-only: true
+  owner.group:
+    type: string
+    read: cloud:/group
+    omitted-when-unset: true
+    read-only: true
+  startPlace:
+    type: string
+    verified: probed
+    read: cloud:/rootPlace
+    read-only: true
+  # The spec documents these enumerations as integers; a live read on 2026-12-01 returned the names below.
+  genre:
+    type: enum
+    verified: verified
+    read: legacy:/genre
+    write: legacy:/genre
+    values:
+      - { name: all, wire: All }
+      - { name: adventure, wire: Adventure }
+      - { name: building, wire: Tutorial }
+      - { name: comedy, wire: Funny }
+      - { name: fighting, wire: Ninja }
+      - { name: fps, wire: Fps }
+      - { name: horror, wire: Scary }
+      - { name: medieval, wire: Fantasy }
+      - { name: military, wire: War }
+      - { name: naval, wire: Pirate }
+      - { name: rpg, wire: Rpg }
+      - { name: sciFi, wire: SciFi }
+      - { name: sports, wire: Sports }
+      - { name: townAndCity, wire: TownAndCity }
+      - { name: western, wire: WildWest }
+  avatar.type:
+    type: enum
+    verified: probed
+    read: legacy:/universeAvatarType
+    write: legacy:/universeAvatarType
+    values:
+      - { name: r6, wire: MorphToR6 }
+      - { name: r15, wire: MorphToR15 }
+      - { name: playerChoice, wire: PlayerChoice }
+    caution: "Roblox's document lists, among this change's errors, a failure to shut down all instances of the game after changing the avatar type, which suggests the change shuts its servers down."
+  avatar.animation:
+    type: enum
+    verified: probed
+    read: legacy:/universeAnimationType
+    write: legacy:/universeAnimationType
+    values:
+      - { name: standard, wire: Standard }
+      - { name: playerChoice, wire: PlayerChoice }
+  avatar.collision:
+    type: enum
+    verified: verified
+    read: legacy:/universeCollisionType
+    write: legacy:/universeCollisionType
+    values:
+      - { name: innerBox, wire: InnerBox }
+      - { name: outerBox, wire: OuterBox }
+  avatar.jointPositioning:
+    type: enum
+    verified: probed
+    read: legacy:/universeJointPositioningType
+    write: legacy:/universeJointPositioningType
+    values:
+      - { name: standard, wire: Standard }
+      - { name: artistIntent, wire: ArtistIntent }
+  friendsOnly:
+    type: boolean
+    verified: probed
+    read: legacy:/isFriendsOnly
+    write: legacy:/isFriendsOnly
+  paidAccess.enabled:
+    type: boolean
+    verified: probed
+    read: legacy:/isForSale
+    write: legacy:/isForSale
+    sent-with: [paidAccess.price]
+  paidAccess.price:
+    type: integer
+    verified: probed
+    read: legacy:/price
+    write: legacy:/price
+  privateServers.allowed:
+    type: boolean
+    verified: probed
+    read: legacy:/allowPrivateServers
+    write: legacy:/allowPrivateServers
+  studioAccessToApis:
+    type: boolean
+    verified: probed
+    read: legacy:/isStudioAccessToApisAllowed
+    write: legacy:/studioAccessToApisAllowed
+  meshTextureApiAccess:
+    type: boolean
+    verified: probed
+    read: legacy:/isMeshTextureApiAccessAllowed
+    write: legacy:/isMeshTextureApiAccessAllowed
+  rewardedAds:
+    type: boolean
+    verified: probed
+    read: legacy:/isRewardedOnDemandAdsAllowed
+    write: legacy:/isRewardedOnDemandAdsAllowed
+  promotionalText:
+    type: string
+    verified: probed
+    read: legacy:/promotionalText
+    write: legacy:/promotionalText
+    default: ""
+  archived:
+    type: boolean
+    verified: probed
+    read: legacy:/isArchived
+    write: legacy:/isArchived
+  teamCreate:
+    type: boolean
+    verified: probed
+    read: teamCreate:/isEnabled
+    write: teamCreate:/isEnabled
+  sourceLanguage:
+    type: string
+    read: language:/languageCode
+    write: sourceLanguage:/
+    caution: "Roblox's document lists, among this change's errors, a failure to disable automatic translation status for languages, which suggests the change turns automatic translation off."
+  # The source language's name, and its name in that language, as Roblox gives them.
+  sourceLanguageName:
+    type: string
+    read: language:/name
+    read-only: true
+  sourceLanguageNativeName:
+    type: string
+    read: language:/nativeName
+    read-only: true
+  # Read only. Seen live on 2026-12-01: Roblox refused the upload of the icon for the source
+  # language with `You can't update translations for source language`, and its document has no
+  # other upload for the source language. A write that is known to be refused is not offered; a
+  # project can put it back with a patch file.
+  icon:
+    type: file
+    read: icons:/data/[languageCode=$context.language]/imageId
+    omitted-when-unset: true
+    read-only: true
+    extension: png
+    import:
+      - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
+        params: { assetId: $value }
+        location: /location
+      - op: GET gameinternationalization/v1/game-icon/games/{gameId}
+        params: { gameId: $id }
+        location: /data/[languageCode=$context.language]/imageUrl
+        lossy: true
+  # Whether Roblox has approved the icon, from the same list.
+  iconModeration:
+    type: enum
+    read: icons:/data/[languageCode=$context.language]/state
+    read-only: true
+    values:
+      - { name: approved, wire: Approved }
+      - { name: pendingReview, wire: PendingReview }
+      - { name: unavailable, wire: UnAvailable }
+      - { name: rejected, wire: Rejected }
+      - { name: error, wire: Error }

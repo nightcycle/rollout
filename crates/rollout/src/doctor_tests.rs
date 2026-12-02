@@ -1,0 +1,1433 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+
+use rollout_http::testing::{FakeClock, FakeTransport};
+use serde_json::{Value, json};
+
+use super::*;
+use crate::run_with_patches;
+
+const KEY: &str = "doctor-test-key-placeholder";
+const COOKIE: &str = "doctor-test-cookie-placeholder";
+const USER_NAME: &str = "doctor-private-test-identity";
+const USER_ID: u64 = 987_654_321;
+const BASE: &str = "\
+environments:
+  production:
+    universe: 100
+    branches: [doctor-test-branch]
+  staging:
+    universe: 200
+    branches: [no-such-branch-abc]
+";
+
+struct Outcome {
+    code: i32,
+    out: String,
+    err: String,
+    requests: Vec<HttpRequest>,
+}
+
+impl Outcome {
+    fn json(&self) -> Value {
+        serde_json::from_str(&self.out).unwrap()
+    }
+}
+
+fn base() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/w-spec/doctor-scratch")
+}
+
+struct Project(PathBuf);
+
+impl Project {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = base().join(format!(
+            "doctor-{}-{stamp}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path.canonicalize().unwrap())
+    }
+
+    fn with_yml(text: &str) -> Self {
+        let project = Self::new();
+        project.write("rollout.yml", text);
+        project
+    }
+
+    /// A project that keeps its state in its folder. Doctor reads no state, but a project that
+    /// says nothing now has its data store checked too, with a request of its own: these tests are
+    /// about the rest, and [`Project::undecided`] is for the data store.
+    fn with_sections(text: &str) -> Self {
+        Self::with_yml(&format!("{BASE}state: local\n{text}"))
+    }
+
+    /// A project whose file says nothing about where its state lives, so the data store is used.
+    fn undecided(text: &str) -> Self {
+        Self::with_yml(&format!("{BASE}{text}"))
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.0.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn doctor(
+        &self,
+        args: &[&str],
+        transport: FakeTransport,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Outcome {
+        self.doctor_up_to(2, args, transport, env)
+    }
+
+    /// As [`Project::doctor`], for a project that also has its state's data store checked: one
+    /// more request than a credential each.
+    fn doctor_up_to(
+        &self,
+        most_requests: usize,
+        args: &[&str],
+        transport: FakeTransport,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Outcome {
+        let before = directory_listing(&self.0);
+        let runtime = tokio::runtime::Builder::new_current_thread()
+            .enable_all()
+            .build()
+            .unwrap();
+        let mut argv = vec!["rollout", "doctor", "--project", self.0.to_str().unwrap()];
+        argv.extend_from_slice(args);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = runtime.block_on(run_with_patches(
+            argv.into_iter().map(str::to_owned),
+            env,
+            transport.clone(),
+            FakeClock::new(),
+            &mut out,
+            &mut err,
+            // Doctor must use its project's patches, not this unrelated directory.
+            Some(&self.0.join("unrelated-patches")),
+        ));
+        let outcome = Outcome {
+            code,
+            out: String::from_utf8_lossy(&out).into_owned(),
+            err: String::from_utf8_lossy(&err).into_owned(),
+            requests: transport.requests(),
+        };
+        for private in [KEY, COOKIE, USER_NAME, &USER_ID.to_string()] {
+            assert!(!outcome.out.contains(private), "private data on stdout");
+            assert!(!outcome.err.contains(private), "private data on stderr");
+        }
+        assert!(outcome.requests.len() <= most_requests, "too many requests");
+        assert!(
+            outcome
+                .requests
+                .iter()
+                .all(|request| request.method == Method::Get)
+        );
+        assert_eq!(directory_listing(&self.0), before, "doctor wrote files");
+        outcome
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        if let Ok(base) = base().canonicalize()
+            && self.0.starts_with(&base)
+            && self.0 != base
+        {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn directory_listing(dir: &Path) -> Vec<(PathBuf, Option<Vec<u8>>)> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let path = entry.unwrap().path();
+            let name = path.strip_prefix(dir).unwrap().to_path_buf();
+            if path.is_dir() {
+                found.push((name, None));
+                stack.push(path);
+            } else {
+                found.push((name, Some(std::fs::read(path).unwrap())));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn no_credentials(_: &str) -> Option<String> {
+    None
+}
+
+fn key_only(name: &str) -> Option<String> {
+    (name == "ROLLOUT_API_KEY").then(|| KEY.to_owned())
+}
+
+fn both_credentials(name: &str) -> Option<String> {
+    match name {
+        "ROLLOUT_API_KEY" => Some(KEY.to_owned()),
+        "ROBLOSECURITY" => Some(COOKIE.to_owned()),
+        _ => None,
+    }
+}
+
+fn success(cookie: bool) -> FakeTransport {
+    let transport = FakeTransport::new();
+    transport.push_json(200, json!({"path": "universes/100"}));
+    if cookie {
+        transport.push_json(
+            200,
+            json!({"id": USER_ID, "name": USER_NAME, "displayName": USER_NAME}),
+        );
+    }
+    transport
+}
+
+fn header<'a>(request: &'a HttpRequest, name: &str) -> Option<&'a str> {
+    request
+        .headers
+        .iter()
+        .find(|(key, _)| key.eq_ignore_ascii_case(name))
+        .map(|(_, value)| value.as_str())
+}
+
+#[test]
+fn no_project_or_universe_is_healthy_and_both_checks_are_not_run() {
+    let project = Project::new();
+    for lookup in [
+        &no_credentials as &dyn Fn(&str) -> Option<String>,
+        &both_credentials,
+    ] {
+        let result = project.doctor(&["--json"], FakeTransport::new(), lookup);
+        assert_eq!(result.code, 0, "{}", result.err);
+        assert!(result.requests.is_empty());
+        assert!(result.err.is_empty());
+        let value = result.json();
+        assert_eq!(value["healthy"], true);
+        assert_eq!(value["environment"], Value::Null);
+        assert_eq!(value["universe"], Value::Null);
+        for check in ["apiKey", "cookie"] {
+            assert_eq!(value["credentials"][check]["status"], "notRun");
+            assert!(
+                value["credentials"][check]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("no universe")
+            );
+        }
+        assert!(!value["cookieProperties"].as_array().unwrap().is_empty());
+    }
+    let result = project.doctor(&[], FakeTransport::new(), &no_credentials);
+    assert!(result.out.starts_with("rollout doctor\n\nCredentials\n"));
+    assert!(result.out.contains("API key: not run - no universe"));
+    assert!(result.out.contains("cookie:  not run - no universe"));
+    assert!(result.out.contains("Properties that need a cookie\n"));
+    assert!(
+        result
+            .out
+            .contains("places.*.serverFill - GET develop/v2/places/{placeId}")
+    );
+    assert!(result.out.ends_with("Result: ok\n"));
+}
+
+#[test]
+fn no_project_with_a_universe_checks_each_available_credential_once() {
+    let project = Project::new();
+    for cookie in [false, true] {
+        let lookup: &dyn Fn(&str) -> Option<String> =
+            if cookie { &both_credentials } else { &key_only };
+        let result = project.doctor(&["--universe", "100"], success(cookie), lookup);
+        assert_eq!(result.code, 0, "{}", result.out);
+        assert!(result.out.starts_with("rollout doctor (universe 100)\n"));
+        assert_eq!(result.requests.len(), if cookie { 2 } else { 1 });
+        assert_eq!(
+            result.requests[0].url,
+            "https://apis.roblox.com/cloud/v2/universes/100"
+        );
+        assert!(header(&result.requests[0], "x-api-key").is_some());
+        assert!(header(&result.requests[0], "cookie").is_none());
+        if cookie {
+            assert_eq!(
+                result.requests[1].url,
+                "https://users.roblox.com/v1/users/authenticated"
+            );
+            assert!(header(&result.requests[1], "cookie").is_some());
+            assert!(header(&result.requests[1], "x-api-key").is_none());
+            assert!(result.out.contains("cookie:  ok - cookie is valid"));
+        } else {
+            assert!(result.out.contains("cookie:  not set"));
+        }
+    }
+}
+
+#[test]
+fn cloud_properties_do_not_require_a_cookie_but_all_scopes_are_reported() {
+    let project = Project::with_sections(
+        "experience:\n  visibility: private\n  devices: [desktop]\nplaces:\n  start:\n    maxPlayers: 20\n",
+    );
+    let result = project.doctor(&["--env", "production"], success(false), &key_only);
+    assert_eq!(result.code, 0, "{}", result.out);
+    assert!(
+        result
+            .out
+            .starts_with("rollout doctor: production (universe 100)\n")
+    );
+    assert!(
+        result
+            .out
+            .contains("nothing this project sets needs a cookie\n")
+    );
+    let builtin = rollout_overlay::builtin().unwrap().len();
+    assert!(result.out.contains(&format!(
+        "Overlays ({builtin} built-in, 0 project)\n  all active"
+    )));
+    assert!(result.out.ends_with("Result: ok\n"));
+    let value = project
+        .doctor(
+            &["--env", "production", "--offline", "--json"],
+            FakeTransport::new(),
+            &key_only,
+        )
+        .json();
+    let baseline = Project::new()
+        .doctor(&["--json"], FakeTransport::new(), &no_credentials)
+        .json();
+    assert_eq!(value["scopes"], baseline["scopes"]);
+    assert_eq!(value["operations"], baseline["operations"]);
+    let scopes = value["scopes"].as_array().unwrap();
+    assert!(!scopes.is_empty());
+    for scope in scopes {
+        assert!(
+            result
+                .out
+                .contains(&format!("\n  {}\n", scope.as_str().unwrap()))
+        );
+    }
+}
+
+#[test]
+fn genre_requires_a_cookie_and_a_valid_cookie_makes_the_project_healthy() {
+    let project = Project::with_sections("experience:\n  genre: adventure\n");
+    for cookie in [false, true] {
+        let lookup: &dyn Fn(&str) -> Option<String> =
+            if cookie { &both_credentials } else { &key_only };
+        let result = project.doctor(&["--env", "production"], success(cookie), lookup);
+        assert_eq!(result.code, i32::from(!cookie), "{}", result.out);
+        assert!(
+            result
+                .out
+                .contains("Needs a cookie (1 property this project sets)")
+        );
+        assert!(
+            result
+                .out
+                .contains("experience.genre - GET develop/v1/universes/{universeId}/configuration")
+        );
+        assert!(!result.out.contains("experience.avatar"));
+        if cookie {
+            assert!(result.out.ends_with("Result: ok\n"));
+        } else {
+            assert!(
+                result
+                    .out
+                    .ends_with("Result: this project needs a cookie, and none is set.\n")
+            );
+        }
+    }
+}
+
+#[test]
+fn labeled_properties_use_the_section_wildcard_and_are_deduplicated() {
+    let project = Project::with_sections(
+        "places:\n  start:\n    serverFill: maximum\n  other:\n    serverFill: maximum\n    reservedSlots: 2\n",
+    );
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &both_credentials,
+    );
+    assert_eq!(result.code, 0);
+    assert!(
+        result
+            .out
+            .contains("Needs a cookie (2 properties this project sets)")
+    );
+    assert_eq!(result.out.matches("places.*.serverFill -").count(), 1);
+    assert!(
+        result
+            .out
+            .contains("places.*.reservedSlots - GET develop/v2/places/{placeId}")
+    );
+}
+
+#[test]
+fn key_only_policy_disables_the_cookie_even_when_it_is_set() {
+    let project = Project::with_sections("auth: key-only\nexperience:\n  genre: adventure\n");
+    for lookup in [
+        &key_only as &dyn Fn(&str) -> Option<String>,
+        &both_credentials,
+    ] {
+        let result = project.doctor(&["--env", "production"], success(false), lookup);
+        assert_eq!(result.code, 1);
+        assert_eq!(result.requests.len(), 1);
+        assert!(
+            result
+                .requests
+                .iter()
+                .all(|request| header(request, "cookie").is_none())
+        );
+        assert!(
+            result
+                .out
+                .contains("cookie:  not run - cookie auth is disabled (key-only)")
+        );
+        assert!(result.out.ends_with(
+            "Result: this project needs a cookie, but auth: key-only disables cookie auth.\n"
+        ));
+    }
+}
+
+#[test]
+fn failed_key_checks_report_the_message_before_cookie_requirements() {
+    let project = Project::with_sections("experience:\n  genre: adventure\n");
+    for (status, message) in [
+        (401, "API key is not valid (HTTP 401)"),
+        (
+            403,
+            "API key works, but cannot see experience 100 (HTTP 403)",
+        ),
+        (
+            404,
+            "API key works, but cannot see experience 100 (HTTP 404)",
+        ),
+    ] {
+        let transport = FakeTransport::new();
+        transport.push_json(
+            status,
+            json!({"message": format!("{KEY} {COOKIE} {USER_NAME} {USER_ID}")}),
+        );
+        let result = project.doctor(&["--env", "production"], transport, &key_only);
+        assert_eq!(result.code, 1);
+        assert!(result.out.contains(&format!("API key: failed - {message}")));
+        assert!(result.out.ends_with(&format!("Result: {message}\n")));
+        assert_eq!(result.requests.len(), 1);
+    }
+}
+
+#[test]
+fn failed_cookie_is_unhealthy_and_never_exposes_its_response_body() {
+    let project = Project::with_sections("experience:\n  visibility: public\n");
+    for status in [401, 403, 418, 500] {
+        for json_output in [false, true] {
+            let transport = success(false);
+            transport.push_json(status, json!({"message": format!("{KEY} {COOKIE} {USER_NAME} {USER_ID}"), "id": USER_ID, "name": USER_NAME}));
+            let mut args = vec!["--env", "production"];
+            if json_output {
+                args.push("--json");
+            }
+            let result = project.doctor(&args, transport, &both_credentials);
+            assert_eq!(result.code, 1);
+            assert_eq!(result.requests.len(), 2);
+            if json_output {
+                let value = result.json();
+                assert_eq!(value["healthy"], false);
+                assert_eq!(value["credentials"]["cookie"]["status"], "failed");
+            } else if status == 401 {
+                assert!(
+                    result
+                        .out
+                        .ends_with("Result: cookie is not valid or has expired (HTTP 401)\n")
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn offline_never_requests_even_with_universe_and_credentials() {
+    let project = Project::with_sections("experience:\n  genre: adventure\n");
+    for lookup in [
+        &both_credentials as &dyn Fn(&str) -> Option<String>,
+        &no_credentials,
+    ] {
+        let result = project.doctor(
+            &[
+                "--env",
+                "production",
+                "--universe",
+                "300",
+                "--offline",
+                "--json",
+            ],
+            FakeTransport::new(),
+            lookup,
+        );
+        assert!(result.requests.is_empty());
+        let value = result.json();
+        assert_eq!(value["universe"], "300");
+        for check in ["apiKey", "cookie"] {
+            assert_eq!(value["credentials"][check]["status"], "notRun");
+            assert!(
+                value["credentials"][check]["message"]
+                    .as_str()
+                    .unwrap()
+                    .contains("--offline")
+            );
+        }
+    }
+}
+
+const STALE: &str = "rollout-patch: {reason: Already public}\noperations:\n  'GET badges/v1/badges/{badgeId}': {security: []}\n";
+
+#[test]
+fn stale_overlays_are_listed_as_warnings_with_a_success_exit() {
+    let project = Project::with_sections("experience:\n  visibility: public\n");
+    project.write("patches/stale.yml", STALE);
+    project.write("unrelated-patches/broken.yml", "[");
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    let builtin = rollout_overlay::builtin().unwrap().len();
+    assert!(
+        result
+            .out
+            .contains(&format!("Overlays ({builtin} built-in, 1 project)"))
+    );
+    assert!(
+        result
+            .out
+            .contains("stale (project): stale: can be deleted")
+    );
+    assert!(result.out.ends_with("Result: ok, with 1 stale overlay\n"));
+    project.write("patches/stale-too.yml", STALE);
+    let result = project.doctor(&["--offline"], FakeTransport::new(), &no_credentials);
+    assert!(result.out.ends_with("Result: ok, with 2 stale overlays\n"));
+}
+
+#[test]
+fn json_is_only_the_engine_report_plus_environment_universe_overlays_and_health() {
+    let project = Project::with_sections("experience:\n  genre: adventure\n");
+    project.write("patches/stale.yml", STALE);
+    let result = project.doctor(
+        &["--env", "production", "--json"],
+        success(true),
+        &both_credentials,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.err.is_empty());
+    let value = result.json();
+    assert_eq!(value.as_object().unwrap().len(), 11);
+    assert_eq!(value["environment"], "production");
+    assert_eq!(value["universe"], "100");
+    assert_eq!(value["healthy"], true);
+    assert_eq!(
+        value["overlays"],
+        json!([
+            {"name": "analytics-alert-create-required", "origin": "built-in", "active": true},
+            {"name": "asset-create-required", "origin": "built-in", "active": true},
+            {"name": "event-create-required", "origin": "built-in", "active": true},
+            {"name": "legacy-settings-text", "origin": "built-in", "active": true},
+            {"name": "localization-reads-cookie", "origin": "built-in", "active": true},
+            {"name": "localization-scope-not-offered", "origin": "built-in", "active": true},
+            {"name": "log-rule-list-status", "origin": "built-in", "active": true},
+            {"name": "place-list-items", "origin": "built-in", "active": true},
+            {"name": "public-reads", "origin": "built-in", "active": true},
+            {"name": "stale", "origin": "project", "active": false},
+        ])
+    );
+    assert_eq!(
+        value["cookieProperties"],
+        json!([{
+            "kind": "experience", "property": "genre", "operation": "GET develop/v1/universes/{universeId}/configuration"
+        }])
+    );
+    assert_eq!(value["unknownOperations"], json!([]));
+    assert_eq!(value["credentials"]["apiKey"]["status"], "ok");
+    assert_eq!(value["credentials"]["cookie"]["status"], "ok");
+    assert!(value["operations"].is_array());
+    assert!(value["scopes"].is_array());
+}
+
+#[test]
+fn no_matching_environment_uses_base_sections_and_no_universe() {
+    let project = Project::with_sections("experience:\n  genre: adventure\n");
+    let result = project.doctor(&["--json"], FakeTransport::new(), &no_credentials);
+    assert_eq!(result.code, 1);
+    let value = result.json();
+    assert_eq!(value["environment"], Value::Null);
+    assert_eq!(value["universe"], Value::Null);
+    assert_eq!(value["cookieProperties"][0]["property"], "genre");
+    assert!(result.requests.is_empty());
+    let result = project.doctor(&["--universe", "300"], success(true), &both_credentials);
+    assert_eq!(result.code, 0);
+    assert!(result.requests[0].url.ends_with("/300"));
+}
+
+#[test]
+fn branch_selection_overrides_and_universe_precedence_match_the_project() {
+    let project = Project::with_yml(
+        "environments:\n  production:\n    universe: 100\n    branches: [doctor-test-branch]\n    overrides:\n      experience:\n        genre: adventure\nstate: local\nexperience:\n  visibility: public\n",
+    );
+    let init = std::process::Command::new("git")
+        .args(["init", "--quiet", "--initial-branch=doctor-test-branch"])
+        .current_dir(&project.0)
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+    let result = project.doctor(&["--universe", "300", "--json"], success(false), &key_only);
+    assert_eq!(result.code, 1);
+    assert!(result.requests[0].url.ends_with("/300"));
+    let value = result.json();
+    assert_eq!(value["environment"], "production");
+    assert_eq!(value["universe"], "300");
+    assert_eq!(value["cookieProperties"][0]["property"], "genre");
+}
+
+#[test]
+fn resource_patches_change_the_analysis_and_are_active_without_spec_changes() {
+    let project = Project::with_sections("experience:\n  genre: adventure\n");
+    project.write("patches/resource.yml", "rollout-patch: {reason: Use a public source}\nresources:\n  experience:\n    properties:\n      genre:\n        read: public:/genre\n");
+    let result = project.doctor(
+        &["--env", "production", "--offline", "--json"],
+        FakeTransport::new(),
+        &both_credentials,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value = result.json();
+    assert_eq!(value["cookieProperties"], json!([]));
+    assert_eq!(value["overlays"][2]["active"], true);
+}
+
+#[test]
+fn unknown_operations_take_priority_over_failed_credentials_and_cookie_needs() {
+    let project = Project::with_sections("experience:\n  genre: adventure\n");
+    project.write("patches/unknown.yml", "rollout-patch: {reason: Unknown source}\nresources:\n  experience:\n    read:\n      cloud:\n        op: GET missing/v1/operation\n");
+    let transport = FakeTransport::new();
+    transport.push_json(401, json!({}));
+    let result = project.doctor(&["--env", "production"], transport, &key_only);
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .out
+            .ends_with("Result: unknown operation `GET missing/v1/operation`\n")
+    );
+    let result = project.doctor(
+        &["--offline", "--json"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(
+        result.json()["unknownOperations"],
+        json!(["GET missing/v1/operation"])
+    );
+    assert_eq!(result.json()["healthy"], false);
+}
+
+#[test]
+fn invalid_project_environment_universe_and_failed_overlays_make_no_requests() {
+    let project = Project::with_yml("environments: [1]\n");
+    let result = project.doctor(&[], FakeTransport::new(), &both_credentials);
+    assert_eq!(result.code, 1);
+    assert!(result.out.is_empty());
+    assert!(result.err.contains("rollout.yml"));
+    assert!(result.requests.is_empty());
+    project.write("rollout.yml", BASE);
+    let result = project.doctor(&["--env", "nope"], FakeTransport::new(), &both_credentials);
+    assert_eq!(result.code, 1);
+    assert!(result.err.contains("unknown environment `nope`"));
+    assert!(result.requests.is_empty());
+    for universe in ["", "abc", "1.5", "+1"] {
+        let result = project.doctor(
+            &["--universe", universe],
+            FakeTransport::new(),
+            &both_credentials,
+        );
+        assert_eq!(result.code, 64);
+        assert!(result.err.contains("--universe must be a string of digits"));
+        assert!(result.requests.is_empty());
+    }
+    for patch in [
+        "[",
+        "rollout-patch: {reason: Missing operation}\noperations:\n  'GET missing/v1/operation': {}\n",
+        "rollout-patch: {reason: Bad definition}\nresources:\n  experience:\n    properties:\n      genre: {type: bad-type}\n",
+    ] {
+        project.write("patches/broken.yml", patch);
+        let result = project.doctor(
+            &["--env", "production", "--json"],
+            FakeTransport::new(),
+            &both_credentials,
+        );
+        assert_eq!(result.code, 1);
+        assert!(result.out.is_empty());
+        assert!(result.err.starts_with("error: "));
+        assert!(result.requests.is_empty());
+    }
+}
+
+#[test]
+fn transient_failures_and_csrf_challenges_cannot_add_requests() {
+    let project = Project::new();
+    for status in [429, 500, 502, 503, 504] {
+        let transport = FakeTransport::new();
+        transport.push_json(status, json!({}));
+        transport.push_json(status, json!({}));
+        let result = project.doctor(&["--universe", "100"], transport, &both_credentials);
+        assert_eq!(result.code, 1);
+        assert_eq!(result.requests.len(), 2);
+    }
+    let transport = success(false);
+    transport.push_response(
+        403,
+        vec![("x-csrf-token".to_owned(), "test-csrf-token".to_owned())],
+        b"{}".to_vec(),
+    );
+    transport.push_json(200, json!({}));
+    let result = project.doctor(&["--universe", "100"], transport.clone(), &both_credentials);
+    assert_eq!(result.code, 1);
+    assert_eq!(result.requests.len(), 2);
+    assert_eq!(transport.remaining(), 1);
+}
+
+#[test]
+fn transport_errors_do_not_retry_or_leak_private_details() {
+    let project = Project::new();
+    for error in [
+        TransportError::Timeout,
+        TransportError::Connect(format!("{KEY} {COOKIE} {USER_NAME} {USER_ID}")),
+        TransportError::Other(format!("{KEY} {COOKIE} {USER_NAME} {USER_ID}")),
+    ] {
+        let transport = FakeTransport::new();
+        transport.push_error(error);
+        transport.push_json(200, json!({"id": USER_ID, "name": USER_NAME}));
+        let result = project.doctor(
+            &["--universe", "100", "--json"],
+            transport,
+            &both_credentials,
+        );
+        assert_eq!(result.code, 1);
+        assert_eq!(result.requests.len(), 2);
+        assert_eq!(result.json()["credentials"]["apiKey"]["status"], "failed");
+    }
+}
+
+#[test]
+fn absent_key_skips_only_the_key_check_when_a_cookie_is_available() {
+    let project = Project::new();
+    let transport = FakeTransport::new();
+    transport.push_json(200, json!({"id": USER_ID, "name": USER_NAME}));
+    let result = project.doctor(&["--universe", "100", "--json"], transport, &|name| {
+        (name == "ROBLOSECURITY").then(|| COOKIE.to_owned())
+    });
+    assert_eq!(result.code, 0);
+    assert_eq!(result.requests.len(), 1);
+    assert!(result.requests[0].url.ends_with("/authenticated"));
+    assert_eq!(result.json()["credentials"]["apiKey"]["status"], "notRun");
+}
+
+#[test]
+fn doctor_does_not_read_or_write_state() {
+    let project = Project::with_sections("experience:\n  visibility: public\n");
+    project.write(".rollout/state/production/state.json", "invalid state");
+    let result = project.doctor(&["--env", "production"], success(false), &key_only);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.err.is_empty());
+}
+
+#[test]
+fn empty_scope_and_cookie_lists_have_explicit_text() {
+    let mut report = Report {
+        state: StateBackend::Local,
+        state_store: None,
+        doctor: DoctorReport {
+            operations: Vec::new(),
+            scopes: Vec::new(),
+            cookie_properties: Vec::new(),
+            unknown_operations: Vec::new(),
+            credentials: None,
+        },
+        environment: None,
+        universe: None,
+        definitions: Vec::new(),
+        overlays: Vec::new(),
+        write_scopes: Vec::new(),
+        cookie_writes: Vec::new(),
+        has_project: false,
+        has_cookie: false,
+        policy: CookiePolicy::Allow,
+    };
+    let mut out = Vec::new();
+    print_text(&report, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(text.contains("Scopes the API key needs (0)\n  none\n"));
+    assert!(text.contains("Properties that need a cookie\n  none\n"));
+    report.has_project = true;
+    let mut out = Vec::new();
+    print_text(&report, &mut out).unwrap();
+    assert!(
+        String::from_utf8(out)
+            .unwrap()
+            .contains("nothing this project sets needs a cookie\n")
+    );
+}
+
+#[test]
+fn credential_transport_rejects_non_get_without_forwarding() {
+    let transport = FakeTransport::new();
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .build()
+        .unwrap();
+    let request = HttpRequest::new(Method::Post, "https://example.invalid");
+    let error = runtime
+        .block_on(CredentialTransport(transport.clone()).send(&request))
+        .unwrap_err();
+    assert!(error.to_string().contains("only permits GET"));
+    assert!(transport.requests().is_empty());
+}
+
+const WRITE_SECTIONS: &str = "experience:\n  visibility: private\n  genre: adventure\n";
+const GENRE_WRITE: &str = "PATCH develop/v2/universes/{universeId}/configuration";
+
+fn offline_json(project: &Project, lookup: &dyn Fn(&str) -> Option<String>) -> Value {
+    project
+        .doctor(
+            &["--env", "production", "--offline", "--json"],
+            FakeTransport::new(),
+            lookup,
+        )
+        .json()
+}
+
+#[test]
+fn apply_sections_list_extra_scopes_and_cookie_only_writes_for_a_project() {
+    let project = Project::with_sections(WRITE_SECTIONS);
+    let value = offline_json(&project, &both_credentials);
+    let read_scopes: Vec<&str> = value["scopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|scope| scope.as_str().unwrap())
+        .collect();
+    let write_scopes: Vec<&str> = value["writeScopes"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|scope| scope.as_str().unwrap())
+        .collect();
+    assert!(write_scopes.contains(&"universe:write"), "{write_scopes:?}");
+    let extra: Vec<&str> = write_scopes
+        .iter()
+        .copied()
+        .filter(|scope| !read_scopes.contains(scope))
+        .collect();
+    assert!(!extra.is_empty());
+
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &both_credentials,
+    );
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    let heading = format!("\nScopes the API key needs to apply ({})\n", extra.len());
+    let start = result.out.find(&heading).expect(&result.out);
+    let section = &result.out[start + heading.len()..];
+    let section = &section[..section.find("\n\n").unwrap_or(section.len())];
+    let listed: Vec<&str> = section.lines().map(str::trim).collect();
+    assert_eq!(listed, extra);
+    // The section sits after the read scopes and before the cookie section.
+    assert!(result.out.find("Scopes the API key needs (").unwrap() < start);
+    assert!(start < result.out.find("Needs a cookie (").unwrap());
+
+    assert!(
+        result
+            .out
+            .contains("\nNeeds a cookie to write (1 property this project sets)\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result
+            .out
+            .contains(&format!("  experience.genre - {GENRE_WRITE}\n"))
+    );
+    assert!(!result.out.contains("experience.visibility -"));
+    assert!(
+        result.out.find("Needs a cookie to write").unwrap()
+            > result.out.find("Needs a cookie (").unwrap()
+    );
+}
+
+#[test]
+fn json_has_write_scopes_and_cookie_writes_and_keeps_the_existing_keys() {
+    let project = Project::with_sections(WRITE_SECTIONS);
+    let value = offline_json(&project, &both_credentials);
+    assert_eq!(value.as_object().unwrap().len(), 11);
+    for key in [
+        "operations",
+        "scopes",
+        "cookieProperties",
+        "unknownOperations",
+        "credentials",
+        "environment",
+        "universe",
+        "overlays",
+        "healthy",
+    ] {
+        assert!(value.get(key).is_some(), "{key}");
+    }
+    assert_eq!(
+        value["cookieWrites"],
+        json!([{
+            "kind": "experience",
+            "property": "genre",
+            "operation": GENRE_WRITE,
+            "target": "legacy",
+        }])
+    );
+    assert!(
+        value["writeScopes"]
+            .as_array()
+            .unwrap()
+            .contains(&json!("universe:write"))
+    );
+}
+
+#[test]
+fn without_a_project_both_apply_sections_cover_every_definition() {
+    let project = Project::new();
+    let result = project.doctor(&["--offline"], FakeTransport::new(), &no_credentials);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains("\nScopes the API key needs to apply ("),
+        "{}",
+        result.out
+    );
+    let heading = result
+        .out
+        .lines()
+        .find(|line| line.starts_with("Needs a cookie to write ("))
+        .expect(&result.out);
+    assert!(heading.ends_with(" properties)"), "{heading}");
+    assert!(!heading.contains("this project sets"));
+    let value = project.doctor(
+        &["--offline", "--json"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    let value = value.json();
+    let writes = value["cookieWrites"].as_array().unwrap();
+    assert!(writes.len() >= 2);
+    let kinds: Vec<&str> = writes
+        .iter()
+        .map(|write| write["kind"].as_str().unwrap())
+        .collect();
+    assert!(kinds.len() > 1);
+    assert!(
+        writes
+            .iter()
+            .any(|write| write["property"] == "genre" && write["kind"] == "experience")
+    );
+    // The full set for writing, not only the extra scopes.
+    assert!(!value["writeScopes"].as_array().unwrap().is_empty());
+}
+
+#[test]
+fn empty_apply_sections_are_omitted() {
+    let project = Project::with_sections("places:\n  start:\n    maxPlayers: 20\n");
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &key_only,
+    );
+    assert_eq!(result.code, 0, "{}", result.out);
+    assert!(!result.out.contains("Needs a cookie to write"));
+    let value = offline_json(&project, &key_only);
+    assert_eq!(value["cookieWrites"], json!([]));
+
+    let mut report = Report {
+        state: StateBackend::Local,
+        state_store: None,
+        doctor: DoctorReport {
+            operations: Vec::new(),
+            scopes: vec!["a:read".to_owned()],
+            cookie_properties: Vec::new(),
+            unknown_operations: Vec::new(),
+            credentials: None,
+        },
+        environment: None,
+        universe: None,
+        definitions: Vec::new(),
+        overlays: Vec::new(),
+        write_scopes: vec!["a:read".to_owned()],
+        cookie_writes: Vec::new(),
+        has_project: true,
+        has_cookie: false,
+        policy: CookiePolicy::Allow,
+    };
+    let mut out = Vec::new();
+    print_text(&report, &mut out).unwrap();
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains("to apply"));
+    assert!(!text.contains("to write"));
+    report.write_scopes.push("b:write".to_owned());
+    let mut out = Vec::new();
+    print_text(&report, &mut out).unwrap();
+    assert!(
+        String::from_utf8(out)
+            .unwrap()
+            .contains("\nScopes the API key needs to apply (1)\n  b:write\n")
+    );
+}
+
+#[test]
+fn a_cookie_only_write_without_a_cookie_is_reported_like_a_cookie_only_read() {
+    // Reading genre from a public source leaves only the write needing a cookie.
+    let project = Project::with_sections("experience:\n  genre: adventure\n");
+    project.write("patches/resource.yml", "rollout-patch: {reason: Use a public source}\nresources:\n  experience:\n    properties:\n      genre:\n        read: public:/genre\n");
+    let value = offline_json(&project, &key_only);
+    assert_eq!(value["cookieProperties"], json!([]));
+    assert_eq!(value["cookieWrites"][0]["property"], "genre");
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &key_only,
+    );
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert!(
+        result
+            .out
+            .ends_with("Result: this project needs a cookie, and none is set.\n"),
+        "{}",
+        result.out
+    );
+    // The same wording and code as a cookie-only read, and a cookie makes it healthy.
+    let read_case = Project::with_sections("experience:\n  genre: adventure\n");
+    let read = read_case.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &key_only,
+    );
+    assert_eq!(read.code, result.code);
+    assert!(
+        read.out
+            .ends_with("Result: this project needs a cookie, and none is set.\n")
+    );
+    let with_cookie = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &both_credentials,
+    );
+    assert_eq!(with_cookie.code, 0);
+    assert_eq!(with_cookie.out.lines().last(), Some("Result: ok"));
+}
+
+const RESTATES_A_READ: &str = "rollout-patch: {reason: Already so}\nresources:\n  pass:\n    properties:\n      price:\n        read: 'main:/priceInformation/defaultPriceInRobux'\n";
+const MOVES_A_READ: &str = "rollout-patch: {reason: Moved}\nresources:\n  pass:\n    properties:\n      description:\n        read: 'main:/description2'\n";
+
+/// The names `rollout patch check` calls stale for this project.
+fn stale_by_patch_check(project: &Project) -> Vec<String> {
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let mut out = Vec::new();
+    let mut err = Vec::new();
+    let argv = [
+        "rollout",
+        "patch",
+        "check",
+        "--project",
+        project.0.to_str().unwrap(),
+    ];
+    runtime.block_on(run_with_patches(
+        argv.into_iter().map(str::to_owned),
+        &no_credentials,
+        FakeTransport::new(),
+        FakeClock::new(),
+        &mut out,
+        &mut err,
+        None,
+    ));
+    String::from_utf8(out)
+        .unwrap()
+        .lines()
+        .filter(|line| line.contains(": stale - "))
+        .map(|line| line.split(' ').next().unwrap().to_owned())
+        .collect()
+}
+
+#[test]
+fn a_definition_patch_that_changes_nothing_is_stale_in_doctor_as_in_patch_check() {
+    let project = Project::with_sections("experience:\n  visibility: public\n");
+    project.write("patches/restates.yml", RESTATES_A_READ);
+    project.write("patches/moves.yml", MOVES_A_READ);
+    let result = project.doctor(
+        &["--env", "production", "--offline"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .out
+            .contains("restates (project): stale: can be deleted"),
+        "{}",
+        result.out
+    );
+    assert!(
+        !result.out.contains("moves (project): stale"),
+        "{}",
+        result.out
+    );
+    assert!(result.out.ends_with("Result: ok, with 1 stale overlay\n"));
+    let json = project.doctor(
+        &["--env", "production", "--offline", "--json"],
+        FakeTransport::new(),
+        &no_credentials,
+    );
+    let inactive: Vec<String> = json.json()["overlays"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|overlay| overlay["active"] == false)
+        .map(|overlay| overlay["name"].as_str().unwrap().to_owned())
+        .collect();
+    assert_eq!(inactive, ["restates"]);
+    assert_eq!(stale_by_patch_check(&project), inactive);
+}
+
+// ------------------------------------------- the state's data store, when the project uses one
+
+const STATE_ENTRY: &str =
+    "https://apis.roblox.com/cloud/v2/universes/100/data-stores/rollout/entries/state";
+/// What doctor says to do when the key cannot use the state's data store.
+const ADVICE: &str = "grant the key read and write on the experience's data stores, or add `state: local` to rollout.yml to keep state in the project folder";
+
+/// The key check passes and the state's data store then answers `status`, whatever it carries.
+fn data_store_answers(status: u16) -> FakeTransport {
+    let transport = success(false);
+    transport.push_json(
+        status,
+        json!({"message": format!("{KEY} {COOKIE} {USER_NAME} {USER_ID}"), "value": {"serial": 7}}),
+    );
+    transport
+}
+
+#[test]
+fn a_project_that_leaves_out_state_has_its_data_store_read_with_the_key() {
+    let project = Project::undecided("");
+    for (status, says) in [(200, "holds state"), (404, "holds no state yet")] {
+        let result = project.doctor_up_to(
+            3,
+            &["--env", "production"],
+            data_store_answers(status),
+            &key_only,
+        );
+        assert_eq!(result.code, 0, "{}", result.out);
+        assert!(result.err.is_empty(), "{}", result.err);
+        // One request for the key, one for the state's entry, both reads.
+        assert_eq!(result.requests.len(), 2);
+        assert_eq!(result.requests[1].method, Method::Get);
+        assert_eq!(result.requests[1].url, STATE_ENTRY);
+        assert!(header(&result.requests[1], "x-api-key").is_some());
+        assert!(header(&result.requests[1], "cookie").is_none());
+        let line = result
+            .out
+            .lines()
+            .find(|line| line.starts_with("  state:   "))
+            .unwrap_or_else(|| panic!("no state line in\n{}", result.out));
+        assert!(line.starts_with("  state:   ok - "), "{line}");
+        assert!(
+            line.contains("data store `rollout` in universe 100"),
+            "{line}"
+        );
+        assert!(line.contains(says), "{line}");
+        // The line is among the credentials, after the key and the cookie.
+        let credentials = result.out.find("\nCredentials\n").unwrap();
+        let scopes = result.out.find("\nScopes the API key needs (").unwrap();
+        let at = result.out.find(line).unwrap();
+        assert!(credentials < at && at < scopes, "{}", result.out);
+        assert!(result.out.contains("\nstate: data store\n"));
+        assert!(result.out.ends_with("Result: ok\n"));
+    }
+}
+
+#[test]
+fn the_data_store_is_checked_after_the_key_and_the_cookie() {
+    let project = Project::undecided("");
+    let transport = success(true);
+    transport.push_json(200, json!({"value": {"serial": 7}}));
+    let result = project.doctor_up_to(3, &["--env", "production"], transport, &both_credentials);
+    assert_eq!(result.code, 0, "{}", result.out);
+    let urls: Vec<&str> = result
+        .requests
+        .iter()
+        .map(|request| request.url.as_str())
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "https://apis.roblox.com/cloud/v2/universes/100",
+            "https://users.roblox.com/v1/users/authenticated",
+            STATE_ENTRY,
+        ]
+    );
+    // The cookie is for the cookie check alone.
+    assert!(header(&result.requests[2], "cookie").is_none());
+    assert!(header(&result.requests[2], "x-api-key").is_some());
+}
+
+#[test]
+fn a_key_roblox_refuses_for_the_data_store_fails_doctor_and_says_what_to_do() {
+    let project = Project::undecided("");
+    for status in [401, 403] {
+        let result = project.doctor_up_to(
+            3,
+            &["--env", "production"],
+            data_store_answers(status),
+            &key_only,
+        );
+        assert_eq!(result.code, 1, "{}", result.out);
+        assert_eq!(result.requests.len(), 2);
+        let message = format!(
+            "the API key was refused for data store `rollout` in universe 100 (HTTP {status}): {ADVICE}"
+        );
+        assert!(
+            result
+                .out
+                .contains(&format!("\n  state:   failed - {message}\n")),
+            "{}",
+            result.out
+        );
+        assert!(result.out.ends_with(&format!("Result: {message}\n")));
+        // The key itself was fine, and says so.
+        assert!(result.out.contains("API key: ok - "));
+
+        let json = project.doctor_up_to(
+            3,
+            &["--env", "production", "--json"],
+            data_store_answers(status),
+            &key_only,
+        );
+        assert_eq!(json.code, 1);
+        let value = json.json();
+        assert_eq!(value["credentials"]["stateStore"]["status"], "failed");
+        assert_eq!(value["credentials"]["stateStore"]["message"], message);
+        assert_eq!(value["credentials"]["apiKey"]["status"], "ok");
+        assert_eq!(value["healthy"], false);
+        assert_eq!(value["state"], "data store");
+    }
+}
+
+#[test]
+fn other_data_store_failures_fail_doctor_with_the_status_and_no_advice_for_a_grant() {
+    let project = Project::undecided("");
+    for status in [400, 418, 500] {
+        let result = project.doctor_up_to(
+            3,
+            &["--env", "production"],
+            data_store_answers(status),
+            &key_only,
+        );
+        assert_eq!(result.code, 1, "{}", result.out);
+        let line = result
+            .out
+            .lines()
+            .find(|line| line.starts_with("  state:   "))
+            .unwrap();
+        assert!(line.starts_with("  state:   failed - "), "{line}");
+        assert!(line.contains(&format!("HTTP {status}")), "{line}");
+        assert!(!line.contains("grant"), "{line}");
+    }
+}
+
+#[test]
+fn a_transport_error_on_the_data_store_fails_doctor_without_a_retry_or_a_leak() {
+    let project = Project::undecided("");
+    for error in [
+        TransportError::Timeout,
+        TransportError::Connect(format!("{KEY} {COOKIE} {USER_NAME} {USER_ID}")),
+        TransportError::Other(format!("{KEY} {COOKIE} {USER_NAME} {USER_ID}")),
+    ] {
+        let transport = success(false);
+        transport.push_error(error);
+        let result = project.doctor_up_to(3, &["--env", "production"], transport, &key_only);
+        assert_eq!(result.code, 1, "{}", result.out);
+        assert_eq!(result.requests.len(), 2);
+        assert!(
+            result.out.contains("\n  state:   failed - "),
+            "{}",
+            result.out
+        );
+    }
+}
+
+#[test]
+fn without_a_key_a_data_store_project_fails_doctor_and_asks_nothing_of_the_data_store() {
+    let project = Project::undecided("");
+    let transport = FakeTransport::new();
+    let result = project.doctor_up_to(3, &["--env", "production"], transport, &no_credentials);
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert!(result.requests.is_empty());
+    let message = format!(
+        "ROLLOUT_API_KEY is not set, and state in a data store needs it: set it and {ADVICE}"
+    );
+    assert!(
+        result
+            .out
+            .contains(&format!("\n  state:   failed - {message}\n")),
+        "{}",
+        result.out
+    );
+    assert!(result.out.ends_with(&format!("Result: {message}\n")));
+    // The key check says only that it was not run: the state is what fails.
+    assert!(
+        result
+            .out
+            .contains("API key: not run - ROLLOUT_API_KEY is not set")
+    );
+}
+
+#[test]
+fn offline_or_with_no_universe_the_data_store_is_not_asked() {
+    let project = Project::undecided("");
+    let result = project.doctor_up_to(
+        3,
+        &["--env", "production", "--offline", "--json"],
+        FakeTransport::new(),
+        &key_only,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.requests.is_empty());
+    let value = result.json();
+    assert_eq!(value["credentials"]["stateStore"]["status"], "notRun");
+    assert!(
+        value["credentials"]["stateStore"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--offline")
+    );
+    // With no environment chosen by the branch, there is no universe to ask about. The branch is
+    // the scratch folder's own, so the answer does not depend on what the checkout has.
+    let init = std::process::Command::new("git")
+        .args(["init", "--quiet", "--initial-branch=no-environment-here"])
+        .current_dir(&project.0)
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+    let result = project.doctor_up_to(3, &["--json"], FakeTransport::new(), &key_only);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.requests.is_empty());
+    let value = result.json();
+    assert_eq!(value["credentials"]["stateStore"]["status"], "notRun");
+    assert!(
+        value["credentials"]["stateStore"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no universe")
+    );
+}
+
+#[test]
+fn the_universe_flag_is_the_universe_whose_data_store_is_read() {
+    let project = Project::undecided("");
+    let transport = success(false);
+    transport.push_json(404, json!({}));
+    let result = project.doctor_up_to(
+        3,
+        &["--env", "production", "--universe", "300"],
+        transport,
+        &key_only,
+    );
+    assert_eq!(result.code, 0, "{}", result.out);
+    assert_eq!(
+        result.requests[1].url,
+        "https://apis.roblox.com/cloud/v2/universes/300/data-stores/rollout/entries/state"
+    );
+    assert!(
+        result.out.contains("data store `rollout` in universe 300"),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn an_explicit_datastore_setting_is_checked_the_same_way_and_a_local_one_not_at_all() {
+    let datastore = Project::with_yml(&format!("{BASE}state: datastore\n"));
+    let result = datastore.doctor_up_to(
+        3,
+        &["--env", "production", "--json"],
+        data_store_answers(200),
+        &key_only,
+    );
+    assert_eq!(result.code, 0, "{}", result.out);
+    let value = result.json();
+    assert_eq!(value["state"], "data store");
+    assert_eq!(value["credentials"]["stateStore"]["status"], "ok");
+    assert_eq!(value.as_object().unwrap().len(), 12);
+
+    // `state: local`: no request for the data store, no line for it, and no new key in the report.
+    let local = Project::with_yml(&format!("{BASE}state: local\n"));
+    let result = local.doctor(&["--env", "production"], success(false), &key_only);
+    assert_eq!(result.code, 0, "{}", result.out);
+    assert_eq!(result.requests.len(), 1);
+    assert!(!result.out.contains("state:"), "{}", result.out);
+    let result = local.doctor(
+        &["--env", "production", "--json"],
+        success(false),
+        &key_only,
+    );
+    let value = result.json();
+    assert_eq!(value.as_object().unwrap().len(), 11);
+    assert!(value["credentials"].get("stateStore").is_none());
+    assert!(value.get("state").is_none());
+}
+
+#[test]
+fn with_no_project_there_is_no_state_to_check() {
+    let project = Project::new();
+    let result = project.doctor(&["--universe", "100", "--json"], success(false), &key_only);
+    assert_eq!(result.code, 0, "{}", result.out);
+    assert_eq!(result.requests.len(), 1);
+    let value = result.json();
+    assert!(value["credentials"].get("stateStore").is_none());
+    assert!(value.get("state").is_none());
+}
+
+#[test]
+fn doctor_does_not_use_the_state_it_reads_the_entry_of_and_never_writes_it() {
+    // The entry's body is thrown away, whatever it holds, and only reads are sent.
+    let project = Project::undecided("");
+    project.write(".rollout/state/production/state.json", "invalid state");
+    let result = project.doctor_up_to(
+        3,
+        &["--env", "production"],
+        data_store_answers(200),
+        &key_only,
+    );
+    assert_eq!(result.code, 0, "{}", result.out);
+    assert!(
+        result
+            .requests
+            .iter()
+            .all(|request| request.method == Method::Get)
+    );
+    assert!(!result.out.contains("serial"));
+}

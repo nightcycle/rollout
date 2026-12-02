@@ -1,0 +1,538 @@
+//! Reading properties out of what the sources returned.
+
+use std::collections::{BTreeMap, BTreeSet};
+
+use rollout_lenient::{Lookup, Presence, Reader, Variant, Warning, Warnings};
+use serde_json::Value;
+
+use crate::definition::{Definition, PropertyDef, PropertyKind, ReadRef};
+use crate::desired::{canonical_json, canonical_number};
+use crate::instant::parse_instant;
+use std::borrow::Cow;
+
+use crate::helpers::{ContextValues, resolve_pointer_for};
+
+/// What each source returned. A source that failed is recorded as failed, with a reason.
+#[derive(Debug, Clone, Default)]
+pub struct Sources {
+    entries: BTreeMap<String, Result<Value, String>>,
+    context: ContextValues,
+    /// The ID of the item these sources were read for, for a selection step `[name=$id]`.
+    item_id: Option<String>,
+    /// Sources whose response is shared by every item of the kind (see `Definition::source_is_shared`).
+    shared: BTreeSet<String>,
+}
+
+impl Sources {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn insert(&mut self, name: &str, value: Value) {
+        self.entries.insert(name.to_owned(), Ok(value));
+    }
+
+    pub fn insert_failure(&mut self, name: &str, reason: &str) {
+        self.entries.insert(name.to_owned(), Err(reason.to_owned()));
+    }
+
+    /// The value of a source that succeeded.
+    pub fn get(&self, name: &str) -> Option<&Value> {
+        self.entries.get(name).and_then(|e| e.as_ref().ok())
+    }
+
+    /// Attach the definition's context values, so a pointer with a selection step by
+    /// `$context.<name>` can be read from these sources.
+    pub fn set_context(&mut self, context: ContextValues) {
+        self.context = context;
+    }
+
+    /// Attach the ID of the item these sources are for, so a pointer with a selection step by
+    /// `$id` can be read from them. Without it such a pointer cannot be read.
+    pub fn set_item_id(&mut self, id: &str) {
+        self.item_id = Some(id.to_owned());
+    }
+
+    /// A pointer with the `$context.<name>` and `$id` of its selection steps filled in. `Err` says
+    /// which has no value.
+    pub fn resolve<'p>(&self, pointer: &'p str) -> Result<Cow<'p, str>, String> {
+        resolve_pointer_for(pointer, &self.context, self.item_id.as_deref())
+    }
+
+    /// Note that `name` is a source every item of the kind shares, so a warning about its failure
+    /// names the source and not this item, and reads the same for every item.
+    pub fn mark_shared(&mut self, name: &str) {
+        self.shared.insert(name.to_owned());
+    }
+
+    /// The context values attached with `set_context`.
+    pub fn context(&self) -> &[(String, Result<String, String>)] {
+        &self.context
+    }
+
+    /// Copy what `other` holds under `name` (a value or a failure) into this set. False when
+    /// `other` has nothing under that name.
+    pub fn copy_entry(&mut self, other: &Sources, name: &str) -> bool {
+        match other.entries.get(name) {
+            Some(entry) => {
+                self.entries.insert(name.to_owned(), entry.clone());
+                true
+            }
+            None => false,
+        }
+    }
+
+    /// Why a source failed, if it did.
+    pub fn failure(&self, name: &str) -> Option<&str> {
+        self.entries
+            .get(name)
+            .and_then(|e| e.as_ref().err())
+            .map(String::as_str)
+    }
+}
+
+/// The result of reading one property, in the form `rollout.yml` uses.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Observed {
+    Known(Value),
+    Absent,
+    Unknown,
+}
+
+/// Read every property that can be read, in definition order.
+///
+/// `context` goes into warnings, for example `badges.firstCapture`. A failed source produces
+/// one warning however many properties use it.
+pub fn observe(
+    definition: &Definition,
+    sources: &Sources,
+    context: &str,
+    warnings: &mut Warnings,
+) -> Vec<(String, Observed)> {
+    let mut warned = BTreeSet::new();
+    definition
+        .properties
+        .iter()
+        .filter(|(_, p)| readable(p))
+        .map(|(name, p)| {
+            (
+                name.clone(),
+                observe_with(p, sources, context, warnings, &mut warned).0,
+            )
+        })
+        .collect()
+}
+
+/// Read one property.
+pub fn observe_property(
+    name: &str,
+    property: &PropertyDef,
+    sources: &Sources,
+    context: &str,
+    warnings: &mut Warnings,
+) -> Observed {
+    let _ = name;
+    observe_with(property, sources, context, warnings, &mut BTreeSet::new()).0
+}
+
+/// As [`observe_property`], and whether the value is the definition's `default`: Roblox returned
+/// nothing for the property (it is absent), and the definition says what that means. A value
+/// Roblox returned, even one equal to the default, is not.
+pub fn observe_property_origin(
+    property: &PropertyDef,
+    sources: &Sources,
+    context: &str,
+    warnings: &mut Warnings,
+) -> (Observed, bool) {
+    observe_with(property, sources, context, warnings, &mut BTreeSet::new())
+}
+
+/// What Roblox has queued a property to become, and when ("A change Roblox applies later" in
+/// `docs/13`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Scheduled {
+    /// The value it is queued to take, in the form `rollout.yml` uses.
+    pub value: Value,
+    /// When it takes effect, as Roblox gave it, if the property says where to read that.
+    pub at: Option<String>,
+}
+
+/// What a property is queued to become: the value at its `scheduled` pointer, with the time at
+/// `scheduled-at`. `None` when the property has no `scheduled` key, when Roblox reports nothing
+/// queued (the field is missing or null, which is how it says so and is no warning), or when what
+/// it reports cannot be read as the property's value (with a warning).
+pub fn observe_scheduled(
+    property: &PropertyDef,
+    sources: &Sources,
+    context: &str,
+    warnings: &mut Warnings,
+) -> Option<Scheduled> {
+    let reference = property.scheduled.as_ref()?;
+    // Read as the property is read, but from where Roblox reports the queued value, which it leaves
+    // out while nothing is queued: a missing field is then nothing queued, and not unknown.
+    let probe = |kind: &PropertyKind, reference: &ReadRef| {
+        let mut probe = property.clone();
+        probe.kind = kind.clone();
+        probe.read = vec![reference.clone()];
+        probe.default = None;
+        probe.omitted_when_unset = true;
+        probe.omitted_at = None;
+        probe.each = None;
+        probe
+    };
+    let value = match observe_property(
+        "scheduled",
+        &probe(&property.kind, reference),
+        sources,
+        context,
+        warnings,
+    ) {
+        Observed::Known(value) if !value.is_null() => value,
+        _ => return None,
+    };
+    let at = property.scheduled_at.as_ref().and_then(|reference| {
+        match observe_property(
+            "scheduled-at",
+            &probe(&PropertyKind::String, reference),
+            sources,
+            context,
+            warnings,
+        ) {
+            Observed::Known(Value::String(text)) => Some(text),
+            _ => None,
+        }
+    });
+    Some(Scheduled { value, at })
+}
+
+fn readable(property: &PropertyDef) -> bool {
+    !property.read.is_empty() || matches!(property.kind, PropertyKind::Flags { .. })
+}
+
+struct Ctx<'a> {
+    sources: &'a Sources,
+    context: &'a str,
+    warnings: &'a mut Warnings,
+    warned: &'a mut BTreeSet<String>,
+}
+
+fn observe_with(
+    property: &PropertyDef,
+    sources: &Sources,
+    context: &str,
+    warnings: &mut Warnings,
+    warned: &mut BTreeSet<String>,
+) -> (Observed, bool) {
+    if !readable(property) {
+        return (Observed::Unknown, false);
+    }
+    // An alternative that yields a value also supersedes earlier warnings. Commit
+    // warning deduplication only when those warnings are actually reported.
+    let mut pending_warnings = Warnings::new();
+    let mut pending_warned = warned.clone();
+    let mut ctx = Ctx {
+        sources,
+        context,
+        warnings: &mut pending_warnings,
+        warned: &mut pending_warned,
+    };
+    let lookup = match &property.kind {
+        PropertyKind::Flags { members } => {
+            read_flags(members, property.omitted_when_unset, &mut ctx)
+        }
+        kind => {
+            let mut any_unknown = false;
+            let mut any_null = false;
+            let mut first_missing: Option<&ReadRef> = None;
+            let mut found = None;
+            for reference in &property.read {
+                match read_ref(kind, reference, &mut ctx) {
+                    Lookup::Known(v) => match apply_each(property, reference, v, &mut ctx) {
+                        Some(v) => {
+                            found = Some(v);
+                            break;
+                        }
+                        None => any_unknown = true,
+                    },
+                    Lookup::Unknown => any_unknown = true,
+                    Lookup::Absent => match presence(reference, &ctx) {
+                        Some(Presence::Missing) => {
+                            first_missing.get_or_insert(reference);
+                        }
+                        Some(_) => any_null = true,
+                        None => {}
+                    },
+                }
+            }
+            match found {
+                Some(v) => Lookup::Known(v),
+                None if any_unknown => Lookup::Unknown,
+                None => match first_missing {
+                    Some(reference)
+                        if !any_null
+                            && !property.omitted_when_unset
+                            && !omitted_here(property, reference, &ctx) =>
+                    {
+                        warn_missing(reference, &mut ctx);
+                        Lookup::Unknown
+                    }
+                    _ => Lookup::Absent,
+                },
+            }
+        }
+    };
+    if !lookup.is_known() {
+        warnings.extend(pending_warnings);
+        *warned = pending_warned;
+    }
+    match lookup {
+        Lookup::Known(v) => (Observed::Known(v), false),
+        Lookup::Unknown => (Observed::Unknown, false),
+        Lookup::Absent => match &property.default {
+            Some(default) => (Observed::Known(default.clone()), true),
+            None => (Observed::Absent, false),
+        },
+    }
+}
+
+/// Whether the pointer form of `omitted-when-unset` says a missing field at `reference` is "not
+/// set": the named field's parent is there, as an object, and the field is missing from it or
+/// null. Anything else that reaches nothing is not enough.
+fn omitted_here(property: &PropertyDef, reference: &ReadRef, ctx: &Ctx<'_>) -> bool {
+    let Some(at) = &property.omitted_at else {
+        return false;
+    };
+    let Some(root) = ctx.sources.get(&reference.source) else {
+        return false;
+    };
+    let Some((parent, field)) = at.rsplit_once('/') else {
+        return false;
+    };
+    let field = field.replace("~1", "/").replace("~0", "~");
+    match root.pointer(parent) {
+        Some(Value::Object(map)) => map.get(&field).is_none_or(Value::is_null),
+        _ => false,
+    }
+}
+
+/// The value of a `json` property with an `each` pointer: what the pointer finds in every value of
+/// the map the property read (every element, for a list). `None`, with a warning, when the read is
+/// neither, or the pointer reaches nothing in one of them.
+fn apply_each(
+    property: &PropertyDef,
+    reference: &ReadRef,
+    value: Value,
+    ctx: &mut Ctx<'_>,
+) -> Option<Value> {
+    let Some(each) = &property.each else {
+        return Some(value);
+    };
+    let mut warn = |pointer: String, expected: &str, found: String| {
+        ctx.warnings.push(Warning {
+            context: ctx.context.to_owned(),
+            pointer,
+            expected: expected.to_owned(),
+            found,
+        });
+    };
+    let find = |inner: &Value| inner.pointer(each).filter(|v| !v.is_null()).cloned();
+    match &value {
+        Value::Object(map) => {
+            let mut out = serde_json::Map::new();
+            for (key, inner) in map {
+                let Some(found) = find(inner) else {
+                    warn(
+                        format!("{}/{}{each}", reference.pointer, escape_key(key)),
+                        "a value at the `each` pointer of every entry",
+                        format!("nothing at `{each}` in the entry `{key}`"),
+                    );
+                    return None;
+                };
+                out.insert(key.clone(), found);
+            }
+            Some(canonical_json(&Value::Object(out)))
+        }
+        Value::Array(items) => {
+            let mut out = Vec::new();
+            for (index, inner) in items.iter().enumerate() {
+                let Some(found) = find(inner) else {
+                    warn(
+                        format!("{}/{index}{each}", reference.pointer),
+                        "a value at the `each` pointer of every element",
+                        format!("nothing at `{each}` in element {index}"),
+                    );
+                    return None;
+                };
+                out.push(found);
+            }
+            Some(Value::Array(out))
+        }
+        other => {
+            warn(
+                reference.pointer.clone(),
+                "a map or a list, to read `each` entry from",
+                crate::definition::describe(other),
+            );
+            None
+        }
+    }
+}
+
+/// A map key as a pointer segment.
+fn escape_key(key: &str) -> String {
+    key.replace('~', "~0").replace('/', "~1")
+}
+
+fn read_flags(
+    members: &[(String, ReadRef)],
+    omitted_when_unset: bool,
+    ctx: &mut Ctx<'_>,
+) -> Lookup<Value> {
+    let mut on = Vec::new();
+    let mut unknown = false;
+    for (name, reference) in members {
+        match read_ref(&PropertyKind::Boolean, reference, ctx) {
+            Lookup::Known(Value::Bool(true)) => on.push(name.clone()),
+            Lookup::Unknown => unknown = true,
+            Lookup::Absent => {
+                if !omitted_when_unset && presence(reference, ctx) == Some(Presence::Missing) {
+                    warn_missing(reference, ctx);
+                    unknown = true;
+                }
+            }
+            Lookup::Known(_) => {}
+        }
+    }
+    if unknown {
+        return Lookup::Unknown;
+    }
+    on.sort();
+    Lookup::Known(Value::Array(on.into_iter().map(Value::String).collect()))
+}
+
+fn read_ref(kind: &PropertyKind, reference: &ReadRef, ctx: &mut Ctx<'_>) -> Lookup<Value> {
+    match ctx.sources.get(&reference.source) {
+        Some(root) => {
+            let pointer = match ctx.sources.resolve(&reference.pointer) {
+                Ok(pointer) => pointer,
+                Err(reason) => {
+                    if ctx.warned.insert(reason.clone()) {
+                        ctx.warnings.push(Warning {
+                            context: ctx.context.to_owned(),
+                            pointer: reference.pointer.clone(),
+                            expected: "a context value that could be read".to_owned(),
+                            found: reason,
+                        });
+                    }
+                    return Lookup::Unknown;
+                }
+            };
+            let mut reader = Reader::new(root, ctx.context, ctx.warnings);
+            let lookup = read_typed(kind, &mut reader, &pointer);
+            if matches!(kind, PropertyKind::Time)
+                && let Lookup::Known(Value::String(text)) = &lookup
+                && parse_instant(text).is_none()
+            {
+                ctx.warnings.push(Warning {
+                    context: ctx.context.to_owned(),
+                    pointer: pointer.to_string(),
+                    expected: "an RFC 3339 date and time".to_owned(),
+                    found: format!("string \"{}\"", clip(text)),
+                });
+                return Lookup::Unknown;
+            }
+            lookup
+        }
+        None => {
+            if let Some(reason) = ctx.sources.failure(&reference.source) {
+                if ctx.warned.insert(reference.source.clone()) {
+                    let context = if ctx.sources.shared.contains(&reference.source) {
+                        format!("read {}", reference.source)
+                    } else {
+                        ctx.context.to_owned()
+                    };
+                    ctx.warnings.push(Warning {
+                        context,
+                        pointer: format!("{}:", reference.source),
+                        expected: "a successful read".to_owned(),
+                        found: reason.to_owned(),
+                    });
+                }
+                Lookup::Unknown
+            } else {
+                Lookup::Absent
+            }
+        }
+    }
+}
+
+/// What is at a reference, or `None` when its source is not there (it failed, or was not asked).
+fn presence(reference: &ReadRef, ctx: &Ctx<'_>) -> Option<Presence> {
+    let root = ctx.sources.get(&reference.source)?;
+    let pointer = ctx.sources.resolve(&reference.pointer).ok()?;
+    let mut scratch = Warnings::new();
+    let reader = Reader::new(root, ctx.context, &mut scratch);
+    Some(reader.presence(&pointer))
+}
+
+fn warn_missing(reference: &ReadRef, ctx: &mut Ctx<'_>) {
+    ctx.warnings.push(Warning {
+        context: ctx.context.to_owned(),
+        pointer: reference.pointer.clone(),
+        expected: "the field to be in the response".to_owned(),
+        found: "no such field".to_owned(),
+    });
+}
+
+fn read_typed(kind: &PropertyKind, reader: &mut Reader<'_, '_>, pointer: &str) -> Lookup<Value> {
+    match kind {
+        PropertyKind::String | PropertyKind::Time => reader.string(pointer).map(Value::String),
+        PropertyKind::Json => reader.value(pointer).map(canonical_json),
+        PropertyKind::File { .. } => reader.id(pointer).map(Value::String),
+        PropertyKind::Integer => reader.integer(pointer).map(Value::from),
+        PropertyKind::Number => match reader.number(pointer) {
+            Lookup::Known(f) => match canonical_number(f) {
+                Some(v) => Lookup::Known(v),
+                None => Lookup::Unknown,
+            },
+            Lookup::Absent => Lookup::Absent,
+            Lookup::Unknown => Lookup::Unknown,
+        },
+        PropertyKind::Boolean => reader.boolean(pointer).map(Value::Bool),
+        PropertyKind::Enum { values } => {
+            match reader.value(pointer) {
+                Lookup::Known(Value::String(text)) => {
+                    let text = text.trim();
+                    if let Some(v) = values.iter().find(|v| v.wire.eq_ignore_ascii_case(text)) {
+                        return Lookup::Known(Value::String(v.name.clone()));
+                    }
+                }
+                Lookup::Known(_) => {}
+                Lookup::Absent => return Lookup::Absent,
+                Lookup::Unknown => return Lookup::Unknown,
+            }
+            let variants: Vec<Variant<'_>> = values
+                .iter()
+                .map(|v| Variant {
+                    name: &v.name,
+                    number: v.number,
+                })
+                .collect();
+            reader.enumeration(pointer, &variants).map(Value::String)
+        }
+        // Flags are read member by member, never through this function.
+        PropertyKind::Flags { .. } => Lookup::Unknown,
+        // A sealed value has no read: Roblox never returns it.
+        PropertyKind::Sealed { .. } => Lookup::Unknown,
+    }
+}
+
+/// The start of a long text, so a warning stays short.
+fn clip(text: &str) -> String {
+    let short: String = text.chars().take(60).collect();
+    if short.len() < text.len() {
+        format!("{short}...")
+    } else {
+        short
+    }
+}

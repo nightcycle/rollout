@@ -1,0 +1,80 @@
+# A game pass sold in the experience.
+# The format is documented in docs/13-resource-definitions.md.
+kind: pass
+section: passes
+parent: experience
+
+label:
+  from: main:/name
+
+list:
+  op: GET apis/game-passes/v1/universes/{universeId}/game-passes/creator
+  params: { universeId: $experience.id }
+  items: /gamePasses
+  id: /gamePassId
+  page: { param: pageToken, next: /nextPageToken }
+
+read:
+  main:
+    op: GET apis/game-passes/v1/universes/{universeId}/game-passes/{gamePassId}/creator
+    params: { universeId: $experience.id, gamePassId: $id }
+
+create:
+  op: POST apis/game-passes/v1/universes/{universeId}/game-passes
+  params: { universeId: $experience.id }
+  body: multipart
+  id: /gamePassId
+
+update:
+  main:
+    op: PATCH apis/game-passes/v1/universes/{universeId}/game-passes/{gamePassId}
+    params: { universeId: $experience.id, gamePassId: $id }
+    body: multipart
+
+# Removal takes the pass off sale; Roblox cannot delete a pass.
+remove: { set: { forSale: false } }
+
+properties:
+  name:
+    verified: verified
+    type: string
+    read: main:/name
+    write: [create:/name, main:/name]
+  description:
+    verified: verified
+    type: string
+    read: main:/description
+    write: [create:/description, main:/description]
+    default: ""
+  forSale:
+    verified: verified
+    type: boolean
+    read: main:/isForSale
+    write: [create:/isForSale, main:/isForSale]
+  price:
+    verified: verified
+    type: integer
+    read: main:/priceInformation/defaultPriceInRobux
+    write: [create:/price, main:/price]
+  regionalPricing:
+    type: boolean
+    read: main:/isManagedPricingEnabled
+    write: [create:/isManagedPricingEnabled, main:/isManagedPricingEnabled]
+  trial:
+    type: boolean
+    read: main:/isTrialEnabled
+    write: [create:/isTrialEnabled, main:/isTrialEnabled]
+  icon:
+    verified: verified
+    type: file
+    read: main:/iconAssetId
+    write: [create:/imageFile, main:/imageFile]
+    extension: png
+    import:
+      - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
+        params: { assetId: $value }
+        location: /location
+      - op: GET thumbnails/v1/game-passes
+        params: { gamePassIds: $id, size: 150x150, format: Png }
+        location: /data/0/imageUrl
+        lossy: true

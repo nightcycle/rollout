@@ -1,0 +1,28 @@
+rollout-patch:
+  reason: >-
+    The document's words require the condition's operator, threshold and evaluationMode
+    on create, but its schema does not mark them required.
+    AnalyticsAlertControlPlane.Models.AlertConditionInput says:
+    "On create, `operator`, `threshold`, and `evaluationMode` are all required."
+    It also says: "On update (PATCH), the entire `condition` object is optional; when included, any
+    sub-field can be omitted to keep its current value."
+    This corrects the create request from the document itself, not from a live call.
+
+operations:
+  "POST apis/analytics-alert-control-plane/v1/resource/{resourceType}/id/{resourceId}/alerts":
+    requestBody:
+      content:
+        application/json:
+          schema: &alert-create-schema
+            $ref: null
+            allOf:
+              - $ref: "#/components/schemas/AnalyticsAlertControlPlane.Models.CreateAlertConfigRequest"
+              - type: object
+                properties:
+                  condition:
+                    type: object
+                    required: [operator, threshold, evaluationMode]
+        text/json:
+          schema: *alert-create-schema
+        application/*+json:
+          schema: *alert-create-schema

@@ -1,0 +1,128 @@
+//! Resource definitions: which operations read and write each property.
+//!
+//! See `docs/13-resource-definitions.md`. This crate parses definitions, checks them against
+//! the spec, reads properties out of JSON that someone else fetched, and compares desired
+//! values with what was read. It makes no network calls.
+
+mod builtin;
+mod contract;
+mod definition;
+mod desired;
+mod helpers;
+mod instant;
+mod observe;
+mod plan;
+mod required;
+mod writes;
+
+pub use builtin::{builtin, builtin_definition, builtin_with_patches};
+pub use contract::{ContractProblem, validate};
+pub use definition::{
+    Definition, DefinitionError, EnumValue, FixedLabel, Grade, ImportSource, LabelRule, ListDef,
+    PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, SourceDef, Verified,
+    list_filters_resolve, list_item_matches,
+};
+pub use desired::{
+    Difference, add_only_extra, compare, is_variable_name, normalize_desired, sealed_variable,
+};
+pub use helpers::{
+    ContextValues, FreshValue, ParamContext, context_sources, importing_uses_context,
+    labelling_uses_context, listing_uses_context, read_failure, reading_uses_context, reads_item,
+    resolve_context, resolve_params, resolve_pointer, resolve_pointer_for, sources_needed,
+    suggest_label, to_label, writing_uses_context,
+};
+pub use observe::{
+    Observed, Scheduled, Sources, observe, observe_property, observe_property_origin,
+    observe_scheduled,
+};
+pub use plan::{
+    FilePart, ThenCall, ThenField, WaitCall, WriteBody, WriteCall, create_carries_nothing,
+    finish_then, fresh_reads, plan_create, plan_order, plan_remove, plan_update,
+    plan_update_target, reported_failure, sent_with, then_reads, update_targets, wire_value,
+    written_together,
+};
+pub use required::{MissingField, missing_required};
+pub use writes::{
+    BodyKind, FixedValue, OrderDef, RemoveDef, TargetDef, ThenDef, WaitDef, WriteRef,
+};
+
+#[cfg(test)]
+mod add_only_tests;
+#[cfg(test)]
+mod asset_tests;
+#[cfg(test)]
+mod builtin_tests;
+#[cfg(test)]
+mod context_tests;
+#[cfg(test)]
+mod doubt_tests;
+#[cfg(test)]
+mod each_tests;
+#[cfg(test)]
+mod example_label_tests;
+#[cfg(test)]
+mod filter_element_tests;
+#[cfg(test)]
+mod forgiveness_sweep_tests;
+#[cfg(test)]
+mod id_selection_tests;
+#[cfg(test)]
+mod idempotency_tests;
+#[cfg(test)]
+mod json_tests;
+#[cfg(test)]
+mod list_body_tests;
+#[cfg(test)]
+mod omitted_at_tests;
+#[cfg(test)]
+mod order_tests;
+#[cfg(test)]
+mod required_tests;
+#[cfg(test)]
+mod scheduled_tests;
+#[cfg(test)]
+mod sealed_tests;
+#[cfg(test)]
+mod spending_tests;
+#[cfg(test)]
+mod tests;
+
+#[cfg(test)]
+mod config_tests;
+#[cfg(test)]
+mod value_body_tests;
+#[cfg(test)]
+mod words_tests;
+#[cfg(test)]
+mod write_tests;
+
+#[cfg(test)]
+mod kinds_ads_tests;
+#[cfg(test)]
+mod kinds_asset_metadata_tests;
+#[cfg(test)]
+mod kinds_asset_tests;
+#[cfg(test)]
+mod kinds_config_tests;
+#[cfg(test)]
+mod kinds_dashboard_tests;
+#[cfg(test)]
+mod kinds_events_tests;
+#[cfg(test)]
+mod kinds_group_event_tests;
+#[cfg(test)]
+mod kinds_icon_tests;
+#[cfg(test)]
+mod kinds_l10n_tests;
+#[cfg(test)]
+mod kinds_media_tests;
+#[cfg(test)]
+mod kinds_ops_tests;
+#[cfg(test)]
+mod kinds_plugin_tests;
+#[cfg(test)]
+mod kinds_report_fields_tests;
+#[cfg(test)]
+mod kinds_translator_tests;
+#[cfg(test)]
+mod new_kinds_tests;

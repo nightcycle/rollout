@@ -1,0 +1,100 @@
+//! Loads a project, plans changes against live values, and imports.
+//!
+//! See `docs/02-architecture.md` and `docs/07-project-and-cli.md`.
+
+pub mod apply;
+pub mod companions;
+pub mod doctor;
+mod idempotency;
+pub mod import;
+pub mod plan;
+pub mod project;
+pub mod reader;
+pub mod seal;
+
+#[cfg(test)]
+mod ad_tests;
+#[cfg(test)]
+mod add_only_tests;
+#[cfg(test)]
+mod asset_tests;
+#[cfg(test)]
+mod config_tests;
+#[cfg(test)]
+mod context_tests;
+#[cfg(test)]
+mod cookie_fallback_tests;
+#[cfg(test)]
+mod dashboard_tests;
+#[cfg(test)]
+mod group_event_tests;
+#[cfg(test)]
+mod icon_tests;
+#[cfg(test)]
+mod idempotency_tests;
+#[cfg(test)]
+mod json_map_tests;
+#[cfg(test)]
+mod l10n_tests;
+#[cfg(test)]
+mod late_renewal_tests;
+#[cfg(test)]
+mod lease_tests;
+#[cfg(test)]
+mod list_failed_tests;
+#[cfg(test)]
+mod order_tests;
+#[cfg(test)]
+mod people_plugin_tests;
+#[cfg(test)]
+mod report_fields_tests;
+#[cfg(test)]
+mod required_tests;
+#[cfg(test)]
+mod review_tests;
+#[cfg(test)]
+mod scheduled_tests;
+#[cfg(test)]
+mod secret_tests;
+#[cfg(test)]
+mod shared_source_tests;
+#[cfg(test)]
+mod spending_tests;
+#[cfg(test)]
+mod testing;
+#[cfg(test)]
+mod value_body_tests;
+#[cfg(test)]
+mod words_tests;
+
+pub use apply::{
+    ApplyInput, ApplyOptions, ApplyReport, NOT_PROTECTED_MESSAGE, OrderOutcome, OrderResult,
+    Outcome, ResourceResult, STALE_PLAN_MESSAGE, apply, apply_plan, apply_plan_with, apply_with,
+    show_value,
+};
+pub use companions::{Origin, SentWith, sent_along, sent_values};
+pub use doctor::{
+    AuthNeed, Check, CookieProperty, CookieWrite, CredentialReport, DoctorReport, OperationUse,
+    check_credentials, cookie_properties, cookie_writes, operations_used, properties_set,
+    scopes_needed, write_operations_for, write_operations_used,
+};
+pub use import::{
+    Binding, ImportInput, ImportOptions, ImportResult, ImportedFile, SkippedImport, apply_to_state,
+    import, import_in_project, merge_into_sections, merge_into_sections_for,
+};
+pub use plan::{
+    Action, LiveFile, LockSeen, MoneyChange, Note, OrderPlan, Plan, PlanInput, PlannedUpload,
+    PropertyChange, ResourcePlan, Skipped, file_sha256, money_changes, plan, plan_for_apply,
+    plan_guarded, plan_with, see_lock, spends_money,
+};
+pub use project::{
+    AuthMode, Environment, Head, Project, ProjectError, current_branch, get_path, git_head,
+    glob_match, leaves, leaves_for, merge, remove_path, select_environment,
+    select_environment_for_head, set_path,
+};
+pub use reader::{
+    ContextCache, ContextRead, EngineError, ItemRead, ListRead, LiveItem, ReadContext,
+    SharedSources, list_items, list_items_whole, list_read, read_context, read_context_full,
+    read_fresh, read_sources, read_sources_status,
+};
+pub use seal::{SealError, Sealing, Secret, seal};

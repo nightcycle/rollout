@@ -1,0 +1,85 @@
+# Architecture
+
+Everything in this file is **Proposed** unless marked otherwise.
+
+## Layers
+
+```
+            rollout.yml            patches/*.yml
+                 │                      │
+                 ▼                      ▼
+┌──────────┐  ┌───────────────┐  ┌──────────────┐
+│   CLI    │─▶│    Engine     │─▶│  Resources   │   which operations read and
+└──────────┘  │ plan / apply  │  │ definitions  │   write each property
+              │    import     │  └──────┬───────┘
+              └──────┬────────┘         │
+                     │                  ▼
+                     │           ┌──────────────┐
+                     │           │    Client    │   calls any operation
+                     │           └──────┬───────┘
+                     ▼                  ▼
+              ┌──────────────┐   ┌──────────────┐
+              │    State     │   │     Spec     │   Roblox's document
+              │ (data store) │   │  + overlays  │   plus patches
+              └──────────────┘   └──────────────┘
+```
+
+Each layer only knows the one below it. The engine never builds a URL, and the client never knows what a badge is.
+
+## Crates
+
+One Cargo workspace. The repository currently holds a single `rollout` package (Rust, edition 2024); milestone M0 splits it into these crates.
+
+| Crate | Job |
+|---|---|
+| `rollout-spec` | Loads the spec, applies overlays, indexes operations, and diffs two specs. |
+| `rollout-lenient` | Reads JSON one property at a time, with warnings instead of failures. Also decodes error bodies of unknown shape. |
+| `rollout-http` | Sends one request: rate limits, retries, the CSRF handshake, and secret redaction. Knows nothing about the spec. |
+| `rollout-client` | Calls an operation by ID with JSON parameters. Chooses the transport and the credential, builds the request, and hands it to `rollout-http`. Later: uploads and long-running operations. |
+| `rollout-resources` | Loads resource definitions and turns a resource into reads and writes. |
+| `rollout-state` | The state format and its backends: a Roblox data store, and a local file for tests. |
+| `rollout-engine` | Loads a project, builds the plan, applies it, and imports. |
+| `rollout` | The command-line binary. |
+| `xtask` | Developer tools: the coverage table generator, the spec diff used by the watcher, and the live probe runner. |
+
+## Where the forgiveness lives
+
+Mantle deserialized every response into a Rust struct. One missing field failed the whole call. rollout avoids that at three points:
+
+1. **`rollout-client` returns `serde_json::Value`.** There are no response structs at the API boundary.
+2. **`rollout-resources` extracts properties one at a time.** A missing or mistyped field makes that one property unknown and records a warning.
+3. **`rollout-engine` treats unknown as "do not touch".** A property whose live value is unknown is left out of the plan and reported.
+
+The detailed rules are in [04-api-client.md](04-api-client.md).
+
+## Error policy
+
+- Library crates return typed errors built with `thiserror`. Each error names the operation, the HTTP status and a short excerpt of the body.
+- No `unwrap`, `expect` or `panic!` outside tests. Clippy lints enforce it in CI. Mantle's open issues #88 and #106 were both about string errors and panics.
+- The binary turns errors into messages and exit codes. Exit code 0 means nothing failed, 1 means something failed, and 2 means the plan found changes, or a create an earlier run started that a person must settle, when run with `--detailed-exitcode`. `rollout apply` exits 1 while such a create is unsettled.
+
+## How a command flows
+
+### `rollout plan`
+
+1. Load `rollout.yml` and pick the environment.
+2. Load the spec and apply overlays.
+3. Load resource definitions and apply their overlays.
+4. Read state from the experience's data store.
+5. For each resource in the project, read its live values through the client.
+6. Compare the project's values with the live values, property by property.
+7. Print the differences. Mark each step that needs a cookie and each property that was skipped as unknown.
+
+### `rollout apply`
+
+Runs the plan, takes the state lock, executes the writes in dependency order, and saves state after every resource whose state changed: a new ID, an upload's identity, or a removal. A write that changes nothing in state saves nothing. A failed write stops that resource and everything that depends on it; unrelated resources continue.
+
+### `rollout import`
+
+Reads every resource of an existing experience, writes the values into `rollout.yml`, downloads files, and records the bindings in state. See [05-resources.md](05-resources.md).
+
+## Dependencies
+
+- `reqwest` for HTTP, `tokio` for async, `serde_json` and `serde_yaml` for data, `clap` for the CLI, `thiserror` for errors.
+- No AWS crates. Mantle's remote state pulled in `rusoto`, which is no longer maintained.
+- Versions are chosen at scaffold time, not here.

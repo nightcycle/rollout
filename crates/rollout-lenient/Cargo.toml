@@ -1,0 +1,14 @@
+[package]
+name = "rollout-lenient"
+description = "Forgiving reads of JSON values: one property at a time, with warnings instead of failures."
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+
+[lints]
+workspace = true

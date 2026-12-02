@@ -1,0 +1,18 @@
+rollout-patch:
+  reason: >-
+    The document's words require displayName, description and assetType on create,
+    but its schema does not mark them required. AssetsUploadApi.Asset describes
+    displayName as "Display name of the asset. Required for [Create Asset](#Assets_CreateAsset).",
+    description as "The description of the asset. Limit to 1000 characters. Required for [Create Asset](#Assets_CreateAsset).",
+    and assetType as "The asset type. Required for [Create Asset](#Assets_CreateAsset)."
+    This corrects the create request from the document itself, not from a live call.
+
+operations:
+  "POST apis/assets/v1/assets":
+    requestBody:
+      content:
+        multipart/form-data:
+          schema:
+            properties:
+              request:
+                required: [displayName, description, assetType]

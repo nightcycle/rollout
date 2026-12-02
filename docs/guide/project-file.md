@@ -1,0 +1,331 @@
+# The project file
+
+`rollout.yml` describes the experience you want. This page is the reference for what rollout reads from it today. [Getting started](getting-started.md) shows one in use.
+
+A project folder looks like this. Only `rollout.yml` is required.
+
+```
+my-game/
+├── rollout.yml       the project file
+├── assets/           files that rollout.yml points at (import puts them here)
+├── patches/          your own fixes for Roblox API changes (optional)
+├── .rollout/state/   local state, if `state: local` is set; one folder per environment
+└── .env              credentials; never commit this
+```
+
+## The shape of the file
+
+```yaml
+environments:
+  staging:
+    universe: 6789012345
+    branches: [dev, dev/*]
+  production:
+    universe: 5678901234
+    branches: [main]
+    overrides:
+      experience:
+        visibility: public
+
+auth: key-only        # optional
+state: datastore      # optional, and the default; local keeps state in .rollout/state/
+
+experience:
+  visibility: private
+  devices: [desktop, mobile, tablet]
+
+places:
+  start:
+    name: Harbor Run
+    file: build/harbor-run.rbxl
+
+passes:
+  vip:
+    name: VIP
+    price: 499
+    icon: passes/vip.png
+```
+
+The top-level keys are `environments`, `auth`, `state`, and one key for each **section** (`experience`, `places`, `passes` and so on). The file is read as YAML. `environments` is required.
+
+A top-level key that is not `environments`, `auth`, `state` or a known section is an error when you run `plan` or `apply`: `unknown section; known sections: ...`.
+
+## Environments
+
+An **environment** is one target experience. Each has a name you choose and:
+
+| Key | Meaning |
+|---|---|
+| `universe` | Required. The experience's universe ID, as a number or a string of digits. |
+| `branches` | Optional. A list of git branch patterns. |
+| `overrides` | Optional. Values that replace the base project's for this environment. |
+
+Any other key inside an environment is an error.
+
+rollout does not create experiences. Create the experience on Roblox, then name its universe ID here. The staging and production environments above are two separate experiences managed from one file.
+
+### How an environment is chosen
+
+| Command | How it picks |
+|---|---|
+| `plan`, `apply`, `doctor` | `--env <name>` if given. Otherwise the first environment, in file order, with a `branches` pattern that matches the current git branch. |
+| `import`, `outputs`, `state ...` | `--env <name>` is required. These never use the branch. |
+
+A branch pattern matches the whole branch name. `*` matches any run of characters, including `/` and nothing. `?` matches exactly one character. Everything else matches itself. So `dev/*` matches `dev/login/fix`, and `main` does not match `main2`.
+
+When the branch is known and no environment matches it, `plan` and `apply` print ``No environment deploys from branch `x` (environments: production, staging). Nothing to do. Pass --env to choose one.`` and exit 0. When the branch cannot be known, they exit 1 with an error that says to pass `--env`: the folder is not in a git repository (or git cannot be run), or git is on a detached HEAD, as in many CI checkouts. In scripts, always pass `--env`.
+
+Branch detection runs git in the project folder. `--env` naming an environment that is not in the file is an error that lists the known ones.
+
+### Overrides
+
+`overrides` has the same shape as the sections. It is merged into the base project for that environment only:
+
+- Where both sides are maps, they merge key by key.
+- A value in `overrides` replaces the base value.
+- Lists are replaced, not joined.
+- `null` removes the key from that environment.
+- A label that exists only in `overrides` is added in that environment.
+
+```yaml
+overrides:
+  experience:
+    visibility: public
+    socialLinks:
+      discord: null
+```
+
+Removing a label with `null` has the same effect as deleting it from the file: if it is in state, the plan shows a removal (see below).
+
+#### Importing a second environment
+
+`rollout import --env <name>` into a project that already describes another environment does not change the shared sections. It works out what the project already says for that environment (the shared sections with its overrides applied, as `plan` sees them), compares each property it read, and writes only what differs into `environments.<name>.overrides`, at the same section, label and property. Equal values, including a map with its keys in another order or `1` and `1.0`, write nothing. A resource that exists on that experience and not in the shared sections is written into the overrides whole. A resource the shared sections have and the experience lacks is left alone: the next plan for that environment offers to create it. A value already in the overrides that no longer matches Roblox is replaced with the live one. Afterwards `rollout plan --env <name>` reports no changes for what was imported, and the plan for every other environment is what it was. The first import into an empty folder, or into a project with one environment, writes the shared sections as before.
+
+## `auth`
+
+```yaml
+auth: key-only
+```
+
+`allow-cookie` is the default. `key-only` stops rollout from ever sending a cookie, even if one is set. A property that needs a cookie to read is skipped in `plan`; a change that needs one only to write stays in the plan with an `apply will skip this` note. Apply skips that call with the reason, and `rollout doctor` reports that the project needs a cookie. See [Authentication](authentication.md).
+
+## `state`
+
+```yaml
+state: local
+```
+
+`datastore` is the default, and leaving out `state` means it. It keeps each environment's state in its `universe`, in the data store named `rollout`, under the entries `state` and `lock`, and does not read or write the local state folder. `local` keeps state in `.rollout/state/<env>/` instead. No other setting is accepted. This is a top-level setting for all environments, not a resource section or an environment override. `rollout init` writes `state: datastore`, with a comment that names `state: local`. The project `rollout import` makes in an empty folder has no `state` key, so it keeps its state in the data store too; to keep it in the folder from the start, make `rollout.yml` first with `state: local` in it (`rollout init` writes one to edit), then import.
+
+**The data store backend was checked against Roblox on 2026-12-01.** More than a hundred saves, applies started at the same moment, a dead run's lock, a rollback and a restore; see [State](state.md#where-it-is-kept). No command warns about it. Two and three applies started at the same moment were tried: one applied each time and the others were refused before sending anything. Roblox keeps about one entry revision per hour, so `state history` and `rollback` reach back by the hour, not by each save. Each machine or CI run needs `ROLLOUT_API_KEY` with read and write on the experience's data stores, including for `outputs` and the `state` commands; with no key, or when Roblox refuses it for the data store, the error says to grant the key that access or to add `state: local`. `rollout doctor` lists the required data store scopes from the spec and reads the state entry with the key. With `state: local`, the state commands continue to work without credentials or requests.
+
+**A project that has state in its folder is not moved.** Local state used to be the default. When `state` is left out, `.rollout/state/<env>/` holds state for the environment in use, and the data store holds none, a command that reads state stops before it reads any of Roblox's resources, exits 1, and says to add `state: local` to keep the state where it is, or to run `rollout state push --env <env>` to move it. See [State](state.md#a-project-that-has-state-in-its-folder).
+
+Changing the setting does not move existing state. Run `rollout state push --env production` to copy the local snapshot to the data store, then leave out `state` or select `datastore`. Run `rollout state pull --env production` to copy back, then select `local`: leaving it out would mean the data store. Both commands accept `--project <dir>`, always need the API key, and use those directions whatever the setting says. They refuse an empty source or an occupied destination. `--force` allows replacing the destination as a new revision, still under its lock and version check. The source is kept. See [State](state.md) for the workflow and limits.
+
+## Sections and properties
+
+Each section holds one kind of resource. There are twenty-seven built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip in the sandbox on 2026-12-01 as `verified`; the rest remain `documented` or `probed`.
+
+There are two shapes of section.
+
+**`experience`** is one experience, with no labels. Its properties go straight under the key:
+
+```yaml
+experience:
+  visibility: public
+  privateServers:
+    price: 0
+  socialLinks:
+    discord:
+      title: Join the Discord
+      uri: https://discord.gg/example
+```
+
+A property written in the tables as `socialLinks.discord.title` is nested maps in the file, as above.
+
+**Every other section** is a map from label to properties:
+
+```yaml
+passes:
+  vip:
+    name: VIP
+    price: 499
+```
+
+Rules that apply everywhere:
+
+- **What you do not write is not managed.** A property missing from the file is left as it is on Roblox. Plan does not compare it and apply does not change it.
+- **Unknown properties are errors**, with a suggestion where one is close: `error: passes.vip.pric: unknown property; did you mean `price`?`. This is checked before reading the managed resources; data store state may already have been read.
+- **Properties with ❌ in the Write column cannot be set.** The experience's `name` and `description` are examples. Setting one is an error that says so, with its location: `rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from rollout.yml`.
+- **Values have types.** `price: abc` is an error, with its location, before reading the managed resources. Enums take the names in the definition (`visibility: public`), not Roblox's raw values. A `flags` property, such as `devices`, takes a list of the members that are on, and a member the list leaves out is off. A `json` property takes a whole, non-null YAML value, such as an event's categories or a config's entries; nested nulls are allowed. A change sends the whole value, and its field names are Roblox's own. See the [resource reference](reference.md) for what each property accepts.
+- **There are no pass-through fields.** A key named `extra` under a resource is an error, like any unknown property: `passes.vip.extra: rollout has no pass-through fields. To use a field rollout does not know, add it as a property in a patch file under patches/ (see docs/guide/when-roblox-changes.md).` See [When Roblox changes](when-roblox-changes.md).
+- **A property with a 🍪** needs the cookie. See [Authentication](authentication.md).
+
+## File properties and paths
+
+A `file` property, such as a place's `file` or a pass's `icon`, is a path to a file on disk. Paths are relative to the project folder (the folder holding `rollout.yml`, or `--project`).
+
+```yaml
+places:
+  start:
+    file: build/harbor-run.rbxl
+passes:
+  vip:
+    icon: passes/vip.png
+```
+
+rollout keeps a hash of each file it has uploaded or imported, in state. In a plan, a file shows as a change when:
+
+- it has never been uploaded by rollout (`not uploaded by rollout yet`);
+- its contents changed since (`the local file changed`);
+- Roblox now holds a different upload from the one rollout recorded (`changed on Roblox since the last apply`).
+
+A file that does not exist on disk stops the whole plan with an error that names the resource and property.
+
+`rollout import` writes downloaded files to `assets/<section>/<label>/<property>.<extension>`, for example `assets/passes/vip/icon.png`. It does not overwrite a file already at that path unless you pass `--overwrite-files`, and `--no-files` skips downloads. Place files are only uploaded by `apply --publish`.
+
+When the project already describes another environment, `rollout import` keeps each environment's files apart: it writes them to `assets/<environment>/<section>/<label>/<property>.<extension>`, for example `assets/staging/passes/vip/icon.png`, and the environment's `overrides` point at them. A downloaded file that is byte for byte the one the project already names for that property is not kept twice: there is no copy and no override, and the environment's state records the existing path. See [Importing a second environment](#importing-a-second-environment).
+
+## Labels
+
+A **label** is the key under a section: `vip` in `passes.vip`. The plan and the apply report call the resource `passes.vip`, and `rollout outputs` gives your game scripts the Roblox ID under that name.
+
+For most kinds, rollout finds a resource by state, which records the ID each label stands for, rather than by its name on Roblox. That has consequences:
+
+- **A label in your file that state does not know is planned as a create**, unless required fields are missing or rollout cannot create that kind (see below). Even if a pass with that name already exists on Roblox, rollout does not adopt it by name. To adopt an existing resource, run `rollout import`, which writes both the file and the state, or `rollout state bind passes.vip <id> --env <name>` for a known ID. Assets cannot be listed: bind an existing asset explicitly.
+- **Renaming a label is a remove plus a create.** If you change `vip` to `vipPass`, plan shows `- passes.vip (remove)` and `+ passes.vipPass (create)`. Apply would take the old pass off sale and make a second one. To rename a label without that, run `rollout state mv passes.vip passes.vipPass --env <name>` and rename it in the file too; see [State](state.md).
+- **Choose labels that are valid names in Luau**, such as `vip` or `fiftyCoins`. Import makes labels in lower camel case from the Roblox name. A label with other characters works, but is awkward in the module that `rollout outputs --format luau` writes.
+
+Some kinds use the label itself as the Roblox ID (`id: label` in their definitions): a config repository under `configs`, a language under `languages`, a translation under `translations`, and the users, groups and group roles who may translate, under `translators`, `translatorGroups` and `translatorGroupRoles`. Use the repository's exact name, such as `InExperienceConfig`, the language code, such as `es`, or the numeric ID of the user, group or role, such as `156`. These are Roblox names, not labels you can freely rename. rollout finds them by that name, whatever state holds: a language, a locale, a translation or a translator is looked up in its filtered list, and a config is read by its repository name, with a 404 planning its first publish. `rollout import` reads a config repository you have named in the file. `rollout state bind` accepts only the label itself as the ID for these kinds, and `rollout state mv` refuses them. Because the label is the ID, a label that cannot be one (`alice` under `translators`, which takes a numeric ID) is shown in the plan as a skip with the reason, and nothing is planned for it.
+
+```yaml
+languages:
+  es: {}
+translations:
+  es:
+    name: Carrera del Puerto
+    description: Corre por el puerto.
+```
+
+The translation's code must be a language the experience supports. The source language belongs to the experience itself: set `experience.sourceLanguage`, and use the start place's `name` and `description` for its text. Do not put the source language under `languages` or `translations`. Both lists exclude it, so naming it there would plan a create on every run. A language brings its locales with it: adding Spanish made Roblox list `es_es` and `es_mx` as its locales, and Roblox refused to add a locale on its own (seen live on 2026-12-01), so rollout manages languages and not locales. Import preserves language codes exactly. State still records these items when imported, created or first updated, so removing a recorded item from the file is noticed.
+
+## Configs and thumbnails
+
+A config change overwrites a draft and then publishes it immediately. For an update, set all three writable values: `entries`, `conditionalRules.rules` and `conditionalRules.rulesOrder`. They are written together even when only one changes. If a companion is missing from the project or unreadable, apply skips the change so the overwrite cannot clear an unmanaged value. First publish, an entry change and its removal were seen live in the sandbox on 2026-12-01. Roblox returned null for no conditional rules; rollout treats that as empty rules and order.
+
+**Roblox refused the per-language upload, alt text, order and delete calls for thumbnails live on 2026-12-01,** and the documented upload with no language returned an ID the thumbnail list does not use. So rollout does not offer these writes: thumbnails are read and imported only. A label under `thumbnails` that is not bound is a skip that says `rollout cannot create a thumbnail`, not a create that would fail; setting `image` or `altText` is an error that says rollout cannot write the property; and removing a bound label forgets it and says Roblox still has the thumbnail. Roblox also refused the source-language upload for `experience.icon`, and no other documented call sets it, so the icon is read and imported only too. A project can put a write back with a patch file. Icons under `icons` and thumbnails for other languages were not tried. Whether Roblox's list order is the display order remains untested.
+
+## Secrets
+
+A secret's value is never written in `rollout.yml`. Name an environment variable instead, and rollout reads it when it makes the call:
+
+```yaml
+secrets:
+  DISCORD_WEBHOOK:
+    value: { env: DISCORD_WEBHOOK_URL }
+    domain: discord.com
+```
+
+The label is the secret's ID on Roblox, as written: letters, digits and underscores, 1 to 64 characters, not starting with a digit. A local `.env` file in the project folder fills the variable, as it does for credentials.
+
+- **Creating.** When the secret does not exist, rollout encrypts the value with the experience's public key (LibSodium's sealed box), and sends it with the key's ID. The plan shows `value: (sealed, from $DISCORD_WEBHOOK_URL)`, never the value. If the variable is not set, the create is skipped: `the environment variable DISCORD_WEBHOOK_URL is not set`.
+- **After that.** Roblox never returns a secret's value, so rollout cannot tell whether the variable has changed, and it does not guess: an existing secret's value is not sent, and is never a change. To send it again, name it: `rollout apply --rewrite secrets.DISCORD_WEBHOOK.value` (the same flag works on `rollout plan`, and may be repeated). Naming something that does not exist, a property that is not a secret's value, or a secret not created yet is a usage error that says which.
+- **Nothing derived from the value is kept.** State holds no hash of it. The public key and its ID are read when the apply builds the call, not when the plan is made. If Roblox refuses the key, the call fails with Roblox's message; run the plan again.
+- **A literal value is refused** with its location, before anything is read: `a secret's value is not written in rollout.yml; name an environment variable: value: { env: NAME }`.
+- **Import** brings each secret's `domain` and no value, and says so: `secrets: values cannot be read; add value: { env: NAME } to create or rewrite one`.
+- **Changing the domain sends the value again.** Roblox refuses a change of domain without the value (seen live on 2026-12-01: `Secret content required`), so a change of `domain` carries `value` too, sealed from its variable and sent with the key's ID. The plan lists it under the change as `value: (sealed, from $DISCORD_WEBHOOK_URL)` with a caution. If the variable holds a different value than before, the secret changes with the domain; if the variable is not set, or the project does not set `value`, the change is skipped and says so.
+
+## Ad campaigns
+
+**An ad campaign spends real money**: a credit card, an invoice or ad credit, not Robux. Read this section before you put one in `rollout.yml`.
+
+- **`rollout apply` refuses to create a campaign, or to raise its budget, unless it is given `--allow-spending`.** Without the flag the change is skipped and says so: `this spends money; pass --allow-spending`. The flag is not `--allow-purchases`, which is for Robux: neither stands for the other. Any other change to the budget, a cut included, and any change to automatic reload of ad credit (`autoReloadAdCreditEnabled`), is refused the same way: rollout holds every change to an amount of money, and does not judge which way it goes. A change to the name, the schedule or the creatives needs no flag, and is not held back by one that does. `rollout plan` takes no flag, and prints what would be committed: under each campaign, a line `spends money: <property> <value>` for each amount it carries, and as its last line how many resources would commit money.
+- **Cancelling a campaign is permanent.** Taking a campaign out of `rollout.yml` cancels it on Roblox, and Roblox does not let a cancelled campaign be run again: any other change to it is refused. The plan prints that under the removal. Cancelling saves money, so it needs no flag.
+- **A campaign whose `startTime` is in the future spends nothing until then.** Roblox queues it as not serving, with the reason `SCHEDULED`. A new campaign goes to review first. Roblox's document says a create must not have a `startTime` in the past, so give a campaign that is not made yet a start that is still ahead when `rollout apply` runs.
+- **A campaign needs creatives when it is created.** They are image assets that already exist on Roblox, named in `creativeAssetIds` (from one to five). Register them first with `adCreatives`: Roblox's document calls registering a creative the step ahead of creating a campaign, and one `rollout apply` registers the `adCreatives` before it creates the `adCampaigns` that name them. Registering a creative commits no money.
+
+Nothing in this section has been run against Roblox. It needs an API key with the scopes `ad.campaign:read` and `ad.campaign:write` (Roblox offers them to a key, but not to one owned by a group), or a cookie, and an ad account for the user: without one Roblox answers every call with `403`, `No ad account is associated with this user`.
+
+```yaml
+adCreatives:
+  "1234567890": {}
+  "1234567891": {}
+
+adCampaigns:
+  summer:
+    name: Summer Sale
+    objective: plays
+    paymentType: creditCard
+    budget:
+      type: daily
+      amountMicros: "5000000"       # micro-USD, as text: five dollars a day
+    schedule:
+      startTime: "2027-06-01T00:00:00Z"
+      durationInDays: 14
+    creativeAssetIds: ["1234567890", "1234567891"]
+    targeting:
+      audienceType: ALL_PLAYERS     # Roblox always reports this one, so write it
+      devices: [PHONE, TABLET]
+```
+
+```
+rollout plan --env production
+rollout apply --env production --yes --allow-spending
+```
+
+- **A creative is named by its asset's ID**, as written: `"1234567890": {}` has nothing to set, since an asset's name, size and review state are Roblox's. Archiving is how one is removed, and Roblox refuses it while an enabled ad uses the asset.
+- **The amount is text.** `amountMicros` is micro-USD in quotes: `"5000000"` is $5.00. Write the quotes: a bare number is refused with its location.
+- **One create is one campaign, even if it is sent twice.** The create carries a key that rollout makes from the experience, the label and everything the create sends. A rerun after a lost answer, once you have cleared the started create (see [State](state.md)), sends the same key, and Roblox gives back the campaign it made, for 24 hours: after that it forgets the key. Change a value and the key changes with it, and a second campaign is made.
+- **What a campaign fixes when it is made** is `objective`, `paymentType`, `billingAccountId`, `budget.type` and `targeting`. A different value in the file later is a skip that says `can only be set when the item is created`. It is never a replacement, since a second campaign would spend again: cancel the campaign and make a new one, by changing its label.
+- **A budget cut is applied by Roblox at the next midnight** in the account's time zone, and until then Roblox still shows the old amount. After you apply a cut, the report says `note: budget.amountMicros - scheduled: takes effect at <time>`, and the next plan says the same instead of offering the cut again. A raise takes effect at once.
+- **Creatives can only be added.** Write each asset ID as text, in quotes, as Roblox returns it. Roblox appends the IDs in `creativeAssetIds` and has no way to take one off. A campaign with more creatives on Roblox than the project lists is no change: the plan says `<n> on Roblox not in the project; Roblox cannot remove them`, once.
+- **A schedule can be changed only before the campaign starts**, by Roblox's document. A change to `schedule.startTime` or `schedule.durationInDays` after that may be refused; the plan says so under the change.
+- **`status` sets `active` or `paused`.** A new campaign cannot be created paused, as far as Roblox's document says, so `status: paused` on a new campaign is written by an update straight after the create. A cancelled campaign reads as `cancelled`, which the project cannot set. **Setting `active` runs or resumes a campaign, which spends its budget, and `--allow-spending` does not hold that back**: the guard holds every change to an amount, whichever way it goes, and a change to `status` is not one. The plan prints a caution under a change to `status`; read it before you apply.
+- **Ads inside a campaign** (pausing one ad, say) are not managed.
+
+A CI job that may create a campaign or change a budget must pass `--allow-spending` itself: see [Continuous deployment](continuous-deployment.md).
+
+## Removing a resource
+
+When a label is in state but not in your file, plan shows `- address (remove)` and apply removes it. Deleting a whole section from the file removes every label in it. Leaving out the `experience` section removes nothing. It only means nothing is managed there.
+
+What removal does depends on the kind. This is taken from the `remove` key of each file in `resources/`:
+
+| Section | `remove` does |
+|---|---|
+| `experience` | Nothing. The experience is never removed. |
+| `places` | Drops the label from state. The place stays on Roblox. |
+| `passes` | Sets `forSale` to `false`. Roblox cannot delete a pass. |
+| `products` | Sets `forSale` to `false`. Roblox cannot delete a product. |
+| `badges` | Sets `enabled` to `false`. Roblox cannot delete a badge. A disabled badge is absent from Roblox's list, so import does not find it again; seen live on 2026-12-01. |
+| `notifications` | Calls Roblox to archive the notification, then drops it from state. |
+| `secrets` | Calls Roblox to delete the secret, then drops it from state. |
+| `events` | Calls Roblox to delete the event, then drops it from state. |
+| `groupEvents` | Calls Roblox to delete the event, then drops it from state. The event is gone for good, as with `events`. |
+| `playerAttributes` | Calls Roblox to delete the attribute, then drops it from state. |
+| `serverAttributes` | Calls Roblox to delete the attribute, then drops it from state. |
+| `scoringConfigurations` | Calls Roblox to delete the configuration, then drops it from state. |
+| `analyticsAlerts` | Calls Roblox to delete the alert, then drops it from state. |
+| `logAttributeRules` | Calls Roblox to delete the rule, then drops it from state. |
+| `thumbnails` | Nothing on Roblox: rollout cannot remove a thumbnail (Roblox refused the delete for the source language live on 2026-12-01), so it forgets the label and says Roblox still has it. |
+| `assets` | Drops the label from state. The asset stays on Roblox; set its `state: archived` to archive it explicitly. |
+| `configs` | Drops the label from state. The published config and its draft stay on Roblox. |
+| `languages` | Calls Roblox with the cookie to remove the supported language, then drops it from state; seen live for Spanish on 2026-12-01. Whether this also deletes translations is untested: the translation was removed first. |
+| `translations` | Sets `name` and `description` to empty strings. Roblox removed the row live on 2026-12-01, but rollout kept its binding and offered removal again. `rollout state unbind translations.<code> --env <name>` clears the binding. |
+| `adCreatives` | Calls Roblox to archive the creative, then drops it from state. Roblox refuses while an enabled ad uses the asset. Registering the same ID again unarchives it. |
+| `adCampaigns` | Calls Roblox to cancel the campaign, then drops it from state. **Cancelling is permanent**: the campaign cannot be run again, and any other change to it is refused. |
+
+Where it says delete, the item is gone from Roblox. Read the plan's `-` lines before you answer `yes`.
+
+Once an item is dropped from state, a label with the same name in your file would be a create again for a kind whose ID comes from state. Configs, languages, translations and translators are looked up by their Roblox names or IDs instead.
+
+## Which sections can create
+
+rollout cannot create an experience, place or log attribute rule. Create them on Roblox, then run `rollout import`. A secret can be created, with its value from an environment variable (see "Secrets"). The experience is always selected by the environment's universe ID. An unbound label under `places` or `logAttributeRules` is shown in the plan as a skip, not a create, with `rollout cannot create a <kind>: create it on Roblox, then run rollout import`. A kind that cannot be listed, such as `plugins`, says `rollout cannot create a plugin: adopt an existing one with rollout state bind plugins.editor <id>` instead. A skip is not a change: `rollout plan --detailed-exitcode` does not count it.
+
+For a kind rollout can create, the plan checks the proposed body against the required fields in the patched spec. If one is missing, it skips the create with a reason such as `Roblox requires name: set passes.vip.name`. Apply checks every built body again, including required fields inside `json` values, and fails a call without sending it if one is missing: `not sent: Roblox requires ...`.
+
+## Patches
+
+A `patches/` folder in the project holds your own fixes for Roblox API changes. It is covered in [When Roblox changes](when-roblox-changes.md). It is read by `plan`, `apply`, `import` and `doctor`.

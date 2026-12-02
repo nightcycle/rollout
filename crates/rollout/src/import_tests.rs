@@ -1,0 +1,2320 @@
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use rollout_http::testing::FakeClock;
+use rollout_http::{HttpRequest, HttpResponse, Method, Transport, TransportError};
+use rollout_state::{FileStore, State, StateStore};
+use serde_json::{Value, json};
+
+use super::rfc3339_utc;
+use crate::run_with_patches;
+
+const KEY: &str = "sk-test-key-123456";
+const COOKIE: &str = "_|WARNING:-DO-NOT-SHARE|_cookievalue987";
+const PNG: &[u8] = b"not really a png";
+const CDN: &str = "https://c0.rbxcdn.com/pass-icon";
+
+// ---------------------------------------------------------- the transport
+
+struct Route {
+    needle: String,
+    status: u16,
+    body: Vec<u8>,
+}
+
+#[derive(Default)]
+struct RouterState {
+    routes: Vec<Route>,
+    requests: Vec<HttpRequest>,
+    first_request: Option<Box<dyn FnOnce() + Send>>,
+    /// A GET that carries the API key and whose URL contains one of these is answered 403, the
+    /// way Roblox answers a key without the scope.
+    refuse_key: Vec<String>,
+}
+
+/// Answers each request from the first route whose needle is in the URL, and
+/// with a 404 when none is. It records every request. Nothing leaves the process.
+#[derive(Clone, Default)]
+struct Router(Arc<Mutex<RouterState>>);
+
+impl Router {
+    fn route(&self, needle: &str, status: u16, body: impl Into<Vec<u8>>) -> &Self {
+        self.0.lock().unwrap().routes.push(Route {
+            needle: needle.to_owned(),
+            status,
+            body: body.into(),
+        });
+        self
+    }
+
+    fn json(&self, needle: &str, value: Value) -> &Self {
+        self.route(needle, 200, serde_json::to_vec(&value).unwrap())
+    }
+
+    /// As `json`, but ahead of every route already there, which are tried in order.
+    fn json_first(&self, needle: &str, value: Value) -> &Self {
+        self.0.lock().unwrap().routes.insert(
+            0,
+            Route {
+                needle: needle.to_owned(),
+                status: 200,
+                body: serde_json::to_vec(&value).unwrap(),
+            },
+        );
+        self
+    }
+
+    /// A key without the scope for the URLs that contain these pieces.
+    fn refuse_key(&self, needles: &[&str]) -> &Self {
+        self.0
+            .lock()
+            .unwrap()
+            .refuse_key
+            .extend(needles.iter().map(|n| (*n).to_owned()));
+        self
+    }
+
+    fn on_first_request(&self, action: impl FnOnce() + Send + 'static) {
+        self.0.lock().unwrap().first_request = Some(Box::new(action));
+    }
+
+    fn requests(&self) -> Vec<HttpRequest> {
+        self.0.lock().unwrap().requests.clone()
+    }
+
+    fn urls(&self) -> Vec<String> {
+        self.requests().into_iter().map(|r| r.url).collect()
+    }
+}
+
+impl Transport for Router {
+    async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        let mut state = self.0.lock().unwrap();
+        state.requests.push(request.clone());
+        if let Some(action) = state.first_request.take() {
+            action();
+        }
+        let has_header = |name: &str| {
+            request
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case(name))
+        };
+        if request.method == Method::Get
+            && has_header("x-api-key")
+            && state.refuse_key.iter().any(|n| request.url.contains(n))
+        {
+            return Ok(HttpResponse {
+                status: 403,
+                headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+                body: br#"{"errors":[{"code":0,"message":"Insufficient scope"}]}"#.to_vec(),
+            });
+        }
+        let (status, body) = state
+            .routes
+            .iter()
+            .find(|route| request.url.contains(&route.needle))
+            .map_or((404, b"{}".to_vec()), |route| {
+                (route.status, route.body.clone())
+            });
+        Ok(HttpResponse {
+            status,
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body,
+        })
+    }
+}
+
+/// For each built-in kind this file does not script itself: a piece of its list URL, and an
+/// empty list in the shape its definition reads.
+fn empty_lists() -> Vec<(String, Value)> {
+    let scripted = ["place", "pass", "product", "badge"];
+    let mut out = Vec::new();
+    for definition in rollout_resources::builtin().unwrap() {
+        let Some(list) = &definition.list else {
+            continue;
+        };
+        if scripted.contains(&definition.kind.as_str()) {
+            continue;
+        }
+        // `GET apis/cloud/v2/universes/{universeId}/secrets` is requested as
+        // `.../cloud/v2/universes/100/secrets`. Drop the method and the service, then take the
+        // fixed text after the last parameter, or the longest fixed piece when the path ends in
+        // a parameter.
+        let path = list.op.split_once(' ').map_or("", |(_, path)| path);
+        let path = path.split_once('/').map_or("", |(_, rest)| rest);
+        let mut pieces: Vec<String> = Vec::new();
+        let mut current = String::new();
+        let mut in_parameter = false;
+        for character in path.chars() {
+            match character {
+                '{' => {
+                    if current.len() > 1 {
+                        pieces.push(std::mem::take(&mut current));
+                    } else {
+                        current.clear();
+                    }
+                    in_parameter = true;
+                }
+                '}' => in_parameter = false,
+                other if !in_parameter => current.push(other),
+                _ => {}
+            }
+        }
+        let needle = if current.len() > 1 {
+            current
+        } else {
+            pieces
+                .into_iter()
+                .max_by_key(String::len)
+                .unwrap_or_default()
+        };
+        assert!(
+            !needle.is_empty(),
+            "no list URL piece for {}",
+            definition.kind
+        );
+        // An empty list in the shape the definition reads. A selection step (`[name=value]`)
+        // picks an element of an array, so everything from there on is an empty array: no
+        // element matches, which is "no items".
+        let mut body = json!([]);
+        let segments: Vec<&str> = list
+            .items
+            .split('/')
+            .skip(1)
+            .take_while(|segment| !segment.starts_with('['))
+            .collect();
+        for segment in segments.into_iter().rev() {
+            body = json!({ segment: body });
+        }
+        out.push((needle, body));
+    }
+    out
+}
+
+/// One game pass of a scenario.
+struct PassSpec {
+    id: u64,
+    name: String,
+    price: u64,
+    /// The icon's asset ID; `None` for a pass with no icon. The bytes are `icon_bytes`.
+    icon: Option<u64>,
+}
+
+/// What an icon asset downloads as. Asset 123 is `PNG`; 125 is the same bytes under another ID.
+fn icon_bytes(icon: u64) -> Vec<u8> {
+    match icon {
+        123 | 125 => PNG.to_vec(),
+        other => format!("icon number {other}").into_bytes(),
+    }
+}
+
+/// An experience with one pass that has an icon, for `universe`. The places,
+/// products and badges lists are empty.
+fn scenario(universe: &str, pass_name: &str) -> Router {
+    scenario_with(
+        universe,
+        "PRIVATE",
+        &[PassSpec {
+            id: 555,
+            name: pass_name.to_owned(),
+            price: 499,
+            icon: Some(123),
+        }],
+    )
+}
+
+/// An experience for `universe` with these passes and this visibility.
+fn scenario_with(universe: &str, visibility: &str, passes: &[PassSpec]) -> Router {
+    let router = Router::default();
+    let listed: Vec<Value> = passes
+        .iter()
+        .map(|pass| json!({"gamePassId": pass.id}))
+        .collect();
+    router.json(
+        &format!("game-passes/v1/universes/{universe}/game-passes/creator"),
+        json!({"gamePasses": listed}),
+    );
+    for pass in passes {
+        router.json(
+            &format!("game-passes/{}/creator", pass.id),
+            json!({
+                "gamePassId": pass.id,
+                "name": pass.name,
+                "description": "",
+                "isForSale": true,
+                "priceInformation": {"defaultPriceInRobux": pass.price},
+                "isManagedPricingEnabled": null,
+                "isTrialEnabled": null,
+                "iconAssetId": pass.icon
+            }),
+        );
+        if let Some(icon) = pass.icon {
+            let cdn = if icon == 123 {
+                CDN.to_owned()
+            } else {
+                format!("https://c0.rbxcdn.com/icon-{icon}")
+            };
+            router
+                .json(
+                    &format!("asset-delivery-api/v1/assetId/{icon}"),
+                    json!({"location": cdn}),
+                )
+                .route(cdn.trim_start_matches("https://"), 200, icon_bytes(icon));
+        }
+    }
+    router
+        .json(&format!("universes/{universe}/places"), json!({"data": []}))
+        .json("developer-products/", json!({"developerProducts": []}))
+        .json(&format!("universes/{universe}/badges"), json!({"data": []}));
+    // Every other built-in kind lists as empty, so a kind registered later needs no change here.
+    // These come before the experience's own routes, which are prefixes of some of them.
+    for (needle, body) in empty_lists() {
+        router.json(&needle, body);
+    }
+    router
+        // The source language, and no icon uploaded for it.
+        .json(
+            &format!("source-language/games/{universe}"),
+            json!({"languageCode": "en", "name": "English", "nativeName": "English"}),
+        )
+        .json(&format!("game-icon/games/{universe}"), json!({"data": []}));
+    router
+        .json(
+            &format!("cloud/v2/universes/{universe}"),
+            json!({
+                "path": format!("universes/{universe}"),
+                "displayName": "My Game",
+                "visibility": visibility,
+                "desktopEnabled": true,
+                "mobileEnabled": true,
+                "tabletEnabled": false,
+                "consoleEnabled": false,
+                "vrEnabled": false,
+                "voiceChatEnabled": false
+            }),
+        )
+        // The cookie-only settings, as a project with a cookie sees them while nothing is set. They
+        // sit under the public settings' URL, so they come first.
+        .json(
+            &format!("universes/{universe}/configuration"),
+            json!({
+                "genre": null,
+                "universeAvatarType": null,
+                "universeAnimationType": null,
+                "universeCollisionType": null,
+                "universeJointPositioningType": null,
+                "isFriendsOnly": null,
+                "isForSale": null,
+                "price": null,
+                "allowPrivateServers": null,
+                "isStudioAccessToApisAllowed": null,
+                "isMeshTextureApiAccessAllowed": null,
+                "isRewardedOnDemandAdsAllowed": null,
+                "promotionalText": null,
+                "isArchived": null
+            }),
+        )
+        .json(
+            &format!("universes/{universe}/teamcreate"),
+            json!({"isEnabled": null}),
+        )
+        // Every other read of the experience, such as its public settings.
+        .json(&format!("universes/{universe}"), json!({"isActive": true}));
+    router
+}
+
+// ---------------------------------------------------------- the harness
+
+struct Outcome {
+    code: i32,
+    out: String,
+    err: String,
+}
+
+/// A fresh project directory under the target directory, removed on drop.
+struct Dir(PathBuf);
+
+fn base() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/w-cli/test-scratch")
+}
+
+impl Dir {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = base().join(format!(
+            "import-{}-{stamp}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    fn with_yml(text: &str) -> Self {
+        let dir = Self::new();
+        std::fs::write(dir.0.join("rollout.yml"), text).unwrap();
+        dir
+    }
+
+    /// A folder whose project file names production, and says `state: local`. Most of these tests
+    /// read the state an import saves, and a project that says nothing now keeps it in a data
+    /// store; they keep it in the folder, as the file says. The import into an empty folder, which
+    /// makes the file, is a data store test: see `datastore_tests.rs`.
+    fn local() -> Self {
+        Self::with_yml("environments:\n  production:\n    universe: 100\nstate: local\n")
+    }
+
+    fn path(&self, name: &str) -> PathBuf {
+        self.0.join(name)
+    }
+
+    fn yml(&self) -> Option<String> {
+        std::fs::read_to_string(self.path("rollout.yml")).ok()
+    }
+
+    fn state_dir(&self, environment: &str) -> PathBuf {
+        self.0.join(".rollout").join("state").join(environment)
+    }
+
+    fn state(&self, environment: &str) -> Option<State> {
+        let store = FileStore::new(self.state_dir(environment));
+        runtime().block_on(store.read()).unwrap().map(|v| v.value)
+    }
+
+    /// Runs a command through the binary's entry point, checks every request
+    /// was a GET, and that no credential was printed.
+    fn run(&self, command: &str, args: &[&str], router: &Router) -> Outcome {
+        let dir = self.0.to_str().unwrap();
+        let mut argv = vec!["rollout", command, "--project", dir];
+        argv.extend_from_slice(args);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let code = runtime().block_on(run_with_patches(
+            argv.into_iter().map(str::to_owned),
+            &lookup,
+            router.clone(),
+            FakeClock::new(),
+            &mut out,
+            &mut err,
+            None,
+        ));
+        let outcome = Outcome {
+            code,
+            out: String::from_utf8_lossy(&out).into_owned(),
+            err: String::from_utf8_lossy(&err).into_owned(),
+        };
+        for secret in [KEY, COOKIE] {
+            assert!(!outcome.out.contains(secret), "credential on stdout");
+            assert!(!outcome.err.contains(secret), "credential on stderr");
+        }
+        for request in router.requests() {
+            assert_eq!(request.method, Method::Get, "{}", request.url);
+        }
+        outcome
+    }
+
+    fn import(&self, args: &[&str], router: &Router) -> Outcome {
+        self.run("import", args, router)
+    }
+
+    /// As `import`, with the clock's wall time and the time the command is given both `now`, as the
+    /// tests of a lock that has run out need.
+    fn import_at(&self, args: &[&str], router: &Router, now: u64) -> Outcome {
+        let dir = self.0.to_str().unwrap();
+        let mut argv = vec!["rollout", "import", "--project", dir];
+        argv.extend_from_slice(args);
+        let (mut out, mut err) = (Vec::new(), Vec::new());
+        let clock = FakeClock::new();
+        clock.set_wall(now);
+        let code = runtime().block_on(crate::run_with_input_and_patches(
+            argv.into_iter().map(str::to_owned),
+            &lookup,
+            router.clone(),
+            clock,
+            &mut std::io::empty(),
+            &mut out,
+            &mut err,
+            None,
+            &|| now,
+        ));
+        Outcome {
+            code,
+            out: String::from_utf8_lossy(&out).into_owned(),
+            err: String::from_utf8_lossy(&err).into_owned(),
+        }
+    }
+
+    /// The store of the production environment's state folder, which holds its lock.
+    fn store(&self) -> FileStore {
+        FileStore::new(self.state_dir("production"))
+    }
+
+    /// The lock on the production environment as it stands.
+    fn lock(&self) -> Option<rollout_state::LockRecord> {
+        runtime().block_on(self.store().read_lock()).unwrap()
+    }
+}
+
+impl Drop for Dir {
+    fn drop(&mut self) {
+        if self.0.starts_with(base()) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn lookup(name: &str) -> Option<String> {
+    match name {
+        "ROLLOUT_API_KEY" => Some(KEY.to_owned()),
+        "ROBLOSECURITY" => Some(COOKIE.to_owned()),
+        _ => None,
+    }
+}
+
+fn ok(outcome: &Outcome) {
+    assert_eq!(outcome.code, 0, "stderr: {}", outcome.err);
+}
+
+// ---------------------------------------------------------- the timestamp
+
+#[test]
+fn timestamps_match_known_values() {
+    assert_eq!(rfc3339_utc(0), "1970-01-01T00:00:00Z");
+    assert_eq!(rfc3339_utc(951_825_600), "2000-02-29T12:00:00Z");
+    assert_eq!(rfc3339_utc(1_709_251_199), "2024-02-29T23:59:59Z");
+    assert_eq!(rfc3339_utc(1_704_067_199), "2023-12-31T23:59:59Z");
+    assert_eq!(rfc3339_utc(1_796_119_200), "2026-12-01T10:00:00Z");
+    assert_eq!(rfc3339_utc(4_107_542_400), "2100-03-01T00:00:00Z");
+    assert_eq!(rfc3339_utc(2_147_483_648), "2038-01-19T03:14:08Z");
+}
+
+// ---------------------------------------------------------- a new project
+
+/// The report for the `scenario`. Sections the scenario does not fill (every
+/// built-in kind beyond the four lists above) are listed as empty, in built-in order.
+fn new_report() -> String {
+    let filled = ["places", "passes", "products", "badges"];
+    let mut empty = String::new();
+    for definition in rollout_resources::builtin().unwrap() {
+        if let Some(section) = &definition.section
+            && !filled.contains(&section.as_str())
+        {
+            if definition.list.is_none() && definition.id_is_label() {
+                empty.push_str(&format!(
+                    "{section}: none named (Roblox cannot list these; name one in rollout.yml)
+"
+                ));
+            } else if definition.list.is_none() {
+                empty.push_str(&format!(
+                    "{section}: none in state (Roblox cannot list these; adopt one with rollout state bind)\n"
+                ));
+            } else {
+                empty.push_str(&format!("{section}: none\n"));
+            }
+        }
+    }
+    format!(
+        "\
+rollout import: production (universe 100)
+
+experience: 5 properties
+places: none
+passes: 1 (vip)
+products: none
+badges: none
+{empty}
+Files: 1 downloaded
+  passes.vip.icon -> assets/passes/vip/icon.png
+
+Wrote rollout.yml (9 values added) and state for production.
+"
+    )
+}
+
+/// A first import fills in the sections, saves the state and downloads the assets. It starts from a
+/// file that names production and says `state: local`: an import into an empty folder keeps its
+/// state in a data store (see `datastore_tests.rs`), and this reads the state from the folder.
+#[test]
+fn a_first_import_writes_sections_state_and_assets() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let result = dir.import(&["--env", "production", "--universe", "100"], &router);
+    ok(&result);
+    assert_eq!(result.out, new_report());
+
+    let yml = dir.yml().unwrap();
+    let project = rollout_engine::Project::from_yaml_str(&yml).unwrap();
+    assert_eq!(project.environments.len(), 1);
+    assert_eq!(project.environments[0].name, "production");
+    assert_eq!(project.environments[0].universe, "100");
+    assert!(project.environments[0].branches.is_empty());
+    assert_eq!(
+        Value::Object(project.sections),
+        json!({
+            "experience": {
+                "visibility": "private",
+                "active": true,
+                "devices": ["desktop", "mobile"],
+                "voiceChat": false,
+                "sourceLanguage": "en"
+            },
+            "passes": {"vip": {
+                "name": "VIP",
+                "forSale": true,
+                "price": 499,
+                "icon": "assets/passes/vip/icon.png"
+            }}
+        })
+    );
+    assert_eq!(
+        std::fs::read(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        PNG
+    );
+    assert!(!dir.path("rollout.yml.tmp").exists());
+
+    let state = dir.state("production").unwrap();
+    assert_eq!(state.resource("experience").unwrap().id, "100");
+    let pass = state.resource("passes.vip").unwrap();
+    assert_eq!(pass.id, "555");
+    let icon = pass.files.get("icon").unwrap();
+    assert_eq!(icon.remote_id, "123");
+    assert!(!icon.lossy);
+    assert_eq!(state.serial, 1);
+    assert_eq!(
+        state.written_by,
+        format!("rollout {}", env!("CARGO_PKG_VERSION"))
+    );
+    assert!(state.written_at.ends_with('Z') && state.written_at.len() == 20);
+}
+
+#[test]
+fn a_thumbnail_copy_is_marked() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    // The original is not available; the thumbnail is.
+    router.0.lock().unwrap().routes.insert(
+        0,
+        Route {
+            needle: "asset-delivery-api".to_owned(),
+            status: 403,
+            body: b"{}".to_vec(),
+        },
+    );
+    router.json(
+        "thumbnails.roblox.com/v1/game-passes",
+        json!({"data": [{"imageUrl": CDN}]}),
+    );
+    let result = dir.import(&["--env", "production", "--universe", "100"], &router);
+    ok(&result);
+    assert!(
+        result
+            .out
+            .contains("  passes.vip.icon -> assets/passes/vip/icon.png (thumbnail copy)\n"),
+        "{}",
+        result.out
+    );
+    let state = dir.state("production").unwrap();
+    assert!(state.resource("passes.vip").unwrap().files["icon"].lossy);
+}
+
+// ---------------------------------------------------------- errors
+
+#[test]
+fn no_project_and_no_universe_is_an_error() {
+    let dir = Dir::new();
+    let router = scenario("100", "VIP");
+    let result = dir.import(&["--env", "production"], &router);
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains("error: no rollout.yml in") && result.err.contains("--universe"),
+        "{}",
+        result.err
+    );
+    assert!(result.out.is_empty());
+    assert!(router.requests().is_empty());
+    assert!(dir.yml().is_none());
+}
+
+#[test]
+fn universe_must_be_digits() {
+    for bad in ["12a", "", "+5", "1.5"] {
+        let dir = Dir::new();
+        let router = scenario("100", "VIP");
+        let result = dir.import(&["--env", "production", "--universe", bad], &router);
+        assert_eq!(result.code, 64, "{bad}");
+        assert!(
+            result
+                .err
+                .contains("error: --universe must be a string of digits"),
+            "{}",
+            result.err
+        );
+        assert!(router.requests().is_empty());
+        assert!(dir.yml().is_none());
+    }
+}
+
+const BASE: &str = "\
+environments:
+  production:
+    universe: 100
+    branches: [main]
+state: local
+";
+
+#[test]
+fn universe_that_contradicts_the_file_is_an_error() {
+    let dir = Dir::with_yml(BASE);
+    let router = scenario("100", "VIP");
+    let result = dir.import(&["--env", "production", "--universe", "999"], &router);
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .err
+            .contains("error: --universe 999 does not match universe 100"),
+        "{}",
+        result.err
+    );
+    assert!(router.requests().is_empty());
+    assert_eq!(dir.yml().unwrap(), BASE);
+    assert!(dir.state("production").is_none());
+}
+
+#[test]
+fn a_universe_that_agrees_with_the_file_is_accepted() {
+    let dir = Dir::with_yml(BASE);
+    let result = dir.import(
+        &["--env", "production", "--universe", "100"],
+        &scenario("100", "VIP"),
+    );
+    ok(&result);
+}
+
+#[test]
+fn environment_missing_from_the_file_needs_a_universe() {
+    let dir = Dir::with_yml(BASE);
+    let router = scenario("100", "VIP");
+    let result = dir.import(&["--env", "staging"], &router);
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .err
+            .contains("error: environment `staging` is not in rollout.yml"),
+        "{}",
+        result.err
+    );
+    assert!(router.requests().is_empty());
+    assert_eq!(dir.yml().unwrap(), BASE);
+}
+
+#[test]
+fn a_failed_list_call_skips_that_kind_and_imports_the_rest() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    router.0.lock().unwrap().routes.insert(
+        0,
+        Route {
+            needle: "universes/100/badges".to_owned(),
+            status: 403,
+            body: br#"{"message":"no"}"#.to_vec(),
+        },
+    );
+    let result = dir.import(&["--env", "production", "--universe", "100"], &router);
+    ok(&result);
+    assert!(result.out.contains("passes: 1 (vip)"), "{}", result.out);
+    // The summary says skipped, not none: the kind was never looked at.
+    assert!(
+        result.out.contains(
+            "
+badges: skipped
+"
+        ),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("badges: none"), "{}", result.out);
+    assert!(
+        result.out.contains(
+            "Skipped: 1
+  badges: could not be listed: "
+        ) && result.out.contains("403"),
+        "{}",
+        result.out
+    );
+    // The other kinds are written, and the credentials never reach the output.
+    let project = rollout_engine::Project::from_yaml_str(&dir.yml().unwrap()).unwrap();
+    assert_eq!(project.sections["passes"]["vip"]["name"], json!("VIP"));
+    assert!(project.sections.get("badges").is_none());
+    let state = dir.state("production").unwrap();
+    assert_eq!(state.resource("experience").unwrap().id, "100");
+    assert_eq!(state.resource("passes.vip").unwrap().id, "555");
+}
+
+#[test]
+fn a_list_that_answers_with_the_first_page_again_is_reported_as_one_that_could_not_be_listed() {
+    // Round 9, fix 4: the server ignores the cursor, so the list never reaches an empty page and
+    // is not known to be whole. Import leaves that kind out, as it does a list it cannot read, and
+    // says so; it does not call page one the whole list.
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    router.0.lock().unwrap().routes.insert(
+        0,
+        Route {
+            needle: "universes/100/game-passes/creator".to_owned(),
+            status: 200,
+            body: serde_json::to_vec(
+                &json!({"gamePasses": [{"gamePassId": 555}], "nextPageToken": "SECRET-CURSOR-TEXT"}),
+            )
+            .unwrap(),
+        },
+    );
+    let result = dir.import(&["--env", "production", "--universe", "100"], &router);
+    ok(&result);
+    assert!(result.out.contains("passes: skipped"), "{}", result.out);
+    assert!(
+        result.out.contains(
+            "  passes: could not be listed: the page cursor came back with nothing new and the list never reached an empty page; it does not end"
+        ),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("SECRET-CURSOR-TEXT"), "{}", result.out);
+    let project = rollout_engine::Project::from_yaml_str(&dir.yml().unwrap()).unwrap();
+    assert!(project.sections.get("passes").is_none());
+    assert!(
+        dir.state("production")
+            .unwrap()
+            .resource("passes.vip")
+            .is_none()
+    );
+}
+
+/// What import says when its save of state is refused as stale after the check under the lock
+/// passed (a save that races past it), and `rollout.yml` was written: what was written, and what to
+/// check before running import again (round 10, fix 1).
+const SAVED_SINCE_YML_WRITTEN: &str = "another run saved the state for production after this import checked it, so state was not written. rollout.yml was written. Before running rollout import again, compare the labels import added to rollout.yml with the bindings in state (rollout state show --env production), and remove a label for an item that state binds under another label: the next plan would create that item again.";
+
+/// As above, when `rollout.yml` was not changed: there is nothing to check.
+const SAVED_SINCE_YML_UNTOUCHED: &str = "another run saved the state for production after this import checked it, so state was not written. rollout.yml was not changed. Run rollout import again.";
+
+/// A context for production in `dir`, as `import` builds it, with the version of the state it is
+/// taken to have read replaced by `read_at`.
+fn context_reading(
+    dir: &Dir,
+    router: &Router,
+    read_at: Option<&str>,
+) -> crate::context::Context<Router, FakeClock> {
+    let project = crate::context::read_project(&dir.0).unwrap().unwrap();
+    let environment = project.environment("production").unwrap().clone();
+    let mut err = Vec::new();
+    let mut context = runtime()
+        .block_on(crate::context::build_context(
+            &dir.0,
+            &project,
+            environment,
+            rollout_client::Credentials::from_lookup(lookup),
+            router.clone(),
+            FakeClock::new(),
+            &mut err,
+        ))
+        .unwrap();
+    context.state_version = read_at.map(str::to_owned);
+    context
+}
+
+fn an_empty_result() -> rollout_engine::ImportResult {
+    rollout_engine::ImportResult {
+        sections: serde_json::Map::new(),
+        bindings: Vec::new(),
+        files: Vec::new(),
+        skipped: Vec::new(),
+        warnings: Default::default(),
+    }
+}
+
+#[test]
+fn a_state_conflict_is_reported_and_says_what_was_written() {
+    // A save that races past the check under the lock: the stored state moved after import read
+    // it, and again after the check. Nothing but the file can have been written, and the message
+    // says what was and what to look at, instead of only to run import again.
+    for (write_yml, expected) in [
+        (true, SAVED_SINCE_YML_WRITTEN),
+        (false, SAVED_SINCE_YML_UNTOUCHED),
+    ] {
+        // A comment, which writing the project back drops: it says whether the file was written.
+        let dir = Dir::with_yml(
+            "# dropped when the file is written again\nenvironments:\n  production:\n    universe: 100\nstate: local\n",
+        );
+        let router = scenario("100", "VIP");
+        // The stored state is at serial 2. Import is taken to have read it at serial 1.
+        let mut stored = State::new();
+        stored.bind("experience", "100");
+        stored.stamp("another run", "2026-12-01T09:00:00Z");
+        stored.stamp("another run", "2026-12-01T09:30:00Z");
+        runtime()
+            .block_on(dir.store().write(&stored, None))
+            .unwrap();
+        let mut context = context_reading(&dir, &router, Some("0000000001"));
+        let project = project_of(&dir);
+        let written = runtime().block_on(super::write_under_the_lock(
+            &mut context,
+            &project,
+            &dir.0,
+            &an_empty_result(),
+            write_yml,
+            "production",
+        ));
+        assert_eq!(written.unwrap_err(), expected, "write_yml: {write_yml}");
+        // The file is written when it was to be, and left alone when it was not.
+        let yml_after = dir.yml().unwrap();
+        assert_eq!(
+            yml_after.contains("# dropped when the file is written again"),
+            !write_yml,
+            "{yml_after}"
+        );
+        assert!(project_of(&dir).environment("production").is_some());
+        // The other run's state is intact.
+        let state = dir.state("production").unwrap();
+        assert_eq!(state.written_by, "another run");
+        assert_eq!(state.serial, 2);
+    }
+}
+
+// ---------------------------------------------------------- the lock
+
+/// The time the tests of the lock say it is.
+const NOW: u64 = 1_800_000_000;
+
+#[test]
+fn an_import_stops_before_reading_roblox_when_another_run_holds_the_lock() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    runtime()
+        .block_on(rollout_state::acquire_lock(
+            &dir.store(),
+            "other-run",
+            NOW,
+            600,
+            Some("apply"),
+        ))
+        .unwrap();
+    let before = dir.yml();
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert_eq!(
+        result.err.lines().last().unwrap(),
+        format!(
+            "error: another apply is running on production (owner other-run, until {}). Wait for it to finish and run again.",
+            rfc3339_utc(NOW + 600)
+        )
+    );
+    // Nothing was read from Roblox, and nothing was written: the file, the state and the lock are
+    // as they were.
+    assert!(router.requests().is_empty(), "{:?}", router.urls());
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert_eq!(dir.yml(), before);
+    assert!(dir.state("production").is_none());
+    assert_eq!(dir.lock().unwrap().owner, "other-run");
+}
+
+#[test]
+fn an_import_says_a_damaged_lock_record_is_damaged_and_reads_nothing() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    std::fs::create_dir_all(dir.state_dir("production")).unwrap();
+    std::fs::write(dir.state_dir("production").join("lock.json"), "").unwrap();
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 1);
+    assert_eq!(
+        result.err.lines().last().unwrap(),
+        "error: the lock record for production is damaged; run rollout state unlock --env production --force"
+    );
+    assert!(router.requests().is_empty());
+    assert!(dir.state("production").is_none());
+}
+
+#[test]
+fn an_import_takes_the_lock_for_its_save_and_releases_it() {
+    // While the import is reading Roblox it holds no lock (another run's apply can still start, and
+    // the import is then stopped where it takes the lock). It holds it for its two writes, and is
+    // not holding it when it ends.
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    ok(&result);
+    assert!(dir.state("production").is_some());
+    assert_eq!(dir.lock(), None);
+    // A second import, which changes nothing in the project, goes the same way: it saves state
+    // (the serial moves) under the lock, and releases it.
+    let again = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    ok(&again);
+    assert!(
+        again.out.contains("rollout.yml was left untouched"),
+        "{}",
+        again.out
+    );
+    assert_eq!(dir.state("production").unwrap().serial, 2);
+    assert_eq!(dir.lock(), None);
+    // `--no-files` is no different.
+    let quiet = dir.import_at(
+        &["--env", "production", "--universe", "100", "--no-files"],
+        &router,
+        NOW,
+    );
+    ok(&quiet);
+    assert_eq!(dir.lock(), None);
+}
+
+#[test]
+fn an_import_that_cannot_write_its_file_releases_the_lock() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    // The file is written by way of `rollout.yml.tmp`: a folder in its place cannot be written to.
+    std::fs::create_dir_all(dir.path("rollout.yml.tmp")).unwrap();
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains("cannot write rollout.yml"),
+        "{}",
+        result.err
+    );
+    assert!(dir.state("production").is_none());
+    assert_eq!(dir.lock(), None, "the lock was left held");
+}
+
+#[test]
+fn a_lock_that_ran_out_less_than_a_minute_ago_stops_an_import_and_an_older_one_is_taken_over() {
+    // The grace of round 9, fix 3, for this command: 30 seconds past the expiry the lock is held.
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    runtime()
+        .block_on(rollout_state::acquire_lock(
+            &dir.store(),
+            "slow-run",
+            NOW - 630,
+            600,
+            None,
+        ))
+        .unwrap();
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 1);
+    assert_eq!(
+        result.err.lines().last().unwrap(),
+        format!(
+            "error: another apply is running on production (owner slow-run, expired at {}; it can be taken over at {}). Wait for it to finish and run again.",
+            rfc3339_utc(NOW - 30),
+            rfc3339_utc(NOW + 30)
+        )
+    );
+    assert!(router.requests().is_empty());
+    // A minute and more past it, the lock is taken over, and released with the rest.
+    let result = dir.import_at(
+        &["--env", "production", "--universe", "100"],
+        &router,
+        NOW + 30,
+    );
+    ok(&result);
+    assert!(dir.state("production").is_some());
+    assert_eq!(dir.lock(), None);
+}
+
+#[test]
+fn a_lock_that_changed_after_the_import_looked_at_it_is_not_taken_over() {
+    // The lock had run out (past the grace) when import looked: it is taken over only as that same
+    // record. Its holder was alive after all, and renewed it while import was reading Roblox.
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    runtime()
+        .block_on(rollout_state::acquire_lock(
+            &dir.store(),
+            "slow-run",
+            NOW - 1000,
+            600,
+            None,
+        ))
+        .unwrap();
+    let lock_file = dir.state_dir("production").join("lock.json");
+    router.on_first_request(move || {
+        let renewed = rollout_state::LockRecord {
+            owner: "slow-run".to_owned(),
+            acquired_at: NOW - 1000,
+            expires_at: NOW - 200,
+            note: None,
+        };
+        std::fs::write(lock_file, serde_json::to_string(&renewed).unwrap()).unwrap();
+    });
+    let before = dir.yml();
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert_eq!(
+        result.err.lines().last().unwrap(),
+        format!(
+            "error: the state lock changed after this import began (it was slow-run's, expired at {}). Nothing was written. Run rollout import again.",
+            rfc3339_utc(NOW - 400)
+        )
+    );
+    assert_eq!(dir.yml(), before);
+    assert!(dir.state("production").is_none());
+    assert_eq!(dir.lock().unwrap().expires_at, NOW - 200);
+}
+
+// ------------------------------------------- state that moved while import read Roblox
+
+/// What an import says when the state it read has been saved by someone else by the time it holds
+/// the lock (round 10, fix 1: the ninth review's finding 1).
+const STATE_MOVED: &str = "error: state for production changed while this import was reading Roblox (someone else saved it). Nothing was written; run rollout import again.";
+
+/// The ninth review's sequence. The project names a pass `premium`, which state does not bind yet.
+/// Import reads the state (none), sees the lock free and reads Roblox; while it reads, another
+/// job's apply creates the pass for `premium` (ID 555, "VIP Pass"), saves the binding and releases
+/// the lock. Import then takes the lock.
+struct Overlap {
+    dir: Dir,
+    router: Router,
+    /// The project file before the first import.
+    yml_before: String,
+    /// What the other job's apply saved: the first import's outcome follows from it.
+    other: State,
+    first: Outcome,
+}
+
+fn an_import_overlapped_by_an_apply() -> Overlap {
+    let dir = Dir::with_yml(
+        "environments:\n  production:\n    universe: 100\nstate: local\npasses:\n  premium:\n    name: VIP Pass\n    price: 499\n",
+    );
+    let router = scenario("100", "VIP Pass");
+    let mut other = State::new();
+    other.bind("passes.premium", "555");
+    other.stamp("the other job's apply", "2026-12-01T09:00:00Z");
+    let state_dir = dir.state_dir("production");
+    let saved = other.clone();
+    router.on_first_request(move || {
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::write(state_dir.join("state.json"), saved.to_json_string()).unwrap();
+    });
+    let yml_before = dir.yml().unwrap();
+    let first = dir.import_at(&["--env", "production"], &router, NOW);
+    Overlap {
+        dir,
+        router,
+        yml_before,
+        other,
+        first,
+    }
+}
+
+#[test]
+fn an_import_that_finds_the_state_moved_under_the_lock_stops_and_says_so() {
+    let overlap = an_import_overlapped_by_an_apply();
+    assert_eq!(overlap.first.code, 1, "{}", overlap.first.out);
+    assert_eq!(overlap.first.err.lines().last().unwrap(), STATE_MOVED);
+    // It stopped before it printed a report.
+    assert!(overlap.first.out.is_empty(), "{}", overlap.first.out);
+    // The lock it took is let go.
+    assert_eq!(overlap.dir.lock(), None, "the lock was left held");
+}
+
+#[test]
+fn an_import_that_finds_the_state_moved_under_the_lock_writes_neither_the_file_nor_the_state() {
+    let overlap = an_import_overlapped_by_an_apply();
+    // The project file is as it was, byte for byte: no label was added for pass 555.
+    assert_eq!(overlap.dir.yml().unwrap(), overlap.yml_before);
+    assert!(!overlap.dir.path("rollout.yml.tmp").exists());
+    // The state is what the other job saved: not written over, and not written beside.
+    let state = overlap.dir.state("production").unwrap();
+    assert_eq!(state, overlap.other);
+    assert_eq!(state.serial, 1);
+}
+
+#[test]
+fn an_import_that_stopped_for_moved_state_can_be_run_again_and_adds_no_second_label() {
+    // The error says to run import again. The second import reads the state the other job saved,
+    // binds `premium` to the pass it created, and adds no label of its own for it.
+    let overlap = an_import_overlapped_by_an_apply();
+    let second = overlap
+        .dir
+        .import_at(&["--env", "production"], &overlap.router, NOW);
+    ok(&second);
+    let project = project_of(&overlap.dir);
+    let passes: Vec<&String> = project.sections["passes"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(passes, ["premium"], "{}", overlap.dir.yml().unwrap());
+    let state = overlap.dir.state("production").unwrap();
+    assert_eq!(state.resource("passes.premium").unwrap().id, "555");
+    assert!(state.resource("passes.vipPass").is_none());
+    assert_eq!(overlap.dir.lock(), None);
+    // The plan after it creates nothing: there is one pass on Roblox and one label for it.
+    let plan = plan_text(&overlap.dir, "production", &overlap.router);
+    assert!(!plan.contains("(create)"), "{plan}");
+    assert!(plan.contains(NOTHING), "{plan}");
+}
+
+#[test]
+fn an_import_whose_state_has_not_moved_still_writes_the_file_and_the_state() {
+    // The check is a read. With the state where import found it, import writes what it always did.
+    let dir = Dir::local();
+    let mut earlier = State::new();
+    earlier.bind("experience", "100");
+    earlier.stamp("an earlier apply", "2026-12-01T08:00:00Z");
+    earlier.stamp("an earlier apply", "2026-12-01T08:30:00Z");
+    runtime()
+        .block_on(dir.store().write(&earlier, None))
+        .unwrap();
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production"], &router, NOW);
+    ok(&result);
+    assert!(
+        result
+            .err
+            .lines()
+            .all(|line| !line.contains("changed while")),
+        "{}",
+        result.err
+    );
+    let project = project_of(&dir);
+    assert!(
+        project.sections["passes"].get("vip").is_some(),
+        "{}",
+        dir.yml().unwrap()
+    );
+    let state = dir.state("production").unwrap();
+    assert_eq!(state.serial, 3);
+    assert_eq!(state.resource("passes.vip").unwrap().id, "555");
+    assert_eq!(state.resource("experience").unwrap().id, "100");
+    assert_eq!(dir.lock(), None);
+}
+
+#[test]
+fn an_import_that_cannot_read_the_state_to_check_it_writes_nothing() {
+    // The state is unreadable when import looks at it under the lock.
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let state_dir = dir.state_dir("production");
+    router.on_first_request(move || {
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::write(state_dir.join("state.json"), "this is not a state file").unwrap();
+    });
+    let before = dir.yml();
+    let result = dir.import_at(&["--env", "production"], &router, NOW);
+    assert_eq!(result.code, 1, "{}", result.out);
+    let message = result.err.lines().last().unwrap();
+    assert!(
+        message.starts_with("error: could not read the state to check it before writing: "),
+        "{message}"
+    );
+    assert!(message.ends_with(" Nothing was written."), "{message}");
+    assert_eq!(dir.yml(), before);
+    assert_eq!(dir.lock(), None, "the lock was left held");
+}
+
+// ---------------------------------------------------------- existing projects
+
+#[test]
+fn existing_values_win_and_missing_ones_are_added() {
+    let dir = Dir::with_yml(&format!(
+        "{BASE}experience:\n  visibility: public\npasses:\n  vip:\n    price: 599\n"
+    ));
+    // The universe comes from the file.
+    let result = dir.import(&["--env", "production"], &scenario("100", "VIP"));
+    ok(&result);
+    let project = rollout_engine::Project::from_yaml_str(&dir.yml().unwrap()).unwrap();
+    assert_eq!(project.environments[0].branches, vec!["main"]);
+    let sections = Value::Object(project.sections);
+    assert_eq!(sections["experience"]["visibility"], json!("public"));
+    assert_eq!(sections["experience"]["active"], json!(true));
+    assert_eq!(sections["passes"]["vip"]["price"], json!(599));
+    assert_eq!(sections["passes"]["vip"]["name"], json!("VIP"));
+    assert!(
+        result
+            .out
+            .starts_with("rollout import: production (universe 100)\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains("Wrote rollout.yml (7 values added)"),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn a_repository_the_project_names_is_read_and_written_into_the_project_and_state() {
+    let dir = Dir::with_yml(&format!(
+        "{BASE}configs:
+  Main: {{}}
+"
+    ));
+    let router = scenario("100", "VIP");
+    router.json_first(
+        "repositories/Main",
+        json!({
+            "entries": {"a": 1},
+            "conditionalRules": {"rules": [], "rulesOrder": []},
+            "metadata": {"configVersion": 3},
+        }),
+    );
+    let result = dir.import(&["--env", "production"], &router);
+    ok(&result);
+    let project = rollout_engine::Project::from_yaml_str(&dir.yml().unwrap()).unwrap();
+    let sections = Value::Object(project.sections);
+    assert_eq!(sections["configs"]["Main"]["entries"], json!({"a": 1}));
+    assert_eq!(
+        dir.state("production")
+            .unwrap()
+            .resource("configs.Main")
+            .unwrap()
+            .id,
+        "Main"
+    );
+}
+
+#[test]
+fn a_new_environment_is_added_and_the_rest_is_untouched() {
+    let existing = format!("{BASE}experience:\n  visibility: public\n");
+    let dir = Dir::with_yml(&existing);
+    let router = scenario("200", "VIP");
+    let result = dir.import(&["--env", "staging", "--universe", "200"], &router);
+    ok(&result);
+    assert!(
+        result
+            .out
+            .starts_with("rollout import: staging (universe 200)\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        router
+            .urls()
+            .iter()
+            .all(|url| !url.contains("universes/100"))
+    );
+    let project = rollout_engine::Project::from_yaml_str(&dir.yml().unwrap()).unwrap();
+    let names: Vec<_> = project
+        .environments
+        .iter()
+        .map(|e| e.name.as_str())
+        .collect();
+    assert_eq!(names, vec!["production", "staging"]);
+    assert_eq!(project.environments[0].universe, "100");
+    assert_eq!(project.environments[0].branches, vec!["main"]);
+    assert_eq!(project.environments[1].universe, "200");
+    // The project already describes production, so staging's differences go into its overrides
+    // and the shared sections are left as they were.
+    let overrides = Value::Object(project.environments[1].overrides.clone().unwrap());
+    let sections = Value::Object(project.sections);
+    assert_eq!(sections["experience"]["visibility"], json!("public"));
+    assert!(sections.get("passes").is_none());
+    assert_eq!(overrides["experience"]["visibility"], json!("private"));
+    assert_eq!(overrides["passes"]["vip"]["price"], json!(499));
+    assert!(dir.state("staging").is_some());
+    assert!(dir.state("production").is_none());
+}
+
+#[test]
+fn an_environment_added_with_nothing_else_to_add_still_writes_the_file() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    ok(&dir.import(&["--env", "production", "--universe", "100"], &router));
+    // Same experience under a second name: every value is already in the file.
+    let result = dir.import(
+        &["--env", "again", "--universe", "100"],
+        &scenario("100", "VIP"),
+    );
+    ok(&result);
+    let project = rollout_engine::Project::from_yaml_str(&dir.yml().unwrap()).unwrap();
+    assert_eq!(project.environments.len(), 2);
+    assert!(
+        result.out.contains(
+            "rollout.yml already describes again; nothing added.
+Wrote state for again.
+"
+        ),
+        "{}",
+        result.out
+    );
+}
+
+// ---------------------------------------------------------- running twice
+
+#[test]
+fn a_second_import_changes_nothing_and_does_not_download_again() {
+    let dir = Dir::local();
+    let args = ["--env", "production", "--universe", "100"];
+    ok(&dir.import(&args, &scenario("100", "VIP")));
+    let first_yml = dir.yml().unwrap();
+    let first_state = dir.state("production").unwrap();
+
+    // The pass has been renamed on Roblox since; its label must not move.
+    let router = scenario("100", "Very Important Pass");
+    let result = dir.import(&["--env", "production"], &router);
+    ok(&result);
+    assert_eq!(dir.yml().unwrap(), first_yml);
+    assert!(result.out.contains("passes: 1 (vip)"), "{}", result.out);
+    assert!(
+        result.out.contains(
+            "Wrote state for production. rollout.yml was left untouched: nothing to add."
+        ),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains(
+            "Skipped: 1\n  passes.vip.icon: a file already exists at assets/passes/vip/icon.png"
+        ),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("Files:"));
+    assert!(router.urls().iter().all(|url| !url.contains("rbxcdn.com")));
+    assert!(
+        router
+            .urls()
+            .iter()
+            .all(|url| !url.contains("asset-delivery"))
+    );
+
+    let state = dir.state("production").unwrap();
+    assert_eq!(state.serial, first_state.serial + 1);
+    assert_eq!(state.resource("passes.vip").unwrap().id, "555");
+    assert_eq!(
+        state.resource("passes.vip").unwrap().files,
+        first_state.resource("passes.vip").unwrap().files
+    );
+    assert!(state.resource("passes.veryImportantPass").is_none());
+}
+
+#[test]
+fn overwrite_files_downloads_again() {
+    let dir = Dir::local();
+    ok(&dir.import(
+        &["--env", "production", "--universe", "100"],
+        &scenario("100", "VIP"),
+    ));
+    std::fs::write(dir.path("assets/passes/vip/icon.png"), "edited").unwrap();
+    let router = scenario("100", "VIP");
+    let result = dir.import(&["--env", "production", "--overwrite-files"], &router);
+    ok(&result);
+    assert!(result.out.contains("Files: 1 downloaded"), "{}", result.out);
+    assert!(router.urls().iter().any(|url| url.contains("rbxcdn.com")));
+    assert_eq!(
+        std::fs::read(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        PNG
+    );
+}
+
+// ---------------------------------------------------------- --no-files
+
+#[test]
+fn no_files_downloads_nothing_and_reports_the_files_as_skipped() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let result = dir.import(
+        &["--env", "production", "--universe", "100", "--no-files"],
+        &router,
+    );
+    ok(&result);
+    assert!(router.urls().iter().all(|url| !url.contains("rbxcdn.com")));
+    assert!(
+        router
+            .urls()
+            .iter()
+            .all(|url| !url.contains("asset-delivery"))
+    );
+    assert!(!dir.path("assets").exists());
+    assert!(!result.out.contains("Files:"), "{}", result.out);
+    assert!(
+        result
+            .out
+            .contains("Skipped: 1\n  passes.vip.icon: downloads are off\n"),
+        "{}",
+        result.out
+    );
+    assert!(!dir.yml().unwrap().contains("icon"));
+    assert!(
+        dir.state("production")
+            .unwrap()
+            .resource("passes.vip")
+            .unwrap()
+            .files
+            .is_empty()
+    );
+}
+
+// ---------------------------------------------------------- import, then plan
+
+#[test]
+fn plan_after_import_reports_no_changes() {
+    let dir = Dir::local();
+    ok(&dir.import(
+        &["--env", "production", "--universe", "100"],
+        &scenario("100", "VIP"),
+    ));
+    let router = scenario("100", "VIP");
+    let result = dir.run(
+        "plan",
+        &["--env", "production", "--detailed-exitcode"],
+        &router,
+    );
+    assert_eq!(
+        result.code, 0,
+        "stdout: {}\nstderr: {}",
+        result.out, result.err
+    );
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\nPlan: no changes.\n"
+    );
+}
+
+/// The scenario, with Roblox listing an icon for English (none of its own) and one for Spanish.
+fn scenario_with_spanish_icon() -> Router {
+    let router = scenario("100", "VIP");
+    router
+        .json_first(
+            "asset-delivery-api/v1/assetId/555",
+            json!({"location": "https://c0.rbxcdn.com/icon-es"}),
+        )
+        .json_first(
+            "game-icon/games/100",
+            json!({"data": [
+                {"languageCode": "en", "imageId": null, "imageUrl": null},
+                {"languageCode": "es", "imageId": "555", "imageUrl": "https://t0.rbxcdn.com/icon-es"}
+            ]}),
+        );
+    router.route("c0.rbxcdn.com/icon-es", 200, b"ES-PNG".to_vec());
+    router
+}
+
+#[test]
+fn import_reports_the_icons_of_the_other_languages_and_a_plan_after_it_is_clean() {
+    let dir = Dir::local();
+    let router = scenario_with_spanish_icon();
+    let result = dir.import(&["--env", "production", "--universe", "100"], &router);
+    ok(&result);
+    assert!(
+        result.out.contains(
+            "icons: 1 (es)
+"
+        ),
+        "{}",
+        result.out
+    );
+    assert!(
+        result
+            .out
+            .contains("  icons.es.image -> assets/icons/es/image.png"),
+        "{}",
+        result.out
+    );
+    let project = project_of(&dir);
+    assert_eq!(
+        project.sections.get("icons"),
+        Some(&json!({"es": {"image": "assets/icons/es/image.png"}}))
+    );
+    assert_eq!(
+        std::fs::read(dir.path("assets/icons/es/image.png")).unwrap(),
+        b"ES-PNG"
+    );
+    let state = dir.state("production").unwrap();
+    assert_eq!(state.resource("icons.es").unwrap().id, "es");
+    let binding = &state.resource("icons.es").unwrap().files["image"];
+    assert_eq!(binding.remote_id, "555");
+    assert!(!binding.lossy);
+    // Nothing is bound or written for the source language.
+    assert!(state.resource("icons.en").is_none());
+    assert!(project.sections["icons"].get("en").is_none());
+
+    let planned = dir.run(
+        "plan",
+        &["--env", "production", "--detailed-exitcode"],
+        &scenario_with_spanish_icon(),
+    );
+    assert_eq!(
+        planned.code, 0,
+        "stdout: {}
+stderr: {}",
+        planned.out, planned.err
+    );
+    assert_eq!(
+        planned.out,
+        "rollout plan: production (universe 100)
+
+Plan: no changes.
+"
+    );
+}
+
+#[test]
+fn the_import_flags_are_part_of_the_help() {
+    let dir = Dir::new();
+    let router = Router::default();
+    let result = dir.import(&["--help"], &router);
+    assert_eq!(result.code, 0);
+    for flag in ["--env", "--universe", "--no-files", "--overwrite-files"] {
+        assert!(result.out.contains(flag), "{}", result.out);
+    }
+    // `--env` is required.
+    let missing = dir.import(&[], &router);
+    assert_eq!(missing.code, 64);
+    assert!(router.requests().is_empty());
+}
+
+// ------------------------------------------------ a kind Roblox cannot list
+
+#[test]
+fn the_report_shows_the_items_read_from_state_for_a_kind_that_cannot_be_listed() {
+    use rollout_engine::{Binding, Environment, ImportResult, SkippedImport};
+    use rollout_resources::Definition;
+
+    let definition = Definition::from_yaml_str(
+        "kind: asset
+section: assets
+read:
+  main: { op: 'GET apis/assets/v1/assets/{assetId}' }
+properties: {}
+",
+    )
+    .unwrap();
+    let environment = Environment {
+        name: "production".to_owned(),
+        universe: "5".to_owned(),
+        branches: Vec::new(),
+        overrides: None,
+    };
+    let skip = SkippedImport {
+        address: "assets".to_owned(),
+        property: None,
+        reason: "Roblox cannot list these; rollout knows only the ones in its state. Adopt one with rollout state bind.".to_owned(),
+    };
+    let report = |bindings: Vec<Binding>| {
+        let result = ImportResult {
+            sections: serde_json::Map::new(),
+            bindings,
+            files: Vec::new(),
+            skipped: vec![skip.clone()],
+            warnings: Default::default(),
+        };
+        let mut out = Vec::new();
+        super::print_report(
+            &super::Report {
+                environment: &environment,
+                definitions: std::slice::from_ref(&definition),
+                result: &result,
+                added: 0,
+                yml_written: false,
+            },
+            &mut out,
+        );
+        String::from_utf8(out).unwrap()
+    };
+    // Nothing in state: the kind's own line says why there is nothing, and it is not a skip.
+    let text = report(Vec::new());
+    assert!(
+        text.contains(
+            "assets: none in state (Roblox cannot list these; adopt one with rollout state bind)"
+        ),
+        "{text}"
+    );
+    assert!(!text.contains("Skipped"), "{text}");
+    // Items in state are listed, and the reason is still given.
+    let text = report(vec![Binding {
+        address: "assets.logo".to_owned(),
+        id: "9".to_owned(),
+    }]);
+    assert!(
+        text.contains(
+            "assets: 1 (logo)
+"
+        ),
+        "{text}"
+    );
+    // With items in state there is nothing more to say about listing, and still no skip.
+    assert!(!text.contains("Skipped"), "{text}");
+}
+
+// ------------------------------------------- a second environment (additional import)
+
+fn pass(id: u64, name: &str, price: u64, icon: Option<u64>) -> PassSpec {
+    PassSpec {
+        id,
+        name: name.to_owned(),
+        price,
+        icon,
+    }
+}
+
+/// Production: the passes `vip` (icon 123) and `gold`, visibility private.
+fn production_router() -> Router {
+    scenario_with(
+        "100",
+        "PRIVATE",
+        &[
+            pass(555, "VIP", 499, Some(123)),
+            pass(556, "Gold", 999, None),
+        ],
+    )
+}
+
+/// A directory where production has been imported.
+fn with_production() -> Dir {
+    let dir = Dir::local();
+    ok(&dir.import(
+        &["--env", "production", "--universe", "100"],
+        &production_router(),
+    ));
+    dir
+}
+
+fn plan_text(dir: &Dir, environment: &str, router: &Router) -> String {
+    let result = dir.run("plan", &["--env", environment], router);
+    assert_eq!(
+        result.code, 0,
+        "stdout: {}\nstderr: {}",
+        result.out, result.err
+    );
+    result.out
+}
+
+fn project_of(dir: &Dir) -> rollout_engine::Project {
+    rollout_engine::Project::from_yaml_str(&dir.yml().unwrap()).unwrap()
+}
+
+fn overrides_of(dir: &Dir, environment: &str) -> Value {
+    let project = project_of(dir);
+    let environment = project.environment(environment).unwrap();
+    Value::Object(environment.overrides.clone().unwrap_or_default())
+}
+
+/// The text of the file from its first section on, which is where the shared sections start.
+fn shared_text(dir: &Dir) -> String {
+    let text = dir.yml().unwrap();
+    let start = text.find("\nexperience:").unwrap();
+    text[start..].to_owned()
+}
+
+const NOTHING: &str = "Plan: no changes.\n";
+
+#[test]
+fn a_second_environment_writes_its_differences_into_its_own_overrides() {
+    let dir = with_production();
+    let before_yml = dir.yml().unwrap();
+    let before_shared = shared_text(&dir);
+    let production_before = plan_text(&dir, "production", &production_router());
+    assert!(production_before.contains(NOTHING), "{production_before}");
+
+    // Staging: visible to everyone, a different price on `vip` (same icon), a pass production
+    // lacks, and none of production's `gold`.
+    let staging = || {
+        scenario_with(
+            "200",
+            "PUBLIC",
+            &[
+                pass(655, "VIP", 599, Some(123)),
+                pass(657, "Beta", 299, None),
+            ],
+        )
+    };
+    let router = staging();
+    let result = dir.import(&["--env", "staging", "--universe", "200"], &router);
+    ok(&result);
+
+    // The shared sections are the same text; only the environments block grew.
+    assert_eq!(shared_text(&dir), before_shared);
+    assert_ne!(dir.yml().unwrap(), before_yml);
+    let project = project_of(&dir);
+    let production = project.environment("production").unwrap();
+    assert!(production.overrides.is_none());
+
+    let overrides = overrides_of(&dir, "staging");
+    assert_eq!(overrides["experience"], json!({"visibility": "public"}));
+    assert_eq!(overrides["passes"]["vip"], json!({"price": 599}));
+    assert_eq!(overrides["passes"]["beta"]["name"], json!("Beta"));
+    assert_eq!(overrides["passes"]["beta"]["price"], json!(299));
+    assert_eq!(overrides["passes"].as_object().unwrap().len(), 2);
+    assert_eq!(overrides.as_object().unwrap().len(), 2);
+
+    // vip's icon is the file production already has: no second copy, and it is not a download.
+    assert!(!dir.path("assets/staging").exists(), "{}", result.out);
+    assert!(
+        result.out.contains("identical to the file already"),
+        "{}",
+        result.out
+    );
+    assert!(result.out.contains("Files: 0 downloaded"), "{}", result.out);
+    assert!(
+        result.out.contains("added under environments.staging.overrides; the shared sections were not changed) and state for staging."),
+        "{}",
+        result.out
+    );
+    // The state binds the file at the path the project already names.
+    let state = dir.state("staging").unwrap();
+    assert!(
+        state
+            .resource("passes.vip")
+            .unwrap()
+            .files
+            .contains_key("icon")
+    );
+    assert_eq!(state.resource("passes.vip").unwrap().id, "655");
+    assert!(dir.state("production").is_some());
+
+    // Staging has none of `gold`: the plan offers to create it, and nothing else.
+    let plan = plan_text(&dir, "staging", &staging());
+    assert!(plan.contains("passes.gold"), "{plan}");
+    assert!(!plan.contains("passes.vip"), "{plan}");
+    assert!(!plan.contains("passes.beta"), "{plan}");
+    assert!(!plan.contains("experience"), "{plan}");
+    assert!(!plan.contains("No changes"), "{plan}");
+
+    // Production's plan is what it was.
+    let production_after = plan_text(&dir, "production", &production_router());
+    assert_eq!(production_after, production_before);
+}
+
+#[test]
+fn a_second_environment_that_matches_adds_nothing() {
+    let dir = with_production();
+    let before_shared = shared_text(&dir);
+    let router = scenario_with(
+        "200",
+        "PRIVATE",
+        &[
+            pass(655, "VIP", 499, Some(123)),
+            pass(656, "Gold", 999, None),
+        ],
+    );
+    let result = dir.import(&["--env", "staging", "--universe", "200"], &router);
+    ok(&result);
+    assert!(
+        result.out.contains(
+            "rollout.yml already describes staging; nothing added.\nWrote state for staging.\n"
+        ),
+        "{}",
+        result.out
+    );
+    assert_eq!(shared_text(&dir), before_shared);
+    assert_eq!(overrides_of(&dir, "staging"), json!({}));
+    let again = || {
+        scenario_with(
+            "200",
+            "PRIVATE",
+            &[
+                pass(655, "VIP", 499, Some(123)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+    assert!(plan_text(&dir, "staging", &again()).contains(NOTHING));
+    assert!(plan_text(&dir, "production", &production_router()).contains(NOTHING));
+}
+
+#[test]
+fn a_value_that_differs_only_in_form_is_not_an_override() {
+    // The same price written as `499.0` in the project, and a description with its keys in
+    // another order are the same value.
+    let dir = with_production();
+    let text = dir.yml().unwrap().replace("price: 499", "price: 499.0");
+    assert!(text.contains("price: 499.0"));
+    std::fs::write(dir.path("rollout.yml"), text).unwrap();
+    let router = scenario_with(
+        "200",
+        "PRIVATE",
+        &[
+            pass(655, "VIP", 499, Some(123)),
+            pass(656, "Gold", 999, None),
+        ],
+    );
+    let result = dir.import(&["--env", "staging", "--universe", "200"], &router);
+    ok(&result);
+    assert!(result.out.contains("nothing added."), "{}", result.out);
+    assert_eq!(overrides_of(&dir, "staging"), json!({}));
+}
+
+#[test]
+fn importing_again_after_the_overrides_exist_adds_nothing() {
+    let dir = with_production();
+    let staging = || {
+        scenario_with(
+            "200",
+            "PUBLIC",
+            &[
+                pass(655, "VIP", 599, Some(123)),
+                pass(657, "Beta", 299, None),
+            ],
+        )
+    };
+    ok(&dir.import(&["--env", "staging", "--universe", "200"], &staging()));
+    let first = dir.yml().unwrap();
+    let result = dir.import(&["--env", "staging"], &staging());
+    ok(&result);
+    assert!(
+        result
+            .out
+            .contains("rollout.yml already describes staging; nothing added."),
+        "{}",
+        result.out
+    );
+    assert_eq!(dir.yml().unwrap(), first);
+}
+
+#[test]
+fn an_override_that_no_longer_matches_live_is_replaced() {
+    let dir = with_production();
+    let staging = |price| {
+        scenario_with(
+            "200",
+            "PRIVATE",
+            &[
+                pass(655, "VIP", price, Some(123)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+    ok(&dir.import(&["--env", "staging", "--universe", "200"], &staging(599)));
+    assert_eq!(
+        overrides_of(&dir, "staging")["passes"]["vip"]["price"],
+        json!(599)
+    );
+    // Roblox now says 649: the override is replaced, and counted as one value.
+    let result = dir.import(&["--env", "staging"], &staging(649));
+    ok(&result);
+    assert!(
+        result
+            .out
+            .contains("Wrote rollout.yml (1 value added under environments.staging.overrides;"),
+        "{}",
+        result.out
+    );
+    assert_eq!(
+        overrides_of(&dir, "staging")["passes"]["vip"]["price"],
+        json!(649)
+    );
+    assert!(plan_text(&dir, "staging", &staging(649)).contains(NOTHING));
+}
+
+#[test]
+fn a_different_file_goes_under_the_environments_own_folder() {
+    let dir = with_production();
+    let staging = || {
+        scenario_with(
+            "200",
+            "PRIVATE",
+            &[
+                pass(655, "VIP", 499, Some(124)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+    let result = dir.import(&["--env", "staging", "--universe", "200"], &staging());
+    ok(&result);
+    assert!(
+        result.out.contains(
+            "Files: 1 downloaded\n  passes.vip.icon -> assets/staging/passes/vip/icon.png\n"
+        ),
+        "{}",
+        result.out
+    );
+    assert_eq!(
+        overrides_of(&dir, "staging")["passes"]["vip"],
+        json!({"icon": "assets/staging/passes/vip/icon.png"})
+    );
+    assert_eq!(
+        std::fs::read(dir.path("assets/staging/passes/vip/icon.png")).unwrap(),
+        icon_bytes(124)
+    );
+    // Production's file is where it was.
+    assert_eq!(
+        std::fs::read(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        PNG
+    );
+    assert!(
+        dir.yml()
+            .unwrap()
+            .contains("icon: assets/passes/vip/icon.png")
+    );
+    // The state binds the new file.
+    assert!(
+        dir.state("staging")
+            .unwrap()
+            .resource("passes.vip")
+            .unwrap()
+            .files
+            .contains_key("icon")
+    );
+    assert!(plan_text(&dir, "staging", &staging()).contains(NOTHING));
+}
+
+#[test]
+fn an_identical_file_under_another_id_is_not_kept_twice() {
+    let dir = with_production();
+    let router = scenario_with(
+        "200",
+        "PRIVATE",
+        &[
+            pass(655, "VIP", 499, Some(125)),
+            pass(656, "Gold", 999, None),
+        ],
+    );
+    let result = dir.import(&["--env", "staging", "--universe", "200"], &router);
+    ok(&result);
+    assert!(!dir.path("assets/staging").exists());
+    assert_eq!(overrides_of(&dir, "staging"), json!({}));
+    let state = dir.state("staging").unwrap();
+    let binding = &state.resource("passes.vip").unwrap().files["icon"];
+    assert_eq!(binding.remote_id, "125");
+}
+
+#[test]
+fn a_file_already_at_the_new_path_is_not_replaced_without_overwrite_files() {
+    let dir = with_production();
+    std::fs::create_dir_all(dir.path("assets/staging/passes/vip")).unwrap();
+    std::fs::write(dir.path("assets/staging/passes/vip/icon.png"), "mine").unwrap();
+    let staging = || {
+        scenario_with(
+            "200",
+            "PRIVATE",
+            &[
+                pass(655, "VIP", 499, Some(124)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+    let router = staging();
+    let result = dir.import(&["--env", "staging", "--universe", "200"], &router);
+    ok(&result);
+    assert!(
+        result.out.contains(
+            "passes.vip.icon: a file already exists at assets/staging/passes/vip/icon.png"
+        ),
+        "{}",
+        result.out
+    );
+    assert_eq!(
+        std::fs::read(dir.path("assets/staging/passes/vip/icon.png")).unwrap(),
+        b"mine"
+    );
+    assert!(router.urls().iter().all(|url| !url.contains("rbxcdn.com")));
+    assert_eq!(overrides_of(&dir, "staging"), json!({}));
+
+    let result = dir.import(&["--env", "staging", "--overwrite-files"], &staging());
+    ok(&result);
+    assert_eq!(
+        std::fs::read(dir.path("assets/staging/passes/vip/icon.png")).unwrap(),
+        icon_bytes(124)
+    );
+    assert_eq!(
+        overrides_of(&dir, "staging")["passes"]["vip"]["icon"],
+        json!("assets/staging/passes/vip/icon.png")
+    );
+}
+
+// ------------------------------------------------ translators and plugins
+
+/// The router for `scenario`, with these people on the list of translators.
+fn with_translators(rows: Value) -> Router {
+    let router = scenario("100", "VIP");
+    router.json_first(
+        "game-localization-roles/games/100/roles/translator/assignees",
+        json!({"data": rows}),
+    );
+    router
+}
+
+fn list_requests(router: &Router) -> usize {
+    router
+        .urls()
+        .iter()
+        .filter(|u| u.contains("roles/translator/assignees"))
+        .count()
+}
+
+#[test]
+fn a_user_a_group_and_a_group_role_with_one_id_are_three_labels_and_a_plan_finds_no_change() {
+    let dir = Dir::local();
+    let router = with_translators(json!([
+        {"id": 156, "type": "user", "name": "alice"},
+        {"id": 156, "type": "group", "name": "The Group"},
+        {"id": 77, "type": "groupRole", "name": "Moderators"}
+    ]));
+    let result = dir.import(&["--env", "production", "--universe", "100"], &router);
+    ok(&result);
+    assert!(
+        result.out.contains("translators: 1 (156)\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains("translatorGroups: 1 (156)\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains("translatorGroupRoles: 1 (77)\n"),
+        "{}",
+        result.out
+    );
+    // Each of the three kinds asks for the list once.
+    assert_eq!(list_requests(&router), 3);
+
+    // The written file reads back to the same labels, however the numbers were written.
+    let yml = dir.yml().unwrap();
+    let project = rollout_engine::Project::from_yaml_str(&yml).unwrap();
+    for (section, label) in [
+        ("translators", "156"),
+        ("translatorGroups", "156"),
+        ("translatorGroupRoles", "77"),
+    ] {
+        assert_eq!(
+            project.sections.get(section),
+            Some(&json!({ label: {} })),
+            "{section}\n{yml}"
+        );
+    }
+    let state = dir.state("production").unwrap();
+    assert_eq!(state.resource("translators.156").unwrap().id, "156");
+    assert_eq!(state.resource("translatorGroups.156").unwrap().id, "156");
+    assert_eq!(state.resource("translatorGroupRoles.77").unwrap().id, "77");
+
+    let second = with_translators(json!([
+        {"id": 156, "type": "user", "name": "alice"},
+        {"id": 156, "type": "group", "name": "The Group"},
+        {"id": 77, "type": "groupRole", "name": "Moderators"}
+    ]));
+    let planned = dir.run(
+        "plan",
+        &["--env", "production", "--detailed-exitcode"],
+        &second,
+    );
+    assert_eq!(
+        planned.code, 0,
+        "stdout: {}\nstderr: {}",
+        planned.out, planned.err
+    );
+    assert_eq!(
+        planned.out,
+        "rollout plan: production (universe 100)\n\nPlan: no changes.\n"
+    );
+    assert_eq!(list_requests(&second), 3);
+}
+
+#[test]
+fn a_plugin_in_state_is_read_and_its_settings_are_written_into_the_project() {
+    let dir = Dir::local();
+    let mut state = State::new();
+    state.bind("plugins.editor", "4242");
+    runtime()
+        .block_on(FileStore::new(dir.state_dir("production")).write(&state, None))
+        .unwrap();
+    let router = scenario("100", "VIP");
+    router.json_first(
+        "/v1/plugins",
+        json!({"data": [
+            {"id": 1, "name": "Other", "description": "x", "commentsEnabled": false,
+             "versionId": 1, "created": "2026-01-01T00:00:00Z", "updated": "2026-01-01T00:00:00Z"},
+            {"id": 4242, "name": "Editor", "description": "Edits", "commentsEnabled": true,
+             "versionId": 9, "created": "2026-01-01T00:00:00Z", "updated": "2026-02-01T00:00:00Z"}
+        ]}),
+    );
+    let result = dir.import(&["--env", "production", "--universe", "100"], &router);
+    ok(&result);
+    // The kind's line is the one for a kind Roblox cannot list, with the items in state named.
+    assert!(
+        result.out.contains("plugins: 1 (editor)\n"),
+        "{}",
+        result.out
+    );
+    let project = rollout_engine::Project::from_yaml_str(&dir.yml().unwrap()).unwrap();
+    assert_eq!(
+        project.sections.get("plugins"),
+        Some(&json!({"editor": {
+            "name": "Editor",
+            "description": "Edits",
+            "commentsEnabled": true
+        }}))
+    );
+    let state = dir.state("production").unwrap();
+    assert_eq!(state.resource("plugins.editor").unwrap().id, "4242");
+    let reads: Vec<String> = router
+        .urls()
+        .into_iter()
+        .filter(|u| u.contains("/v1/plugins"))
+        .collect();
+    assert_eq!(reads.len(), 1, "{reads:?}");
+    assert!(
+        reads[0].ends_with("/v1/plugins?pluginIds=4242"),
+        "{reads:?}"
+    );
+}
+
+// ---------------------------------------------------------- a key without the localization scope
+
+const LOCALIZATION_URLS: [&str; 3] = [
+    "source-language/games/100",
+    "name-description/games/100",
+    "game-thumbnails/games/100/images",
+];
+
+/// The scenario with a source language, a Spanish language, its translation and a thumbnail, and
+/// a key that Roblox refuses for the three reads above.
+fn localization_scenario() -> Router {
+    let router = scenario("100", "VIP");
+    // Each goes ahead of the empty list the scenario has for it, and the longer URLs go last, so
+    // they are tried first.
+    router
+        .json_first(
+            "supported-languages/games/100",
+            json!({"data": [
+                {"languageCode": "en", "languageCodeType": "Language", "name": "English"},
+                {"languageCode": "es", "languageCodeType": "Language", "name": "Spanish"}]}),
+        )
+        .json_first(
+            "supported-languages/games/100/automatic-translation-status",
+            json!({"data": [{"languageCode": "es", "isAutomaticTranslationEnabled": false,
+                             "isImageTranslationEnabled": false}]}),
+        )
+        .json_first(
+            "supported-languages/games/100/universe-display-info-automatic-translation-settings",
+            json!({"data": [{"languageCode": "es",
+                             "isUniverseDisplayInfoAutomaticTranslationEnabled": false}]}),
+        )
+        .json_first(
+            "name-description/games/100",
+            json!({"data": [
+                {"languageCode": "en", "name": "Game", "description": "A game"},
+                {"languageCode": "es", "name": "Juego", "description": "Un juego"}]}),
+        )
+        .json_first(
+            "game-thumbnails/games/100/images",
+            json!({"data": [{"languageCode": "en", "mediaAssets": [
+                {"mediaAssetId": 55, "mediaAssetAltText": "Lobby",
+                 "imageUrl": "https://tr.rbxcdn.com/x"}]}]}),
+        );
+    router.refuse_key(&LOCALIZATION_URLS);
+    router
+}
+
+fn carried(router: &Router, needle: &str) -> Vec<(bool, bool)> {
+    router
+        .requests()
+        .iter()
+        .filter(|r| r.url.contains(needle))
+        .map(|r| {
+            let has = |name: &str| r.headers.iter().any(|(k, _)| k.eq_ignore_ascii_case(name));
+            (has("x-api-key"), has("cookie"))
+        })
+        .collect()
+}
+
+#[test]
+fn localization_import_uses_the_cookie_without_trying_the_unavailable_key_scope() {
+    let dir = Dir::local();
+    let router = localization_scenario();
+    let result = dir.import(
+        &["--env", "production", "--universe", "100", "--no-files"],
+        &router,
+    );
+    ok(&result);
+    let project = project_of(&dir);
+    assert_eq!(
+        project.sections.get("languages"),
+        Some(&json!({"es": {
+            "automaticTranslation": false,
+            "imageTranslation": false,
+            "nameTranslation": false
+        }}))
+    );
+    assert_eq!(
+        project.sections.get("translations"),
+        Some(&json!({"es": {"name": "Juego", "description": "Un juego"}}))
+    );
+    assert!(
+        project
+            .sections
+            .get("thumbnails")
+            .is_some_and(Value::is_object),
+        "{:?}",
+        project.sections.keys().collect::<Vec<_>>()
+    );
+    let state = dir.state("production").unwrap();
+    assert!(state.resource("languages.es").is_some());
+    assert!(state.resource("translations.es").is_some());
+    // The scope patch chooses the cookie immediately for every affected read.
+    for needle in LOCALIZATION_URLS {
+        let carried = carried(&router, needle);
+        assert!(!carried.is_empty(), "{needle}");
+        assert!(
+            carried.iter().all(|auth| *auth == (false, true)),
+            "{needle}: {carried:?}"
+        );
+    }
+    for request in router.requests() {
+        let has = |name: &str| {
+            request
+                .headers
+                .iter()
+                .any(|(k, _)| k.eq_ignore_ascii_case(name))
+        };
+        assert!(
+            !(has("x-api-key") && has("cookie")),
+            "{} carried both",
+            request.url
+        );
+    }
+    assert!(
+        !result.err.contains("the API key was refused"),
+        "{}",
+        result.err
+    );
+}
+
+#[test]
+fn with_key_only_localization_import_skips_cookie_reads_without_sending_them() {
+    let dir = Dir::with_yml(&format!(
+        "auth: key-only
+{BASE}"
+    ));
+    let router = localization_scenario();
+    let result = dir.import(&["--env", "production", "--no-files"], &router);
+    ok(&result);
+    let project = project_of(&dir);
+    assert!(project.sections.get("translations").is_none());
+    assert!(project.sections.get("thumbnails").is_none());
+    assert!(
+        result
+            .out
+            .contains("this operation only accepts a cookie, and the project is set to key-only"),
+        "{}",
+        result.out
+    );
+    for needle in LOCALIZATION_URLS {
+        assert!(carried(&router, needle).is_empty(), "{needle}");
+    }
+    assert!(
+        !result.err.contains("the API key was refused"),
+        "{}",
+        result.err
+    );
+    assert!(router.requests().iter().all(|r| {
+        r.headers
+            .iter()
+            .all(|(k, _)| !k.eq_ignore_ascii_case("cookie"))
+    }));
+}

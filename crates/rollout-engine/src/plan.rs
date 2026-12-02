@@ -1,0 +1,2039 @@
+//! Compares the project with live values and says what would change. Writes nothing.
+//!
+//! See `docs/02-architecture.md`.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use rollout_client::{CallOptions, Client, ClientError};
+use rollout_http::{Clock, Transport};
+use rollout_lenient::Warnings;
+use rollout_resources::{
+    ContextValues, Definition, Difference, Observed, ParamContext, PropertyDef, PropertyKind,
+    Sources, add_only_extra, compare, listing_uses_context, missing_required, normalize_desired,
+    observe_property, observe_scheduled, reading_uses_context, reads_item, sealed_variable,
+    sources_needed,
+};
+use rollout_state::{ResourceState, State, StateStore, StoreError};
+use serde_json::{Map, Value, json};
+use sha2::{Digest, Sha256};
+
+use crate::companions::{SentWith, sent_values};
+use crate::project::leaves_for;
+use crate::reader::{
+    ContextCache, EngineError, ItemRead, LiveItem, ReadContext, list_items_whole,
+    read_sources_status, unread_reason,
+};
+use crate::seal::{Sealing, not_set_reason};
+
+/// What `plan` needs.
+pub struct PlanInput<'a> {
+    pub definitions: &'a [Definition],
+    /// The project's sections with the environment's overrides already applied.
+    pub sections: &'a Map<String, Value>,
+    pub state: &'a State,
+    pub universe: &'a str,
+    /// File paths in the project are relative to this directory.
+    pub project_dir: &'a Path,
+}
+
+/// The result of planning.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Plan {
+    pub universe: String,
+    pub resources: Vec<ResourcePlan>,
+    /// One entry for each section of a kind with `order` whose items are to be put in order, or
+    /// whose order could not be compared. After `resources`, in definition order.
+    pub orders: Vec<OrderPlan>,
+    pub warnings: Warnings,
+    /// The context values each kind's reads used, by kind, as they were when the plan read them.
+    /// Apply uses these, so that what it writes goes where the plan said, even when the apply
+    /// itself changes the property a context value is read from (the source language). Each value
+    /// stands on its own: one the plan could not read is in the list as an error, and apply reads
+    /// it again before its first write. A kind none of whose values was read is not here. Not part
+    /// of the JSON output.
+    pub contexts: Vec<(String, ContextValues)>,
+    /// What the plan saw of the state lock before it read Roblox, when it was made by
+    /// [`plan_guarded`] or [`plan_for_apply`]. `None` for a plan made any other way: such a plan
+    /// cannot say whether another run was applying while it was read, and `apply_plan_with`
+    /// refuses it. Not part of the JSON output.
+    pub lock: Option<LockSeen>,
+}
+
+/// What a plan saw of the state lock, read after the state and before Roblox ("Concurrent runs" in
+/// `docs/06`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockSeen {
+    /// No lock.
+    Free,
+    /// A lock whose time had passed on the wall clock by more than the grace. It is ignored, as
+    /// `acquire_lock` ignores it.
+    Expired { owner: String, expires_at: u64 },
+    /// A lock another run holds, until `expires_at` (Unix seconds), or one that ran out less than
+    /// the grace ago. A wall clock that cannot be read counts every lock as held.
+    Held { owner: String, expires_at: u64 },
+    /// A lock record that cannot be read as one. Only a person can say whether it is held.
+    Damaged,
+    /// The lock could not be read at all; this says why.
+    Unreadable(String),
+}
+
+/// What would happen to the order of one section's items ("Order" in `docs/13`).
+///
+/// The labels are the project's: `from` is the order Roblox lists the managed items in, `to` is
+/// the order the labels are written in `rollout.yml`. Items the project does not manage are left
+/// out of both.
+#[derive(Debug, Clone, PartialEq)]
+pub struct OrderPlan {
+    /// The section key, such as `thumbnails`.
+    pub section: String,
+    pub kind: String,
+    /// The managed items in live order. Empty when `skipped` is set.
+    pub from: Vec<String>,
+    /// Every label of the section, in project order.
+    pub to: Vec<String>,
+    /// Why the live order is not known, so no order change was planned. Set only when the list
+    /// failed.
+    pub skipped: Option<String>,
+    /// Apply will skip this, and why, when no credential at hand can make the order call.
+    pub note: Option<String>,
+    /// The ID of every live item, in the order Roblox listed them when the plan was made. Apply
+    /// uses it to place the items the project does not manage. Not part of the JSON output.
+    pub live: Vec<String>,
+}
+
+impl OrderPlan {
+    /// Whether apply has an order to write.
+    pub fn is_change(&self) -> bool {
+        self.skipped.is_none()
+    }
+}
+
+/// What would happen to one resource.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResourcePlan {
+    /// `experience` or `passes.vip`.
+    pub address: String,
+    pub kind: String,
+    pub id: Option<String>,
+    pub action: Action,
+    pub changes: Vec<PropertyChange>,
+    pub skipped: Vec<Skipped>,
+    /// What is worth saying of a property that is not a change: a list Roblox cannot remove from
+    /// holds more than the project lists, or a change takes effect later.
+    pub notes: Vec<Note>,
+    /// Every value the project sets for this resource, changed or not, normalized. Apply needs
+    /// the unchanged ones when a write must carry them along. Not part of the JSON output.
+    pub desired: Vec<(String, Value)>,
+    /// The live values of the properties that a property of `desired` lists under `sent-with`,
+    /// where the project does not set them: a change is sent with them. Not part of the JSON
+    /// output.
+    pub live: Vec<(String, Value)>,
+    /// The names in `live` whose value is the definition's `default`: Roblox returned nothing for
+    /// them. Not part of the JSON output.
+    pub defaulted: Vec<String>,
+    /// For each change, by its position in `changes`, the properties its write sends that are not
+    /// changes themselves, with their values and where the values come from. Made by the planner
+    /// (see [`crate::sent_values`]); `to_json` gives it as `sentWith`.
+    pub sent_with: Vec<(usize, Vec<SentWith>)>,
+    /// Every local file the project sets for this resource, with the hash the plan saw and what it
+    /// read live of the file's identity. Apply uploads a file only if it still has this hash, and
+    /// confirms an upload only by a change from the identity read here. Not part of the JSON
+    /// output.
+    pub uploads: Vec<PlannedUpload>,
+}
+
+/// One local file a plan saw, and what Roblox had for it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PlannedUpload {
+    /// The property that names the file.
+    pub property: String,
+    /// Lower-case hex SHA-256 of the file's bytes when the plan read it.
+    pub sha256: String,
+    /// What the plan read of the file's identity on Roblox before any upload.
+    pub live: LiveFile,
+}
+
+/// What a plan read of a file's identity on Roblox.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LiveFile {
+    /// Roblox reported this identity.
+    Identity(String),
+    /// Roblox has no file there: a new item, or an empty field.
+    Absent,
+    /// The plan could not read it, so an identity read after an upload cannot be told from the
+    /// old one.
+    Unread,
+}
+
+/// What would happen to a resource as a whole.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Action {
+    None,
+    Update,
+    Create,
+    /// A property Roblox cannot change in place changes: create the new item, then remove the old.
+    Replace,
+    Remove,
+}
+
+impl Action {
+    fn name(self) -> &'static str {
+        match self {
+            Action::None => "none",
+            Action::Update => "update",
+            Action::Create => "create",
+            Action::Replace => "replace",
+            Action::Remove => "remove",
+        }
+    }
+}
+
+/// One property that would change.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PropertyChange {
+    pub name: String,
+    pub from: Option<Value>,
+    pub to: Value,
+    pub note: Option<String>,
+}
+
+/// One property that could not be compared.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Skipped {
+    pub name: String,
+    pub reason: String,
+}
+
+/// Something worth saying about a property that is neither a change nor a skip: Roblox has
+/// elements of an add-only list that the project does not list, or applies a change later.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    pub name: String,
+    pub text: String,
+}
+
+impl Plan {
+    /// Whether any resource would be created, replaced, updated or removed, or any section's
+    /// order written.
+    pub fn has_changes(&self) -> bool {
+        self.resources.iter().any(|r| r.action != Action::None)
+            || self.orders.iter().any(OrderPlan::is_change)
+    }
+
+    /// A stable shape another program can read.
+    pub fn to_json(&self) -> Value {
+        let resources: Vec<Value> = self
+            .resources
+            .iter()
+            .map(|r| {
+                json!({
+                    "address": r.address,
+                    "kind": r.kind,
+                    "id": r.id,
+                    "action": r.action.name(),
+                    "changes": r.changes.iter().enumerate().map(|(index, c)| json!({
+                        "name": c.name,
+                        "from": c.from,
+                        "to": c.to,
+                        "note": c.note,
+                        "sentWith": sent_with_json(r, index),
+                    })).collect::<Vec<_>>(),
+                    "skipped": r.skipped.iter().map(|s| json!({
+                        "name": s.name,
+                        "reason": s.reason,
+                    })).collect::<Vec<_>>(),
+                    "notes": r.notes.iter().map(|n| json!({
+                        "name": n.name,
+                        "text": n.text,
+                    })).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let orders: Vec<Value> = self
+            .orders
+            .iter()
+            .map(|o| {
+                json!({
+                    "section": o.section,
+                    "kind": o.kind,
+                    "from": o.from,
+                    "to": o.to,
+                    "skipped": o.skipped,
+                    "note": o.note,
+                })
+            })
+            .collect();
+        let warnings: Vec<String> = self.warnings.iter().map(|w| w.to_string()).collect();
+        json!({
+            "universe": self.universe,
+            "resources": resources,
+            "orders": orders,
+            "warnings": warnings,
+        })
+    }
+}
+
+/// The `sentWith` of one change in the JSON form: every property its write carries that is not
+/// itself a change, as `{ "name", "value", "from" }`. `from` is `project`, `roblox`, `default` or
+/// `environment`; a sealed value is its variable's name, never its content.
+fn sent_with_json(resource: &ResourcePlan, change: usize) -> Value {
+    let items = resource
+        .sent_with
+        .iter()
+        .find(|(at, _)| *at == change)
+        .map(|(_, items)| items.as_slice())
+        .unwrap_or_default();
+    Value::Array(
+        items
+            .iter()
+            .map(|item| {
+                let value = if item.from == crate::companions::Origin::Environment {
+                    rollout_resources::sealed_variable(&item.value)
+                        .map_or(Value::Null, |n| json!(n))
+                } else {
+                    item.value.clone()
+                };
+                json!({"name": item.name, "value": value, "from": item.from.name()})
+            })
+            .collect(),
+    )
+}
+
+/// A property whose value a plan would commit money to.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct MoneyChange<'a> {
+    pub name: &'a str,
+    pub value: &'a Value,
+}
+
+/// The properties of a resource's plan that commit money ("A guard on spending" in `docs/13`): the
+/// ones its definition marks `money`, among what would be created or changed. A create carries
+/// every property the project sets, and so does a replacement, which makes a new item; an update
+/// carries only the ones that change. A resource that would do nothing, or only be removed, commits
+/// none.
+pub fn money_changes<'a>(
+    definition: &Definition,
+    resource: &'a ResourcePlan,
+) -> Vec<MoneyChange<'a>> {
+    let is_money = |name: &str| definition.property(name).is_some_and(|p| p.money);
+    match resource.action {
+        Action::Create | Action::Update => resource
+            .changes
+            .iter()
+            .filter(|change| is_money(&change.name))
+            .map(|change| MoneyChange {
+                name: &change.name,
+                value: &change.to,
+            })
+            .collect(),
+        Action::Replace => resource
+            .desired
+            .iter()
+            .filter(|(name, _)| is_money(name))
+            .map(|(name, value)| MoneyChange { name, value })
+            .collect(),
+        Action::None | Action::Remove => Vec::new(),
+    }
+}
+
+/// Whether carrying out this resource's plan would commit money: its create is marked
+/// `spends-money`, or it carries a property marked `money`. Apply skips such a resource unless it
+/// is given `--allow-spending`.
+pub fn spends_money(definition: &Definition, resource: &ResourcePlan) -> bool {
+    let creates = matches!(resource.action, Action::Create | Action::Replace)
+        && definition.create.as_ref().is_some_and(|c| c.spends_money);
+    creates || !money_changes(definition, resource).is_empty()
+}
+
+/// Lower-case hex SHA-256 of a file's contents.
+pub fn file_sha256(path: &Path) -> Result<String, EngineError> {
+    let bytes = std::fs::read(path).map_err(|e| EngineError::File {
+        path: path.display().to_string(),
+        message: e.to_string(),
+    })?;
+    let digest = Sha256::digest(&bytes);
+    Ok(digest.iter().map(|b| format!("{b:02x}")).collect())
+}
+
+fn edit_distance(a: &str, b: &str) -> usize {
+    let a: Vec<char> = a.chars().collect();
+    let b: Vec<char> = b.chars().collect();
+    let mut previous: Vec<usize> = (0..=b.len()).collect();
+    for (i, ca) in a.iter().enumerate() {
+        let mut current = vec![i + 1];
+        for (j, cb) in b.iter().enumerate() {
+            let substitute = previous[j] + usize::from(ca != cb);
+            let delete = previous[j + 1] + 1;
+            let insert = current[j] + 1;
+            current.push(substitute.min(delete).min(insert));
+        }
+        previous = current;
+    }
+    previous[b.len()]
+}
+
+fn nearest_property<'a>(definition: &'a Definition, name: &str) -> Option<&'a str> {
+    let lowered = name.to_lowercase();
+    definition
+        .properties
+        .iter()
+        .map(|(n, _)| (edit_distance(&lowered, &n.to_lowercase()), n.as_str()))
+        .min_by_key(|(d, _)| *d)
+        .filter(|(d, n)| *d <= (n.chars().count().max(name.chars().count()) / 3).max(2))
+        .map(|(_, n)| n)
+}
+
+/// What to say of a value the project asks for that Roblox has queued but not applied: when the
+/// property's `scheduled` value is the project's, the change is made, and this says when it takes
+/// effect. `None` when nothing is queued, or what is queued is something else.
+pub(crate) fn scheduled_text(
+    property: &PropertyDef,
+    desired: &Value,
+    sources: &Sources,
+    context: &str,
+    warnings: &mut Warnings,
+) -> Option<String> {
+    let queued = observe_scheduled(property, sources, context, warnings)?;
+    if compare(property, desired, &Observed::Known(queued.value)) != Difference::Same {
+        return None;
+    }
+    Some(match queued.at {
+        Some(at) => format!("scheduled: takes effect at {at}"),
+        None => "scheduled: takes effect later".to_owned(),
+    })
+}
+
+/// What the plan says of a change to an add-only list: it adds these elements, and no more.
+const ADD_ONLY_NOTE: &str = "adds these to the list on Roblox; it cannot remove an element";
+
+/// What a project file that sets `extra` is told.
+const EXTRA_MESSAGE: &str = "rollout has no pass-through fields. To use a field rollout does not know, add it as a property in a patch file under patches/ (see docs/guide/when-roblox-changes.md).";
+
+/// A desired property: its name and normalized value.
+type Desired = Vec<(String, Value)>;
+
+fn parse_desired(
+    definition: &Definition,
+    location: &str,
+    value: &Value,
+) -> Result<Desired, EngineError> {
+    if !value.is_null() && !value.is_object() {
+        return Err(EngineError::Invalid {
+            location: location.to_owned(),
+            message: "expected a map of properties".to_owned(),
+        });
+    }
+    let mut out = Vec::new();
+    for (path, leaf) in leaves_for(definition, value) {
+        let here = format!("{location}.{path}");
+        let Some(property) = definition.property(&path) else {
+            if path == "extra" || path.starts_with("extra.") {
+                return Err(EngineError::Invalid {
+                    location: format!("{location}.extra"),
+                    message: EXTRA_MESSAGE.to_owned(),
+                });
+            }
+            let hint = match nearest_property(definition, &path) {
+                Some(near) => format!("did you mean `{near}`?"),
+                None => format!(
+                    "known properties: {}",
+                    definition
+                        .properties
+                        .iter()
+                        .map(|(n, _)| n.as_str())
+                        .collect::<Vec<_>>()
+                        .join(", ")
+                ),
+            };
+            return Err(EngineError::Invalid {
+                location: here,
+                message: format!("unknown property; {hint}"),
+            });
+        };
+        if property.read_only {
+            return Err(EngineError::Invalid {
+                location: here,
+                message: "rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from rollout.yml".to_owned(),
+            });
+        }
+        let normalized =
+            normalize_desired(&path, property, &leaf).map_err(|message| EngineError::Invalid {
+                location: here.clone(),
+                message,
+            })?;
+        if matches!(property.kind, PropertyKind::File { .. }) && normalized.is_null() {
+            return Err(EngineError::Invalid {
+                location: here,
+                message: "expected a path; found null".to_owned(),
+            });
+        }
+        out.push((path, normalized));
+    }
+    Ok(out)
+}
+
+fn is_file(property: &PropertyDef) -> bool {
+    matches!(property.kind, PropertyKind::File { .. })
+}
+
+fn is_sealed(property: &PropertyDef) -> bool {
+    matches!(property.kind, PropertyKind::Sealed { .. })
+}
+
+/// What the plan needs of the environment and of `--rewrite`, with the rewrites already matched to
+/// the items and properties the project names.
+struct Seals<'a> {
+    sealing: &'a Sealing<'a>,
+    /// `(address, property)` for each `--rewrite`.
+    rewrites: Vec<(String, String)>,
+}
+
+impl Seals<'_> {
+    fn rewrites(&self, address: &str, property: &str) -> bool {
+        self.rewrites
+            .iter()
+            .any(|(a, p)| a == address && p == property)
+    }
+
+    /// A `--rewrite` of an item that Roblox does not have yet is a usage error: the create sends
+    /// the value anyway.
+    fn refuse_new_item(&self, address: &str) -> Result<(), EngineError> {
+        match self.rewrites.iter().find(|(a, _)| a == address) {
+            Some((_, property)) => Err(EngineError::Usage {
+                message: format!(
+                    "--rewrite {address}.{property}: {address} does not exist on Roblox yet; it is created with its value, so there is nothing to send again"
+                ),
+            }),
+            None => Ok(()),
+        }
+    }
+
+    /// The reason a sealed value cannot be sent: the variable it names has nothing in it.
+    fn missing(&self, value: &Value) -> Option<String> {
+        let variable = sealed_variable(value)?;
+        (!self.sealing.is_set(variable)).then(|| not_set_reason(variable))
+    }
+}
+
+/// What a file property's local hash says, before any live read.
+enum FileCheck {
+    /// Needs the live identity to decide.
+    NeedsLive {
+        remote_id: String,
+        hash: String,
+    },
+    Settled(PropertyChange, String),
+}
+
+impl FileCheck {
+    fn hash(&self) -> &str {
+        match self {
+            FileCheck::NeedsLive { hash, .. } | FileCheck::Settled(_, hash) => hash,
+        }
+    }
+}
+
+fn check_file(
+    name: &str,
+    path_text: &str,
+    project_dir: &Path,
+    state: Option<&ResourceState>,
+) -> Result<FileCheck, EngineError> {
+    let hash = file_sha256(&project_dir.join(path_text))?;
+    let to = Value::String(path_text.to_owned());
+    let change = |from: Option<Value>, note: &str| {
+        FileCheck::Settled(
+            PropertyChange {
+                name: name.to_owned(),
+                from,
+                to: to.clone(),
+                note: Some(note.to_owned()),
+            },
+            hash.clone(),
+        )
+    };
+    Ok(match state.and_then(|s| s.files.get(name)) {
+        None => change(None, "not uploaded by rollout yet"),
+        Some(binding) if binding.sha256 != hash => change(
+            Some(Value::String(binding.remote_id.clone())),
+            "the local file changed",
+        ),
+        Some(binding) => FileCheck::NeedsLive {
+            remote_id: binding.remote_id.clone(),
+            hash: hash.clone(),
+        },
+    })
+}
+
+/// Whether every call that writes this file answers with the new file's identity.
+fn identity_in_response(definition: &Definition, property: &PropertyDef) -> bool {
+    let targets = property.write_targets();
+    !targets.is_empty()
+        && targets.iter().all(|target| {
+            if *target == "create" {
+                definition
+                    .create
+                    .as_ref()
+                    .is_some_and(|c| c.identity.is_some())
+            } else {
+                definition
+                    .update
+                    .iter()
+                    .find(|(name, _)| name == target)
+                    .is_some_and(|(_, update)| update.identity.is_some())
+            }
+        })
+}
+
+fn unknown_reason(property: &PropertyDef, sources: &Sources) -> String {
+    unread_reason(property, sources)
+}
+
+/// An item read as it is on Roblox, and whether the read that identifies it said it is not there.
+struct Existing {
+    plan: ResourcePlan,
+    /// The identifying source answered 404.
+    gone: bool,
+}
+
+/// The source whose answer says whether an item named by the project exists: the first source
+/// under `read` that is not `optional`. A source marked `optional` is allowed to fail, so its
+/// failure says nothing about the item. `None` when every source is optional, or the kind has only
+/// its list (see `plan`, which then looks for the label in the list).
+pub(crate) fn identifying_source(definition: &Definition) -> Option<&str> {
+    definition
+        .read
+        .iter()
+        .find(|(_, source)| !source.optional)
+        .map(|(name, _)| name.as_str())
+}
+
+#[allow(clippy::too_many_arguments)]
+async fn plan_existing<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    address: &str,
+    id: &str,
+    desired: &Desired,
+    state: Option<&ResourceState>,
+    item: &ItemRead,
+    cache: &mut ContextCache,
+    input: &PlanInput<'_>,
+    warnings: &mut Warnings,
+    identify: Option<&str>,
+    seals: &Seals<'_>,
+) -> Result<Existing, EngineError> {
+    // Hash files first, so a missing file stops the plan before any call.
+    let mut files: BTreeMap<&str, FileCheck> = BTreeMap::new();
+    for (name, value) in desired {
+        let Some(property) = definition.property(name) else {
+            continue;
+        };
+        if is_file(property)
+            && let Value::String(path) = value
+        {
+            files.insert(
+                name,
+                check_file(name, path, input.project_dir, state).map_err(|e| match e {
+                    EngineError::File { path, message } => EngineError::File {
+                        path,
+                        message: format!("{address}.{name}: {message}"),
+                    },
+                    other => other,
+                })?,
+            );
+        }
+    }
+
+    // Every property the project sets is read. So is a file whose upload is decided by the local
+    // hash alone, so that the identity Roblox had for it before the upload is on record: it is
+    // what a read after the upload is told apart from. Not so a file whose every write call
+    // answers with the new identity: nothing is read back to tell it, and the plan makes no call
+    // for it.
+    let mut needed_properties: Vec<&str> = desired
+        .iter()
+        .map(|(n, _)| n.as_str())
+        .filter(|n| {
+            !matches!(files.get(n), Some(FileCheck::Settled(..)))
+                || !definition
+                    .property(n)
+                    .is_some_and(|p| identity_in_response(definition, p))
+        })
+        // A sealed value is never read: nothing is compared, so nothing is asked for.
+        .filter(|n| !definition.property(n).is_some_and(is_sealed))
+        .collect();
+    // A property that another lists under `sent-with` is read when the project does not set it:
+    // it travels with a change, with its live value. What it lists in turn is read too. A file is
+    // not read: its live value is an identity, which is never something to send.
+    let mut listed: Vec<&str> = Vec::new();
+    // Of those, the ones that are listed because a `whole` target carries them: the item not
+    // having one is no failure to read it.
+    let mut whole_listed: Vec<&str> = Vec::new();
+    let mut next = 0;
+    let mut roots: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
+    while let Some(root) = roots.get(next).copied() {
+        next += 1;
+        let Some(property) = definition.property(root) else {
+            continue;
+        };
+        for name in property.sent_with.iter().map(String::as_str) {
+            if desired.iter().any(|(d, _)| d == name)
+                || listed.contains(&name)
+                || definition.property(name).is_some_and(is_file)
+                // A sealed value is never read, and never taken from Roblox.
+                || definition.property(name).is_some_and(is_sealed)
+            {
+                continue;
+            }
+            listed.push(name);
+            roots.push(name);
+        }
+        // What shares a `whole` target with it goes in the call too, with its live value.
+        for name in crate::companions::whole_companions(definition, root) {
+            let Some((name, property)) = definition.properties.iter().find(|(n, _)| *n == name)
+            else {
+                continue;
+            };
+            if desired.iter().any(|(d, _)| d == name)
+                || listed.contains(&name.as_str())
+                || is_file(property)
+            {
+                continue;
+            }
+            listed.push(name);
+            whole_listed.push(name);
+            roots.push(name);
+        }
+    }
+    needed_properties.extend(listed.iter().copied());
+    let mut names = sources_needed(definition, Some(&needed_properties));
+    if let Some(source) = identify
+        && !names.iter().any(|n| n == source)
+    {
+        // Keep the order of `read`.
+        names = definition
+            .read
+            .iter()
+            .map(|(n, _)| n.clone())
+            .filter(|n| n == source || names.contains(n))
+            .collect();
+    }
+    let context = ReadContext {
+        experience_id: input.universe,
+        parent_id: parent_id(definition, input),
+    };
+    // The context is read once for the definition, and only when a call needs it.
+    let context_id = definition.singleton.then_some(id);
+    let ctx = if !reading_uses_context(definition, Some(&needed_properties)) {
+        cache.without_context()
+    } else {
+        cache
+            .get(client, definition, context_id, &context, warnings)
+            .await
+            .clone()
+    };
+    let (mut sources, statuses) = read_sources_status(
+        client,
+        definition,
+        id,
+        &context,
+        &ctx,
+        item.value(),
+        &names,
+        warnings,
+    )
+    .await;
+    item.note_failure(&mut sources);
+    // Only a 404 from the identifying source says the item is not there. Any other failure says
+    // nothing about whether it exists.
+    let gone = identify.is_some_and(|source| {
+        statuses
+            .iter()
+            .any(|(name, status)| name == source && *status == 404)
+    });
+
+    let mut changes = Vec::new();
+    let mut skipped = Vec::new();
+    let mut notes: Vec<Note> = Vec::new();
+    for (name, value) in desired {
+        let Some(property) = definition.property(name) else {
+            continue;
+        };
+        if let Some(FileCheck::Settled(change, _)) = files.get(name.as_str()) {
+            changes.push(change.clone());
+            continue;
+        }
+        // A sealed value cannot be read back, so it is never compared. It is sent again only when
+        // the person asked for it.
+        if is_sealed(property) {
+            if seals.rewrites(address, name) {
+                match seals.missing(value) {
+                    Some(reason) => skipped.push(Skipped {
+                        name: name.clone(),
+                        reason,
+                    }),
+                    None => changes.push(PropertyChange {
+                        name: name.clone(),
+                        from: None,
+                        to: value.clone(),
+                        note: Some("sent again because of --rewrite".to_owned()),
+                    }),
+                }
+            }
+            continue;
+        }
+        let observed = observe_property(name, property, &sources, address, warnings);
+        if let Some(FileCheck::NeedsLive { remote_id, .. }) = files.get(name.as_str()) {
+            match observed {
+                Observed::Known(Value::String(live)) if &live == remote_id => {}
+                Observed::Known(live) => changes.push(PropertyChange {
+                    name: name.clone(),
+                    from: Some(live),
+                    to: value.clone(),
+                    note: Some("changed on Roblox since the last apply".to_owned()),
+                }),
+                Observed::Absent => changes.push(PropertyChange {
+                    name: name.clone(),
+                    from: None,
+                    to: value.clone(),
+                    note: Some("changed on Roblox since the last apply".to_owned()),
+                }),
+                Observed::Unknown => skipped.push(Skipped {
+                    name: name.clone(),
+                    reason: unknown_reason(property, &sources),
+                }),
+            }
+            continue;
+        }
+        // What Roblox holds of an add-only list that the project does not list is no change, since
+        // Roblox cannot remove it: it is said once for the property.
+        if property.add_only {
+            let extra = add_only_extra(value, &observed);
+            if extra > 0 {
+                notes.push(Note {
+                    name: name.clone(),
+                    text: format!(
+                        "{extra} on Roblox not in the project; Roblox cannot remove them"
+                    ),
+                });
+            }
+        }
+        match compare(property, value, &observed) {
+            Difference::Same => {}
+            // Roblox applies some changes later and reports the value it has queued: when that is
+            // the project's, the change is made, and the plan says when it takes effect.
+            Difference::Changed { from, to } => {
+                match scheduled_text(property, value, &sources, address, warnings) {
+                    Some(text) => notes.push(Note {
+                        name: name.clone(),
+                        text,
+                    }),
+                    None => changes.push(PropertyChange {
+                        name: name.clone(),
+                        from,
+                        to,
+                        note: property.add_only.then(|| ADD_ONLY_NOTE.to_owned()),
+                    }),
+                }
+            }
+            Difference::Unknown => skipped.push(Skipped {
+                name: name.clone(),
+                reason: unknown_reason(property, &sources),
+            }),
+        }
+    }
+    // What the plan read of each file's identity, for the upload to be told from the old file. A
+    // file's read that fails is no skip here (a change decided by the local hash needs no live
+    // read), so its warnings are dropped.
+    let mut scratch = Warnings::new();
+    let mut uploads: Vec<PlannedUpload> = Vec::new();
+    for (name, _) in desired {
+        let (Some(check), Some(property)) = (files.get(name.as_str()), definition.property(name))
+        else {
+            continue;
+        };
+        let live = match observe_property(name, property, &sources, address, &mut scratch) {
+            Observed::Known(Value::String(identity)) if !identity.is_empty() => {
+                LiveFile::Identity(identity)
+            }
+            Observed::Known(Value::Null | Value::String(_)) | Observed::Absent => LiveFile::Absent,
+            Observed::Known(other) => LiveFile::Identity(key_text(&other)),
+            Observed::Unknown => LiveFile::Unread,
+        };
+        uploads.push(PlannedUpload {
+            property: name.clone(),
+            sha256: check.hash().to_owned(),
+            live,
+        });
+    }
+    let mut live: Vec<(String, Value)> = Vec::new();
+    let mut defaulted: Vec<String> = Vec::new();
+    // The properties a change must be sent with whose live value is not there to take.
+    let mut unreadable: Vec<String> = Vec::new();
+    for name in listed {
+        if live.iter().any(|(n, _)| n == name) {
+            continue;
+        }
+        let Some(property) = definition.property(name) else {
+            unreadable.push(name.to_owned());
+            continue;
+        };
+        // What a `whole` target carries is read as any property is: Known, Absent (the item does
+        // not have it: the call leaves it out, or sends its default) or Unknown (skips the change,
+        // with the warning the reader gave). A field that is missing is unknown unless the
+        // definition says Roblox omits it while unset.
+        let carried = whole_listed.contains(&name);
+        let (observed, from_default) =
+            rollout_resources::observe_property_origin(property, &sources, address, warnings);
+        match observed {
+            Observed::Known(value) if !value.is_null() => {
+                if from_default {
+                    defaulted.push(name.to_owned());
+                }
+                live.push((name.to_owned(), value));
+            }
+            Observed::Absent | Observed::Known(_) if carried => {}
+            _ => unreadable.push(name.to_owned()),
+        }
+    }
+    let replacing = changes
+        .iter()
+        .any(|c| definition.property(&c.name).is_some_and(|p| p.recreate));
+    if !replacing {
+        // A changed property that no update target writes, in an item that is not being
+        // replaced, cannot be changed by an update: say so here instead of offering a change
+        // that apply cannot make. One that has a `create` binding can be set only when the item
+        // is created; one with no write at all cannot be set by rollout.
+        let changed: Vec<(String, Value)> = changes
+            .iter()
+            .map(|c| (c.name.clone(), c.to.clone()))
+            .collect();
+        if let Ok((_, unwritable)) = rollout_resources::update_targets(definition, &changed) {
+            changes.retain(|change| {
+                if !unwritable.contains(&change.name) {
+                    return true;
+                }
+                let create_only = definition.property(&change.name).is_some_and(|p| {
+                    p.write
+                        .iter()
+                        .chain(p.flag_writes.iter().map(|(_, r)| r))
+                        .any(|r| r.target == "create")
+                });
+                skipped.push(Skipped {
+                    name: change.name.clone(),
+                    reason: if create_only {
+                        format!("{} can only be set when the item is created", change.name)
+                    } else {
+                        format!("rollout cannot write {}", change.name)
+                    },
+                });
+                false
+            });
+        }
+        // A change that cannot be sent with the properties it must go with is a skip here, so that
+        // the plan and the apply say the same: a companion the project does not set (under a mask
+        // or a `whole` target), one that cannot be read, one that is itself a skip. A skip can
+        // take another change's companion with it, so this goes on until nothing more moves.
+        loop {
+            // A property the project leaves unset and Roblox gave no value for cannot be sent
+            // along either: the apply would skip the change, so the plan does.
+            let mut unread = crate::companions::unread_names(&skipped);
+            unread.extend(unreadable.iter().cloned());
+            let known = crate::companions::Known {
+                desired,
+                live: &live,
+                unread: &unread,
+                address,
+            };
+            let refused = changes.iter().enumerate().find_map(|(index, change)| {
+                crate::companions::together(definition, &change.name, &change.to, known)
+                    .map(|group| {
+                        // A sealed value that comes along needs its variable to hold something.
+                        group.iter().skip(1).find_map(|(name, value)| {
+                            let sealed = definition.property(name).is_some_and(is_sealed);
+                            sealed
+                                .then(|| seals.missing(value))
+                                .flatten()
+                                .map(|reason| crate::companions::Refused {
+                                    reason: format!("{name} must be sent with it, and {reason}"),
+                                })
+                        })
+                    })
+                    .map_or_else(
+                        |refused| Some((index, refused.reason)),
+                        |found| found.map(|refused| (index, refused.reason)),
+                    )
+            });
+            let Some((index, reason)) = refused else {
+                break;
+            };
+            let change = changes.remove(index);
+            skipped.push(Skipped {
+                name: change.name,
+                reason,
+            });
+        }
+    }
+    note_missing_credentials(client, definition, &mut changes, replacing);
+    let action = if changes.is_empty() {
+        Action::None
+    } else if replacing {
+        Action::Replace
+    } else {
+        Action::Update
+    };
+    let mut plan = ResourcePlan {
+        address: address.to_owned(),
+        kind: definition.kind.clone(),
+        id: Some(id.to_owned()),
+        action,
+        changes,
+        skipped,
+        notes,
+        desired: desired.clone(),
+        live,
+        defaulted,
+        sent_with: Vec::new(),
+        uploads,
+    };
+    plan.sent_with = sent_values(definition, &plan);
+    Ok(Existing { plan, gone })
+}
+
+fn key_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// The update targets that write a change, by name.
+fn update_targets_for(definition: &Definition, change: &PropertyChange) -> Vec<String> {
+    let Some(property) = definition.property(&change.name) else {
+        return Vec::new();
+    };
+    let named = property
+        .write
+        .iter()
+        .chain(property.flag_writes.iter().map(|(_, r)| r))
+        .map(|r| r.target.clone());
+    let chosen = property
+        .write_when
+        .iter()
+        .filter(|(key, _)| key_text(key) == key_text(&change.to))
+        .map(|(_, target)| target.clone());
+    let mut targets: Vec<String> = Vec::new();
+    for name in named.chain(chosen) {
+        if definition.update.iter().any(|(n, _)| *n == name) && !targets.contains(&name) {
+            targets.push(name);
+        }
+    }
+    targets
+}
+
+fn add_note(change: &mut PropertyChange, reason: &str) {
+    let skip = format!("apply will skip this: {reason}");
+    change.note = Some(match change.note.take() {
+        Some(existing) => format!("{existing}; {skip}"),
+        None => skip,
+    });
+}
+
+/// Adds a note to each change that apply would skip because no credential at hand can make the
+/// call that writes it. The change stays in the plan: the difference is real.
+fn note_missing_credentials<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    changes: &mut [PropertyChange],
+    creating: bool,
+) {
+    let options = CallOptions::default();
+    let refusal = |op: &str| match client.check_credential(op, &options) {
+        Err(ClientError::NeedsCredential { reason, .. }) => Some(reason),
+        _ => None,
+    };
+    // A creation that cannot be made is skipped whole.
+    if creating
+        && let Some(create) = &definition.create
+        && let Some(reason) = refusal(&create.op)
+    {
+        for change in changes.iter_mut() {
+            add_note(change, &reason);
+        }
+        return;
+    }
+    for change in changes.iter_mut() {
+        let made_by_create = creating
+            && definition
+                .property(&change.name)
+                .is_some_and(|p| p.write.iter().any(|r| r.target == "create"));
+        if made_by_create {
+            continue;
+        }
+        for target in update_targets_for(definition, change) {
+            let Some((_, def)) = definition.update.iter().find(|(n, _)| *n == target) else {
+                continue;
+            };
+            if let Some(reason) = refusal(&def.op) {
+                add_note(change, &reason);
+                break;
+            }
+        }
+    }
+}
+
+fn parent_id<'a>(definition: &Definition, input: &PlanInput<'a>) -> Option<&'a str> {
+    match definition.parent.as_deref() {
+        Some("experience") => Some(input.universe),
+        _ => None,
+    }
+}
+
+/// What a create would lack that Roblox requires, as skips ("What Roblox requires" in `docs/13`).
+///
+/// The call is built as apply will build it, with stand-ins where a value is not known yet: the ID
+/// of an item Roblox has not named, and the context values. A body only has a field or lacks it,
+/// so a stand-in changes nothing. When the call cannot be built here, nothing is found, and the
+/// check before the call is sent decides; but for an item named by the project (`id` is its label)
+/// the builder's reason is returned as the error, since nothing about the call is waiting on Roblox.
+fn missing_for_create<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    address: &str,
+    desired: &Desired,
+    input: &PlanInput<'_>,
+    id: Option<&str>,
+) -> Result<Vec<Skipped>, String> {
+    let stand_ins: Vec<(String, Result<String, String>)> = definition
+        .context
+        .iter()
+        .map(|(name, _)| (name.clone(), Ok("0".to_owned())))
+        .collect();
+    let context = ParamContext {
+        id: Some(id.unwrap_or("0")),
+        experience_id: Some(input.universe),
+        parent_id: parent_id(definition, input),
+        value: None,
+        context: &stand_ins,
+        fresh: &[],
+    };
+    let call = match rollout_resources::plan_create(definition, desired, &context) {
+        Ok((call, _)) => call,
+        Err(reason) if id.is_some() && definition.id_is_label() => return Err(reason),
+        Err(_) => return Ok(Vec::new()),
+    };
+    // What the project wrote into a json value is checked as the call is sent: an element it left
+    // incomplete is not a field it "does not set".
+    let whole: Vec<String> = definition
+        .properties
+        .iter()
+        .filter(|(name, property)| {
+            matches!(property.kind, PropertyKind::Json) && desired.iter().any(|(n, _)| n == name)
+        })
+        .flat_map(|(_, property)| property.write.iter())
+        .filter(|r| r.target == "create")
+        .map(|r| format!("{}/", r.pointer.to_lowercase()))
+        .collect();
+    Ok(missing_required(&call, client.spec())
+        .into_iter()
+        .filter(|m| {
+            let at = m.pointer.to_lowercase();
+            !whole.iter().any(|prefix| at.starts_with(prefix.as_str()))
+        })
+        .map(|missing| {
+            let field = missing.pointer.trim_start_matches('/').to_owned();
+            let supplier = definition.properties.iter().find(|(_, property)| {
+                property.write.iter().any(|r| {
+                    r.target == "create"
+                        && r.pointer.to_lowercase() == missing.pointer.to_lowercase()
+                })
+            });
+            match supplier {
+                Some((name, _)) => Skipped {
+                    name: name.clone(),
+                    reason: format!("Roblox requires {field}: set {address}.{name}"),
+                },
+                None => Skipped {
+                    name: "(create)".to_owned(),
+                    reason: format!("Roblox requires {field}, which the project does not set"),
+                },
+            }
+        })
+        .collect())
+}
+
+/// Why rollout cannot create a kind: apply's skip and the plan's carry the same text.
+pub(crate) fn cannot_create(definition: &Definition, address: &str) -> String {
+    let instead = if definition.list.is_some() {
+        "create it on Roblox, then run rollout import".to_owned()
+    } else {
+        format!("adopt an existing one with rollout state bind {address} <id>")
+    };
+    format!("rollout cannot create a {}: {instead}", definition.kind)
+}
+
+/// A resource that will not be changed, with one skip that says why.
+fn skipped_resource(
+    definition: &Definition,
+    address: &str,
+    id: Option<&str>,
+    desired: &Desired,
+    skipped: Vec<Skipped>,
+) -> ResourcePlan {
+    ResourcePlan {
+        address: address.to_owned(),
+        kind: definition.kind.clone(),
+        id: id.map(str::to_owned),
+        action: Action::None,
+        changes: Vec::new(),
+        skipped,
+        notes: Vec::new(),
+        desired: desired.clone(),
+        live: Vec::new(),
+        defaulted: Vec::new(),
+        sent_with: Vec::new(),
+        uploads: Vec::new(),
+    }
+}
+
+/// Plan the creation of an item. `id` is its ID when that is known before it exists: the label of
+/// an item named by the project.
+fn plan_create<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    address: &str,
+    desired: &Desired,
+    input: &PlanInput<'_>,
+    id: Option<&str>,
+    seals: &Seals<'_>,
+) -> Result<ResourcePlan, EngineError> {
+    seals.refuse_new_item(address)?;
+    if definition.create.is_none() {
+        return Ok(skipped_resource(
+            definition,
+            address,
+            id,
+            desired,
+            vec![Skipped {
+                name: "(create)".to_owned(),
+                reason: cannot_create(definition, address),
+            }],
+        ));
+    }
+    // A sealed value is what the create carries that cannot be left out: a secret cannot be made
+    // without it, and with no value to seal nothing is sent for the item at all.
+    let mut unsendable: Vec<Skipped> = Vec::new();
+    for (name, property) in &definition.properties {
+        if !is_sealed(property) {
+            continue;
+        }
+        match desired.iter().find(|(n, _)| n == name) {
+            None if property.write.iter().any(|r| r.target == "create") => {
+                unsendable.push(Skipped {
+                    name: name.clone(),
+                    reason: format!(
+                        "a {} cannot be created without it: set {address}.{name}",
+                        definition.kind
+                    ),
+                });
+            }
+            None => {}
+            Some((_, value)) => {
+                if let Some(reason) = seals.missing(value) {
+                    unsendable.push(Skipped {
+                        name: name.clone(),
+                        reason,
+                    });
+                }
+            }
+        }
+    }
+    if !unsendable.is_empty() {
+        return Ok(skipped_resource(
+            definition, address, id, desired, unsendable,
+        ));
+    }
+    // A create with nothing to carry is not made. With nothing for an update target to write
+    // either, there is nothing to do at all.
+    let carries_nothing = rollout_resources::create_carries_nothing(definition, desired);
+    if carries_nothing
+        && rollout_resources::update_targets(definition, desired).is_ok_and(|(t, _)| t.is_empty())
+    {
+        let names: Vec<&str> = definition
+            .properties
+            .iter()
+            .filter(|(_, p)| {
+                !p.write.is_empty() || !p.flag_writes.is_empty() || !p.write_when.is_empty()
+            })
+            .map(|(name, _)| name.as_str())
+            .collect();
+        let list = match names.split_last() {
+            Some((last, [])) => (*last).to_owned(),
+            Some((last, rest)) => format!("{} or {last}", rest.join(", ")),
+            None => String::new(),
+        };
+        return Ok(skipped_resource(
+            definition,
+            address,
+            id,
+            desired,
+            vec![Skipped {
+                name: "(create)".to_owned(),
+                reason: format!("nothing to write: set {list}"),
+            }],
+        ));
+    }
+    let mut changes = Vec::new();
+    let mut uploads = Vec::new();
+    for (name, value) in desired {
+        let is_file_property = definition.property(name).is_some_and(is_file);
+        let note = if is_file_property {
+            if let Value::String(path) = value {
+                let sha256 = file_sha256(&input.project_dir.join(path)).map_err(|e| match e {
+                    EngineError::File { path, message } => EngineError::File {
+                        path,
+                        message: format!("{address}.{name}: {message}"),
+                    },
+                    other => other,
+                })?;
+                // A new item has no file of its own yet.
+                uploads.push(PlannedUpload {
+                    property: name.clone(),
+                    sha256,
+                    live: LiveFile::Absent,
+                });
+            }
+            Some("not uploaded by rollout yet".to_owned())
+        } else {
+            None
+        };
+        changes.push(PropertyChange {
+            name: name.clone(),
+            from: None,
+            to: value.clone(),
+            note,
+        });
+    }
+    // A create that would lack a field Roblox requires is not planned: it would be refused.
+    // A call that cannot be built for an item whose ID is already known is refused here.
+    let missing = if carries_nothing {
+        Ok(Vec::new())
+    } else {
+        missing_for_create(client, definition, address, desired, input, id)
+    };
+    let missing = match missing {
+        Ok(missing) => missing,
+        Err(reason) => {
+            let skip = Skipped {
+                name: "(create)".to_owned(),
+                reason,
+            };
+            return Ok(skipped_resource(
+                definition,
+                address,
+                id,
+                desired,
+                vec![skip],
+            ));
+        }
+    };
+    if !missing.is_empty() {
+        return Ok(skipped_resource(definition, address, id, desired, missing));
+    }
+    note_missing_credentials(client, definition, &mut changes, !carries_nothing);
+    Ok(ResourcePlan {
+        address: address.to_owned(),
+        kind: definition.kind.clone(),
+        id: id.map(str::to_owned),
+        action: Action::Create,
+        changes,
+        skipped: Vec::new(),
+        notes: Vec::new(),
+        desired: desired.clone(),
+        live: Vec::new(),
+        defaulted: Vec::new(),
+        sent_with: Vec::new(),
+        uploads,
+    })
+}
+
+/// The `name` of the skip that concerns the creation of a whole resource, not one property.
+const CREATE_SKIP: &str = "(create)";
+
+/// How the reason begins that a plan gives for holding back a create whose address is pending: a
+/// previous run started it and never recorded the outcome. One text, made in
+/// [`hold_for_pending`] and found again by [`ResourcePlan::is_held_for_pending_create`].
+const PENDING_HOLD: &str = "a previous run started creating ";
+
+impl ResourcePlan {
+    /// Whether the plan holds this resource back because a previous run started creating it and
+    /// never recorded the outcome: it may exist on Roblox, and a person must settle it
+    /// (`rollout state bind` or `unbind`) before anything is created for the address. Such a
+    /// resource has no change, and it is not settled either.
+    pub fn is_held_for_pending_create(&self) -> bool {
+        self.action == Action::None
+            && self
+                .skipped
+                .iter()
+                .any(|skip| skip.name == CREATE_SKIP && skip.reason.starts_with(PENDING_HOLD))
+    }
+}
+
+impl Plan {
+    /// The addresses of the resources the plan holds back because a previous run started creating
+    /// them and never recorded the outcome (see [`ResourcePlan::is_held_for_pending_create`]), in
+    /// plan order. A plan with any has no change to carry out for them, but a person has
+    /// something to settle, so `rollout apply` ends in failure and `rollout plan
+    /// --detailed-exitcode` says the plan has changes.
+    pub fn pending_creates(&self) -> Vec<&str> {
+        self.resources
+            .iter()
+            .filter(|resource| resource.is_held_for_pending_create())
+            .map(|resource| resource.address.as_str())
+            .collect()
+    }
+}
+
+/// What a plan says of a create or a replacement whose address has a pending create: a previous
+/// run started it and never recorded the outcome, so the item may exist. Not a change.
+fn hold_for_pending(state: &State, mut plan: ResourcePlan) -> ResourcePlan {
+    if !matches!(plan.action, Action::Create | Action::Replace) || !state.is_pending(&plan.address)
+    {
+        return plan;
+    }
+    plan.action = Action::None;
+    plan.changes.clear();
+    // A bound address with a pending create is a replacement that was started: the old item is
+    // bound, and the new one may exist. Unbinding forgets both.
+    let bound = if state.resource(&plan.address).is_some() {
+        format!(
+            " {address} is bound to another item (the one being replaced); unbind forgets that binding too, so bind the item it should stand for afterwards.",
+            address = plan.address
+        )
+    } else {
+        String::new()
+    };
+    plan.skipped.push(Skipped {
+        name: CREATE_SKIP.to_owned(),
+        reason: format!(
+            "{PENDING_HOLD}{address} and did not record the outcome. If it exists on Roblox, adopt it with rollout state bind {address} <id>; if it does not, clear this with rollout state unbind {address}.{bound} An entry brought back by rollout state rollback may be old: rollout state show lists them.",
+            address = plan.address
+        ),
+    });
+    plan
+}
+
+/// Work out what would change. Reads from Roblox through `client`; writes nothing anywhere. A
+/// sealed value has no environment here, so a secret to be created is skipped: see `plan_with`.
+pub async fn plan<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    input: &PlanInput<'_>,
+) -> Result<Plan, EngineError> {
+    plan_with(client, input, &Sealing::none()).await
+}
+
+/// Read the state lock, for a plan to record what it saw ("Concurrent runs" in `docs/06`). The
+/// caller has read the state before this, and reads Roblox after it: a run that is applying takes
+/// the lock before its first save and holds it past its last write, so a plan made in that order
+/// either sees its save in the state, or sees its lock here. Reads the lock; takes nothing. A lock
+/// is expired only when the wall clock can be read and has reached its time plus the grace
+/// ([`rollout_state::LOCK_GRACE_SECONDS`]): a lock past its expiry by less than that is held, as
+/// it is for a takeover, because the run that holds it judges its lease by a clock that may be
+/// behind this one's.
+pub async fn see_lock<T: Transport, C: Clock, S: StateStore>(
+    client: &Client<T, C>,
+    store: &S,
+) -> LockSeen {
+    match store.read_lock().await {
+        Ok(None) => LockSeen::Free,
+        Ok(Some(lock)) => match client.wall_secs() {
+            Some(wall) if lock.can_be_taken_over(wall) => LockSeen::Expired {
+                owner: lock.owner,
+                expires_at: lock.expires_at,
+            },
+            _ => LockSeen::Held {
+                owner: lock.owner,
+                expires_at: lock.expires_at,
+            },
+        },
+        Err(StoreError::LockDamaged(_)) => LockSeen::Damaged,
+        Err(other) => LockSeen::Unreadable(other.to_string()),
+    }
+}
+
+/// As [`plan_with`], made under the engine's protection: the state lock is read first, before
+/// Roblox is, and what was seen is recorded in the plan (`Plan::lock`). It never refuses: a
+/// plan made while another run held the lock is returned as such, and `apply_plan_with` will not
+/// carry it out. `rollout plan` uses it, and says what it saw.
+pub async fn plan_guarded<T: Transport, C: Clock, S: StateStore>(
+    client: &Client<T, C>,
+    input: &PlanInput<'_>,
+    store: &S,
+    sealing: &Sealing<'_>,
+) -> Result<Plan, EngineError> {
+    let lock = see_lock(client, store).await;
+    let mut plan = plan_with(client, input, sealing).await?;
+    plan.lock = Some(lock);
+    Ok(plan)
+}
+
+/// As [`plan_guarded`], for a plan that is going to be applied: when another run holds the lock,
+/// or the lock cannot be read or is damaged, it fails before Roblox is read
+/// ([`EngineError::Locked`], [`EngineError::LockDamaged`], or [`EngineError::State`]).
+pub async fn plan_for_apply<T: Transport, C: Clock, S: StateStore>(
+    client: &Client<T, C>,
+    input: &PlanInput<'_>,
+    store: &S,
+    sealing: &Sealing<'_>,
+) -> Result<Plan, EngineError> {
+    let lock = see_lock(client, store).await;
+    match &lock {
+        LockSeen::Held { owner, expires_at } => {
+            return Err(EngineError::Locked {
+                holder: owner.clone(),
+                expires_at: *expires_at,
+            });
+        }
+        LockSeen::Damaged => return Err(EngineError::LockDamaged),
+        LockSeen::Unreadable(reason) => {
+            return Err(EngineError::State {
+                message: format!("could not read the state lock: {reason}"),
+            });
+        }
+        LockSeen::Free | LockSeen::Expired { .. } => {}
+    }
+    let mut plan = plan_with(client, input, sealing).await?;
+    plan.lock = Some(lock);
+    Ok(plan)
+}
+
+/// As `plan`, with the environment sealed values are taken from and the `--rewrite` arguments
+/// ("A sealed value" in `docs/13`). The plan holds the name of each variable and never its value.
+pub async fn plan_with<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    input: &PlanInput<'_>,
+    sealing: &Sealing<'_>,
+) -> Result<Plan, EngineError> {
+    let known: Vec<&str> = input
+        .definitions
+        .iter()
+        .map(|d| {
+            if d.singleton {
+                d.kind.as_str()
+            } else {
+                d.section.as_deref().unwrap_or(d.kind.as_str())
+            }
+        })
+        .collect();
+    for key in input.sections.keys() {
+        if !known.contains(&key.as_str()) {
+            return Err(EngineError::Invalid {
+                location: key.clone(),
+                message: format!("unknown section; known sections: {}", known.join(", ")),
+            });
+        }
+    }
+
+    // First pass: read and check the whole project. No call is made until every section is valid.
+    let mut checked = Vec::with_capacity(input.definitions.len());
+    for definition in input.definitions {
+        let section_key = if definition.singleton {
+            definition.kind.as_str()
+        } else {
+            definition.section.as_deref().unwrap_or(&definition.kind)
+        };
+        let section = input.sections.get(section_key).unwrap_or(&Value::Null);
+
+        if definition.singleton {
+            let desired = parse_desired(definition, section_key, section)?;
+            checked.push((
+                definition,
+                section_key,
+                vec![(String::new(), section_key.to_owned(), desired)],
+            ));
+            continue;
+        }
+
+        let labels: Vec<(&String, &Value)> = match section {
+            Value::Null => Vec::new(),
+            Value::Object(map) => map.iter().collect(),
+            _ => {
+                return Err(EngineError::Invalid {
+                    location: section_key.to_owned(),
+                    message: "expected a map from label to properties".to_owned(),
+                });
+            }
+        };
+        let mut parsed = Vec::new();
+        for (label, value) in labels {
+            // Before anything is read: an address with no label could be recorded as pending and
+            // then named by no command.
+            if label.trim().is_empty() {
+                return Err(EngineError::Invalid {
+                    location: format!("{section_key}.{label:?}"),
+                    message: "a label cannot be empty".to_owned(),
+                });
+            }
+            let address = format!("{section_key}.{label}");
+            let desired = parse_desired(definition, &address, value)?;
+            parsed.push((label.clone(), address, desired));
+        }
+        checked.push((definition, section_key, parsed));
+    }
+
+    // `--rewrite` is checked against the project before anything is read.
+    let seals = Seals {
+        sealing,
+        rewrites: resolve_rewrites(&checked, sealing.rewrite)?,
+    };
+
+    // Second pass: read live values and compare.
+    let mut warnings = Warnings::new();
+    let mut resources = Vec::new();
+    let mut orders = Vec::new();
+    let mut contexts: Vec<(String, ContextValues)> = Vec::new();
+    for (definition, section_key, parsed) in &checked {
+        let definition = *definition;
+        let section_key = *section_key;
+        let mut cache = ContextCache::new();
+        if definition.singleton {
+            for (_, address, desired) in parsed {
+                resources.push(
+                    plan_existing(
+                        client,
+                        definition,
+                        address,
+                        input.universe,
+                        desired,
+                        input.state.resource(address),
+                        &ItemRead::NotNeeded,
+                        &mut cache,
+                        input,
+                        &mut warnings,
+                        None,
+                        &seals,
+                    )
+                    .await?
+                    .plan,
+                );
+            }
+            contexts.extend(cache.values().map(|v| (definition.kind.clone(), v)));
+            continue;
+        }
+
+        // A kind whose properties read from the list is listed once, the first time one of
+        // its resources needs it.
+        let first = resources.len();
+        let mut listed: Option<Result<Vec<LiveItem>, String>> = None;
+        for (label, address, desired) in parsed {
+            match input.state.resource(address) {
+                // A kind that names its items: the label is the ID and Roblox says whether the item
+                // exists, whatever state says (see `plan_named`).
+                _ if definition.id_is_label() => {
+                    resources.push(
+                        plan_named(
+                            client,
+                            definition,
+                            (label, address, desired),
+                            input,
+                            &mut cache,
+                            &mut warnings,
+                            &mut listed,
+                            &seals,
+                        )
+                        .await?,
+                    );
+                }
+                None => resources.push(hold_for_pending(
+                    input.state,
+                    plan_create(client, definition, address, desired, input, None, &seals)?,
+                )),
+                Some(bound) => {
+                    let names: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
+                    let item = if reads_item(definition, Some(&names)) {
+                        let listing = list_once(
+                            client,
+                            definition,
+                            input,
+                            &mut cache,
+                            &mut warnings,
+                            &mut listed,
+                        )
+                        .await;
+                        ItemRead::from_list(listing, &bound.id)
+                    } else {
+                        ItemRead::NotNeeded
+                    };
+                    let existing = plan_existing(
+                        client,
+                        definition,
+                        address,
+                        &bound.id,
+                        desired,
+                        Some(bound),
+                        &item,
+                        &mut cache,
+                        input,
+                        &mut warnings,
+                        None,
+                        &seals,
+                    )
+                    .await?
+                    .plan;
+                    resources.push(hold_for_pending(input.state, existing));
+                }
+            }
+        }
+        let prefix = format!("{section_key}.");
+        for (address, bound) in &input.state.resources {
+            let Some(label) = address.strip_prefix(&prefix) else {
+                continue;
+            };
+            if parsed.iter().any(|(l, _, _)| l == label) {
+                continue;
+            }
+            resources.push(ResourcePlan {
+                address: address.clone(),
+                kind: definition.kind.clone(),
+                id: Some(if definition.id_is_label() {
+                    label.to_owned()
+                } else {
+                    bound.id.clone()
+                }),
+                action: Action::Remove,
+                changes: Vec::new(),
+                skipped: Vec::new(),
+                notes: Vec::new(),
+                desired: Vec::new(),
+                live: Vec::new(),
+                defaulted: Vec::new(),
+                sent_with: Vec::new(),
+                uploads: Vec::new(),
+            });
+        }
+
+        if definition.order.is_some() && resources.len() > first {
+            let labels: Vec<&str> = parsed.iter().map(|(l, _, _)| l.as_str()).collect();
+            let listing = list_once(
+                client,
+                definition,
+                input,
+                &mut cache,
+                &mut warnings,
+                &mut listed,
+            )
+            .await;
+            orders.extend(plan_order_entry(
+                client,
+                definition,
+                section_key,
+                &labels,
+                listing,
+                &resources[first..],
+                input,
+            ));
+        }
+        contexts.extend(cache.values().map(|v| (definition.kind.clone(), v)));
+    }
+    Ok(Plan {
+        universe: input.universe.to_owned(),
+        resources,
+        orders,
+        warnings,
+        contexts,
+        lock: None,
+    })
+}
+
+/// Plan an item named by the project. Its ID is its label, so the plan reads it by that and lets
+/// the answer say whether it exists ("Items named by the project" in `docs/13`).
+///
+/// In a kind with a `list`, the list decides, after its filters: the label is among the items or
+/// it is not. A source under `read` then only feeds a context value or a property, and is not the
+/// read that identifies the item. Without a `list`, the first source under `read` that is not
+/// `optional` decides.
+#[allow(clippy::too_many_arguments)]
+async fn plan_named<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    (label, address, desired): (&String, &String, &Desired),
+    input: &PlanInput<'_>,
+    cache: &mut ContextCache,
+    warnings: &mut Warnings,
+    listed: &mut Option<Result<Vec<LiveItem>, String>>,
+    seals: &Seals<'_>,
+) -> Result<ResourcePlan, EngineError> {
+    let id = label.as_str();
+    // The kind's list says whether the label is there. Only a kind that cannot be listed is told
+    // apart by a read of the item.
+    let by_list = definition.list.is_some();
+    let identify = if by_list {
+        None
+    } else {
+        identifying_source(definition)
+    };
+    let names: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
+    let mut absent_from_list = false;
+    let mut list_failure: Option<String> = None;
+    let item = if by_list || reads_item(definition, Some(&names)) {
+        let listing = list_once(client, definition, input, cache, warnings, listed).await;
+        absent_from_list =
+            by_list && matches!(listing, Ok(items) if !items.iter().any(|i| i.id == id));
+        if by_list && let Err(reason) = listing {
+            list_failure = Some(reason.clone());
+        }
+        ItemRead::from_list(listing, id)
+    } else {
+        ItemRead::NotNeeded
+    };
+    // The read's warnings are held back: when the read says the item is not there, nothing went
+    // wrong and they are dropped; any other outcome keeps them.
+    let mut read_warnings = Warnings::new();
+    let existing = plan_existing(
+        client,
+        definition,
+        address,
+        id,
+        desired,
+        input.state.resource(address),
+        &item,
+        cache,
+        input,
+        &mut read_warnings,
+        identify,
+        seals,
+    )
+    .await;
+    let existing = match existing {
+        Ok(existing) => existing,
+        Err(error) => {
+            warnings.extend(read_warnings);
+            return Err(error);
+        }
+    };
+    if !(existing.gone || absent_from_list) {
+        warnings.extend(read_warnings);
+        let mut plan = existing.plan;
+        // With the list unreadable, nothing says whether the item exists, even when no property
+        // of it was compared.
+        if let Some(reason) = list_failure {
+            let why = format!("could not tell whether {id} exists: {reason}");
+            if !plan.changes.is_empty() {
+                // A change settled by the project alone, such as a file with no upload on record,
+                // needs no live read, but it is still a write to an item that may not be there.
+                // Nothing is written until the list can be read.
+                for change in std::mem::take(&mut plan.changes) {
+                    plan.skipped.push(Skipped {
+                        name: change.name,
+                        reason: why.clone(),
+                    });
+                }
+                plan.action = Action::None;
+            } else if plan.skipped.is_empty() {
+                plan.skipped.push(Skipped {
+                    name: "(list)".to_owned(),
+                    reason: why,
+                });
+            }
+        }
+        return Ok(plan);
+    }
+    seals.refuse_new_item(address)?;
+    if definition.create.is_some() {
+        return plan_create(client, definition, address, desired, input, Some(id), seals);
+    }
+    Ok(ResourcePlan {
+        address: address.clone(),
+        kind: definition.kind.clone(),
+        id: None,
+        action: Action::None,
+        changes: Vec::new(),
+        skipped: vec![Skipped {
+            name: "(create)".to_owned(),
+            reason: format!(
+                "{id} does not exist on Roblox, and rollout cannot create a {}",
+                definition.kind
+            ),
+        }],
+        notes: Vec::new(),
+        desired: desired.clone(),
+        live: Vec::new(),
+        defaulted: Vec::new(),
+        sent_with: Vec::new(),
+        uploads: Vec::new(),
+    })
+}
+
+/// A kind with its section key and each item the project names: label, address and properties.
+type Checked<'a> = (&'a Definition, &'a str, Vec<(String, String, Desired)>);
+
+/// What each `--rewrite <address>.<property>` names, checked against the project: the item is one
+/// the project has, the property is a sealed property of its kind, and the project sets it. The
+/// item must also exist on Roblox, which the plan finds out as it reads.
+fn resolve_rewrites(
+    checked: &[Checked<'_>],
+    rewrite: &[String],
+) -> Result<Vec<(String, String)>, EngineError> {
+    let mut out: Vec<(String, String)> = Vec::new();
+    for argument in rewrite {
+        let usage = |why: String| EngineError::Usage {
+            message: format!("--rewrite {argument}: {why}"),
+        };
+        // The longest address the argument starts with, since a label may itself hold a dot.
+        let mut found: Option<(&Definition, &String, &Desired, &str)> = None;
+        let mut section_named = false;
+        for (definition, section_key, parsed) in checked {
+            if definition.singleton || !argument.starts_with(&format!("{section_key}.")) {
+                continue;
+            }
+            section_named = true;
+            for (_, address, desired) in parsed {
+                let Some(property) = argument
+                    .strip_prefix(address.as_str())
+                    .and_then(|rest| rest.strip_prefix('.'))
+                    .filter(|rest| !rest.is_empty())
+                else {
+                    continue;
+                };
+                if found.is_none_or(|(_, longest, _, _)| address.len() > longest.len()) {
+                    found = Some((definition, address, desired, property));
+                }
+            }
+        }
+        let Some((definition, address, desired, property)) = found else {
+            return Err(usage(if section_named {
+                "no item of that name is in rollout.yml; write <section>.<label>.<property>, such as secrets.DISCORD.value".to_owned()
+            } else {
+                "write <section>.<label>.<property>, such as secrets.DISCORD.value".to_owned()
+            }));
+        };
+        let Some(definition_property) = definition.property(property) else {
+            return Err(usage(format!(
+                "a {} has no property `{property}`",
+                definition.kind
+            )));
+        };
+        if !is_sealed(definition_property) {
+            return Err(usage(format!(
+                "`{property}` is not a sealed property; --rewrite sends a sealed value again, and nothing else"
+            )));
+        }
+        if !desired.iter().any(|(name, _)| name == property) {
+            return Err(usage(format!(
+                "rollout.yml does not set {address}.{property}; add {property}: {{ env: NAME }}"
+            )));
+        }
+        let entry = (address.clone(), property.to_owned());
+        if !out.contains(&entry) {
+            out.push(entry);
+        }
+    }
+    Ok(out)
+}
+
+/// The kind's live items, listed the first time and then kept in `listed`.
+async fn list_once<'l, T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    input: &PlanInput<'_>,
+    cache: &mut ContextCache,
+    warnings: &mut Warnings,
+    listed: &'l mut Option<Result<Vec<LiveItem>, String>>,
+) -> &'l Result<Vec<LiveItem>, String> {
+    if listed.is_none() {
+        let context = ReadContext {
+            experience_id: input.universe,
+            parent_id: parent_id(definition, input),
+        };
+        let ctx = if listing_uses_context(definition) {
+            cache
+                .get(client, definition, None, &context, warnings)
+                .await
+                .clone()
+        } else {
+            cache.without_context()
+        };
+        *listed = Some(
+            list_items_whole(client, definition, &context, &ctx, warnings)
+                .await
+                .map_err(|e| e.to_string()),
+        );
+    }
+    listed.get_or_insert_with(|| Err("the list was not read".to_owned()))
+}
+
+/// The order entry of one section of a kind with `order`: what its items are now, and what the
+/// project says. `planned` are the resources planned for the section.
+fn plan_order_entry<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    section_key: &str,
+    labels: &[&str],
+    listing: &Result<Vec<LiveItem>, String>,
+    planned: &[ResourcePlan],
+    input: &PlanInput<'_>,
+) -> Option<OrderPlan> {
+    // With no item left to put in order there is nothing to order, and no order call to make.
+    if labels.is_empty() {
+        return None;
+    }
+    let mut entry = OrderPlan {
+        section: section_key.to_owned(),
+        kind: definition.kind.clone(),
+        from: Vec::new(),
+        to: labels.iter().map(|l| (*l).to_owned()).collect(),
+        skipped: None,
+        note: None,
+        live: Vec::new(),
+    };
+    let live = match listing {
+        Ok(items) => items,
+        Err(reason) => {
+            entry.skipped = Some(format!(
+                "the live order could not be read, so it was not compared: {reason}"
+            ));
+            return Some(entry);
+        }
+    };
+    entry.live = live.iter().map(|i| i.id.clone()).collect();
+    // The label of each managed item, by ID, then the live items in live order.
+    // An item named by the project has its label for an ID, whatever state holds.
+    let bound: Vec<(&str, &str)> = labels
+        .iter()
+        .filter_map(|label| {
+            if definition.id_is_label() {
+                return Some((*label, *label));
+            }
+            input
+                .state
+                .resource(&format!("{section_key}.{label}"))
+                .map(|b| (*label, b.id.as_str()))
+        })
+        .collect();
+    entry.from = live
+        .iter()
+        .filter_map(|item| {
+            bound
+                .iter()
+                .find(|(_, id)| *id == item.id)
+                .map(|(label, _)| (*label).to_owned())
+        })
+        .collect();
+    let touched = planned
+        .iter()
+        .any(|r| matches!(r.action, Action::Create | Action::Replace | Action::Remove));
+    if !touched && entry.from == entry.to {
+        return None;
+    }
+    if let Some(order) = &definition.order
+        && let Err(ClientError::NeedsCredential { reason, .. }) =
+            client.check_credential(&order.op, &CallOptions::default())
+    {
+        entry.note = Some(format!("apply will skip this: {reason}"));
+    }
+    Some(entry)
+}
+
+#[cfg(test)]
+mod tests;

@@ -1,0 +1,116 @@
+# An experience analytics alert with scalar conditions and list-based reads.
+kind: analyticsAlert
+section: analyticsAlerts
+parent: experience
+
+label:
+  from: item:/name
+
+list:
+  op: GET apis/analytics-alert-control-plane/v1/resource/{resourceType}/id/{resourceId}/alerts
+  params: { resourceType: Universe, resourceId: $experience.id }
+  items: ""
+  id: /alertId
+
+create:
+  op: POST apis/analytics-alert-control-plane/v1/resource/{resourceType}/id/{resourceId}/alerts
+  params: { resourceType: Universe, resourceId: $experience.id }
+  body: json
+  id: /alertId
+
+update:
+  main:
+    op: PATCH apis/analytics-alert-control-plane/v1/resource/{resourceType}/id/{resourceId}/alerts/{alertId}
+    params: { resourceType: Universe, resourceId: $experience.id, alertId: $id }
+    body: json
+
+# The spec explicitly says deleting an alert is irreversible.
+remove:
+  op: DELETE apis/analytics-alert-control-plane/v1/resource/{resourceType}/id/{resourceId}/alerts/{alertId}
+  params: { resourceType: Universe, resourceId: $experience.id, alertId: $id }
+  body: none
+
+properties:
+  name:
+    type: string
+    read: item:/name
+    write: [create:/name, main:/name]
+  metric:
+    type: string
+    read: item:/metric
+    write: [create:/metric, main:/metric]
+  description:
+    type: string
+    read: item:/description
+    write: [create:/description, main:/description]
+  severity:
+    type: enum
+    values: [{ name: SEV_0 }, { name: SEV_1 }, { name: SEV_2 }]
+    read: item:/severity
+    write: [create:/severity, main:/severity]
+  interval:
+    type: enum
+    values: [{ name: OneMinute }, { name: HalfHour }, { name: OneHour }, { name: OneDay }]
+    read: item:/interval
+    write: [create:/interval, main:/interval]
+  consecutiveOccurrences:
+    type: integer
+    read: item:/consecutiveOccurrences
+    write: [create:/consecutiveOccurrences, main:/consecutiveOccurrences]
+  condition.operator:
+    type: enum
+    values: [{ name: Gt }, { name: Gte }, { name: Lt }, { name: Lte }]
+    read: item:/condition/operator
+    write: [create:/condition/operator, main:/condition/operator]
+  condition.threshold:
+    type: number
+    read: item:/condition/threshold
+    write: [create:/condition/threshold, main:/condition/threshold]
+  condition.evaluationMode:
+    type: enum
+    values: [{ name: Absolute }, { name: PeriodOverPeriod }]
+    read: item:/condition/evaluationMode
+    write: [create:/condition/evaluationMode, main:/condition/evaluationMode]
+  condition.periodOffsetMultiplier:
+    type: integer
+    read: item:/condition/periodOffsetMultiplier
+    write: [create:/condition/periodOffsetMultiplier, main:/condition/periodOffsetMultiplier]
+  configState:
+    type: enum
+    values: [{ name: Enabled }, { name: Disabled }, { name: PausedByRoblox }, { name: Syncing }, { name: Error }]
+    read: item:/configState
+    write: main:/configState
+  filter:
+    type: json
+    read: item:/filter
+    write: [create:/filter, main:/filter]
+  breakdown:
+    type: json
+    read: item:/breakdown
+    write: [create:/breakdown, main:/breakdown]
+  webhookReceiverConfig:
+    # The spec's null-to-disable value is unsupported: json desired values must be non-null.
+    type: json
+    read: item:/webhookReceiverConfig
+    write: [create:/webhookReceiverConfig, main:/webhookReceiverConfig]
+  firingStatus:
+    type: enum
+    values: [{ name: OK }, { name: Firing }]
+    read: item:/firingStatus
+    read-only: true
+  lastFiredAt:
+    type: string
+    read: item:/lastFiredAt
+    read-only: true
+  createdAt:
+    type: string
+    read: item:/createdAt
+    read-only: true
+  lastModifiedAt:
+    type: string
+    read: item:/lastModifiedAt
+    read-only: true
+  lastModifiedBy:
+    type: string
+    read: item:/lastModifiedBy
+    read-only: true
