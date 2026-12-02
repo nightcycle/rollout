@@ -80,7 +80,7 @@ Use it to make a project that cannot depend on a cookie by accident, for example
 - Credentials are never printed: not in plans, reports, warnings or error messages. Where a credential would appear, rollout writes `[redacted]`.
 - `rollout doctor` checks a credential from the response status alone. It discards the response body, so it never shows the account name or ID the cookie belongs to, even in an error.
 - `rollout doctor` sends only GET requests.
-- `rollout state` and `rollout outputs` need no credentials and make no requests while state is kept in the local folder, except for `state push` and `state pull`, which always need the API key. With `state: datastore` they use the data store and need the API key; inspection and outputs only read it.
+- `rollout state` and `rollout outputs` use the data store where state is kept, and need the API key, with read and write on the experience's data stores; inspection and outputs only read it. That is the default, and what `state: datastore` says. With `state: local` they need no credentials and make no requests, except for `state push` and `state pull`, which always need the API key.
 - State holds Roblox IDs, file hashes and timestamps. It holds no credential.
 
 What rollout does print is your project's IDs, labels and values, and Roblox's error messages. Read a plan before you paste it into a public issue.

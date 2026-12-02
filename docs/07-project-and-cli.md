@@ -8,7 +8,7 @@ Everything in this file is **Proposed**. The file format in particular is **Open
 my-game/
 ├── rollout.yml          the project file
 ├── patches/             overlays for the spec or resource definitions (optional)
-├── .rollout/            local state for each environment, when selected; do not delete
+├── .rollout/            local state for each environment, with `state: local`; do not delete
 └── .env                 credentials; never committed
 ```
 
@@ -29,7 +29,7 @@ environments:
         visibility: public
 
 auth: key-only            # or: allow-cookie
-state: local              # or: datastore (untested against Roblox)
+state: datastore          # the default; or: local
 
 experience:
   visibility: private
@@ -86,7 +86,7 @@ Points to note:
 - **Config repositories, languages and translations use their Roblox names as labels.** `configs.InExperienceConfig` names that repository; `languages.es` and `translations.es` name the language code; `translators.156` names a user by ID. The source language is `experience.sourceLanguage`, not an item under `languages` or `translations`.
 - **Unknown keys are an error**, to catch typos. An unknown top-level key is taken for a section and rejected when the project is planned. Inside a resource, a property rollout does not know is rejected too; a field Roblox added yesterday is added as a property in a project patch, see [05-resources.md](05-resources.md).
 - **`auth: key-only`** disables cookie requests. A cookie-only read is skipped with a reason; a change needing a cookie only to write stays in the plan with an `apply will skip this` note. Doctor exits 1 when the project needs a disabled cookie.
-- **`state` selects the backend for every environment.** Local is the default; `datastore` keeps state in the environment's experience and needs the API key. The data store backend is untested against Roblox. `state push` and `pull` move an existing snapshot; changing the setting does not.
+- **`state` selects the backend for every environment.** The data store is the default, and what leaving the key out means: state is kept in the environment's experience, and every command that reads it needs the API key. `state: local` keeps it in the project folder. The data store backend ran against Roblox on 2026-12-01 (`docs/09-verification.md`). `state push` and `pull` move an existing snapshot; changing the setting does not, and a project that has local state and none in its data store is stopped with instructions rather than switched.
 
 ## Commands
 

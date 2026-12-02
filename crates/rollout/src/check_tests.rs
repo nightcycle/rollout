@@ -290,7 +290,7 @@ impl Project {
 
     fn with_project() -> Self {
         let project = Self::new();
-        project.write("rollout.yml", BASE);
+        project.write("rollout.yml", &format!("{BASE}state: local\n"));
         project
     }
 
@@ -747,7 +747,7 @@ fn invalid_inputs_fail_before_any_requests() {
         assert!(result.requests.is_empty());
         assert!(!result.err.is_empty());
     }
-    project.write("rollout.yml", BASE);
+    project.write("rollout.yml", &format!("{BASE}state: local\n"));
     // A repository of its own, on a branch no environment deploys from. Without one, git finds
     // the repository these tests run in, and the answer depends on what that has checked out: on
     // a branch it is "no universe selected", and with a detached HEAD, as in a pull request's
@@ -1679,7 +1679,7 @@ fn without_project_unlistable_reason_suggests_project_and_sends_no_requests() {
 #[test]
 fn branch_selection_reads_that_environments_bindings_and_named_overrides() {
     let project = Project::with_project();
-    project.write("rollout.yml", "environments:\n  production:\n    universe: 200\n    branches: [main]\n  staging:\n    universe: 100\n    branches: [check-test-branch]\n    overrides:\n      configs:\n        InExperienceConfig: {}\n");
+    project.write("rollout.yml", "environments:\n  production:\n    universe: 200\n    branches: [main]\n  staging:\n    universe: 100\n    branches: [check-test-branch]\n    overrides:\n      configs:\n        InExperienceConfig: {}\nstate: local\n");
     let init = std::process::Command::new("git")
         .args(["init", "--quiet", "--initial-branch=check-test-branch"])
         .current_dir(&project.0)

@@ -63,7 +63,15 @@ impl Project {
         project
     }
 
+    /// A project that keeps its state in its folder. Doctor reads no state, but a project that
+    /// says nothing now has its data store checked too, with a request of its own: these tests are
+    /// about the rest, and [`Project::undecided`] is for the data store.
     fn with_sections(text: &str) -> Self {
+        Self::with_yml(&format!("{BASE}state: local\n{text}"))
+    }
+
+    /// A project whose file says nothing about where its state lives, so the data store is used.
+    fn undecided(text: &str) -> Self {
         Self::with_yml(&format!("{BASE}{text}"))
     }
 
@@ -75,6 +83,18 @@ impl Project {
 
     fn doctor(
         &self,
+        args: &[&str],
+        transport: FakeTransport,
+        env: &dyn Fn(&str) -> Option<String>,
+    ) -> Outcome {
+        self.doctor_up_to(2, args, transport, env)
+    }
+
+    /// As [`Project::doctor`], for a project that also has its state's data store checked: one
+    /// more request than a credential each.
+    fn doctor_up_to(
+        &self,
+        most_requests: usize,
         args: &[&str],
         transport: FakeTransport,
         env: &dyn Fn(&str) -> Option<String>,
@@ -108,7 +128,7 @@ impl Project {
             assert!(!outcome.out.contains(private), "private data on stdout");
             assert!(!outcome.err.contains(private), "private data on stderr");
         }
-        assert!(outcome.requests.len() <= 2, "too many requests");
+        assert!(outcome.requests.len() <= most_requests, "too many requests");
         assert!(
             outcome
                 .requests
@@ -564,7 +584,7 @@ fn no_matching_environment_uses_base_sections_and_no_universe() {
 #[test]
 fn branch_selection_overrides_and_universe_precedence_match_the_project() {
     let project = Project::with_yml(
-        "environments:\n  production:\n    universe: 100\n    branches: [doctor-test-branch]\n    overrides:\n      experience:\n        genre: adventure\nexperience:\n  visibility: public\n",
+        "environments:\n  production:\n    universe: 100\n    branches: [doctor-test-branch]\n    overrides:\n      experience:\n        genre: adventure\nstate: local\nexperience:\n  visibility: public\n",
     );
     let init = std::process::Command::new("git")
         .args(["init", "--quiet", "--initial-branch=doctor-test-branch"])
@@ -735,6 +755,7 @@ fn doctor_does_not_read_or_write_state() {
 fn empty_scope_and_cookie_lists_have_explicit_text() {
     let mut report = Report {
         state: StateBackend::Local,
+        state_store: None,
         doctor: DoctorReport {
             operations: Vec::new(),
             scopes: Vec::new(),
@@ -942,6 +963,7 @@ fn empty_apply_sections_are_omitted() {
 
     let mut report = Report {
         state: StateBackend::Local,
+        state_store: None,
         doctor: DoctorReport {
             operations: Vec::new(),
             scopes: vec!["a:read".to_owned()],
@@ -1089,4 +1111,323 @@ fn a_definition_patch_that_changes_nothing_is_stale_in_doctor_as_in_patch_check(
         .collect();
     assert_eq!(inactive, ["restates"]);
     assert_eq!(stale_by_patch_check(&project), inactive);
+}
+
+// ------------------------------------------- the state's data store, when the project uses one
+
+const STATE_ENTRY: &str =
+    "https://apis.roblox.com/cloud/v2/universes/100/data-stores/rollout/entries/state";
+/// What doctor says to do when the key cannot use the state's data store.
+const ADVICE: &str = "grant the key read and write on the experience's data stores, or add `state: local` to rollout.yml to keep state in the project folder";
+
+/// The key check passes and the state's data store then answers `status`, whatever it carries.
+fn data_store_answers(status: u16) -> FakeTransport {
+    let transport = success(false);
+    transport.push_json(
+        status,
+        json!({"message": format!("{KEY} {COOKIE} {USER_NAME} {USER_ID}"), "value": {"serial": 7}}),
+    );
+    transport
+}
+
+#[test]
+fn a_project_that_leaves_out_state_has_its_data_store_read_with_the_key() {
+    let project = Project::undecided("");
+    for (status, says) in [(200, "holds state"), (404, "holds no state yet")] {
+        let result = project.doctor_up_to(
+            3,
+            &["--env", "production"],
+            data_store_answers(status),
+            &key_only,
+        );
+        assert_eq!(result.code, 0, "{}", result.out);
+        assert!(result.err.is_empty(), "{}", result.err);
+        // One request for the key, one for the state's entry, both reads.
+        assert_eq!(result.requests.len(), 2);
+        assert_eq!(result.requests[1].method, Method::Get);
+        assert_eq!(result.requests[1].url, STATE_ENTRY);
+        assert!(header(&result.requests[1], "x-api-key").is_some());
+        assert!(header(&result.requests[1], "cookie").is_none());
+        let line = result
+            .out
+            .lines()
+            .find(|line| line.starts_with("  state:   "))
+            .unwrap_or_else(|| panic!("no state line in\n{}", result.out));
+        assert!(line.starts_with("  state:   ok - "), "{line}");
+        assert!(
+            line.contains("data store `rollout` in universe 100"),
+            "{line}"
+        );
+        assert!(line.contains(says), "{line}");
+        // The line is among the credentials, after the key and the cookie.
+        let credentials = result.out.find("\nCredentials\n").unwrap();
+        let scopes = result.out.find("\nScopes the API key needs (").unwrap();
+        let at = result.out.find(line).unwrap();
+        assert!(credentials < at && at < scopes, "{}", result.out);
+        assert!(result.out.contains("\nstate: data store\n"));
+        assert!(result.out.ends_with("Result: ok\n"));
+    }
+}
+
+#[test]
+fn the_data_store_is_checked_after_the_key_and_the_cookie() {
+    let project = Project::undecided("");
+    let transport = success(true);
+    transport.push_json(200, json!({"value": {"serial": 7}}));
+    let result = project.doctor_up_to(3, &["--env", "production"], transport, &both_credentials);
+    assert_eq!(result.code, 0, "{}", result.out);
+    let urls: Vec<&str> = result
+        .requests
+        .iter()
+        .map(|request| request.url.as_str())
+        .collect();
+    assert_eq!(
+        urls,
+        [
+            "https://apis.roblox.com/cloud/v2/universes/100",
+            "https://users.roblox.com/v1/users/authenticated",
+            STATE_ENTRY,
+        ]
+    );
+    // The cookie is for the cookie check alone.
+    assert!(header(&result.requests[2], "cookie").is_none());
+    assert!(header(&result.requests[2], "x-api-key").is_some());
+}
+
+#[test]
+fn a_key_roblox_refuses_for_the_data_store_fails_doctor_and_says_what_to_do() {
+    let project = Project::undecided("");
+    for status in [401, 403] {
+        let result = project.doctor_up_to(
+            3,
+            &["--env", "production"],
+            data_store_answers(status),
+            &key_only,
+        );
+        assert_eq!(result.code, 1, "{}", result.out);
+        assert_eq!(result.requests.len(), 2);
+        let message = format!(
+            "the API key was refused for data store `rollout` in universe 100 (HTTP {status}): {ADVICE}"
+        );
+        assert!(
+            result
+                .out
+                .contains(&format!("\n  state:   failed - {message}\n")),
+            "{}",
+            result.out
+        );
+        assert!(result.out.ends_with(&format!("Result: {message}\n")));
+        // The key itself was fine, and says so.
+        assert!(result.out.contains("API key: ok - "));
+
+        let json = project.doctor_up_to(
+            3,
+            &["--env", "production", "--json"],
+            data_store_answers(status),
+            &key_only,
+        );
+        assert_eq!(json.code, 1);
+        let value = json.json();
+        assert_eq!(value["credentials"]["stateStore"]["status"], "failed");
+        assert_eq!(value["credentials"]["stateStore"]["message"], message);
+        assert_eq!(value["credentials"]["apiKey"]["status"], "ok");
+        assert_eq!(value["healthy"], false);
+        assert_eq!(value["state"], "data store");
+    }
+}
+
+#[test]
+fn other_data_store_failures_fail_doctor_with_the_status_and_no_advice_for_a_grant() {
+    let project = Project::undecided("");
+    for status in [400, 418, 500] {
+        let result = project.doctor_up_to(
+            3,
+            &["--env", "production"],
+            data_store_answers(status),
+            &key_only,
+        );
+        assert_eq!(result.code, 1, "{}", result.out);
+        let line = result
+            .out
+            .lines()
+            .find(|line| line.starts_with("  state:   "))
+            .unwrap();
+        assert!(line.starts_with("  state:   failed - "), "{line}");
+        assert!(line.contains(&format!("HTTP {status}")), "{line}");
+        assert!(!line.contains("grant"), "{line}");
+    }
+}
+
+#[test]
+fn a_transport_error_on_the_data_store_fails_doctor_without_a_retry_or_a_leak() {
+    let project = Project::undecided("");
+    for error in [
+        TransportError::Timeout,
+        TransportError::Connect(format!("{KEY} {COOKIE} {USER_NAME} {USER_ID}")),
+        TransportError::Other(format!("{KEY} {COOKIE} {USER_NAME} {USER_ID}")),
+    ] {
+        let transport = success(false);
+        transport.push_error(error);
+        let result = project.doctor_up_to(3, &["--env", "production"], transport, &key_only);
+        assert_eq!(result.code, 1, "{}", result.out);
+        assert_eq!(result.requests.len(), 2);
+        assert!(
+            result.out.contains("\n  state:   failed - "),
+            "{}",
+            result.out
+        );
+    }
+}
+
+#[test]
+fn without_a_key_a_data_store_project_fails_doctor_and_asks_nothing_of_the_data_store() {
+    let project = Project::undecided("");
+    let transport = FakeTransport::new();
+    let result = project.doctor_up_to(3, &["--env", "production"], transport, &no_credentials);
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert!(result.requests.is_empty());
+    let message = format!(
+        "ROLLOUT_API_KEY is not set, and state in a data store needs it: set it and {ADVICE}"
+    );
+    assert!(
+        result
+            .out
+            .contains(&format!("\n  state:   failed - {message}\n")),
+        "{}",
+        result.out
+    );
+    assert!(result.out.ends_with(&format!("Result: {message}\n")));
+    // The key check says only that it was not run: the state is what fails.
+    assert!(
+        result
+            .out
+            .contains("API key: not run - ROLLOUT_API_KEY is not set")
+    );
+}
+
+#[test]
+fn offline_or_with_no_universe_the_data_store_is_not_asked() {
+    let project = Project::undecided("");
+    let result = project.doctor_up_to(
+        3,
+        &["--env", "production", "--offline", "--json"],
+        FakeTransport::new(),
+        &key_only,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.requests.is_empty());
+    let value = result.json();
+    assert_eq!(value["credentials"]["stateStore"]["status"], "notRun");
+    assert!(
+        value["credentials"]["stateStore"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("--offline")
+    );
+    // With no environment chosen by the branch, there is no universe to ask about. The branch is
+    // the scratch folder's own, so the answer does not depend on what the checkout has.
+    let init = std::process::Command::new("git")
+        .args(["init", "--quiet", "--initial-branch=no-environment-here"])
+        .current_dir(&project.0)
+        .output()
+        .unwrap();
+    assert!(init.status.success());
+    let result = project.doctor_up_to(3, &["--json"], FakeTransport::new(), &key_only);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.requests.is_empty());
+    let value = result.json();
+    assert_eq!(value["credentials"]["stateStore"]["status"], "notRun");
+    assert!(
+        value["credentials"]["stateStore"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("no universe")
+    );
+}
+
+#[test]
+fn the_universe_flag_is_the_universe_whose_data_store_is_read() {
+    let project = Project::undecided("");
+    let transport = success(false);
+    transport.push_json(404, json!({}));
+    let result = project.doctor_up_to(
+        3,
+        &["--env", "production", "--universe", "300"],
+        transport,
+        &key_only,
+    );
+    assert_eq!(result.code, 0, "{}", result.out);
+    assert_eq!(
+        result.requests[1].url,
+        "https://apis.roblox.com/cloud/v2/universes/300/data-stores/rollout/entries/state"
+    );
+    assert!(
+        result.out.contains("data store `rollout` in universe 300"),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn an_explicit_datastore_setting_is_checked_the_same_way_and_a_local_one_not_at_all() {
+    let datastore = Project::with_yml(&format!("{BASE}state: datastore\n"));
+    let result = datastore.doctor_up_to(
+        3,
+        &["--env", "production", "--json"],
+        data_store_answers(200),
+        &key_only,
+    );
+    assert_eq!(result.code, 0, "{}", result.out);
+    let value = result.json();
+    assert_eq!(value["state"], "data store");
+    assert_eq!(value["credentials"]["stateStore"]["status"], "ok");
+    assert_eq!(value.as_object().unwrap().len(), 12);
+
+    // `state: local`: no request for the data store, no line for it, and no new key in the report.
+    let local = Project::with_yml(&format!("{BASE}state: local\n"));
+    let result = local.doctor(&["--env", "production"], success(false), &key_only);
+    assert_eq!(result.code, 0, "{}", result.out);
+    assert_eq!(result.requests.len(), 1);
+    assert!(!result.out.contains("state:"), "{}", result.out);
+    let result = local.doctor(
+        &["--env", "production", "--json"],
+        success(false),
+        &key_only,
+    );
+    let value = result.json();
+    assert_eq!(value.as_object().unwrap().len(), 11);
+    assert!(value["credentials"].get("stateStore").is_none());
+    assert!(value.get("state").is_none());
+}
+
+#[test]
+fn with_no_project_there_is_no_state_to_check() {
+    let project = Project::new();
+    let result = project.doctor(&["--universe", "100", "--json"], success(false), &key_only);
+    assert_eq!(result.code, 0, "{}", result.out);
+    assert_eq!(result.requests.len(), 1);
+    let value = result.json();
+    assert!(value["credentials"].get("stateStore").is_none());
+    assert!(value.get("state").is_none());
+}
+
+#[test]
+fn doctor_does_not_use_the_state_it_reads_the_entry_of_and_never_writes_it() {
+    // The entry's body is thrown away, whatever it holds, and only reads are sent.
+    let project = Project::undecided("");
+    project.write(".rollout/state/production/state.json", "invalid state");
+    let result = project.doctor_up_to(
+        3,
+        &["--env", "production"],
+        data_store_answers(200),
+        &key_only,
+    );
+    assert_eq!(result.code, 0, "{}", result.out);
+    assert!(
+        result
+            .requests
+            .iter()
+            .all(|request| request.method == Method::Get)
+    );
+    assert!(!result.out.contains("serial"));
 }

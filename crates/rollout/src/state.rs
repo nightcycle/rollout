@@ -15,7 +15,7 @@ use rollout_state::{
 };
 use serde_json::{Value, json};
 
-use crate::context::{load_project, open_state, state_client};
+use crate::context::{load_project, open_state, state_client, stop_if_left_behind_in};
 use crate::import::rfc3339_utc;
 
 #[derive(Debug, Args)]
@@ -215,7 +215,7 @@ async fn run_command<T: Transport, C: Clock>(
     let backend = if copying {
         StateBackend::DataStore
     } else {
-        project.state
+        project.state_backend()
     };
     let client = state_client(&target.project, &project, backend, lookup, transport, clock)?;
     if copying {
@@ -242,7 +242,11 @@ async fn run_command<T: Transport, C: Clock>(
         );
         return Ok(0);
     }
-    let store = open_state(&target.project, project.state, environment, client, err)?;
+    let store = open_state(&target.project, backend, environment, client, err)?;
+    // The copies between the folder and the data store have returned above, and name their own
+    // directions. Every other command works on the project's store, and a project that has not
+    // said where its state lives is not taken to an empty one while it has state in its folder.
+    stop_if_left_behind_in(&target.project, &project, &environment.name, &store).await?;
     let env = environment.name.as_str();
     let named = match &args.command {
         StateCommand::Mv(_) | StateCommand::Bind(_) => named_sections(&target.project),

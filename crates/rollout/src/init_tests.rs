@@ -16,6 +16,9 @@ environments:
   production:
     universe: YOUR_UNIVERSE_ID
 
+# State is kept in a data store in the experience. `state: local` keeps it in the project folder instead.
+state: datastore
+
 # auth: key-only # Reject properties that require a .ROBLOSECURITY cookie.
 
 experience: {} # Remove {} when uncommenting settings below.
@@ -174,16 +177,42 @@ fn default_environment_is_selectable_with_a_real_universe() {
     assert_eq!(environment.universe, "123");
 }
 
+/// The starter keeps state in a data store, which needs a key and requests. With `state: local`,
+/// the choice its comment names, it is a complete project that plans with neither.
 #[test]
-fn real_universe_starter_is_a_complete_project_that_plans_without_requests() {
+fn real_universe_starter_with_local_state_is_a_complete_project_that_plans_without_requests() {
     let dir = Dir::new();
     ok(&dir.init(&["--env", "staging", "--universe", "123"]));
+    let text = dir.read("rollout.yml");
+    assert!(text.contains("\nstate: datastore\n"));
+    std::fs::write(
+        dir.0.join("rollout.yml"),
+        text.replace("\nstate: datastore\n", "\nstate: local\n"),
+    )
+    .unwrap();
     let outcome = command(&dir.0, "plan", &["--env", "staging"]);
     assert_eq!(outcome.code, 0, "{}", outcome.err);
     assert_eq!(
         outcome.out,
         "rollout plan: staging (universe 123)\n\nPlan: no changes.\n"
     );
+    assert!(!dir.0.join(".rollout").exists());
+}
+
+#[test]
+fn the_starter_keeps_state_in_a_data_store_so_a_plan_without_a_key_says_both_ways_out() {
+    let dir = Dir::new();
+    ok(&dir.init(&["--env", "staging", "--universe", "123"]));
+    assert!(dir.read("rollout.yml").contains("\nstate: datastore\n"));
+    // `command` fails the test on any request, and gives no credential.
+    let outcome = command(&dir.0, "plan", &["--env", "staging"]);
+    assert_eq!(outcome.code, 1, "{}", outcome.out);
+    assert!(outcome.out.is_empty());
+    assert_eq!(
+        outcome.err,
+        format!("error: {}\n", context::DATA_STORE_KEY_ERROR)
+    );
+    assert!(outcome.err.contains("add `state: local` to rollout.yml"));
     assert!(!dir.0.join(".rollout").exists());
 }
 

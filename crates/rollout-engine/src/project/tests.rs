@@ -41,22 +41,43 @@ passes:
     icon: passes/ship-of-the-line.png
 "#;
 
+/// A file that leaves out `state` keeps its state in a data store, and is written back without
+/// the key: the file said nothing, and it still says nothing.
 #[test]
-fn state_defaults_to_local_and_explicit_local_is_omitted_on_write() {
-    for setting in ["", "state: local\n"] {
-        let project = Project::from_yaml_str(&format!("{EXAMPLE_YAML}{setting}")).unwrap();
-        assert_eq!(project.state, super::StateBackend::Local);
-        assert!(!project.sections.contains_key("state"));
-        let saved = project.to_yaml_string().unwrap();
-        assert!(!saved.contains("\nstate:"));
-        assert_eq!(Project::from_yaml_str(&saved).unwrap(), project);
-    }
+fn leaving_out_state_means_the_data_store_and_stays_left_out_on_write() {
+    let project = Project::from_yaml_str(EXAMPLE_YAML).unwrap();
+    assert_eq!(project.state, None);
+    assert_eq!(project.state_backend(), super::StateBackend::DataStore);
+    assert_eq!(
+        super::StateBackend::default(),
+        super::StateBackend::DataStore
+    );
+    assert!(!project.sections.contains_key("state"));
+    let saved = project.to_yaml_string().unwrap();
+    assert!(!saved.contains("\nstate:"), "{saved}");
+    assert_eq!(Project::from_yaml_str(&saved).unwrap(), project);
+}
+
+/// `state: local` is a choice, and a file that is written again keeps it. If it were left out, the
+/// next read would give the data store: the project would move without being asked.
+#[test]
+fn explicit_local_is_kept_on_write() {
+    let project = Project::from_yaml_str(&format!("{EXAMPLE_YAML}state: local\n")).unwrap();
+    assert_eq!(project.state, Some(super::StateBackend::Local));
+    assert_eq!(project.state_backend(), super::StateBackend::Local);
+    assert!(!project.sections.contains_key("state"));
+    let saved = project.to_yaml_string().unwrap();
+    assert!(saved.contains("\nstate: local\n"), "{saved}");
+    assert!(saved.find("\nauth:").unwrap() < saved.find("\nstate:").unwrap());
+    assert!(saved.find("\nstate:").unwrap() < saved.find("\nexperience:").unwrap());
+    assert_eq!(Project::from_yaml_str(&saved).unwrap(), project);
 }
 
 #[test]
 fn datastore_setting_round_trips_after_auth_before_sections() {
     let project = Project::from_yaml_str(&format!("{EXAMPLE_YAML}state: datastore\n")).unwrap();
-    assert_eq!(project.state, super::StateBackend::DataStore);
+    assert_eq!(project.state, Some(super::StateBackend::DataStore));
+    assert_eq!(project.state_backend(), super::StateBackend::DataStore);
     assert!(!project.sections.contains_key("state"));
     let saved = project.to_yaml_string().unwrap();
     assert!(saved.find("\nauth:").unwrap() < saved.find("\nstate:").unwrap());
@@ -65,6 +86,22 @@ fn datastore_setting_round_trips_after_auth_before_sections() {
     for environment in &project.environments {
         assert!(!project.resolved_sections(environment).contains_key("state"));
     }
+}
+
+/// Saying it is not the same as saying nothing, though both use the data store: a file with the
+/// key is written with it, and a file without is written without. Neither becomes the other.
+#[test]
+fn a_file_that_says_datastore_is_not_the_one_that_says_nothing() {
+    let silent = Project::from_yaml_str(EXAMPLE_YAML).unwrap();
+    let said = Project::from_yaml_str(&format!("{EXAMPLE_YAML}state: datastore\n")).unwrap();
+    assert_ne!(silent, said);
+    assert_eq!(silent.state_backend(), said.state_backend());
+    assert!(!silent.to_yaml_string().unwrap().contains("\nstate:"));
+    assert!(
+        said.to_yaml_string()
+            .unwrap()
+            .contains("\nstate: datastore\n")
+    );
 }
 
 #[test]

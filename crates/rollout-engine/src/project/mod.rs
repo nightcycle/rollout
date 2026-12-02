@@ -18,8 +18,11 @@ pub struct Project {
     pub environments: Vec<Environment>,
     /// Authentication mode (`allow-cookie` by default).
     pub auth: AuthMode,
-    /// Where each environment keeps its state (`local` by default).
-    pub state: StateBackend,
+    /// Where each environment keeps its state, as the file says. `None` when the file has no
+    /// `state` key, which means the data store: [`Project::state_backend`] gives what is used.
+    /// The two are kept apart because a project that says nothing is not the same as one that
+    /// chose, and a file that is written again must say again only what it said.
+    pub state: Option<StateBackend>,
     /// Resource sections (`experience`, `places`, `passes`, ...) in file order.
     pub sections: Map<String, Value>,
 }
@@ -44,8 +47,11 @@ pub enum AuthMode {
 /// The storage selected for every environment in a project.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum StateBackend {
-    #[default]
+    /// A folder in the project, `.rollout/state/<env>/`.
     Local,
+    /// A data store in the environment's experience. What a project gets when its file says
+    /// nothing about state.
+    #[default]
     DataStore,
 }
 
@@ -83,7 +89,7 @@ impl Project {
 
         let mut environments: Option<Vec<Environment>> = None;
         let mut auth = AuthMode::default();
-        let mut state = StateBackend::default();
+        let mut state = None;
         let mut sections = Map::new();
 
         for (key_val, value) in root {
@@ -105,11 +111,11 @@ impl Project {
                     auth = parse_auth(value)?;
                 }
                 "state" => {
-                    state = match value.as_str() {
+                    state = Some(match value.as_str() {
                         Some("local") => StateBackend::Local,
                         Some("datastore") => StateBackend::DataStore,
                         _ => return Err(invalid("state", "expected `local` or `datastore`")),
-                    };
+                    });
                 }
                 _ => {
                     let YamlValue::Mapping(mapping) = value else {
@@ -140,8 +146,15 @@ impl Project {
         })
     }
 
-    /// The file as YAML: `environments`, then non-default `auth` and `state`,
-    /// then the sections in order.
+    /// Where state is kept: what the file says, and the data store when it says nothing.
+    pub fn state_backend(&self) -> StateBackend {
+        self.state.unwrap_or_default()
+    }
+
+    /// The file as YAML: `environments`, then a non-default `auth` and a `state` the file set,
+    /// then the sections in order. A `state` that was left out is left out again, and one that
+    /// was set is written whichever it is: `state: local` must not be dropped as if it were the
+    /// default, or the next read would take the project to the data store.
     pub fn to_yaml_string(&self) -> Result<String, ProjectError> {
         let mut root = YamlMapping::new();
 
@@ -187,10 +200,14 @@ impl Project {
             );
         }
 
-        if self.state == StateBackend::DataStore {
+        if let Some(backend) = self.state {
+            let word = match backend {
+                StateBackend::Local => "local",
+                StateBackend::DataStore => "datastore",
+            };
             root.insert(
                 YamlValue::String("state".to_owned()),
-                YamlValue::String("datastore".to_owned()),
+                YamlValue::String(word.to_owned()),
             );
         }
 

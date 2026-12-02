@@ -8,8 +8,8 @@ use clap::Args;
 use rollout_client::{Client, CookiePolicy, Credentials};
 use rollout_engine::doctor::{
     AuthNeed, Check, CookieProperty, CookieWrite, CredentialReport, DoctorReport, OperationUse,
-    check_credentials, cookie_properties, cookie_writes, operations_used, properties_set,
-    scopes_needed, write_operations_for, write_operations_used,
+    check_credentials, check_state_store, cookie_properties, cookie_writes, operations_used,
+    properties_set, scopes_needed, write_operations_for, write_operations_used,
 };
 use rollout_engine::project::StateBackend;
 use rollout_engine::{AuthMode, current_branch, select_environment};
@@ -18,9 +18,10 @@ use rollout_http::{
 };
 use rollout_overlay::Origin;
 use rollout_resources::Definition;
+use rollout_state::DataStoreNames;
 use serde_json::{Value, json};
 
-use crate::context::{DATA_STORE_WARNING, definitions, read_project};
+use crate::context::{definitions, read_project};
 use crate::patch::{OverlayStatus, overlay_statuses};
 
 #[derive(Debug, Args)]
@@ -55,9 +56,6 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     }
     match diagnose(&args, credentials, transport, clock).await {
         Ok(report) => {
-            if report.state == StateBackend::DataStore {
-                let _ = writeln!(err, "{DATA_STORE_WARNING}");
-            }
             let printed = if args.json {
                 print_json(&report, out)
             } else {
@@ -78,6 +76,9 @@ pub(crate) async fn run<T: Transport, C: Clock>(
 
 struct Report {
     state: StateBackend,
+    /// Whether the key can use the data store that holds the project's state. `None` when the
+    /// project keeps its state in its folder, or there is no project.
+    state_store: Option<Check>,
     doctor: DoctorReport,
     environment: Option<String>,
     universe: Option<String>,
@@ -96,7 +97,10 @@ impl Report {
         // Without a project, the cookie properties are a catalog, not requirements.
         let cookie_available =
             !self.has_project || (self.has_cookie && self.policy == CookiePolicy::Allow);
-        self.doctor.healthy(cookie_available) && (cookie_available || self.cookie_writes.is_empty())
+        let state_store_works = !matches!(self.state_store, Some(Check::Failed(_)));
+        self.doctor.healthy(cookie_available)
+            && (cookie_available || self.cookie_writes.is_empty())
+            && state_store_works
     }
 
     fn result(&self) -> String {
@@ -109,6 +113,9 @@ impl Report {
                     return message.clone();
                 }
             }
+        }
+        if let Some(Check::Failed(message)) = &self.state_store {
+            return message.clone();
         }
         if self.has_project
             && !(self.doctor.cookie_properties.is_empty() && self.cookie_writes.is_empty())
@@ -179,9 +186,10 @@ async fn diagnose<T: Transport, C: Clock>(
         .map_err(|error| error.to_string())?;
     let definitions = definitions(&loaded.overlays)?;
     let overlays = overlay_statuses(&loaded)?;
+    // No project means no state to check: it is `Local`, which says nothing here.
     let state = project
         .as_ref()
-        .map_or(StateBackend::Local, |project| project.state);
+        .map_or(StateBackend::Local, |project| project.state_backend());
     let mut operations = operations_used(&definitions, &loaded.spec);
     if state == StateBackend::DataStore {
         for id in rollout_state::DATA_STORE_OPERATIONS {
@@ -215,7 +223,8 @@ async fn diagnose<T: Transport, C: Clock>(
 
     let has_api_key = credentials.api_key.is_some();
     let has_cookie = credentials.cookie.is_some();
-    let credential_report = match (args.offline, universe.as_deref()) {
+    let keeps_state_in_a_data_store = state == StateBackend::DataStore;
+    let (credential_report, state_store) = match (args.offline, universe.as_deref()) {
         (false, Some(universe)) => {
             let sender = Sender::new(
                 CredentialTransport(transport),
@@ -227,7 +236,18 @@ async fn diagnose<T: Transport, C: Clock>(
             );
             let client =
                 Client::new(Arc::new(loaded.spec), sender, credentials).with_cookie_policy(policy);
-            check_credentials(&client, universe, has_api_key, has_cookie, policy).await
+            let credentials =
+                check_credentials(&client, universe, has_api_key, has_cookie, policy).await;
+            // After the credentials: it is one more read, with the key alone.
+            let state_store = if keeps_state_in_a_data_store {
+                Some(
+                    check_state_store(&client, universe, &DataStoreNames::default(), has_api_key)
+                        .await,
+                )
+            } else {
+                None
+            };
+            (credentials, state_store)
         }
         (offline, _) => {
             let reason = if offline {
@@ -235,15 +255,18 @@ async fn diagnose<T: Transport, C: Clock>(
             } else {
                 "no universe selected; pass --universe or select an environment"
             };
-            CredentialReport {
+            let report = CredentialReport {
                 api_key: Check::NotRun(reason.to_owned()),
                 cookie: Check::NotRun(reason.to_owned()),
-            }
+            };
+            let state_store = keeps_state_in_a_data_store.then(|| Check::NotRun(reason.to_owned()));
+            (report, state_store)
         }
     };
 
     Ok(Report {
         state,
+        state_store,
         doctor: DoctorReport {
             operations,
             scopes,
@@ -306,6 +329,11 @@ fn print_json(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {
     let mut value = report.doctor.to_json();
     if report.state == StateBackend::DataStore {
         value["state"] = json!("data store");
+    }
+    if let Some(check) = &report.state_store
+        && let Some(credentials) = value.get_mut("credentials").and_then(Value::as_object_mut)
+    {
+        credentials.insert("stateStore".to_owned(), check.to_json());
     }
     value["environment"] = json!(report.environment);
     value["universe"] = json!(report.universe);
@@ -382,6 +410,9 @@ fn print_text(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {
             check_text(&credentials.cookie)
         };
         writeln!(out, "  cookie:  {cookie}")?;
+    }
+    if let Some(check) = &report.state_store {
+        writeln!(out, "  state:   {}", check_text(check))?;
     }
 
     writeln!(

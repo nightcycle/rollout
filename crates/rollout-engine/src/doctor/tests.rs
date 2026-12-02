@@ -1380,3 +1380,130 @@ fn write_operations_and_cookie_writes_on_builtin_definitions() {
     assert_eq!(filtered_ops[2].used_by, vec!["pass (update main)"]);
     assert!(cookie_writes(&definitions, &spec, Some(&only)).is_empty());
 }
+
+// ---------------------------------------------------------------- the state's data store
+
+fn names() -> rollout_state::DataStoreNames {
+    rollout_state::DataStoreNames::default()
+}
+
+#[tokio::test]
+async fn check_state_store_reads_the_state_entry_with_the_key_alone() {
+    for (status, says) in [(200, "holds state"), (404, "holds no state yet")] {
+        let (c, transport) = client();
+        transport.push_json(status, json!({"etag": "e1", "value": {"serial": 7}}));
+        let check = check_state_store(&c, "100", &names(), true).await;
+        assert!(
+            matches!(&check, Check::Ok(msg) if msg.contains("data store `rollout` in universe 100") && msg.contains(says)),
+            "{status}: {check:?}"
+        );
+        let requests = transport.requests();
+        assert_eq!(requests.len(), 1);
+        assert_eq!(requests[0].method, rollout_http::Method::Get);
+        assert_eq!(
+            requests[0].url,
+            "https://apis.roblox.com/cloud/v2/universes/100/data-stores/rollout/entries/state"
+        );
+        assert_eq!(header(&requests[0], "x-api-key"), Some(KEY));
+        assert_eq!(header(&requests[0], "cookie"), None);
+    }
+}
+
+#[tokio::test]
+async fn check_state_store_uses_the_names_it_is_given() {
+    let (c, transport) = client();
+    transport.push_json(200, json!({}));
+    let custom = rollout_state::DataStoreNames {
+        data_store: "elsewhere".to_owned(),
+        state_entry: "snapshot".to_owned(),
+        lock_entry: "lock".to_owned(),
+    };
+    let check = check_state_store(&c, "42", &custom, true).await;
+    assert!(
+        matches!(&check, Check::Ok(msg) if msg.contains("data store `elsewhere` in universe 42")),
+        "{check:?}"
+    );
+    assert_eq!(
+        transport.requests()[0].url,
+        "https://apis.roblox.com/cloud/v2/universes/42/data-stores/elsewhere/entries/snapshot"
+    );
+}
+
+#[tokio::test]
+async fn check_state_store_says_what_to_do_when_the_key_is_refused() {
+    for status in [401, 403] {
+        let (c, transport) = client();
+        transport.push_json(status, json!({"message": format!("echo {KEY} {COOKIE}")}));
+        let check = check_state_store(&c, "100", &names(), true).await;
+        let Check::Failed(message) = &check else {
+            panic!("{status}: {check:?}");
+        };
+        assert_eq!(
+            message,
+            &format!(
+                "the API key was refused for data store `rollout` in universe 100 (HTTP {status}): {STATE_STORE_ADVICE}"
+            )
+        );
+        // The key's own answer is the answer: no second request to find another way in.
+        assert_eq!(transport.requests().len(), 1);
+        for secret in [KEY, COOKIE] {
+            assert!(!message.contains(secret));
+        }
+    }
+}
+
+#[tokio::test]
+async fn check_state_store_gives_other_failures_in_their_own_words() {
+    for status in [400, 418] {
+        let (c, transport) = client();
+        transport.push_json(status, json!({"message": "something else"}));
+        let check = check_state_store(&c, "100", &names(), true).await;
+        let Check::Failed(message) = &check else {
+            panic!("{status}: {check:?}");
+        };
+        assert!(message.contains(&format!("HTTP {status}")), "{message}");
+        assert!(!message.contains("grant"), "{message}");
+        assert!(!message.contains("state: local"), "{message}");
+    }
+    // A failure to reach Roblox at all is a failure, in the transport's words. (What a transport
+    // error may carry is kept out of doctor's output by the transport doctor gives the client.)
+    let (c, transport) = client();
+    transport.push_error(TransportError::Connect("connection refused".to_owned()));
+    let check = check_state_store(&c, "100", &names(), true).await;
+    assert!(
+        matches!(&check, Check::Failed(msg) if msg.contains("connection refused")),
+        "{check:?}"
+    );
+}
+
+#[tokio::test]
+async fn check_state_store_without_a_key_fails_and_asks_nothing() {
+    let (c, transport) = client();
+    let check = check_state_store(&c, "100", &names(), false).await;
+    assert_eq!(
+        check,
+        Check::Failed(format!(
+            "ROLLOUT_API_KEY is not set, and state in a data store needs it: set it and {STATE_STORE_ADVICE}"
+        ))
+    );
+    assert!(transport.requests().is_empty());
+}
+
+/// The advice is one sentence, and it names both ways out.
+#[test]
+fn the_advice_names_both_ways_out() {
+    assert!(STATE_STORE_ADVICE.contains("read and write on the experience's data stores"));
+    assert!(STATE_STORE_ADVICE.contains("add `state: local` to rollout.yml"));
+    assert!(STATE_STORE_ADVICE.contains("project folder"));
+}
+
+/// What the check reads is the operation the state backend reads an entry with, and the spec has it
+/// as one an API key may call.
+#[test]
+fn the_state_check_is_the_backends_read_of_an_entry() {
+    let spec = embedded_spec();
+    let operation = spec.operation(STATE_CHECK_OP).unwrap();
+    assert!(operation.transports.iter().any(|t| t.auth.api_key));
+    assert!(STATE_CHECK_OP.starts_with("GET "));
+    assert!(STATE_CHECK_OP.ends_with("/entries/{entry_id}"));
+}

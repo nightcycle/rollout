@@ -15,7 +15,7 @@ use rollout_state::{
 use serde_json::{Value, json};
 
 use crate::apply_tests::{Project, runtime};
-use crate::context::{DATA_STORE_KEY_ERROR, DATA_STORE_WARNING};
+use crate::context::DATA_STORE_KEY_ERROR;
 
 const KEY: &str = "fake-datastore-cli-key";
 const COOKIE: &str = "fake-datastore-cli-cookie";
@@ -292,6 +292,9 @@ fn sample(serial: u64) -> State {
     state
 }
 
+/// What the data store backend printed until it was checked against Roblox, on 2026-12-01.
+const OLD_WARNING: &str = "has not yet been checked against Roblox";
+
 fn announced(result: &Output) {
     assert_eq!(
         result
@@ -302,12 +305,7 @@ fn announced(result: &Output) {
         "{}",
         result.err
     );
-    assert_eq!(
-        result.err.matches(DATA_STORE_WARNING).count(),
-        1,
-        "{}",
-        result.err
-    );
+    assert!(!result.err.contains(OLD_WARNING), "{}", result.err);
 }
 
 #[test]
@@ -536,7 +534,7 @@ fn local_state_commands_do_not_even_look_up_credentials_or_load_patches() {
         });
         assert_eq!(result.code, 0, "{args:?}: {}", result.err);
         assert_eq!(result.err.matches("state: local (").count(), 1);
-        assert!(!result.err.contains(DATA_STORE_WARNING));
+        assert!(!result.err.contains(OLD_WARNING));
     }
 }
 
@@ -786,12 +784,8 @@ fn push_reports_conflicts_without_overwriting_the_concurrent_state_or_the_source
     }
 }
 
-#[test]
-fn datastore_import_writes_only_remote_state_and_preserves_the_setting() {
-    let project = remote_project("");
-    // Key-only import skips calls requiring the unavailable localization scopes.
-    let t = FakeDataStore::default();
-    t.expect(Method::Get, "/state");
+/// What an experience with nothing in it answers, in the order import asks.
+fn script_an_empty_experience(t: &FakeDataStore) {
     t.json(
         Method::Get,
         CLOUD,
@@ -872,6 +866,15 @@ fn datastore_import_writes_only_remote_state_and_preserves_the_setting() {
     ] {
         t.json(Method::Get, url, 200, body);
     }
+}
+
+#[test]
+fn datastore_import_writes_only_remote_state_and_preserves_the_setting() {
+    let project = remote_project("");
+    // Key-only import skips calls requiring the unavailable localization scopes.
+    let t = FakeDataStore::default();
+    t.expect(Method::Get, "/state");
+    script_an_empty_experience(&t);
     t.expect(Method::Post, "?id=state");
     let result = run(&project, &["import", "--no-files"], &t);
     assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
@@ -883,7 +886,7 @@ fn datastore_import_writes_only_remote_state_and_preserves_the_setting() {
     let parsed = rollout_engine::Project::from_yaml_str(&saved).unwrap();
     assert_eq!(
         parsed.state,
-        rollout_engine::project::StateBackend::DataStore
+        Some(rollout_engine::project::StateBackend::DataStore)
     );
     assert!(!parsed.sections.contains_key("state"));
 }
@@ -1095,7 +1098,7 @@ fn doctor_adds_exactly_the_state_operations_and_spec_scopes_only_for_datastore()
         "{}\n{}",
         remote_result.err, remote_result.out
     );
-    assert_eq!(remote_result.err.matches(DATA_STORE_WARNING).count(), 1);
+    assert!(!remote_result.err.contains(OLD_WARNING));
     let a: Value = serde_json::from_str(&local_result.out).unwrap();
     let b: Value = serde_json::from_str(&remote_result.out).unwrap();
     assert!(a.get("state").is_none());
@@ -1136,7 +1139,7 @@ fn doctor_adds_exactly_the_state_operations_and_spec_scopes_only_for_datastore()
     }
     let text = run(&remote, &["doctor", "--offline"], &t);
     assert_eq!(text.out.matches("state: data store\n").count(), 1);
-    assert_eq!(text.err.matches(DATA_STORE_WARNING).count(), 1);
+    assert!(!text.err.contains(OLD_WARNING));
     assert!(!remote.0.join(".rollout").exists());
 }
 
@@ -1169,7 +1172,7 @@ fn datastore_uses_the_selected_environments_universe() {
             .count(),
         1
     );
-    assert_eq!(result.err.matches(DATA_STORE_WARNING).count(), 1);
+    assert!(!result.err.contains(OLD_WARNING));
     assert!(!project.0.join(".rollout").exists());
 }
 
@@ -1191,8 +1194,10 @@ fn check_accepts_the_setting_without_opening_any_state_store() {
     assert!(!project.0.join(".rollout").exists());
 }
 
+/// `rollout init` says where state lives, in words a new user can read: the key is written
+/// explicitly, with a comment above it that names the other choice.
 #[test]
-fn init_keeps_local_state_as_the_omitted_default() {
+fn init_writes_state_datastore_with_a_comment_and_the_project_plans_against_the_data_store() {
     let project = Project::new();
     let result = run_with(
         &project,
@@ -1202,10 +1207,34 @@ fn init_keeps_local_state_as_the_omitted_default() {
     );
     assert_eq!(result.code, 0, "{}", result.err);
     let text = std::fs::read_to_string(project.0.join("rollout.yml")).unwrap();
-    assert!(!text.contains("state:"));
+    let lines: Vec<&str> = text.lines().collect();
+    let at = lines
+        .iter()
+        .position(|line| *line == "state: datastore")
+        .unwrap_or_else(|| panic!("no `state: datastore` line in\n{text}"));
+    let comment = lines[at - 1];
+    assert!(
+        comment.starts_with("# ")
+            && comment.contains("data store")
+            && comment.contains("`state: local`")
+            && comment.contains("project folder"),
+        "{comment}"
+    );
     let parsed = rollout_engine::Project::from_yaml_str(&text).unwrap();
-    assert_eq!(parsed.state, rollout_engine::project::StateBackend::Local);
+    assert_eq!(
+        parsed.state,
+        Some(rollout_engine::project::StateBackend::DataStore)
+    );
     assert!(!parsed.sections.contains_key("state"));
+    assert!(!project.0.join(".rollout").exists());
+
+    // A project made from it plans against the data store: the state, then the lock.
+    let t = FakeDataStore::default();
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    let result = run(&project, &["plan"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    announced(&result);
     assert!(!project.0.join(".rollout").exists());
 }
 
@@ -1364,4 +1393,424 @@ fn datastore_plan_under_a_held_lock_warns_and_still_reads_roblox() {
     let value: Value = serde_json::from_str(&result.out).unwrap();
     assert!(value["resources"].is_array());
     t.done();
+}
+
+// ---------------------------------------------------------------- the data store is the default
+
+/// The words that stop a project that has state in its folder and none in its data store.
+fn stop_message(env: &str) -> String {
+    format!(
+        "This project has state in .rollout/state/{env}/ and none in its data store. Leaving out `state` in rollout.yml now means the data store.\nTo keep the state where it is, add `state: local` to rollout.yml.\nTo move it, run: rollout state push --env {env}\n"
+    )
+}
+
+/// What a command says when the API key cannot use the state's data store.
+const WAYS_OUT: &str = "grant the key read and write on the experience's data stores, or add `state: local` to rollout.yml to keep state in the project folder";
+
+/// The state a project that predates the default has in its folder.
+fn put_local_state(project: &Project, state: &State) {
+    runtime()
+        .block_on(project.store().write(state, None))
+        .unwrap();
+}
+
+/// Every file under `dir` with its bytes, so a test can say that a command left a folder as it was.
+fn folder_listing(dir: &std::path::Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut found = Vec::new();
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(path) = stack.pop() {
+        for entry in std::fs::read_dir(path).unwrap() {
+            let path = entry.unwrap().path();
+            if path.is_dir() {
+                stack.push(path);
+            } else {
+                found.push((path.clone(), std::fs::read(path).unwrap()));
+            }
+        }
+    }
+    found.sort();
+    found
+}
+
+fn local_state(project: &Project) -> Option<State> {
+    runtime()
+        .block_on(project.store().read())
+        .unwrap()
+        .map(|versioned| versioned.value)
+}
+
+#[test]
+fn a_project_that_leaves_out_state_uses_the_data_store_and_prints_no_warning() {
+    let project = Project::undecided("");
+    let t = FakeDataStore::default();
+    // The data store has no state, and nothing is in the folder either: the state, then the lock.
+    // The project asks nothing of Roblox.
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    let result = run(&project, &["plan"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    announced(&result);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\nPlan: no changes.\n"
+    );
+    assert!(!project.0.join(".rollout").exists());
+}
+
+#[test]
+fn local_state_and_an_empty_data_store_stop_a_project_that_left_out_state() {
+    let project = Project::undecided("auth: key-only\npasses:\n  vip:\n    forSale: true\n");
+    let local = sample(7);
+    put_local_state(&project, &local);
+    let folder_before = folder_listing(&project.0);
+    let t = FakeDataStore::default();
+    for args in [
+        vec!["plan"],
+        vec!["apply", "--yes"],
+        vec!["import", "--no-files"],
+        vec!["outputs"],
+        vec!["state", "show"],
+        vec!["state", "history"],
+        vec!["state", "unlock"],
+        vec!["state", "mv", "passes.vip", "passes.founder"],
+        vec!["state", "bind", "passes.extra", "999"],
+        vec!["state", "unbind", "passes.vip"],
+        vec!["state", "rollback", "0000000007", "--yes"],
+    ] {
+        // The data store's state is the one request. Nothing is asked of Roblox, and nothing is
+        // written: a request the script does not list fails the test.
+        t.expect(Method::Get, "/state");
+        let result = run(&project, &args, &t);
+        assert_eq!(result.code, 1, "{args:?}: {}", result.err);
+        assert!(result.out.is_empty(), "{args:?}: {}", result.out);
+        assert!(
+            result
+                .err
+                .ends_with(&format!("error: {}", stop_message("production"))),
+            "{args:?}: {}",
+            result.err
+        );
+        assert_eq!(result.err.matches("This project has state").count(), 1);
+    }
+    // The folder was looked at and nothing more: every file is as it was, and none was made.
+    assert_eq!(folder_listing(&project.0), folder_before);
+    assert_eq!(local_state(&project), Some(local.clone()));
+    assert!(!project.0.join(".rollout/rollback").exists());
+    assert!(t.state().is_none());
+
+    // `state push` names its own directions, whatever `state` says, so it works from here.
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Post, "?id=state");
+    t.release();
+    let result = run(&project, &["state", "push"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "Copied state for production (serial 1, 1 resources) from local to data store.\n"
+    );
+    assert_eq!(t.state().unwrap().resources, local.resources);
+
+    // The next run uses the data store, and says nothing about the folder.
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    t.json(
+        Method::Get,
+        "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/555/creator",
+        200,
+        json!({"gamePassId": 555, "isForSale": true}),
+    );
+    let result = run(&project, &["plan", "--json"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    announced(&result);
+    assert!(!result.err.contains("This project has state"));
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(value["summary"]["create"], 0);
+    assert_eq!(local_state(&project), Some(local));
+}
+
+#[test]
+fn state_in_the_data_store_means_local_state_is_not_a_reason_to_stop() {
+    let project = Project::undecided("auth: key-only\npasses:\n  vip:\n    forSale: true\n");
+    put_local_state(&project, &sample(3));
+    let t = FakeDataStore::default();
+    t.seed(&sample(7));
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    t.json(
+        Method::Get,
+        "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/555/creator",
+        200,
+        json!({"gamePassId": 555, "isForSale": true}),
+    );
+    let result = run(&project, &["plan", "--json"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    announced(&result);
+    assert!(!result.err.contains("This project has state"));
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(value["summary"]["create"], 0);
+    // The older copy in the folder was not used and was not changed.
+    assert_eq!(local_state(&project), Some(sample(3)));
+}
+
+#[test]
+fn state_local_makes_no_data_store_request() {
+    let project =
+        Project::with("state: local\nauth: key-only\npasses:\n  vip:\n    forSale: true\n");
+    put_local_state(&project, &sample(7));
+    let t = FakeDataStore::default();
+    // Roblox's pass is the only request the script lists.
+    t.json(
+        Method::Get,
+        "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/555/creator",
+        200,
+        json!({"gamePassId": 555, "isForSale": true}),
+    );
+    let result = run(&project, &["plan", "--json"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(result.err.matches("state: local (").count(), 1);
+    assert!(!result.err.contains("state: data store"));
+    assert!(!result.err.contains(OLD_WARNING));
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(value["summary"]["create"], 0);
+}
+
+#[test]
+fn only_local_state_for_the_environment_in_use_stops_a_project() {
+    let project = Project::undecided("");
+    // Production has state in the folder. Staging does not, so it goes on with its own data store.
+    put_local_state(&project, &sample(7));
+    let t = FakeDataStore::default();
+    let root = ROOT.replace("universes/100/", "universes/200/");
+    for suffix in ["state", "lock"] {
+        t.json(
+            Method::Get,
+            &format!("{root}/{suffix}"),
+            404,
+            json!({"message": "missing"}),
+        );
+    }
+    let result = run(&project, &["plan", "--env", "staging"], &t);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .err
+            .contains("state: data store `rollout` in universe 200\n"),
+        "{}",
+        result.err
+    );
+    assert!(!result.err.contains("This project has state"));
+}
+
+#[test]
+fn a_local_state_that_cannot_be_read_still_stops_the_project_rather_than_switching_it() {
+    let project = Project::undecided("");
+    project.write(".rollout/state/production/state.json", "not a state");
+    let t = FakeDataStore::default();
+    t.expect(Method::Get, "/state");
+    let result = run(&project, &["plan"], &t);
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert!(
+        result
+            .err
+            .ends_with(&format!("error: {}", stop_message("production"))),
+        "{}",
+        result.err
+    );
+    assert_eq!(
+        std::fs::read_to_string(project.0.join(".rollout/state/production/state.json")).unwrap(),
+        "not a state"
+    );
+}
+
+#[test]
+fn the_stop_names_the_environment_it_was_made_for() {
+    let project = Project::undecided("");
+    project.write(
+        ".rollout/state/staging/state.json",
+        &sample(7).to_json_string(),
+    );
+    let t = FakeDataStore::default();
+    let root = ROOT.replace("universes/100/", "universes/200/");
+    t.json(
+        Method::Get,
+        &format!("{root}/state"),
+        404,
+        json!({"message": "missing"}),
+    );
+    let result = run(&project, &["plan", "--env", "staging"], &t);
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert!(
+        result
+            .err
+            .ends_with(&format!("error: {}", stop_message("staging"))),
+        "{}",
+        result.err
+    );
+}
+
+/// Every command that needs the key says both ways out when it is missing, for a project that
+/// leaves out `state` and for one that asks for the data store by name.
+#[test]
+fn without_a_key_a_data_store_project_is_told_both_ways_out() {
+    for project in [Project::undecided(""), remote_project("")] {
+        for args in [
+            vec!["plan"],
+            vec!["apply", "--yes"],
+            vec!["import", "--no-files"],
+            vec!["outputs"],
+            vec!["state", "show"],
+            vec!["state", "unlock"],
+            vec!["state", "push"],
+            vec!["state", "pull"],
+        ] {
+            let t = FakeDataStore::default();
+            // A cookie is not a substitute for the API key.
+            let result = run_with(&project, &args, &t, &|name| {
+                (name == "ROBLOSECURITY").then(|| COOKIE.to_owned())
+            });
+            assert_eq!(result.code, 1, "{args:?}: {}", result.out);
+            assert_eq!(
+                result.err,
+                format!("error: {DATA_STORE_KEY_ERROR}\n"),
+                "{args:?}"
+            );
+            for needle in ["ROLLOUT_API_KEY", WAYS_OUT] {
+                assert!(
+                    result.err.contains(needle),
+                    "{args:?} does not say `{needle}`: {}",
+                    result.err
+                );
+            }
+            assert!(t.0.lock().unwrap().requests.is_empty());
+        }
+        assert!(!project.0.join(".rollout").exists());
+    }
+}
+
+#[test]
+fn when_roblox_refuses_the_key_for_the_data_store_the_error_says_what_to_do() {
+    for project in [Project::undecided(""), remote_project("")] {
+        for status in [401, 403] {
+            // The first request each command makes to the data store is the one refused.
+            for (args, suffix) in [
+                (vec!["plan"], "/state"),
+                (vec!["apply", "--yes"], "/state"),
+                (vec!["import", "--no-files"], "/state"),
+                (vec!["outputs"], "/state"),
+                (vec!["state", "show"], "/state"),
+                (vec!["state", "history"], "/state:listRevisions"),
+                (vec!["state", "unlock"], "/lock"),
+            ] {
+                let t = FakeDataStore::default();
+                t.json(
+                    Method::Get,
+                    &format!("{ROOT}{suffix}"),
+                    status,
+                    json!({"message": "Insufficient scope"}),
+                );
+                let result = run(&project, &args, &t);
+                assert_eq!(result.code, 1, "{args:?}: {}", result.out);
+                assert!(
+                    result.err.contains(&format!("HTTP {status}")),
+                    "{args:?}: {}",
+                    result.err
+                );
+                assert!(
+                    result.err.contains(WAYS_OUT),
+                    "{args:?} {status} does not say what to do: {}",
+                    result.err
+                );
+                assert_eq!(result.err.matches(WAYS_OUT).count(), 1, "{}", result.err);
+            }
+        }
+    }
+}
+
+/// The advice is for a refusal. Another failure keeps its own words.
+#[test]
+fn other_data_store_failures_do_not_say_to_grant_the_key_or_use_local_state() {
+    let project = Project::undecided("");
+    for status in [400, 409] {
+        let t = FakeDataStore::default();
+        t.json(
+            Method::Get,
+            &format!("{ROOT}/state"),
+            status,
+            json!({"message": "something else"}),
+        );
+        let result = run(&project, &["state", "show"], &t);
+        assert_eq!(result.code, 1);
+        assert!(
+            result.err.contains(&format!("HTTP {status}")),
+            "{}",
+            result.err
+        );
+        assert!(!result.err.contains("state: local"), "{}", result.err);
+        assert!(!result.err.contains("grant"), "{}", result.err);
+    }
+}
+
+#[test]
+fn a_first_import_into_an_empty_folder_makes_a_project_that_says_nothing_of_state() {
+    // No rollout.yml yet: the project import makes has no `state` key, so it means the data store,
+    // and the state import saves goes there.
+    let project = Project::new();
+    let t = FakeDataStore::default();
+    t.expect(Method::Get, "/state");
+    script_an_empty_experience(&t);
+    t.expect(Method::Post, "?id=state");
+    // The key alone, as the other import tests here have it: what only a cookie reads is skipped.
+    let result = run_with(
+        &project,
+        &["import", "--no-files", "--universe", "100"],
+        &t,
+        &|name| (name == "ROLLOUT_API_KEY").then(|| KEY.to_owned()),
+    );
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    announced(&result);
+    assert_eq!(t.state().unwrap().resource("experience").unwrap().id, "100");
+    assert!(!project.0.join(".rollout").exists());
+    let saved = std::fs::read_to_string(project.0.join("rollout.yml")).unwrap();
+    assert!(!saved.contains("state:"), "{saved}");
+    let parsed = rollout_engine::Project::from_yaml_str(&saved).unwrap();
+    assert_eq!(parsed.state, None);
+    assert_eq!(
+        parsed.state_backend(),
+        rollout_engine::project::StateBackend::DataStore
+    );
+}
+
+/// A project that says `state: local` is written back saying it, whatever import adds. Left out,
+/// the next run would read a project that says nothing, and take it to the data store.
+#[test]
+fn an_import_that_writes_the_file_again_keeps_the_state_setting_it_found() {
+    for setting in ["local", "datastore"] {
+        let project = Project::with(&format!("auth: key-only\nstate: {setting}\n"));
+        let t = FakeDataStore::default();
+        if setting == "datastore" {
+            t.expect(Method::Get, "/state");
+        }
+        script_an_empty_experience(&t);
+        if setting == "datastore" {
+            t.expect(Method::Post, "?id=state");
+        }
+        let result = run(&project, &["import", "--no-files"], &t);
+        assert_eq!(result.code, 0, "{setting}: {}\n{}", result.out, result.err);
+        let saved = std::fs::read_to_string(project.0.join("rollout.yml")).unwrap();
+        assert!(
+            saved.contains(&format!("\nstate: {setting}\n")),
+            "{setting}: {saved}"
+        );
+    }
+}
+
+/// Doctor and every other command say the same thing to someone whose key cannot use the data
+/// store: it is one sentence, kept in one place.
+#[test]
+fn the_missing_key_error_gives_the_advice_doctor_gives() {
+    assert!(DATA_STORE_KEY_ERROR.contains("ROLLOUT_API_KEY"));
+    assert!(DATA_STORE_KEY_ERROR.contains(rollout_engine::doctor::STATE_STORE_ADVICE));
+    assert!(DATA_STORE_KEY_ERROR.contains(WAYS_OUT));
+    assert_eq!(rollout_engine::doctor::STATE_STORE_ADVICE, WAYS_OUT);
 }

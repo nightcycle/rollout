@@ -4,7 +4,7 @@ Run a plan for review, then apply from the branch you deploy. Give every project
 
 ## Before you start
 
-Reads have run against Roblox for the experience and its places; no write has run against Roblox yet. The data store state backend has not been run against Roblox either. Use this on a test experience first, and keep a copy of the state before deploying; the live results are recorded in [Verification](../09-verification.md).
+The first live writes ran against Roblox under supervision, in one sandbox experience, on 2026-12-01, and so did the data store state backend: more than a hundred saves, applies started at the same moment, a dead run's lock, a rollback and a restore. The results are recorded in [Verification](../09-verification.md#first-live-writes-on-2026-12-01). Use this on a test experience first, and keep a copy of the state before deploying, because Roblox keeps only about one revision of the state an hour.
 
 ```
 rollout state show --env staging --json > rollout-state-before.json
@@ -28,7 +28,7 @@ The binary is `target/release/rollout`, or `rollout.exe` on Windows. The reposit
 rollout doctor --env staging
 ```
 
-Read both `Scopes the API key needs (N)` and `Scopes the API key needs to apply (N)`. The second heading, when present, lists additional write scopes; grant those to the deploy key as well. The first list covers the definitions' reads and, with data store state, its state operations. Doctor checks whether credentials work, but does not test every listed scope: `Result: ok` is not proof that every planned write is permitted. To list requirements without credential requests:
+Read both `Scopes the API key needs (N)` and `Scopes the API key needs to apply (N)`. The second heading, when present, lists additional write scopes; grant those to the deploy key as well. The first list covers the definitions' reads and, for state in a data store (the default), its state operations. Doctor checks whether credentials work, and reads the state entry with the key, so a key that Roblox refuses for the data store fails it with what to do. It does not test every listed scope: `Result: ok` is not proof that every planned write is permitted. To list requirements without credential requests:
 
 ```
 rollout doctor --env staging --offline
@@ -44,17 +44,17 @@ rollout doctor --env staging --offline
 
 ### Keep state in the experience
 
-Add a top-level setting to `rollout.yml`:
+This is the default, and what `rollout init` writes:
 
 ```yaml
 state: datastore
 ```
 
-Each environment uses its `universe` to open the data store named `rollout`, with entries named `state` and `lock`. There is no local state to commit: commands using this backend do not read or write `.rollout/state/`. Two environment names pointing at the same universe share state, so use separate experiences for separate deployment targets.
+A project that leaves out `state` means the same. Each environment uses its `universe` to open the data store named `rollout`, with entries named `state` and `lock`. There is no local state to commit: commands using this backend do not read or write `.rollout/state/`. Two environment names pointing at the same universe share state, so use separate experiences for separate deployment targets.
 
-The backend has not been checked against Roblox; commands that use it print a warning on standard error telling you to keep a copy of the state.
+The backend ran against Roblox on 2026-12-01, and no command warns about it. Still run one job at a time for an environment, with the concurrency control of your CI system.
 
-Every machine needs `ROLLOUT_API_KEY`, including for state inspection; a cookie alone is not enough. With this setting, doctor adds these scopes from the pinned spec:
+Every machine needs `ROLLOUT_API_KEY`, including for state inspection; a cookie alone is not enough. The key needs read and write on the experience's data stores. When the key is missing, or Roblox refuses it for the data store (HTTP 401 or 403), the job fails with the way out: grant the key read and write on the experience's data stores, or add `state: local` to keep state in the project folder. With this setting, doctor adds these scopes from the pinned spec:
 
 ```
 universe-datastores.objects:read
@@ -68,7 +68,7 @@ The delete scope is used to release the lock. This setting applies to all enviro
 
 ### Commit the local folder
 
-Local state works today and is the default. Leave out `state`, or select it explicitly:
+Local state works too. Select it with `state: local`; a project that leaves out `state` uses the data store:
 
 ```yaml
 state: local
@@ -82,19 +82,21 @@ This is awkward: CI needs repository write permission, has to handle a branch mo
 
 ### Move an existing snapshot
 
+A project made when local state was the default may leave out `state` and have its state in `.rollout/state/<env>/`. A CI job that checks it out is not moved to the data store behind your back: when `state` is not set, the folder holds state for the environment, and the data store holds none, every command that reads state stops with exit code 1 before it reads anything from Roblox's resources, and says to add `state: local` to keep the state where it is, or to run `rollout state push --env <env>` to move it. See [State](state.md#a-project-that-has-state-in-its-folder).
+
 Changing the setting does not copy state. While the current local copy is available, push it first:
 
 ```
 rollout state push --env staging
 ```
 
-After it succeeds, select `state: datastore`. To return to local state:
+After it succeeds, the project uses the data store: leave out `state`, or select `state: datastore`. To return to local state:
 
 ```
 rollout state pull --env staging
 ```
 
-Then select `state: local` and commit the local snapshot and history. Both commands require the API key and always copy in these directions, whatever the current setting says. They copy the current snapshot, including file bindings, keep the source, and neither copy its history nor edit `rollout.yml`.
+Then select `state: local`, since leaving out `state` means the data store, and commit the local snapshot and history. Both commands require the API key and always copy in these directions, whatever the current setting says. They copy the current snapshot, including file bindings, keep the source, and neither copy its history nor edit `rollout.yml`.
 
 An empty source or an occupied destination is an error with exit code 1. After comparing the copies, add `--force` if you intend to replace the destination. That still takes its lock and checks its version; the copy becomes a new destination revision. See [State](state.md#rollout-state-push-and-rollout-state-pull) for the transfer and recovery commands.
 
@@ -225,7 +227,7 @@ Use the check command to find API fields that no longer match rollout's definiti
 rollout check --project . --env staging
 ```
 
-It sends GET requests only, uses the project's patches, and writes nothing on Roblox or on disk. It checks definitions rather than comparing live values with your desired settings. By default it visits every kind and reads up to five items per non-singleton kind, in its source's order. With `--project`, it also checks kinds Roblox cannot list, such as assets, by the IDs bound in the selected environment's state, and kinds with `id: label`, such as config repositories, by the labels in the project after environment overrides; a kind with a list still uses that list. Local state is a file read; `state: datastore` reads the state entry with a GET and requires `ROLLOUT_API_KEY`. Without `--project`, these additional kinds remain unavailable and state is not read. Use `--kind` to select kinds, `--limit` to change that count, and `--json` for a JSON report whose per-kind `source` is `list`, `state` or `project`.
+It sends GET requests only, uses the project's patches, and writes nothing on Roblox or on disk. It checks definitions rather than comparing live values with your desired settings. By default it visits every kind and reads up to five items per non-singleton kind, in its source's order. With `--project`, it also checks kinds Roblox cannot list, such as assets, by the IDs bound in the selected environment's state, and kinds with `id: label`, such as config repositories, by the labels in the project after environment overrides; a kind with a list still uses that list. State in a data store, the default, is read as the state entry with a GET, and requires `ROLLOUT_API_KEY`; `state: local` is a file read. Without `--project`, these additional kinds remain unavailable and state is not read. Use `--kind` to select kinds, `--limit` to change that count, and `--json` for a JSON report whose per-kind `source` is `list`, `state` or `project`.
 
 The report counts `ok`, `unset`, `missing`, `unreadable` and `unavailable` properties. Missing or unreadable fields make it exit 1. No such mismatch means exit 0, even when reads were unavailable or no items could be checked; read the final count of kinds that could not be checked. That count includes kinds with `no items in state`, `none named in the project`, or only items `not on Roblox yet`: for a project-named item, a 404 from its first non-optional read source means it is not on Roblox yet, rather than a mismatch. State that cannot be opened or read makes only the kinds that need it `unavailable`, with a reason. Setup errors also exit 1, without a report; usage errors exit 64.
 
@@ -237,7 +239,7 @@ This example has not been run. Save it as `.github/workflows/rollout.yml` in you
 
 It assumes:
 
-- Your imported project is at the repository root, selects `state: datastore` and `auth: key-only`, and has an environment called `staging`. Keep the imported resource sections and bindings.
+- Your imported project is at the repository root, keeps its state in a data store (`state: datastore`, or no `state` at all) and says `auth: key-only`, and has an environment called `staging`. Keep the imported resource sections and bindings.
 - Files referenced by the project are committed. If they are generated, add your game's build step before plan and apply.
 - The repository variable `ROLLOUT_SOURCE_REF` names a reviewed commit of the rollout source repository. Both jobs build that revision.
 - Repository secrets `ROLLOUT_PLAN_API_KEY` and `ROLLOUT_DEPLOY_API_KEY` hold the keys for this test experience. Give the plan key the required reads, including reading state, and the deploy key the apply and state scopes doctor lists.

@@ -20,6 +20,7 @@ environments:
   staging:
     universe: 200
     branches: [no-such-branch-abc]
+state: local
 ";
 
 struct Outcome {
@@ -541,6 +542,7 @@ environments:
     overrides:
       experience:
         visibility: private
+state: local
 experience:
   visibility: public
 ";
@@ -557,7 +559,7 @@ experience:
 
     // Without the override the same live values differ.
     let plain = Project::with_yml(
-        "environments:\n  production:\n    universe: 100\nexperience:\n  visibility: public\n",
+        "environments:\n  production:\n    universe: 100\nstate: local\nexperience:\n  visibility: public\n",
     );
     let transport = FakeTransport::new();
     transport.push_json(200, cloud_body());

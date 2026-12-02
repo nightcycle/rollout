@@ -32,7 +32,7 @@ rollout --version
 
 ## 2. Create an API key and set credentials
 
-Create an Open Cloud API key for your experience by following [Roblox's guide](https://create.roblox.com/docs/cloud/auth/api-keys). The key needs access to your experience and the scopes for the things you manage. You do not have to work out the scopes by hand. Once you have a key and a project, `rollout doctor` lists them (step 4).
+Create an Open Cloud API key for your experience by following [Roblox's guide](https://create.roblox.com/docs/cloud/auth/api-keys). The key needs access to your experience and the scopes for the things you manage. It also needs read and write on the experience's data stores, because rollout keeps its state there by default (see [State](state.md#where-it-is-kept)). You do not have to work out the scopes by hand. Once you have a key and a project, `rollout doctor` lists them (step 4).
 
 Make a folder for your project and put the key in a file called `.env` inside it:
 
@@ -44,7 +44,7 @@ rollout reads `.env` from the folder you run it in, or a parent folder. A variab
 
 ## 3. Import your experience
 
-`rollout import` reads an existing experience and writes a project from it. It only reads from Roblox. In your project folder:
+`rollout import` reads an existing experience and writes a project from it. It changes none of the experience's resources: the one thing it writes to Roblox is rollout's own state, in the experience's data store (more on that below). In your project folder:
 
 ```
 rollout import --env production --universe 5678901234
@@ -93,7 +93,7 @@ Each line is a kind of resource and what was found. `skipped` in place of `none`
 
 `none in state` means Roblox has no list for that kind and rollout has no bindings to read: import reads the assets and plugins already bound in state, and cannot discover others. A config repository is known by its name, so writing that name under `configs` in `rollout.yml` is enough: the next import reads it. One that has nothing published yet is left as you wrote it.
 
-On standard error, rollout also prints a line such as `state: local (./.rollout/state/production)`. That is where state is kept.
+On standard error, rollout also prints a line such as `` state: data store `rollout` in universe 5678901234 ``. That is where state is kept: in a data store in your experience, so the import needs the key to be able to write there. If the key cannot, the error says to grant it read and write on the experience's data stores, or to add `state: local` to keep state in the project folder.
 
 Import leaves three things behind:
 
@@ -132,7 +132,7 @@ On a first import, `vip` and `fiftyCoins` come from the names on Roblox, and the
 
 **`assets/`**, the files import downloaded: the place file and any icons. A line ending `(thumbnail copy)` means Roblox would only give a re-rendered, size-capped image, not the file that was uploaded.
 
-**`.rollout/state/production/`**, the state for this environment. Do not delete it.
+**The state for this environment**, in the data store `rollout` in the experience. It is not in the project folder, so there is nothing to commit and nothing here to delete. To keep state in the folder instead, put `state: local` in `rollout.yml` before the first import (`rollout init` writes a file to start from): the state is then `.rollout/state/production/`, and you must not delete it.
 
 Import more environments the same way, with `--env staging --universe <id>`. Once the project describes one environment, importing another leaves the shared sections alone: only what differs from the project goes into `environments.staging.overrides`, and its downloaded files go under `assets/staging/` (a file identical to one the project already has is not kept twice). See [Importing a second environment](project-file.md#importing-a-second-environment).
 
@@ -151,13 +151,13 @@ environments:
 rollout doctor
 ```
 
-`rollout doctor` writes nothing. It makes one request with your API key to read the experience, and one with the cookie if you have set one. It then prints the API key scopes your project needs, the properties that need a cookie, and whether any of your patches are stale (see [When Roblox changes](when-roblox-changes.md)). Its last line is the result:
+`rollout doctor` writes nothing. It makes one request with your API key to read the experience, one with the key to read the state entry in the data store, and one with the cookie if you have set one. It then prints the API key scopes your project needs, the properties that need a cookie, and whether any of your patches are stale (see [When Roblox changes](when-roblox-changes.md)). Its last line is the result:
 
 ```
 Result: ok
 ```
 
-It does not test which scopes your key has. It lists the scopes the project needs, so you can compare them with your key. If a read is refused for a missing scope, rollout retries with the cookie when the operation accepts it and the project allows it, and says so. Without a successful fallback, the property is skipped with the key's error, such as `HTTP 403: Scope not authorized.` Localization needs the cookie: no key can have the localization scopes Roblox's document asks for. See [Authentication](authentication.md).
+It does not test which scopes your key has, apart from the state entry: if Roblox refuses the key for the data store, doctor fails and says to grant the key read and write on the experience's data stores, or to add `state: local`. For the rest it lists the scopes the project needs, so you can compare them with your key. If a read is refused for a missing scope, rollout retries with the cookie when the operation accepts it and the project allows it, and says so. Without a successful fallback, the property is skipped with the key's error, such as `HTTP 403: Scope not authorized.` Localization needs the cookie: no key can have the localization scopes Roblox's document asks for. See [Authentication](authentication.md).
 
 ## 5. Plan
 
@@ -238,7 +238,7 @@ Useful flags: `--env <name>` chooses the environment, `--json` prints the plan a
 
 Exit 2 means only that `plan --detailed-exitcode` found changes. A command used wrongly, such as an unknown flag or a missing argument, exits 64. A command that runs and fails exits 1.
 
-A mistake in your file, such as a misspelled property, stops the plan before it reads the managed resources. With `state: datastore`, state may already have been read from Roblox:
+A mistake in your file, such as a misspelled property, stops the plan before it reads the managed resources. State is kept in a data store by default, so it may already have been read from Roblox:
 
 ```
 error: passes.vip.pric: unknown property; did you mean `price`?
@@ -248,7 +248,7 @@ error: passes.vip.pric: unknown property; did you mean `price`?
 
 `rollout apply` makes Roblox match your file.
 
-**What has been tested.** The first live writes ran under supervision in one sandbox experience on 2026-12-01. The [coverage table](../../README.md#what-rollout-implements-today) marks completed write/read-back round trips as `verified`; everything else remains `documented` or `probed`. Some writes were refused, including the source-language icon and thumbnail calls; see the [verification report](../09-verification.md#first-live-writes-on-2026-12-01). State in a data store ran for one job at a time; two jobs colliding was not tried. Run one job at a time, try your changes on a sandbox experience before using a live game, and run `rollout plan` afterwards to check the result.
+**What has been tested.** The first live writes ran under supervision in one sandbox experience on 2026-12-01. The [coverage table](../../README.md#what-rollout-implements-today) marks completed write/read-back round trips as `verified`; everything else remains `documented` or `probed`. Some writes were refused, including the source-language icon and thumbnail calls; see the [verification report](../09-verification.md#first-live-writes-on-2026-12-01). State in a data store ran for one job at a time, and with two and three applies started at the same moment, where the lock let exactly one through each time. Run one job at a time, try your changes on a sandbox experience before using a live game, and run `rollout plan` afterwards to check the result.
 
 ```
 rollout apply

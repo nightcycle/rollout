@@ -46,7 +46,22 @@ impl Project {
         Self(path)
     }
 
+    /// A project that keeps its state in its folder, unless `extra` says where it lives. Most tests
+    /// here are about something else and need a state that needs no credentials; a file that says
+    /// nothing now means a data store, which [`Project::undecided`] is for.
     pub(crate) fn with(extra: &str) -> Self {
+        let project = Self::new();
+        let state = if extra.contains("state:") {
+            ""
+        } else {
+            "state: local\n"
+        };
+        project.write("rollout.yml", &format!("{BASE}{state}{extra}"));
+        project
+    }
+
+    /// A project whose file says nothing about where its state lives, so the default applies.
+    pub(crate) fn undecided(extra: &str) -> Self {
         let project = Self::new();
         project.write("rollout.yml", &format!("{BASE}{extra}"));
         project
@@ -855,7 +870,7 @@ fn confirmation_read_errors_do_not_write() {
 #[test]
 fn apply_honors_environment_overrides() {
     let p = Project::new();
-    p.write("rollout.yml", "environments:\n  production:\n    universe: 100\n    overrides:\n      experience:\n        visibility: private\nexperience:\n  visibility: public\n");
+    p.write("rollout.yml", "environments:\n  production:\n    universe: 100\n    overrides:\n      experience:\n        visibility: private\nstate: local\nexperience:\n  visibility: public\n");
     let result = p.apply(&["--env", "production"], "", &transport(), &[]);
     assert_eq!(result.code, 0);
     assert_eq!(

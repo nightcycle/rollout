@@ -62,6 +62,7 @@ These five were made by the director on 2026-12-01 for a secret's value, after t
 | State records the creates an apply has started, before it makes them | [06](06-state.md) | A run cut off between a create and the save of its ID would otherwise create the item again, and most of Roblox's items cannot be deleted. The price is one more save in each apply that creates something. |
 | A field missing from a response is unknown, not unset, unless its definition says Roblox omits it when unset | [13](13-resource-definitions.md) | Decision 7 again. A renamed field would otherwise read as "not set", and rollout would write the property on every apply without ever being able to confirm it. The cost is one line in a definition for each field Roblox really does omit. |
 | A write Roblox was seen to refuse is taken out of the built-in definition, so the plan does not offer it and the README shows it as not writable; a project can put it back with a patch file | [13](13-resource-definitions.md) | Seen live on 2026-12-01 for the source language: the icon upload and a thumbnail's upload, alt text, order and delete. Offering them made every apply fail on writes that were known to fail. |
+| With no `state` key the data store is used. A project that has state in `.rollout/state/<env>/` and none in its data store is stopped, with instructions, and not switched. `rollout init` writes the key explicitly | [06](06-state.md) | Decision 4, and the backend ran live on 2026-12-01: more than a hundred saves, applies started at the same moment, a dead run's lock, a rollback and a restore. A project made when local state was the default would otherwise find an empty data store on its first run and plan to create everything again, and most of what Roblox creates cannot be deleted. Choosing is cheap: `state: local` keeps the state where it is, and `rollout state push` moves it. A file that is written again keeps what it said, so `state: local` is never lost as if it were the default. |
 
 ### Changed
 
@@ -136,9 +137,7 @@ Blocks: the assets work in M8.
 
 Statements this plan depends on that have only been read from the document:
 
-- Every write operation. None has been called.
-- Sending the etag on a Cloud v2 data store update.
-- Whether the first write to a new data store needs an extra scope on v2.
+- Every write whose property is not marked `verified` in the README's table. The writes of 55 properties were run against Roblox on 2026-12-01; `docs/09-verification.md` has each step.
 - Whether asset delivery returns the bytes that were uploaded. It does serve place files: confirmed on 2026-12-01.
 - Whether the legacy experience configuration read returns the avatar scale, asset override and permission fields the document omits.
 - Whether `ageRating` is writable.

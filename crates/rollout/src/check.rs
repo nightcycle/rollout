@@ -527,7 +527,7 @@ async fn check<T: Transport, C: Clock>(
     };
     let state_key = project
         .as_ref()
-        .map(|project| require_state_key(project.state, &credentials))
+        .map(|project| require_state_key(project.state_backend(), &credentials))
         .unwrap_or(Ok(()));
     let client = Arc::new(
         Client::new(
@@ -611,10 +611,11 @@ async fn read_state<T: Transport, C: Clock>(
     state_key?;
     let environment = environment
         .ok_or_else(|| "no project environment selected; pass --env to read state".to_owned())?;
-    let store = open_state(dir, project.state, environment, Some(client), diagnostics)?;
+    let backend = project.state_backend();
+    let store = open_state(dir, backend, environment, Some(client), diagnostics)?;
     match store.read().await {
         Ok(Some(versioned)) => Ok(versioned.value),
-        Ok(None) if project.state == StateBackend::Local => Ok(State::new()),
+        Ok(None) if backend == StateBackend::Local => Ok(State::new()),
         Ok(None) => Err("cannot read state: the data store state entry does not exist".to_owned()),
         Err(error) => {
             // State versions, malformed contents and lock holders may come from Roblox.

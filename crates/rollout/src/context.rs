@@ -16,9 +16,7 @@ use serde_json::{Map, Value};
 
 use crate::state_store::ProjectStore;
 
-pub(crate) const DATA_STORE_KEY_ERROR: &str =
-    "this project keeps its state in a Roblox data store, which needs ROLLOUT_API_KEY";
-pub(crate) const DATA_STORE_WARNING: &str = "warning: keeping state in a data store has not yet been checked against Roblox; keep a copy of rollout state show --json until it has.";
+pub(crate) const DATA_STORE_KEY_ERROR: &str = "this project keeps its state in a Roblox data store, which needs ROLLOUT_API_KEY. Set it and grant the key read and write on the experience's data stores, or add `state: local` to rollout.yml to keep state in the project folder.";
 
 /// Everything steps 1 to 5 produce.
 pub(crate) struct Context<T: Transport, C: Clock> {
@@ -108,7 +106,8 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
     clock: C,
     err: &mut dyn Write,
 ) -> Result<Context<T, C>, String> {
-    require_state_key(project.state, &credentials)?;
+    let backend = project.state_backend();
+    require_state_key(backend, &credentials)?;
     let sections = project.resolved_sections(&environment);
 
     let patches = dir.join("patches");
@@ -124,20 +123,19 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
     }
 
     let client = Arc::new(client);
-    let store = open_state(
-        dir,
-        project.state,
-        &environment,
-        Some(Arc::clone(&client)),
-        err,
-    )?;
+    let store = open_state(dir, backend, &environment, Some(Arc::clone(&client)), err)?;
     let (state, state_version) = match store
         .read()
         .await
         .map_err(|error| format!("cannot read state: {error}"))?
     {
         Some(versioned) => (versioned.value, Some(versioned.version)),
-        None => (State::new(), None),
+        None => {
+            // The data store has none. A project that has state in its folder and has not said where
+            // its state lives stops here, before anything of Roblox's resources is read.
+            stop_if_left_behind(dir, project, &environment.name).await?;
+            (State::new(), None)
+        }
     };
 
     Ok(Context {
@@ -194,6 +192,11 @@ pub(crate) fn definitions(
     rollout_resources::builtin_with_patches(&patches).map_err(|error| error.to_string())
 }
 
+/// The folder that holds an environment's state when the project keeps it locally.
+fn local_state_dir(dir: &Path, environment: &str) -> PathBuf {
+    dir.join(".rollout").join("state").join(environment)
+}
+
 /// The single backend selection point, also used with explicit choices by push/pull.
 pub(crate) fn open_state<T: Transport, C: Clock>(
     dir: &Path,
@@ -204,7 +207,7 @@ pub(crate) fn open_state<T: Transport, C: Clock>(
 ) -> Result<ProjectStore<T, C>, String> {
     match backend {
         StateBackend::Local => {
-            let path = dir.join(".rollout").join("state").join(&environment.name);
+            let path = local_state_dir(dir, &environment.name);
             let _ = writeln!(err, "state: local ({})", path.display());
             Ok(ProjectStore::Local(FileStore::new(path)))
         }
@@ -216,13 +219,68 @@ pub(crate) fn open_state<T: Transport, C: Clock>(
                 "state: data store `{}` in universe {}",
                 names.data_store, environment.universe
             );
-            let _ = writeln!(err, "{DATA_STORE_WARNING}");
             Ok(ProjectStore::DataStore(DataStoreBackend::new(
                 client,
                 &environment.universe,
                 names,
             )))
         }
+    }
+}
+
+/// What a project is told when it has state in its folder, none in its data store, and has not
+/// said where its state lives. Three lines; the first follows `error: ` when it is printed.
+pub(crate) fn left_behind_message(environment: &str) -> String {
+    format!(
+        "This project has state in .rollout/state/{environment}/ and none in its data store. Leaving out `state` in rollout.yml now means the data store.\nTo keep the state where it is, add `state: local` to rollout.yml.\nTo move it, run: rollout state push --env {environment}"
+    )
+}
+
+/// Whether the project folder holds state for this environment. A state file that cannot be read
+/// is still something somebody left there, so it counts: the point is not to walk away from state.
+/// Reads only. It makes no folder and no lock file.
+async fn holds_local_state(dir: &Path, environment: &str) -> bool {
+    !matches!(
+        FileStore::new(local_state_dir(dir, environment))
+            .read()
+            .await,
+        Ok(None)
+    )
+}
+
+/// A project whose file leaves out `state` keeps its state in a data store. When the data store
+/// has none for this environment, and the project folder has some, the project is stopped, with
+/// what to do, instead of being moved there without a word: the state in the folder would be left
+/// behind, and the next apply would plan to create everything again.
+///
+/// The caller has found the data store empty. Nothing is read from Roblox here.
+pub(crate) async fn stop_if_left_behind(
+    dir: &Path,
+    project: &Project,
+    environment: &str,
+) -> Result<(), String> {
+    if project.state.is_none() && holds_local_state(dir, environment).await {
+        return Err(left_behind_message(environment));
+    }
+    Ok(())
+}
+
+/// As [`stop_if_left_behind`], for a command that has opened the project's store and not read it
+/// yet. The folder is looked at first, so a project with nothing in it asks the data store nothing
+/// more than the command would.
+pub(crate) async fn stop_if_left_behind_in<T: Transport, C: Clock>(
+    dir: &Path,
+    project: &Project,
+    environment: &str,
+    store: &ProjectStore<T, C>,
+) -> Result<(), String> {
+    if project.state.is_some() || !holds_local_state(dir, environment).await {
+        return Ok(());
+    }
+    match store.read().await {
+        Ok(Some(_)) => Ok(()),
+        Ok(None) => Err(left_behind_message(environment)),
+        Err(error) => Err(format!("cannot read state: {error}")),
     }
 }
 

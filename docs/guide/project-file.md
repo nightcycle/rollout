@@ -9,7 +9,7 @@ my-game/
 ├── rollout.yml       the project file
 ├── assets/           files that rollout.yml points at (import puts them here)
 ├── patches/          your own fixes for Roblox API changes (optional)
-├── .rollout/state/   local state, if selected; one folder per environment
+├── .rollout/state/   local state, if `state: local` is set; one folder per environment
 └── .env              credentials; never commit this
 ```
 
@@ -28,7 +28,7 @@ environments:
         visibility: public
 
 auth: key-only        # optional
-state: local          # optional; datastore keeps state in each experience
+state: datastore      # optional, and the default; local keeps state in .rollout/state/
 
 experience:
   visibility: private
@@ -112,14 +112,16 @@ auth: key-only
 ## `state`
 
 ```yaml
-state: datastore
+state: local
 ```
 
-`local` is the default: state stays in `.rollout/state/<env>/`. `datastore` keeps each environment's state in its `universe`, in the data store named `rollout`, under the entries `state` and `lock`. It does not read or write the local state folder. No other setting is accepted. This is a top-level setting for all environments, not a resource section or an environment override.
+`datastore` is the default, and leaving out `state` means it. It keeps each environment's state in its `universe`, in the data store named `rollout`, under the entries `state` and `lock`, and does not read or write the local state folder. `local` keeps state in `.rollout/state/<env>/` instead. No other setting is accepted. This is a top-level setting for all environments, not a resource section or an environment override. `rollout init` writes `state: datastore`, with a comment that names `state: local`. The project `rollout import` makes in an empty folder has no `state` key, so it keeps its state in the data store too; to keep it in the folder from the start, make `rollout.yml` first with `state: local` in it (`rollout init` writes one to edit), then import.
 
-**The data store backend ran live on 2026-12-01 for one job at a time.** Two and three applies started at the same moment were also tried: one applied each time and the others were refused before sending anything. A lock left as a dead run would leave it was refused while it lasted, cleared with `state unlock --force`, and taken over once it expired. It still prints a warning and is not the default. Roblox keeps about one entry revision per hour, so `state history` and `rollback` reach back by the hour, not by each save. Each machine or CI run needs `ROLLOUT_API_KEY`, including for `outputs` and the `state` commands. `rollout doctor` lists the required data store scopes from the spec. Local state commands continue to work without credentials or requests.
+**The data store backend was checked against Roblox on 2026-12-01.** More than a hundred saves, applies started at the same moment, a dead run's lock, a rollback and a restore; see [State](state.md#where-it-is-kept). No command warns about it. Two and three applies started at the same moment were tried: one applied each time and the others were refused before sending anything. Roblox keeps about one entry revision per hour, so `state history` and `rollback` reach back by the hour, not by each save. Each machine or CI run needs `ROLLOUT_API_KEY` with read and write on the experience's data stores, including for `outputs` and the `state` commands; with no key, or when Roblox refuses it for the data store, the error says to grant the key that access or to add `state: local`. `rollout doctor` lists the required data store scopes from the spec and reads the state entry with the key. With `state: local`, the state commands continue to work without credentials or requests.
 
-Changing the setting does not move existing state. Run `rollout state push --env production` to copy the local snapshot to the data store, then select `datastore`. Run `rollout state pull --env production` to copy back, then select `local`. Both commands accept `--project <dir>`, always need the API key, and use those directions whatever the setting says. They refuse an empty source or an occupied destination. `--force` allows replacing the destination as a new revision, still under its lock and version check. The source is kept. See [State](state.md) for the workflow and limits.
+**A project that has state in its folder is not moved.** Local state used to be the default. When `state` is left out, `.rollout/state/<env>/` holds state for the environment in use, and the data store holds none, a command that reads state stops before it reads any of Roblox's resources, exits 1, and says to add `state: local` to keep the state where it is, or to run `rollout state push --env <env>` to move it. See [State](state.md#a-project-that-has-state-in-its-folder).
+
+Changing the setting does not move existing state. Run `rollout state push --env production` to copy the local snapshot to the data store, then leave out `state` or select `datastore`. Run `rollout state pull --env production` to copy back, then select `local`: leaving it out would mean the data store. Both commands accept `--project <dir>`, always need the API key, and use those directions whatever the setting says. They refuse an empty source or an occupied destination. `--force` allows replacing the destination as a new revision, still under its lock and version check. The source is kept. See [State](state.md) for the workflow and limits.
 
 ## Sections and properties
 

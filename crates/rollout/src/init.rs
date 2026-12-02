@@ -31,6 +31,10 @@ experience: {} # Remove {} when uncommenting settings below.
 # Next: run rollout plan --env <name> to preview changes.
 "#;
 
+/// Where state lives, said outright so the file shows it: the data store is what a project that
+/// says nothing gets, and the comment names the other choice.
+const STATE: &str = "\n# State is kept in a data store in the experience. `state: local` keeps it in the project folder instead.\nstate: datastore\n";
+
 #[derive(Debug, Args)]
 pub struct InitArgs {
     /// The project directory; created if it does not exist.
@@ -80,14 +84,15 @@ fn starter(environment: &str, universe: &str) -> Result<String, String> {
             overrides: None,
         }],
         auth: AuthMode::default(),
-        state: Default::default(),
+        // Said below, after the environments, with the comment that goes with it.
+        state: None,
         sections: Map::new(),
     };
     let environment = project
         .to_yaml_string()
         .map_err(|error| error.to_string())?;
     Ok(format!(
-        "# Starting from an existing experience? Use `rollout import` instead.\n{environment}{EXAMPLES}"
+        "# Starting from an existing experience? Use `rollout import` instead.\n{environment}{STATE}{EXAMPLES}"
     ))
 }
 

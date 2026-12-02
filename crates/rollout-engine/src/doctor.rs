@@ -1,7 +1,8 @@
 //! Checks what a project's definitions need from Roblox and whether the configured
 //! credentials work.
 //!
-//! Everything here is read-only: the two live credential checks issue `GET` requests.
+//! Everything here is read-only: the live checks (the two credentials, and the data store that holds
+//! state) issue `GET` requests.
 //! See `docs/04-api-client.md` and `docs/05-resources.md`.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
@@ -10,12 +11,16 @@ use rollout_client::{CallBody, CallOptions, Client, ClientError, CookiePolicy};
 use rollout_http::{Clock, Transport};
 use rollout_resources::{Definition, PropertyDef, PropertyKind};
 use rollout_spec::{Operation, Spec};
+use rollout_state::DataStoreNames;
 use serde_json::{Map, Value, json};
 
 use crate::project::leaves_for;
 
 const API_KEY_CHECK_OP: &str = "GET apis/cloud/v2/universes/{universeId}";
 const COOKIE_CHECK_OP: &str = "GET users/v1/users/authenticated";
+/// The read of one entry of a data store, the one the state backend reads its entries with: the
+/// first of the operations it lists.
+const STATE_CHECK_OP: &str = rollout_state::DATA_STORE_OPERATIONS[0];
 
 /// One operation a set of definitions would call, and what it needs.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -81,7 +86,8 @@ pub enum Check {
 }
 
 impl Check {
-    fn to_json(&self) -> Value {
+    /// `{"status": "ok" | "failed" | "notRun", "message": ...}`.
+    pub fn to_json(&self) -> Value {
         let (status, message) = match self {
             Self::Ok(message) => ("ok", message),
             Self::Failed(message) => ("failed", message),
@@ -691,6 +697,67 @@ async fn check_cookie<T: Transport, C: Clock>(
         Err(ClientError::Http { status: 401, .. }) => {
             Check::Failed("cookie is not valid or has expired (HTTP 401)".to_owned())
         }
+        Err(other) => Check::Failed(other.to_string()),
+    }
+}
+
+/// What to do when the API key cannot use the data store that holds the project's state. Doctor
+/// says it, and so does every command that reads state, so it is one sentence in one place.
+pub const STATE_STORE_ADVICE: &str = "grant the key read and write on the experience's data stores, or add `state: local` to rollout.yml to keep state in the project folder";
+
+/// Can the API key reach the data store that holds the project's state?
+///
+/// One read of the state entry, with the key and nothing else (no other credential is tried, so
+/// the answer is the key's own). `Ok` says the entry can be read, or that there is none yet: a
+/// project's first run finds the data store empty, and a 404 is that, not a refusal. A 401 or 403
+/// is a refusal, and says what to do about it. Any other failure is told in its own words.
+/// `Failed` without a key, since state in a data store cannot be reached without one.
+///
+/// This is a read only, and it asks only whether the key is let in: it does not show what the entry
+/// holds, and does not prove that the key may write. The scopes for writing are listed by doctor.
+pub async fn check_state_store<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    universe: &str,
+    names: &DataStoreNames,
+    has_api_key: bool,
+) -> Check {
+    if !has_api_key {
+        return Check::Failed(format!(
+            "ROLLOUT_API_KEY is not set, and state in a data store needs it: set it and {STATE_STORE_ADVICE}"
+        ));
+    }
+    let store = &names.data_store;
+    let mut params = Map::new();
+    params.insert("universe_id".to_owned(), Value::String(universe.to_owned()));
+    params.insert("data_store_id".to_owned(), Value::String(store.clone()));
+    params.insert(
+        "entry_id".to_owned(),
+        Value::String(names.state_entry.clone()),
+    );
+    match client
+        .call(
+            STATE_CHECK_OP,
+            &params,
+            CallBody::None,
+            &CallOptions {
+                no_fallback: true,
+                ..CallOptions::default()
+            },
+        )
+        .await
+    {
+        Ok(_) => Check::Ok(format!(
+            "data store `{store}` in universe {universe} is readable and holds state"
+        )),
+        Err(ClientError::Http { status: 404, .. }) => Check::Ok(format!(
+            "data store `{store}` in universe {universe} is readable; it holds no state yet"
+        )),
+        Err(ClientError::Http {
+            status: status @ (401 | 403),
+            ..
+        }) => Check::Failed(format!(
+            "the API key was refused for data store `{store}` in universe {universe} (HTTP {status}): {STATE_STORE_ADVICE}"
+        )),
         Err(other) => Check::Failed(other.to_string()),
     }
 }

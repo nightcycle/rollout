@@ -33,7 +33,7 @@ rollout doctor --env staging
 rollout plan --env staging
 ```
 
-Import reads live settings and writes `rollout.yml`, downloaded place files and icons under `assets/`, and state under `.rollout/state/staging/`. It does not change Roblox. Read its `Skipped:` entries: a failed list or a missing credential can leave a whole kind or some properties out while the rest succeeds.
+Import reads live settings and writes `rollout.yml`, downloaded place files and icons under `assets/`, and state in a data store in the staging experience, which is where rollout keeps state by default. That needs the API key to have read and write on the experience's data stores; if it does not, the error says so, and says to add `state: local` to keep state in the project folder instead. To start with local state, run `rollout init --env staging --universe 6789012345` first, change its `state: datastore` to `state: local`, and import into that file: the state is then under `.rollout/state/staging/`. Import does not change Roblox's resources. Read its `Skipped:` entries: a failed list or a missing credential can leave a whole kind or some properties out while the rest succeeds.
 
 Compare the imported file with `mantle.yml`, including that environment's `targetNamePrefix`, `targetAccess` and `targetOverrides`. Use the table below to find anything Mantle set that rollout did not pick up. A clean plan only covers what is in `rollout.yml`; it does not mean every Mantle feature migrated. Resolve skips for the properties you need, and keep a record of the unsupported settings.
 
@@ -274,7 +274,7 @@ Here and in the remaining resource tables, Mantle paths start under `target.expe
 
 | Mantle key | rollout equivalent | What changes |
 |---|---|---|
-| `state` | `state` (project key) | `local` (the default) uses `.rollout/state/<env>/`; `datastore` uses a Roblox data store in each environment's experience. The data store backend ran live on 2026-12-01 for one job at a time, and its lock held when two and three applies were started at once. It still prints a warning. |
+| `state` | `state` (project key) | `datastore` (the default) uses a Roblox data store in each environment's experience; `local` uses `.rollout/state/<env>/`. The data store backend ran live on 2026-12-01 for one job at a time, and its lock held when two and three applies were started at once. It prints no warning. | 
 | `state.localKey` | no equivalent | No configurable prefix for the local state filename. |
 | `state.remote` | `state: datastore` | Uses Roblox, not Mantle's S3 storage. Existing Mantle state is not converted. |
 | `state.remote.region` | no equivalent | No S3 region setting. |
@@ -299,7 +299,7 @@ There are also workflow differences in the table: no automatic commit tags or na
 
 ### State is rebuilt by import
 
-Mantle keeps deployment state in `.mantle-state.yml`, a custom `<key>.mantle-state.yml`, or remote storage. Its documentation covers S3 and Cloudflare R2. rollout does not read those files: import builds its own label-to-ID and file-hash records from Roblox. With the default local state, keep `.rollout/state/<env>/` with the project and arrange to share it if you use more than one machine. Alternatively, `state: datastore` selects the Roblox backend, which ran live on 2026-12-01 for one job at a time. Collisions were not tried; it still prints a warning and is not the default. Roblox keeps about one revision per hour, so state history and rollback reach back by the hour. Use `state push` before switching an existing local project to it. See [State](state.md) for recovery and revisions.
+Mantle keeps deployment state in `.mantle-state.yml`, a custom `<key>.mantle-state.yml`, or remote storage. Its documentation covers S3 and Cloudflare R2. rollout does not read those files: import builds its own label-to-ID and file-hash records from Roblox. By default state is kept in a Roblox data store in each environment's experience (`state: datastore`, or no `state` key at all), which ran live on 2026-12-01 for one job at a time, and whose lock held when two and three applies were started at once. It prints no warning. Roblox keeps about one revision per hour, so state history and rollback reach back by the hour. With `state: local`, keep `.rollout/state/<env>/` with the project and arrange to share it if you use more than one machine. A project that has state in that folder and leaves out `state` is stopped, with instructions, rather than moved to an empty data store: add `state: local`, or use `state push` to move it. See [State](state.md) for recovery and revisions.
 
 ### Choose the environment explicitly while migrating
 
@@ -341,7 +341,7 @@ Mantle outputs contain its resource identities and output objects, including IDs
 rollout outputs --env staging --format luau > src/shared/Ids.luau
 ```
 
-The command reads the selected state backend. With local state it makes no requests; with data store state it needs the API key and reads the state entry. See [Outputs](state.md#rollout-outputs) for an example of using the module.
+The command reads the selected state backend. With state in a data store, the default, it needs the API key and reads the state entry; with local state it makes no requests. See [Outputs](state.md#rollout-outputs) for an example of using the module.
 
 ### Review skips when an API changes
 

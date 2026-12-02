@@ -20,6 +20,7 @@ environments:
   production:
     universe: 100
     branches: [no-such-branch-xyz]
+state: local
 ";
 
 struct Outcome {

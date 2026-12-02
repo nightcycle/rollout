@@ -18,6 +18,7 @@ environments:
   staging:
     universe: 200
     branches: [no-such-branch-abc]
+state: local
 ";
 
 /// 2026-12-01T10:00:00Z in Unix seconds.

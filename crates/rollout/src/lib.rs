@@ -59,7 +59,7 @@ enum Command {
     Plan(plan::PlanArgs),
     /// Show a plan, ask for confirmation, and apply its changes.
     Apply(apply::ApplyArgs),
-    /// Print the environment's stored Roblox IDs. Local state needs no credentials.
+    /// Print the environment's stored Roblox IDs. State in a data store, the default, needs the API key; local state needs no credentials.
     Outputs(outputs::OutputsArgs),
     /// Check what the project needs and whether its credentials work. Writes nothing.
     Doctor(doctor::DoctorArgs),

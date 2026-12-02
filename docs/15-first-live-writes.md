@@ -65,4 +65,4 @@ As it turned out: no dashboard was created and the icon was not changed, both re
 
 ## Afterwards
 
-Each property that came through a full round trip has its mark in the definitions changed to `verified`, the README table is regenerated, and whatever the live API contradicted is fixed, with a patch file where the published document was wrong. If state in a data store works, the warning on `state: datastore` is removed and the default is reconsidered.
+Each property that came through a full round trip has its mark in the definitions changed to `verified`, the README table is regenerated, and whatever the live API contradicted is fixed, with a patch file where the published document was wrong. If state in a data store works, the warning on `state: datastore` is removed and the default is reconsidered. (Done the same day: the data store is the default, and the warning is gone.)

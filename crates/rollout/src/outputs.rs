@@ -9,7 +9,7 @@ use rollout_http::{Clock, Transport};
 use rollout_state::{State, StateStore};
 use serde_json::{Map, Value};
 
-use crate::context::{load_project, open_state, state_client};
+use crate::context::{load_project, open_state, state_client, stop_if_left_behind_in};
 
 #[derive(Debug, Args)]
 pub struct OutputsArgs {
@@ -60,15 +60,10 @@ async fn run_inner<T: Transport, C: Clock>(
     let environment = select_environment(&project, Some(&args.env), None)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("unknown environment `{}`", args.env))?;
-    let client = state_client(
-        &args.project,
-        &project,
-        project.state,
-        lookup,
-        transport,
-        clock,
-    )?;
-    let store = open_state(&args.project, project.state, environment, client, err)?;
+    let backend = project.state_backend();
+    let client = state_client(&args.project, &project, backend, lookup, transport, clock)?;
+    let store = open_state(&args.project, backend, environment, client, err)?;
+    stop_if_left_behind_in(&args.project, &project, &environment.name, &store).await?;
     let state = store.read().await.map_err(|error| error.to_string())?;
     let value = bindings(&state.map_or_else(State::new, |versioned| versioned.value))?;
     let text = match args.format {

@@ -9,7 +9,56 @@ State also records a serial number, when it was last written and by which versio
 
 ## Where it is kept
 
-A project uses a local folder by default, one per environment:
+By default, state is kept in a Roblox data store in the experience each environment describes. The data store is named `rollout`, with an entry named `state` and a separate entry named `lock`. These names are fixed for now. Each environment uses its own `universe` from `environments`, so each has its own state, and there is nothing to merge between branches. Environments that name the same universe share the same state.
+
+The project file says so with a top-level setting, beside `environments` and `auth`. `rollout init` writes it, with a comment:
+
+```yaml
+state: datastore
+```
+
+Leaving out `state` means the same thing. To keep state in the project folder instead, set:
+
+```yaml
+state: local
+```
+
+No other value is accepted. The setting applies to every environment. A file that sets `state` either way is never questioned; one that leaves it out is looked at once more when it already has state in its folder, as [described below](#a-project-that-has-state-in-its-folder).
+
+The backend was checked against Roblox on 2026-12-01, in a sandbox experience: more than a hundred saves, applies started at the same moment, a dead run's lock, a rollback and a restore. The [verification report](../09-verification.md#first-live-writes-on-2026-12-01) has what was run, and no command warns about it any more. Applies started at the same moment were refused by the lock, all but one. A lock cannot recall a request Roblox has already been sent, so run one rollout job at a time for an environment: see [Continuous deployment](continuous-deployment.md). Roblox keeps about one revision of an entry per hour, so `history` and `rollback` reach back by the hour, not by the save.
+
+### What state in a data store needs
+
+With state in a data store, rollout reads and writes state in that universe, and does not read or write `.rollout/state/`. Machines and CI runs using the same project and environment use the same state. Every command that reads state needs `ROLLOUT_API_KEY`, and the key needs read and write on the experience's data stores; a cookie alone is not enough. That is `plan`, `apply`, `import` and `outputs`, and `state show`, `history`, `rollback`, `mv`, `bind`, `unbind` and `unlock`. When the key is missing, or Roblox refuses it for the data store (HTTP 401 or 403), the error says what to do about it. With no key:
+
+```
+error: this project keeps its state in a Roblox data store, which needs ROLLOUT_API_KEY. Set it and grant the key read and write on the experience's data stores, or add `state: local` to rollout.yml to keep state in the project folder.
+```
+
+When Roblox refuses the key, Roblox's own answer comes first, then:
+
+```
+Roblox refused the API key for this project's data store: grant the key read and write on the experience's data stores, or add `state: local` to rollout.yml to keep state in the project folder.
+```
+
+`rollout doctor --env production` lists the scopes from the pinned spec, including the data store scopes for a project that keeps state in a data store: `universe-datastores.objects:read`, `:create`, `:update`, `:delete`, and `universe-datastores.versions:list`. The delete permission is for releasing the lock. Doctor also reads the state entry with the key, and reports the answer among the credentials, as it reports the key and the cookie:
+
+```
+Credentials
+  API key: ok - experience 5678901234 is readable
+  cookie:  not set
+  state:   ok - data store `rollout` in universe 5678901234 is readable; it holds no state yet
+```
+
+`it holds no state yet` is not a refusal: a project's first run finds the data store empty. A 401 or 403 makes doctor fail, with the same advice as above (`state:   failed - the API key was refused for data store ... (HTTP 403): grant the key ...`), and with no key it fails the same way and sends nothing. The check is one read. It shows nothing the entry holds, and it does not prove that the key may write: only a write does. Whether the first write to a data store that does not exist needs another permission is still untested; the sandbox's key had every permission. Game scripts can also access this data store; reserve it for rollout and keep secrets out of it.
+
+With `state: local`:
+
+- Do not delete `.rollout/state/`. Without it, rollout no longer knows which IDs your labels stand for. See [If state is lost](#if-state-is-lost).
+- If you work on more than one machine, you have to share the folder yourself. Separate copies can disagree about what exists. Keep it in shared storage or version control, and take care that only one person applies at a time. `init` adds `.rollout/` to `.gitignore`.
+- `state ...` and `outputs` need no credentials and make no network requests, except for `state push` and `state pull`.
+
+The folder is one per environment:
 
 ```
 .rollout/state/production/
@@ -21,47 +70,31 @@ A project uses a local folder by default, one per environment:
 
 `state.lock` is never deleted, and it is safe to leave it out of version control. The system releases its lock when a process ends, even a killed one, so it never needs clearing. If another rollout process is changing the same folder, a command waits up to ten seconds and then stops, naming the file. A filesystem without file locking (some network shares) is refused with a message that suggests `state: datastore`. A `.guard` file left by an older rollout is no longer used and can be deleted.
 
-To keep state in the experience instead, add this top-level setting to `rollout.yml`, beside `environments` and `auth`:
-
-```yaml
-state: datastore
-```
-
-`state: local`, or leaving out `state`, keeps the local folder. No other value is accepted. The setting applies to every environment: each uses its own `universe` from `environments`. The data store is named `rollout`, with an entry named `state` and a separate entry named `lock`. These names are fixed for now. Environments that name the same universe share the same state.
-
-**The data store backend has not yet been checked against Roblox.** Its tests use fake responses. Until a live check confirms conditional writes and locks, keep a copy of `rollout state show --env production --json`. Each command that uses the data store prints this warning on standard error:
-
-```
-warning: keeping state in a data store has not yet been checked against Roblox; keep a copy of rollout state show --json until it has.
-```
-
-With `state: datastore`, rollout reads and writes state in that universe, and does not read or write `.rollout/state/`. Machines and CI runs using the same project and environment use the same state. Each needs `ROLLOUT_API_KEY`; a cookie alone is not enough. This includes `state show`, `history`, `rollback`, `mv`, `bind`, `unbind`, `unlock` and `outputs`. A missing key is an error:
-
-```
-this project keeps its state in a Roblox data store, which needs ROLLOUT_API_KEY
-```
-
-`rollout doctor --env production` lists the scopes from the pinned spec, including the data store scopes when this setting is on: `universe-datastores.objects:read`, `:create`, `:update`, `:delete`, and `universe-datastores.versions:list`. The delete permission is for releasing the lock. Whether the first write to a data store that does not exist needs another permission is still untested. Game scripts can also access this data store; reserve it for rollout and keep secrets out of it.
-
-With local state:
-
-- Do not delete `.rollout/state/`. Without it, rollout no longer knows which IDs your labels stand for. See [If state is lost](#if-state-is-lost).
-- If you work on more than one machine, you have to share the folder yourself. Separate copies can disagree about what exists. Keep it in shared storage or version control, and take care that only one person applies at a time. `init` adds `.rollout/` to `.gitignore`.
-- `state ...` and `outputs` need no credentials and make no network requests, except for `state push` and `state pull`.
-
 With either backend, `plan` reads state without writing it; `import` and `apply` save state when needed. `plan`, `import`, `apply`, `outputs` and `rollout state` print where they found it on standard error:
-
-```
-state: local (<path>)
-```
-
-or:
 
 ```
 state: data store `rollout` in universe 5678901234
 ```
 
+or:
+
+```
+state: local (<path>)
+```
+
 Changing the setting does not copy existing state. Use `push` or `pull` first.
+
+### A project that has state in its folder
+
+Local state used to be the default, so a project made then may leave out `state` and have its state in `.rollout/state/<env>/`. rollout does not move such a project to the data store without asking: the data store would be empty, and the next plan would offer to create everything again, including items Roblox cannot delete. So when `state` is not set in `rollout.yml`, the folder holds state for the environment in use, and the data store holds none for it, a command that reads state stops before it reads anything from Roblox's resources, exits 1, and says:
+
+```
+error: This project has state in .rollout/state/production/ and none in its data store. Leaving out `state` in rollout.yml now means the data store.
+To keep the state where it is, add `state: local` to rollout.yml.
+To move it, run: rollout state push --env production
+```
+
+Either answer ends it. Adding `state: local` keeps the project as it was. Running `rollout state push --env production` copies the folder's state to the data store; from then on the data store has state, and nothing more is said. The folder's state is not used after that, and it is not deleted. `state push` and `state pull` copy in their own directions whatever `state` says, so both work while the project is stopped. A folder that has no state for the environment, or a data store that already has state, is not a reason to stop. Only the environment in use is looked at: state for `production` in the folder does not stop a run for `staging`. A state file that is there and cannot be read counts as state, so that it is not walked away from.
 
 ## `rollout state push` and `rollout state pull`
 
@@ -71,13 +104,13 @@ To copy the local state to the experience's data store:
 rollout state push --project my-game --env production
 ```
 
-After it succeeds, set `state: datastore` in `rollout.yml`. To copy back to the local folder:
+After it succeeds, the project uses the data store: leave out `state`, or set `state: datastore`. To copy back to the local folder:
 
 ```
 rollout state pull --project my-game --env production
 ```
 
-Then set `state: local`, or remove the setting. `--project` defaults to the current folder; `--env` is required.
+Then set `state: local`: leaving out `state` now means the data store. `--project` defaults to the current folder; `--env` is required.
 
 These commands always use these directions, whatever `state` currently says, and both need the API key. They copy the current snapshot only, including file bindings. They do not delete anything from the source, copy its history, or change `rollout.yml`.
 
@@ -96,7 +129,7 @@ A successful push prints:
 Copied state for production (serial 1, 3 resources) from local to data store.
 ```
 
-A pull says `from data store to local`. Both print the two storage locations and the data store warning on standard error.
+A pull says `from data store to local`. Both print the two storage locations on standard error.
 
 ## `rollout state show`
 
@@ -277,7 +310,7 @@ Your game scripts need Roblox IDs, such as a game pass ID to prompt a purchase. 
 rollout outputs --env production
 ```
 
-`--env` is required. The command reads state only and writes nothing. With local state it needs no credentials and makes no request. With data store state it needs the API key and reads the state entry from Roblox. All IDs are strings. There are three formats, chosen with `--format`.
+`--env` is required. The command reads state only and writes nothing. With state in a data store, the default, it needs the API key and reads the state entry from Roblox. With `state: local` it needs no credentials and makes no request. All IDs are strings. There are three formats, chosen with `--format`.
 
 `json` (the default):
 

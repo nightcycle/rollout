@@ -27,6 +27,10 @@ Each environment is a different experience, so each has its own state. There is 
 
 Because Roblox publishes no operation to create an experience, the experience always exists before rollout runs. That removes the bootstrapping problem of storing state inside the thing being created.
 
+**The data store is the default.** A `rollout.yml` with no `state` key means `state: datastore`; `state: local` keeps state in `.rollout/state/<env>/` instead; no other value is accepted. `rollout init` writes `state: datastore` explicitly, with a comment that names `state: local`. The key is told apart from its absence: a file that is written again, by `rollout import`, says again only what it said, so `state: local` is never dropped as if it were the default.
+
+**A project is not moved without being asked.** Local state used to be the default. When `state` is not set in the file, the project folder holds state for the environment in use (`.rollout/state/<env>/`, with a state file in it), and the data store has none for it, the commands that read state stop before they read any of Roblox's resources: they exit 1 and say that the project has state in the folder and none in its data store, that leaving out `state` now means the data store, to add `state: local` to keep the state where it is, or to run `rollout state push --env <env>` to move it. Without the stop, the first run would plan a create for everything in an empty data store, and most of what Roblox creates cannot be deleted. `state push` and `state pull` name their own directions and are not stopped. A state file that cannot be read counts as state. A data store that already has state, or a folder that has none for that environment, is not a reason to stop, and nothing is said. See [the state guide](guide/state.md#a-project-that-has-state-in-its-folder).
+
 ## Format
 
 ```json
@@ -95,10 +99,9 @@ A run's lock owner is `rollout-<process>-<time>-<32 random hex digits>`, made in
 
 **What a lease can and cannot do about a request already sent.** Two rules make it as tight as a client can. First, nothing is dispatched that could outlive the lease: a write is sent only while the lease has more than one request can last left, on both clocks (the transport's time limit for one request, 60 seconds in the binary), and the same margin is applied before each retry; a lock whose lease is shorter than that is renewed, and if a renewal does not restore the margin, nothing is sent and the lock is released. Second, a call that returns after the lease has ended, on either clock, is not trusted: the resource is failed with `the lease ended while this call was in flight; another run may have planned without seeing it. Run rollout plan.`, a create's pending entry is kept, and no later write is sent. What no client can do is recall a request Roblox has already been sent, and Roblox may act on one after the client gave it up. A run whose lease expired can therefore still have a request in flight while another run sees the expired lock, plans from what Roblox says now, and has that request land afterwards. The lock is the backstop, not the scheduler: run one rollout job at a time for an environment, with the concurrency control of the CI system (see [the continuous deployment guide](guide/continuous-deployment.md)).
 
-Both need a spike before they are relied on:
+Both ran against Roblox on 2026-12-01, in a sandbox experience: more than a hundred saves under the etag, applies started at the same moment (the lock let exactly one through each time), a dead run's lock refused, cleared and taken over, a rollback and a restore. See [09-verification.md](09-verification.md#first-live-writes-on-2026-12-01). The v1 API's `matchVersion` and `exclusiveCreate`, which offer the same guarantee, were not needed.
 
-- How v2 expects the etag to be sent has not been tested. The v1 API offers the same guarantee through its `matchVersion` and `exclusiveCreate` parameters, and is the fallback.
-- A memory store would give the lock a real time-to-live, but the document flags that scope as first-party OAuth only, so it is not the plan.
+A memory store would give the lock a real time-to-live, but the document flags that scope as first-party OAuth only, so it is not the plan.
 
 ## History and recovery
 
@@ -115,12 +118,12 @@ Both need a spike before they are relied on:
 | Entry size limit | State is small: one short record per resource. Confirm Roblox's limit, believed to be about 4 MB, and warn at half of it. |
 | Game scripts share the data store | Use a reserved name and store nothing secret. A script that writes to it will fail the etag check, which is the right outcome. |
 | The data store is deleted | Recover with `rollout import --rebind`. |
-| The API key lacks data store scopes | `rollout doctor` checks the scopes and lists the missing ones before any run. |
+| The API key lacks data store scopes | `rollout doctor` lists the scopes a project needs, and reads the state entry with the key: a 401 or 403 fails it with what to do. It cannot try the write scopes without writing. Every command that meets a refusal says the same: grant the key read and write on the experience's data stores, or add `state: local` to keep state in the project folder. With no key at all, the same advice. |
 | Rate limits | A run makes a handful of state requests, far below the documented limits. |
 
 ## Backends
 
 State is behind a trait with two implementations:
 
-- **Data store**: the default and the only one documented for users.
-- **Local file**: for tests and for running against recorded fixtures. It is reachable with an explicit flag and is not offered as a normal option.
+- **Data store**: the default, and what a project that says nothing about state gets.
+- **Local file**: `state: local`, for a project that keeps its state in its folder, and for tests that run against recorded fixtures.

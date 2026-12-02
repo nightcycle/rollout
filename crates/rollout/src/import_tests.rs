@@ -363,6 +363,14 @@ impl Dir {
         dir
     }
 
+    /// A folder whose project file names production, and says `state: local`. Most of these tests
+    /// read the state an import saves, and a project that says nothing now keeps it in a data
+    /// store; they keep it in the folder, as the file says. The import into an empty folder, which
+    /// makes the file, is a data store test: see `datastore_tests.rs`.
+    fn local() -> Self {
+        Self::with_yml("environments:\n  production:\n    universe: 100\nstate: local\n")
+    }
+
     fn path(&self, name: &str) -> PathBuf {
         self.0.join(name)
     }
@@ -500,9 +508,12 @@ Wrote rollout.yml (9 values added) and state for production.
     )
 }
 
+/// A first import fills in the sections, saves the state and downloads the assets. It starts from a
+/// file that names production and says `state: local`: an import into an empty folder keeps its
+/// state in a data store (see `datastore_tests.rs`), and this reads the state from the folder.
 #[test]
-fn new_project_is_created_with_sections_state_and_assets() {
-    let dir = Dir::new();
+fn a_first_import_writes_sections_state_and_assets() {
+    let dir = Dir::local();
     let router = scenario("100", "VIP");
     let result = dir.import(&["--env", "production", "--universe", "100"], &router);
     ok(&result);
@@ -555,7 +566,7 @@ fn new_project_is_created_with_sections_state_and_assets() {
 
 #[test]
 fn a_thumbnail_copy_is_marked() {
-    let dir = Dir::new();
+    let dir = Dir::local();
     let router = scenario("100", "VIP");
     // The original is not available; the thumbnail is.
     router.0.lock().unwrap().routes.insert(
@@ -625,6 +636,7 @@ environments:
   production:
     universe: 100
     branches: [main]
+state: local
 ";
 
 #[test]
@@ -674,7 +686,7 @@ fn environment_missing_from_the_file_needs_a_universe() {
 
 #[test]
 fn a_failed_list_call_skips_that_kind_and_imports_the_rest() {
-    let dir = Dir::new();
+    let dir = Dir::local();
     let router = scenario("100", "VIP");
     router.0.lock().unwrap().routes.insert(
         0,
@@ -717,7 +729,7 @@ badges: skipped
 
 #[test]
 fn a_state_conflict_is_reported_and_says_what_was_written() {
-    let dir = Dir::new();
+    let dir = Dir::local();
     let router = scenario("100", "VIP");
     // Another run writes state after this one has read it.
     let state_dir = dir.state_dir("production");
@@ -853,7 +865,7 @@ fn a_new_environment_is_added_and_the_rest_is_untouched() {
 
 #[test]
 fn an_environment_added_with_nothing_else_to_add_still_writes_the_file() {
-    let dir = Dir::new();
+    let dir = Dir::local();
     let router = scenario("100", "VIP");
     ok(&dir.import(&["--env", "production", "--universe", "100"], &router));
     // Same experience under a second name: every value is already in the file.
@@ -879,7 +891,7 @@ Wrote state for again.
 
 #[test]
 fn a_second_import_changes_nothing_and_does_not_download_again() {
-    let dir = Dir::new();
+    let dir = Dir::local();
     let args = ["--env", "production", "--universe", "100"];
     ok(&dir.import(&args, &scenario("100", "VIP")));
     let first_yml = dir.yml().unwrap();
@@ -926,7 +938,7 @@ fn a_second_import_changes_nothing_and_does_not_download_again() {
 
 #[test]
 fn overwrite_files_downloads_again() {
-    let dir = Dir::new();
+    let dir = Dir::local();
     ok(&dir.import(
         &["--env", "production", "--universe", "100"],
         &scenario("100", "VIP"),
@@ -947,7 +959,7 @@ fn overwrite_files_downloads_again() {
 
 #[test]
 fn no_files_downloads_nothing_and_reports_the_files_as_skipped() {
-    let dir = Dir::new();
+    let dir = Dir::local();
     let router = scenario("100", "VIP");
     let result = dir.import(
         &["--env", "production", "--universe", "100", "--no-files"],
@@ -985,7 +997,7 @@ fn no_files_downloads_nothing_and_reports_the_files_as_skipped() {
 
 #[test]
 fn plan_after_import_reports_no_changes() {
-    let dir = Dir::new();
+    let dir = Dir::local();
     ok(&dir.import(
         &["--env", "production", "--universe", "100"],
         &scenario("100", "VIP"),
@@ -1028,7 +1040,7 @@ fn scenario_with_spanish_icon() -> Router {
 
 #[test]
 fn import_reports_the_icons_of_the_other_languages_and_a_plan_after_it_is_clean() {
-    let dir = Dir::new();
+    let dir = Dir::local();
     let router = scenario_with_spanish_icon();
     let result = dir.import(&["--env", "production", "--universe", "100"], &router);
     ok(&result);
@@ -1198,7 +1210,7 @@ fn production_router() -> Router {
 
 /// A directory where production has been imported.
 fn with_production() -> Dir {
-    let dir = Dir::new();
+    let dir = Dir::local();
     ok(&dir.import(
         &["--env", "production", "--universe", "100"],
         &production_router(),
@@ -1571,7 +1583,7 @@ fn list_requests(router: &Router) -> usize {
 
 #[test]
 fn a_user_a_group_and_a_group_role_with_one_id_are_three_labels_and_a_plan_finds_no_change() {
-    let dir = Dir::new();
+    let dir = Dir::local();
     let router = with_translators(json!([
         {"id": 156, "type": "user", "name": "alice"},
         {"id": 156, "type": "group", "name": "The Group"},
@@ -1640,7 +1652,7 @@ fn a_user_a_group_and_a_group_role_with_one_id_are_three_labels_and_a_plan_finds
 
 #[test]
 fn a_plugin_in_state_is_read_and_its_settings_are_written_into_the_project() {
-    let dir = Dir::new();
+    let dir = Dir::local();
     let mut state = State::new();
     state.bind("plugins.editor", "4242");
     runtime()
@@ -1748,7 +1760,7 @@ fn carried(router: &Router, needle: &str) -> Vec<(bool, bool)> {
 
 #[test]
 fn localization_import_uses_the_cookie_without_trying_the_unavailable_key_scope() {
-    let dir = Dir::new();
+    let dir = Dir::local();
     let router = localization_scenario();
     let result = dir.import(
         &["--env", "production", "--universe", "100", "--no-files"],

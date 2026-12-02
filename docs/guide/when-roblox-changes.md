@@ -45,7 +45,7 @@ Plan: no changes. 1 property skipped.
 Standard error:
 
 ```
-state: local (./.rollout/state/production)
+state: data store `rollout` in universe 1234567890
 warning: passes.vip: /priceInformation/defaultPriceInRobux: expected the field to be in the response, found no such field
 If Roblox renamed a field, rollout patch new writes a patch for it.
 ```
