@@ -431,11 +431,13 @@ fn print_state(env: &str, state: &State, out: &mut dyn Write) {
         }
         let _ = writeln!(
             out,
-            "If one exists on Roblox, adopt it with rollout state bind <address> <id>; if it does not, clear it with rollout state unbind <address>."
+            "If one is not bound above and exists on Roblox, adopt it with rollout state bind <address> <id>; if it does not exist, clear it with rollout state unbind <address>."
         );
+        // A bound address is refused by `bind` without `--force`: it is bound to the item the new
+        // one would replace.
         let _ = writeln!(
             out,
-            "An address that is also bound above is a replacement that was started: unbind forgets its binding too. An entry that came back with rollout state rollback may be one that was settled since; clear it the same way."
+            "An address that is also bound above is a replacement that was started: the new item may exist, and the address is bound to the item it would replace. Adopt the new item with rollout state bind <address> <id> --force (the item it is bound to then stays on Roblox, unmanaged), or, if there is none, clear the entry and keep the binding with rollout state bind <address> <the ID it is bound to>; rollout state unbind would forget that binding too. An entry that came back with rollout state rollback may be one that was settled since; clear it the same way."
         );
     }
 }
@@ -1176,7 +1178,7 @@ async fn run_unbind(
         Ok(forgot) if forgot.id.is_empty() && forgot.cleared_pending => {
             let _ = writeln!(
                 out,
-                "Cleared the create of {} that a run started and did not record, in state for {env}. Nothing on Roblox was changed. The next plan offers to create it again.",
+                "Cleared the create of {} that a run started and did not record, in state for {env}. Nothing on Roblox was changed. The next plan offers to create it again if rollout.yml still names it.",
                 args.address
             );
             0

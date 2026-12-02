@@ -1475,6 +1475,37 @@ fn show_lists_the_creates_that_were_started_and_not_recorded() {
 }
 
 #[test]
+fn show_says_what_to_do_for_an_address_that_is_bound_and_pending() {
+    // A replacement that was started: the address is bound to the item it would replace, so
+    // `bind <address> <id>` is refused, and the text names `--force` and the old ID (round 13, the
+    // eleventh review's minor point). It used to say only that `unbind` forgets the binding too.
+    let project = project_with_a_started_replacement();
+    let result = project.state("show", &["--env", "production"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .out
+            .contains("passes.vip  since 2026-12-01T11:00:00Z\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains(
+            "If one is not bound above and exists on Roblox, adopt it with rollout state bind <address> <id>; if it does not exist, clear it with rollout state unbind <address>.\n"
+        ),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains(
+            "An address that is also bound above is a replacement that was started: the new item may exist, and the address is bound to the item it would replace. Adopt the new item with rollout state bind <address> <id> --force (the item it is bound to then stays on Roblox, unmanaged), or, if there is none, clear the entry and keep the binding with rollout state bind <address> <the ID it is bound to>; rollout state unbind would forget that binding too."
+        ),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
 fn bind_adopts_a_pending_address_and_removes_the_entry() {
     let project = project_with_a_pending_create();
     let result = project.state_at(
@@ -1506,7 +1537,7 @@ fn unbind_clears_a_pending_address_that_is_not_bound() {
     assert_eq!(result.code, 0, "{}", result.err);
     assert_eq!(
         result.out,
-        "Cleared the create of passes.new that a run started and did not record, in state for production. Nothing on Roblox was changed. The next plan offers to create it again.\n"
+        "Cleared the create of passes.new that a run started and did not record, in state for production. Nothing on Roblox was changed. The next plan offers to create it again if rollout.yml still names it.\n"
     );
     let current = runtime()
         .block_on(project.store("production").read())
@@ -1712,8 +1743,39 @@ fn mv_refuses_an_address_with_a_pending_create_and_says_how_to_settle_it() {
     assert_mv_refused(
         &project,
         &["passes.vip", "passes.founder", "--env", "production"],
-        "error: `passes.vip` has a create whose outcome is not recorded, so it cannot be moved or moved onto. Settle it first: `rollout state bind passes.vip <id>` if the item exists on Roblox, or `rollout state unbind passes.vip` if it does not.\n",
+        &format!("error: {}\n", MV_PENDING_VIP),
     );
+}
+
+/// What `state mv` says of `passes.vip` when it has a create whose outcome is not recorded. The
+/// address may be bound (a replacement that was started), and then `bind` needs `--force`
+/// (round 13, the eleventh review's minor point).
+const MV_PENDING_VIP: &str = "`passes.vip` has a create whose outcome is not recorded, so it cannot be moved or moved onto. Settle it first. If passes.vip is not bound: `rollout state bind passes.vip <id>` if the item exists on Roblox, or `rollout state unbind passes.vip` if it does not. If passes.vip is bound to an item (a replacement was started: rollout state show says so): `rollout state bind passes.vip <id> --force` if the new item exists on Roblox (the item it is bound to then stays there, unmanaged), or `rollout state bind passes.vip <the ID it is bound to>` if it does not, which keeps the binding and clears the entry.";
+
+#[test]
+fn mv_refuses_a_started_replacement_and_its_advice_works_for_a_bound_address() {
+    // The address is bound to 123456 and a replacement of it was started. The message's second case
+    // is the one for it: `bind <id>` alone is refused, `--force` replaces the binding, and the old
+    // ID again clears the entry and keeps the binding.
+    let project = project_with_a_started_replacement();
+    assert_mv_refused(
+        &project,
+        &["passes.vip", "passes.founder", "--env", "production"],
+        &format!("error: {MV_PENDING_VIP}\n"),
+    );
+    assert_refused(
+        &project,
+        "bind",
+        &["passes.vip", "777", "--env", "production"],
+        REFUSED_OVER_123456,
+    );
+    let kept = project.state_at(
+        "bind",
+        &["passes.vip", "123456", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(kept.code, 0, "{}", kept.err);
+    assert!(kept.out.contains("is cleared"), "{}", kept.out);
 }
 
 // ------------------------------------------------------------ a damaged lock record

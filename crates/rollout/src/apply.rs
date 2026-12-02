@@ -114,7 +114,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             let human: &mut dyn Write = if args.json { err } else { out };
             let _ = writeln!(human, "{}", no_environment_message(&branch, &environments));
             if args.json {
-                print_json(Value::Null, None, out);
+                print_json(Value::Null, None, 0, out);
             }
             return 0;
         }
@@ -199,7 +199,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     let waiting = planned.pending_creates().len();
     if !planned.has_changes() {
         if args.json {
-            print_json(plan_value, None, out);
+            print_json(plan_value, None, waiting, out);
         }
         say_creates_wait(waiting, if args.json { err } else { out });
         return i32::from(waiting > 0);
@@ -273,7 +273,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
                 print_warnings(&report.warnings, err);
                 print_summary(&report, err);
                 say_creates_wait(waiting, err);
-                print_json(plan_value, Some(&report), out);
+                print_json(plan_value, Some(&report), waiting, out);
             } else {
                 print_report(&report, out);
                 print_warnings(&report.warnings, err);
@@ -308,7 +308,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
                 );
             }
             if args.json {
-                print_json(plan_value, None, out);
+                print_json(plan_value, None, waiting, out);
             }
             1
         }
@@ -327,8 +327,18 @@ fn say_creates_wait(count: usize, out: &mut dyn Write) {
     }
 }
 
-fn print_json(plan: Value, report: Option<&ApplyReport>, out: &mut dyn Write) {
-    let value = json!({"plan": plan, "apply": report.map(ApplyReport::to_json)});
+/// The one JSON object `--json` prints. `waiting` is how many creates an earlier run started and
+/// never recorded the plan found (`Plan::pending_creates`): the run exits 1 for them even when every
+/// change it made went through, so `apply.succeeded` is true only when the run exits 0, which is
+/// when the report has no failed resource or order write and nothing waits to be settled.
+fn print_json(plan: Value, report: Option<&ApplyReport>, waiting: usize, out: &mut dyn Write) {
+    let mut apply = report.map(ApplyReport::to_json);
+    if waiting > 0
+        && let Some(object) = apply.as_mut().and_then(Value::as_object_mut)
+    {
+        object.insert("succeeded".to_owned(), json!(false));
+    }
+    let value = json!({"plan": plan, "apply": apply});
     let _ = writeln!(out, "{value}");
 }
 

@@ -789,6 +789,47 @@ fn an_apply_that_counts_each_started_create() {
 }
 
 #[test]
+fn with_json_succeeded_is_false_whenever_the_run_exits_1_for_a_create_that_needs_settling() {
+    // Round 13, the eleventh review's minor point. The experience is updated, as asked, and a
+    // started create waits: the run exits 1, and `apply.succeeded` said true beside it. It means
+    // what the exit code means.
+    let p = with_a_started_create("experience:\n  visibility: public\n");
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &transport(),
+        &[(Method::Patch, PATCH)],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(result.out.trim()).unwrap();
+    assert_eq!(value["apply"]["succeeded"], json!(false), "{}", result.out);
+    // The report is what it was: the change was made, and nothing failed.
+    assert_eq!(value["apply"]["resources"][0]["outcome"], "updated");
+    assert!(
+        value["apply"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|resource| resource["outcome"] != "failed")
+    );
+    assert!(result.err.ends_with(SETTLING), "{}", result.err);
+}
+
+#[test]
+fn with_json_succeeded_is_still_true_when_the_run_exits_0() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &transport(),
+        &[(Method::Patch, PATCH)],
+    );
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(result.out.trim()).unwrap();
+    assert_eq!(value["apply"]["succeeded"], json!(true));
+}
+
+#[test]
 fn an_apply_that_does_its_changes_and_leaves_a_started_create_exits_1_with_the_line_last() {
     // The experience is updated, as asked. The pass is held back, and the run does not end green.
     let p = with_a_started_create("experience:\n  visibility: public\n");
@@ -862,7 +903,7 @@ fn an_ordinary_skip_keeps_apply_green_and_prints_no_settling_line() {
 // ----------- a started create whose label left the project (round 11, fix 1)
 
 /// What the plan says of a started create whose label is no longer in `rollout.yml`.
-const GONE: &str = "passes.vip: a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it: rollout state bind passes.vip <id> if Roblox has it, or rollout state unbind passes.vip if not.";
+const GONE: &str = "passes.vip: a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it. If Roblox has the item and rollout.yml names it under another label now: rollout state bind passes.<that label> <id>, then rollout state unbind passes.vip, in that order. If Roblox has it and the project should not: rollout state bind passes.vip <id>, and the next apply removes it as it removes anything taken out of rollout.yml. If Roblox does not have it: rollout state unbind passes.vip.";
 /// The heading the entries that no resource of the plan holds are listed under.
 const GONE_HEADING: &str = "Creates an earlier run started and never recorded:";
 /// What the plan says of a create it does not make because of such an entry.
@@ -1122,6 +1163,135 @@ fn settling_the_entry_with_state_unbind_lets_the_next_run_create() {
     let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
     assert_eq!(state.resource("passes.vipPass").unwrap().id, "12");
     assert!(state.pending.is_empty(), "{:?}", state.pending);
+}
+
+// ---- the advice for a label that was renamed (round 13, fix 1: the eleventh review's finding 8)
+
+/// Pass 12 as Roblox has it, which is what the project says of `vipPass`. Creating a pass and
+/// changing pass 12 are routed too, so that a write that should not be sent is sent and seen.
+fn pass_12_transport() -> RoutedTransport {
+    let t = pass_creating_transport();
+    t.route_json(
+        Method::Get,
+        "game-passes/12/creator",
+        200,
+        json!({"gamePassId": 12, "name": "VIP", "description": "", "isForSale": true}),
+    );
+    t.route_json(
+        Method::Patch,
+        "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/12",
+        200,
+        json!({}),
+    );
+    t
+}
+
+/// `rollout plan` for the project: its exit code, and what it printed.
+fn plan_command(p: &Project, flags: &[&str], transport: &RoutedTransport) -> (i32, String, String) {
+    let mut argv = vec![
+        "rollout",
+        "plan",
+        "--project",
+        p.0.to_str().unwrap(),
+        "--env",
+        "production",
+    ];
+    argv.extend_from_slice(flags);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let clock = FakeClock::new();
+    clock.set_wall(NOW);
+    let code = runtime().block_on(run_with_input_and_patches(
+        argv.into_iter().map(str::to_owned),
+        &lookup,
+        transport.clone(),
+        clock,
+        &mut std::io::empty(),
+        &mut out,
+        &mut err,
+        None,
+        &|| NOW,
+    ));
+    (
+        code,
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    )
+}
+
+#[test]
+fn following_the_advice_for_a_renamed_label_leaves_one_pass_under_the_new_label() {
+    // `vip` became `vipPass` while the create of `passes.vip` was unsettled, and the pass is on
+    // Roblox as 12. The plan said `rollout state bind passes.vip <id>`, and a person who ran it got
+    // a second pass: the next apply took pass 12 off sale (its label was not in the project) and
+    // created one for `vipPass`.
+    let p = with_a_started_create_and("passes:\n  vipPass:\n    name: VIP\n", &[]);
+    let t = pass_12_transport();
+    let waiting = p.apply(&["--env", "production", "--yes"], "", &t, &[]);
+    assert_eq!(waiting.code, 1, "{}\n{}", waiting.out, waiting.err);
+    // The plan says what to do for each case, in the order that is safe to follow.
+    assert!(
+        waiting.out.contains(&format!("{GONE_HEADING}\n  {GONE}\n")),
+        "{}",
+        waiting.out
+    );
+
+    // Roblox has the pass, and rollout.yml names it `vipPass`: bind it under that label first.
+    let (code, out, err) = state_command(&p, &["bind", "passes.vipPass", "12"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+
+    // An apply between the two commands meets the entry, whose section still waits. It creates no
+    // pass and removes none (no write at all is sent), and still ends in failure until the entry is
+    // cleared.
+    let between = p.apply(&["--env", "production", "--yes"], "", &t, &[]);
+    assert_eq!(between.code, 1, "{}\n{}", between.out, between.err);
+    assert!(between.out.ends_with(SETTLING), "{}", between.out);
+    assert!(!between.out.contains("created"), "{}", between.out);
+    assert!(!between.out.contains("removed"), "{}", between.out);
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert_eq!(state.resource("passes.vipPass").unwrap().id, "12");
+    assert!(state.resource("passes.vip").is_none());
+    assert!(state.is_pending("passes.vip"));
+
+    // Then clear the entry, which the first command made harmless to clear.
+    let (code, out, err) = state_command(&p, &["unbind", "passes.vip"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+
+    // One pass, bound under `vipPass`; nothing to create, remove or settle; and a plan with no
+    // change.
+    let clean = p.apply(&["--env", "production", "--yes"], "", &t, &[]);
+    assert_eq!(clean.code, 0, "{}\n{}", clean.out, clean.err);
+    assert!(!clean.out.contains("need settling"), "{}", clean.out);
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    let bound: Vec<(&String, &str)> = state
+        .resources
+        .iter()
+        .map(|(address, bound)| (address, bound.id.as_str()))
+        .collect();
+    assert_eq!(bound, [(&"passes.vipPass".to_owned(), "12")]);
+    assert!(state.pending.is_empty(), "{:?}", state.pending);
+    let (code, out, err) = plan_command(&p, &["--detailed-exitcode"], &t);
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(out.contains("Plan: no changes."), "{out}");
+}
+
+#[test]
+fn unbinding_the_old_label_first_would_let_the_next_apply_create_the_new_one() {
+    // Why the advice names the bind first. With the entry cleared and `vipPass` not yet bound, a run
+    // between the two commands finds a label to create and nothing that holds it back.
+    let p = with_a_started_create_and("passes:\n  vipPass:\n    name: VIP\n", &[]);
+    let (code, out, err) = state_command(&p, &["unbind", "passes.vip"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    let between = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &pass_12_transport(),
+        &[(Method::Post, PASS_CREATE)],
+    );
+    assert!(
+        between.out.contains("passes.vipPass: created (id 12)\n"),
+        "{}",
+        between.out
+    );
 }
 
 #[test]

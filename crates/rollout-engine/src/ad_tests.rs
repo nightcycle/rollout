@@ -12,7 +12,7 @@
 use std::path::Path;
 
 use rollout_http::testing::RoutedTransport;
-use rollout_http::{Body, HttpRequest, Method};
+use rollout_http::{Body, HttpRequest, HttpResponse, Method, Transport, TransportError};
 use rollout_resources::Definition;
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};
@@ -1568,26 +1568,36 @@ async fn a_resume_with_the_flag_and_a_new_name_is_two_calls_with_the_status_firs
 
 #[tokio::test]
 async fn a_campaigns_calls_go_out_in_the_order_its_definition_writes_its_targets() {
-    // Every kind of change at once, with the flag: the status, then what costs nothing, then
-    // what commits money. The order is the order of the targets under `update`, which the
-    // definition's author controls (`update_targets` sorts by it); a test pins the definition's.
+    // Every kind of change at once, with the flag: the status, then the budget, then what costs
+    // nothing, then the rest of what commits money. The order is the order of the targets under
+    // `update`, which the definition's author controls (`update_targets` sorts by it); a test pins
+    // the definition's. The budget has a call of its own, straight after the status (round 13, fix
+    // 6), so that what Roblox refuses of the schedule cannot refuse a budget cut with it.
     let wanted = with(
         with(
-            with(summer(), &["name"], json!("Autumn Sale")),
-            &["budget", "amountMicros"],
-            json!("8000000"),
+            with(
+                with(summer(), &["name"], json!("Autumn Sale")),
+                &["budget", "amountMicros"],
+                json!("8000000"),
+            ),
+            &["status"],
+            json!("paused"),
         ),
-        &["status"],
-        json!("paused"),
+        &["schedule", "durationInDays"],
+        json!(14),
     );
     let after = with(
         with(
-            with(live(), &["name"], json!("Autumn Sale")),
-            &["budget", "amountMicros"],
-            json!("8000000"),
+            with(
+                with(live(), &["name"], json!("Autumn Sale")),
+                &["budget", "amountMicros"],
+                json!("8000000"),
+            ),
+            &["status"],
+            json!("PAUSED"),
         ),
-        &["status"],
-        json!("PAUSED"),
+        &["schedule", "durationInDays"],
+        json!(14),
     );
     let env = Env::new();
     env.campaign_reads(live(), after);
@@ -1596,7 +1606,15 @@ async fn a_campaigns_calls_go_out_in_the_order_its_definition_writes_its_targets
     let applied = run_apply(&env, &[campaign_kind()], project(wanted), bound(), true).await;
     let r = result(&applied, "adCampaigns.summer");
     assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
-    assert_eq!(r.written, ["status", "name", "budget.amountMicros"]);
+    assert_eq!(
+        r.written,
+        [
+            "status",
+            "budget.amountMicros",
+            "name",
+            "schedule.durationInDays"
+        ]
+    );
     env.assert_writes(&[
         (
             Method::Patch,
@@ -1606,14 +1624,170 @@ async fn a_campaigns_calls_go_out_in_the_order_its_definition_writes_its_targets
         (
             Method::Patch,
             &format!("{CAMPAIGNS}/555"),
+            json!({"budget": {"amountMicros": "8000000"}}),
+        ),
+        (
+            Method::Patch,
+            &format!("{CAMPAIGNS}/555"),
             json!({"name": "Autumn Sale"}),
         ),
         (
             Method::Patch,
             &format!("{CAMPAIGNS}/555"),
-            json!({"budget": {"amountMicros": "8000000"}}),
+            json!({"schedule": {"durationInDays": 14}}),
         ),
     ]);
+}
+
+/// A transport that answers as Roblox does about a schedule, by its document: a call that changes a
+/// campaign's schedule is refused (400) once the campaign has started, whatever else the same call
+/// carries. The request is recorded all the same, and every other call is answered by the routes.
+#[derive(Clone)]
+struct RefusesTheSchedule {
+    inner: RoutedTransport,
+}
+
+impl Transport for RefusesTheSchedule {
+    async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
+        let response = self.inner.send(request).await?;
+        let changes_the_schedule = request.method == Method::Patch
+            && matches!(&request.body, Some(Body::Json(body)) if body.get("schedule").is_some());
+        if !changes_the_schedule {
+            return Ok(response);
+        }
+        Ok(HttpResponse {
+            status: 400,
+            headers: vec![("content-type".to_owned(), "application/json".to_owned())],
+            body: serde_json::to_vec(&refused(
+                "schedule can only be changed before the campaign starts",
+            ))
+            .unwrap(),
+        })
+    }
+}
+
+#[tokio::test]
+async fn a_budget_cut_is_sent_and_confirmed_when_the_schedule_change_beside_it_is_refused() {
+    // The eleventh review's finding on the calls of a campaign: a budget cut and a schedule change
+    // were one call, so a schedule change that Roblox refuses (it allows one only before the
+    // campaign starts) refused the cut too, on every run, while the campaign spent. The cut is
+    // sent first, on its own, and read back as scheduled; the schedule's refusal is reported.
+    let wanted = with(
+        with(
+            with(
+                summer(),
+                &["schedule", "startTime"],
+                json!("2026-11-01T00:00:00Z"),
+            ),
+            &["schedule", "durationInDays"],
+            json!(14),
+        ),
+        &["budget", "amountMicros"],
+        json!("3000000"),
+    );
+    // Roblox keeps the running amount and queues the lower one for midnight.
+    let queued = with(
+        with(
+            started(),
+            &["budget", "scheduledAmountMicros"],
+            json!("3000000"),
+        ),
+        &["budget", "scheduledEffectiveTime"],
+        json!(WHEN),
+    );
+    let env = Env::new();
+    env.campaign_reads(started(), queued);
+    env.transport
+        .route_json(Method::Patch, &format!("{CAMPAIGNS}/555"), 200, json!({}));
+    let client = crate::testing::client_over(
+        RefusesTheSchedule {
+            inner: env.transport.clone(),
+        },
+        rollout_client::CookiePolicy::Allow,
+    );
+    let definitions = [campaign_kind()];
+    let project = project(wanted);
+    let sections = sections(project);
+    let mut state = bound();
+    let report = apply(
+        &client,
+        &ApplyInput {
+            definitions: &definitions,
+            sections: &sections,
+            universe: "100",
+            project_dir: Path::new("unused"),
+            options: options(true),
+        },
+        &mut state,
+        &mut None,
+        &MemoryStore::new(),
+    )
+    .await
+    .unwrap();
+    let r = report
+        .resources
+        .iter()
+        .find(|r| r.address == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(r.outcome, Outcome::Failed, "{r:?}");
+    // The schedule's refusal is what the resource says went wrong.
+    let error = r.error.as_deref().unwrap();
+    assert!(
+        error.contains("schedule can only be changed before the campaign starts"),
+        "{error}"
+    );
+    // The cut was made, and confirmed as Roblox says it is made: queued for midnight.
+    assert_eq!(r.written, ["budget.amountMicros"]);
+    assert!(r.unconfirmed.is_empty(), "{r:?}");
+    assert_eq!(r.notes.len(), 1, "{r:?}");
+    assert_eq!(r.notes[0].name, "budget.amountMicros");
+    assert_eq!(
+        r.notes[0].text,
+        format!("scheduled: takes effect at {WHEN}")
+    );
+    // The cut went first and alone; the schedule went after it, and was refused.
+    env.assert_writes(&[
+        (
+            Method::Patch,
+            &format!("{CAMPAIGNS}/555"),
+            json!({"budget": {"amountMicros": "3000000"}}),
+        ),
+        (
+            Method::Patch,
+            &format!("{CAMPAIGNS}/555"),
+            json!({"schedule": {"durationInDays": 14}}),
+        ),
+    ]);
+}
+
+#[tokio::test]
+async fn without_the_flag_a_budget_cut_and_a_schedule_change_are_each_held_and_nothing_is_sent() {
+    // Each call that carries a `money` property is held as a whole, and is reported under each
+    // property it carries.
+    let wanted = with(
+        with(summer(), &["budget", "amountMicros"], json!("3000000")),
+        &["schedule", "durationInDays"],
+        json!(14),
+    );
+    let env = Env::new();
+    env.transport
+        .route_json(Method::Get, &format!("{CAMPAIGNS}/555"), 200, live());
+    let applied = run_apply(&env, &[campaign_kind()], project(wanted), bound(), false).await;
+    let r = result(&applied, "adCampaigns.summer");
+    assert_eq!(r.outcome, Outcome::Skipped, "{r:?}");
+    let held: Vec<(&str, &str)> = r
+        .skipped
+        .iter()
+        .map(|s| (s.name.as_str(), s.reason.as_str()))
+        .collect();
+    assert_eq!(
+        held,
+        [
+            ("budget.amountMicros", SPENDING),
+            ("schedule.durationInDays", SPENDING)
+        ]
+    );
+    env.assert_writes(&[]);
 }
 
 // ----------------------------------------------- fix 6: creative IDs are text

@@ -1355,3 +1355,133 @@ async fn a_started_replacement_import_finds_the_old_item_of_stays_pending_and_th
     assert!(said.contains("rollout state bind passes.gold 1"), "{said}");
     assert!(said.contains("rollout state unbind passes.gold"), "{said}");
 }
+
+// Round 13, fix 2: import does not settle a create an earlier run started (the eleventh review's
+// finding 9). Binding an address ends its pending entry, so an import that bound `passes.vip` while
+// a create of it was unsettled lifted the hold, and the next plan created the renamed label.
+
+/// What import says of an address it did not bind because a create of it is unsettled: the ID, and
+/// the name the item has.
+fn left_alone(id: &str, name: &str) -> String {
+    format!(
+        "a create an earlier run started is unsettled, and Roblox has {id} (\"{name}\"), which may be it. Settle it as rollout plan says, then import again."
+    )
+}
+
+#[tokio::test]
+async fn import_does_not_bind_an_address_with_a_started_create_and_adds_no_label_for_it() {
+    // Roblox has pass 1, "Gold". An earlier run started creating `passes.gold` and never recorded
+    // it, and nothing binds the address. Import would have labelled the pass `gold`, bound the
+    // address and cleared the entry.
+    let (client, transport) = client();
+    transport.push_json(200, pass_list(&[1]));
+    transport.push_json(200, pass_body("Gold", 499, false));
+    let mut state = State::new();
+    state.add_pending("passes.gold", "2026-12-01T10:00:00Z");
+    let result = run(&client, &["pass"], &state, OPTIONS, &dir("pending-unbound"))
+        .await
+        .unwrap();
+    // No binding, and no label for it in the sections.
+    assert!(result.bindings.is_empty(), "{:?}", result.bindings);
+    assert!(
+        result.sections.get("passes").is_none(),
+        "{:?}",
+        result.sections
+    );
+    // It says so, in one line of the skips, with the ID and the name the list gave.
+    assert_eq!(
+        result.skipped,
+        [SkippedImport {
+            address: "passes.gold".to_owned(),
+            property: None,
+            reason: left_alone("1", "Gold"),
+        }]
+    );
+    // What was recorded is what was there: applying the result to state leaves the entry.
+    let mut after = state.clone();
+    apply_to_state(&mut after, &result);
+    assert!(after.is_pending("passes.gold"));
+    assert!(after.resource("passes.gold").is_none());
+}
+
+#[tokio::test]
+async fn an_item_left_alone_for_a_started_create_downloads_no_file() {
+    // Nothing of it is imported, so its icon is not downloaded: a file in the project for a label
+    // that is not there would be one for nobody.
+    let (client, transport) = client();
+    transport.push_json(200, pass_list(&[1]));
+    transport.push_json(200, pass_body("Gold", 499, true));
+    let mut state = State::new();
+    state.add_pending("passes.gold", "2026-12-01T10:00:00Z");
+    let result = run(
+        &client,
+        &["pass"],
+        &state,
+        OPTIONS,
+        &dir("pending-no-files"),
+    )
+    .await
+    .unwrap();
+    assert!(result.files.is_empty(), "{:?}", result.files);
+    assert_eq!(
+        requested(&transport).len(),
+        2,
+        "{:?}",
+        requested(&transport)
+    );
+}
+
+#[tokio::test]
+async fn import_without_a_started_create_binds_as_before() {
+    // The same pass, with nothing pending: the label, the binding and the values.
+    let (client, transport) = client();
+    transport.push_json(200, pass_list(&[1]));
+    transport.push_json(200, pass_body("Gold", 499, false));
+    let result = run(
+        &client,
+        &["pass"],
+        &State::new(),
+        OPTIONS,
+        &dir("pending-none"),
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        result.bindings,
+        [Binding {
+            address: "passes.gold".to_owned(),
+            id: "1".to_owned()
+        }]
+    );
+    assert!(section(&result, "passes").get("gold").is_some());
+    assert!(result.skipped.is_empty(), "{:?}", result.skipped);
+}
+
+#[tokio::test]
+async fn another_label_in_the_section_is_imported_beside_an_address_left_alone() {
+    // Pass 2 is bound as `silver` and not pending: it is imported. Pass 1, "Gold", would take the
+    // address that has a started create: it is left alone.
+    let (client, transport) = client();
+    transport.push_json(200, pass_list(&[1, 2]));
+    transport.push_json(200, pass_body("Gold", 499, false));
+    let mut second = pass_body("Silver", 99, false);
+    second["gamePassId"] = json!(2);
+    transport.push_json(200, second);
+    let mut state = State::new();
+    state.bind("passes.silver", "2");
+    state.add_pending("passes.gold", "2026-12-01T10:00:00Z");
+    let result = run(&client, &["pass"], &state, OPTIONS, &dir("pending-beside"))
+        .await
+        .unwrap();
+    assert_eq!(
+        result.bindings,
+        [Binding {
+            address: "passes.silver".to_owned(),
+            id: "2".to_owned()
+        }]
+    );
+    assert!(section(&result, "passes").get("silver").is_some());
+    assert!(section(&result, "passes").get("gold").is_none());
+    assert_eq!(result.skipped.len(), 1, "{:?}", result.skipped);
+    assert_eq!(result.skipped[0].address, "passes.gold");
+}

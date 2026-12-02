@@ -458,6 +458,24 @@ async fn import_with<T: Transport, C: Clock>(
             };
             taken.insert(label.clone());
             let address = format!("{prefix}{label}");
+            // Binding an address ends its pending create, so an import that bound one would settle
+            // it without a word, and the hold on the creates of its section would lift: the item
+            // found may be the very item the entry stands for. It is left alone, and the project
+            // gets no label for it. (An address that is already bound to this item keeps its entry
+            // when it is bound again: see `note_pending_creates`.)
+            if input.state.is_pending(&address)
+                && input
+                    .state
+                    .resource(&address)
+                    .is_none_or(|bound| bound.id != id)
+            {
+                result.skipped.push(SkippedImport {
+                    address,
+                    property: None,
+                    reason: unsettled_create_reason(&id, item_name(definition, &sources)),
+                });
+                continue;
+            }
             result.bindings.push(Binding {
                 address: address.clone(),
                 id: id.clone(),
@@ -484,6 +502,31 @@ async fn import_with<T: Transport, C: Clock>(
     }
     note_pending_creates(input.state, &mut result);
     Ok(result)
+}
+
+/// What import says of an item it did not bring in because the address it would take has a create
+/// an earlier run started and never recorded: Roblox has the item, which may be what that create
+/// made. `name` is what the item is called, when the list gives one.
+fn unsettled_create_reason(id: &str, name: Option<String>) -> String {
+    let known = name.map_or_else(String::new, |name| format!(" (\"{name}\")"));
+    format!(
+        "a create an earlier run started is unsettled, and Roblox has {id}{known}, which may be it. Settle it as rollout plan says, then import again."
+    )
+}
+
+/// What a person knows the item by: the text the kind's label rule reads from it, when it reads
+/// one and the item has it.
+fn item_name(definition: &Definition, sources: &Sources) -> Option<String> {
+    let reference = definition.label.as_ref()?.from.as_ref()?;
+    let json = sources.get(&reference.source)?;
+    let pointer = sources.resolve(&reference.pointer).ok()?;
+    let mut scratch = Warnings::new();
+    Reader::new(json, "import", &mut scratch)
+        .value(&pointer)
+        .known()
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
 }
 
 /// Say, for each address import found bound to the ID state already gives it, that a pending

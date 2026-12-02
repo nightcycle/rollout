@@ -5,7 +5,9 @@
 # `spends-money`, and what makes a campaign spend more or sooner is `money`: the budget, the
 # automatic reload of credit, the schedule, the creatives and a resume. apply skips a call that
 # carries one unless `--allow-spending` is given. That flag is apart from `--allow-purchases`. What
-# needs no flag is the name, the video setting, a pause and a removal (which cancels).
+# needs no flag is the name, the video setting, a pause and a removal (which cancels). The budget
+# and the automatic reload are written by a call of their own, sent straight after the status (see
+# `update`), and the schedule and the creatives by another, sent last.
 #
 # A campaign is never replaced: no property is `recreate`, since a second campaign would spend again.
 # What Roblox fixes when a campaign is created (objective, payment type, billing account, budget
@@ -49,13 +51,25 @@ create:
     /targetUniverseId: $experience.id
     /idempotencyKey: $idempotency
 
-# Three calls to one operation, sent in the order they are written here (`update_targets` sorts a
-# resource's calls by it). `status` is first and alone, so that a pause is sent whatever becomes of
-# the calls after it: one that Roblox refuses, or one that is held for want of the flag, cannot hold
-# a pause up. `main` is what costs nothing, so that it is not held up with what does, and `money`
-# is what commits money, which is held as a whole unless `--allow-spending` is given.
+# Four calls to one operation, sent in the order they are written here (`update_targets` sorts a
+# resource's calls by it). A call that fails ends the resource's calls, and a call goes as a whole,
+# so what Roblox refuses in one call refuses all of it, and holds up every call after it.
+#   `status` is first and alone, so that a pause is sent whatever becomes of the calls after it:
+#   one that Roblox refuses, or one that is held for want of the flag, cannot hold a pause up.
+#   `budget` is next and alone: the budget and the automatic reload of credit, which a person
+#   changes to stop spending. Roblox allows a schedule change only before a campaign starts and
+#   refuses it after, so with the schedule in the same call it refused a budget cut as well, on
+#   every run, while the campaign spent. The schedule is in a call after it.
+#   `main` is what costs nothing, so that it is not held up with what does.
+#   `money` is the rest of what commits money: the schedule and the creatives.
+# Each of `budget` and `money` carries only `money` properties, and is held as a whole unless
+# `--allow-spending` is given.
 update:
   status:
+    op: PATCH apis/ads-management/v1/campaigns/{id}
+    params: { id: $id }
+    body: json
+  budget:
     op: PATCH apis/ads-management/v1/campaigns/{id}
     params: { id: $id }
     body: json
@@ -131,7 +145,7 @@ properties:
     scheduled: campaign:/budget/scheduledAmountMicros
     scheduled-at: campaign:/budget/scheduledEffectiveTime
     money: true
-    write: [create:/budget/amountMicros, money:/budget/amountMicros]
+    write: [create:/budget/amountMicros, budget:/budget/amountMicros]
     caution: "Roblox's document says a budget increase takes effect at once, and a decrease on a running campaign is applied at the next midnight in the account's time zone."
   # Money, whichever way it moves: Roblox's document calls startTime "The time the campaign starts
   # serving", so a start moved earlier can start a campaign that was waiting for it.
@@ -176,7 +190,7 @@ properties:
     type: boolean
     read: campaign:/autoReloadAdCreditEnabled
     money: true
-    write: [create:/autoReloadAdCreditEnabled, money:/autoReloadAdCreditEnabled]
+    write: [create:/autoReloadAdCreditEnabled, budget:/autoReloadAdCreditEnabled]
     caution: "Roblox's document says ad credit is reloaded automatically when it runs low."
   # Up to five image asset IDs, as text. An update appends the IDs it names, ignores the ones the
   # campaign has, and nothing removes one, so the project can only add to the list. The IDs are

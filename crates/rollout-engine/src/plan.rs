@@ -1462,9 +1462,11 @@ fn labelled_in_project(address: &str, checked: &[Checked<'_>]) -> bool {
     })
 }
 
-/// What a plan says of a create it does not make, because a create an earlier run started in the
-/// same section is unsettled and its label is no longer in the project: that create may have made
-/// this very item, under the label it had then. An update or a removal in the section goes on.
+/// What a plan says of a create, or a replacement, it does not make, because a create an earlier run
+/// started in the same section is unsettled and its label is no longer in the project: that create
+/// may have made this very item, under the label it had then. A replacement makes a new item from
+/// the project's values just as a create does, so it waits too, and its old item is not removed
+/// while it does. An update or a removal in the section goes on.
 fn hold_for_unsettled_label(plan: &mut ResourcePlan, waiting: &[&str]) {
     plan.action = Action::None;
     plan.changes.clear();
@@ -1483,9 +1485,30 @@ fn hold_for_unsettled_label(plan: &mut ResourcePlan, waiting: &[&str]) {
     });
 }
 
-/// How to settle the entry for `address`: adopt the item if Roblox has it, or clear the entry if
-/// not. A bound address is a replacement that was started, and then `bind` needs `--force` to
-/// replace the binding.
+/// What to do with the entry for `address`, a started create whose label is no longer in the
+/// project, once nothing is bound at the address. `what` is the item the entry stands for. The cases
+/// come in the order a person can follow without a run in between doing harm:
+///
+/// - The item is on Roblox and `rollout.yml` names it under another label now: bind that label,
+///   then forget the old one. Between the two commands the entry is still there, so the section
+///   still waits (no create is made in it), and the other label is bound, so a run updates it
+///   rather than creating it. Cleared first, a run in between would find a label to create and
+///   nothing to hold it, and make a second item.
+/// - The item is on Roblox and the project should not have it: binding the old label puts it where
+///   everything taken out of `rollout.yml` goes, and the next apply removes it.
+/// - It is not on Roblox: clear the entry.
+fn settle_a_gone_label(address: &str, what: &str) -> String {
+    let section = address
+        .split_once('.')
+        .map_or("<section>", |(section, _)| section);
+    format!(
+        "If Roblox has {what} and rollout.yml names it under another label now: rollout state bind {section}.<that label> <id>, then rollout state unbind {address}, in that order. If Roblox has it and the project should not: rollout state bind {address} <id>, and the next apply removes it as it removes anything taken out of rollout.yml. If Roblox does not have it: rollout state unbind {address}."
+    )
+}
+
+/// How to settle the entry for `address`, whose label is still in the project: adopt the item if
+/// Roblox has it, or clear the entry if not. A bound address is a replacement that was started, and
+/// then `bind` needs `--force` to replace the binding.
 fn how_to_settle(address: &str, bound: Option<&str>) -> String {
     match bound {
         None => format!(
@@ -1515,19 +1538,28 @@ fn unsettled_creates(
         })
         .map(|address| {
             let bound = state.resource(address).map(|b| b.id.as_str());
-            let how = how_to_settle(address, bound);
-            let reason = if !labelled_in_project(address, checked) {
-                format!(
-                    "a create was started by an earlier run and not settled; its label is no longer in rollout.yml. {how}"
-                )
-            } else if let Some(old) = bound {
-                format!(
-                    "a replacement was started by an earlier run and not settled: it may have made a new item, and {address} is still bound to {old}, the item it would replace. {how}"
-                )
-            } else {
-                format!(
-                    "a create was started by an earlier run and not settled; the plan makes no create for it now, but the item may exist on Roblox. {how}"
-                )
+            let reason = match (labelled_in_project(address, checked), bound) {
+                // The label is gone and nothing is bound: the advice that takes another label
+                // into account.
+                (false, None) => format!(
+                    "a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it. {}",
+                    settle_a_gone_label(address, "the item")
+                ),
+                // The label is gone and the old item is bound: this plan removes it, as it removes
+                // anything taken out of the project, and forgets the binding. Advice to bind to it
+                // would be advice to bind to an item the run has just removed.
+                (false, Some(old)) => format!(
+                    "a replacement was started by an earlier run and not settled, and its label is no longer in rollout.yml. This plan removes the old item {old}, as it removes anything taken out of rollout.yml, and {address} is not bound after that. The new item may exist on Roblox. Settle it once the apply has done that, not before: binding {address} to another ID now would leave {old} on Roblox, unmanaged, and not removed. {}",
+                    settle_a_gone_label(address, "the new item")
+                ),
+                (true, Some(old)) => format!(
+                    "a replacement was started by an earlier run and not settled: it may have made a new item, and {address} is still bound to {old}, the item it would replace. {}",
+                    how_to_settle(address, bound)
+                ),
+                (true, None) => format!(
+                    "a create was started by an earlier run and not settled; the plan makes no create for it now, but the item may exist on Roblox. {}",
+                    how_to_settle(address, bound)
+                ),
             };
             UnsettledCreate {
                 address: address.clone(),
@@ -1836,7 +1868,8 @@ pub async fn plan_with<T: Transport, C: Clock>(
                 uploads: Vec::new(),
             });
         }
-        // No create is made in a section while an entry whose label is gone is unsettled. An
+        // No create, and no replacement, is made in a section while an entry whose label is gone
+        // is unsettled: each makes a new item, which may be the item that entry stands for. An
         // update or a removal there goes on, and so does everything in another section.
         let waiting: Vec<&str> = label_gone
             .iter()
@@ -1845,7 +1878,7 @@ pub async fn plan_with<T: Transport, C: Clock>(
             .collect();
         if !waiting.is_empty() {
             for resource in &mut resources[first..] {
-                if resource.action == Action::Create {
+                if matches!(resource.action, Action::Create | Action::Replace) {
                     hold_for_unsettled_label(resource, &waiting);
                 }
             }

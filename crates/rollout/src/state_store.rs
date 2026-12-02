@@ -28,6 +28,54 @@ pub(crate) fn explain_refusal(error: StoreError) -> StoreError {
     }
 }
 
+/// What a failed save of state says of whether the state was saved: a caller that has changed
+/// other things for it has to know whether to put them back.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum SaveFailure {
+    /// The store answered that it did not save: the version moved, Roblox refused the request, or a
+    /// local file could not be put in place. The state is as it was.
+    NotSaved,
+    /// The request may have been acted on before it failed (no answer at all, a timeout, a server
+    /// that failed, an answer that could not be read), so the state may or may not have been saved.
+    Unknown,
+}
+
+/// The HTTP status in the text of a failure of the data store (`<operation>: HTTP <status>:
+/// <message>`), when Roblox answered at all.
+fn http_status(text: &str) -> Option<u16> {
+    let after = &text[text.find(": HTTP ")? + ": HTTP ".len()..];
+    let (digits, rest) = after.split_at(after.find(|c: char| !c.is_ascii_digit())?);
+    if digits.len() != 3 || !rest.starts_with(':') {
+        return None;
+    }
+    digits.parse().ok()
+}
+
+impl<T: Transport, C: Clock> ProjectStore<T, C> {
+    /// What `error`, which a write of state returned, says of whether the state was saved. Only a
+    /// failure that says the store did not save is [`SaveFailure::NotSaved`]: anything that may have
+    /// reached Roblox and been carried out is [`SaveFailure::Unknown`], so a caller does not take
+    /// back what a state that was saved depends on.
+    pub(crate) fn save_failure(&self, error: &StoreError) -> SaveFailure {
+        match (self, error) {
+            // The version it was to replace is not the stored one: the store refused the write.
+            (_, StoreError::Conflict { .. }) => SaveFailure::NotSaved,
+            // A folder renames a whole file into place or does not, and says an error when it did
+            // not.
+            (Self::Local(_), _) => SaveFailure::NotSaved,
+            // Roblox answered with a refusal (a 4xx; a request that timed out, 408, says nothing of
+            // what became of it): nothing was saved.
+            (Self::DataStore(_), StoreError::Io(text))
+                if http_status(text)
+                    .is_some_and(|status| (400..500).contains(&status) && status != 408) =>
+            {
+                SaveFailure::NotSaved
+            }
+            (Self::DataStore(_), _) => SaveFailure::Unknown,
+        }
+    }
+}
+
 impl<T: Transport, C: Clock> StateStore for ProjectStore<T, C> {
     async fn read(&self) -> Result<Option<Versioned<State>>, StoreError> {
         match self {

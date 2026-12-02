@@ -217,7 +217,7 @@ fn a_campaign_is_created_by_one_call_that_spends_money_with_a_key_and_the_experi
 }
 
 #[test]
-fn a_campaign_is_updated_by_patch_in_three_calls_the_status_first_and_money_held_apart() {
+fn a_campaign_is_updated_by_patch_in_four_calls_the_status_first_and_the_budget_next() {
     let d = campaign();
     let updates: Vec<(&str, &str, BodyKind, bool)> = d
         .update
@@ -226,11 +226,16 @@ fn a_campaign_is_updated_by_patch_in_three_calls_the_status_first_and_money_held
         .collect();
     // The calls go out in the order the targets are written under `update` (`update_targets`
     // sorts by it), so the status, written first, is sent ahead of every other call of the
-    // campaign: a pause is not held up by one of them being refused or held.
+    // campaign: a pause is not held up by one of them being refused or held. The budget and the
+    // automatic reload of credit come straight after it (round 13, fix 6): a person cuts them to
+    // stop spending, and a schedule change that Roblox refuses (it allows one only before the
+    // campaign starts) used to refuse the cut in the same call, on every run, while the campaign
+    // spent. What costs nothing comes next, and the schedule and the creatives last.
     assert_eq!(
         updates,
         [
             ("status", CAMPAIGN_UPDATE, BodyKind::Json, false),
+            ("budget", CAMPAIGN_UPDATE, BodyKind::Json, false),
             ("main", CAMPAIGN_UPDATE, BodyKind::Json, false),
             ("money", CAMPAIGN_UPDATE, BodyKind::Json, false)
         ]
@@ -341,29 +346,37 @@ fn the_budget_the_reload_the_schedule_the_creatives_and_a_resume_commit_money() 
             "creativeAssetIds"
         ]
     );
-    // What commits money is written by its own update call, and nothing else is.
+    // What commits money is written by update calls of its own, and nothing else is: the budget and
+    // the automatic reload by `budget`, the schedule and the creatives by `money`. Each is still
+    // `money: true`, so a call that carries one is held unless `--allow-spending` is given.
+    assert_eq!(
+        those(&d, |p| writes_to(p, "budget")),
+        ["budget.amountMicros", "autoReloadAdCreditEnabled"]
+    );
     assert_eq!(
         those(&d, |p| writes_to(p, "money")),
         [
-            "budget.amountMicros",
             "schedule.startTime",
             "schedule.durationInDays",
-            "autoReloadAdCreditEnabled",
             "creativeAssetIds"
         ]
     );
-    for name in [
-        "budget.amountMicros",
-        "schedule.startTime",
-        "schedule.durationInDays",
-        "autoReloadAdCreditEnabled",
-        "creativeAssetIds",
+    for (name, call) in [
+        ("budget.amountMicros", "budget"),
+        ("autoReloadAdCreditEnabled", "budget"),
+        ("schedule.startTime", "money"),
+        ("schedule.durationInDays", "money"),
+        ("creativeAssetIds", "money"),
     ] {
         let p = d.property(name).unwrap();
         assert_eq!(p.write.len(), 2, "{name}");
         assert!(
-            writes_to(p, "create") && writes_to(p, "money") && !writes_to(p, "main"),
+            writes_to(p, "create") && writes_to(p, call) && !writes_to(p, "main"),
             "{name}"
+        );
+        assert!(
+            p.money == Money::Always,
+            "{name} stays money: a change to it is held without the flag"
         );
     }
     // What costs nothing is the name and the video setting, and they go through `main` alone.
@@ -398,7 +411,12 @@ fn what_is_fixed_when_a_campaign_is_created_is_written_to_the_create_alone() {
         let p = d.property(name).unwrap();
         assert!(writes_to(p, "create") && writes_to(p, "main"), "{name}");
     }
-    // ...and the rest through `money`, which is held unless `--allow-spending` is given.
+    // ...and the rest through `budget` and `money`, which are held unless `--allow-spending` is
+    // given.
+    for name in ["budget.amountMicros", "autoReloadAdCreditEnabled"] {
+        let p = d.property(name).unwrap();
+        assert!(writes_to(p, "create") && writes_to(p, "budget"), "{name}");
+    }
     for name in [
         "schedule.startTime",
         "schedule.durationInDays",
@@ -759,13 +777,15 @@ fn a_create_without_what_roblox_requires_is_skipped_by_the_plan_not_sent() {
 }
 
 #[test]
-fn an_update_sends_the_status_first_what_costs_nothing_next_and_money_in_its_own_call() {
+fn an_update_sends_the_status_first_the_budget_next_then_what_costs_nothing_then_the_rest() {
     let d = campaign();
     let (calls, left) = plan_update(
         &d,
         &desired(&[
             ("name", json!("Autumn Sale")),
             ("budget.amountMicros", json!("7000000")),
+            ("autoReloadAdCreditEnabled", json!(true)),
+            ("schedule.durationInDays", json!(14)),
             ("creativeAssetIds", json!(["222"])),
             ("status", json!("paused")),
         ]),
@@ -777,22 +797,48 @@ fn an_update_sends_the_status_first_what_costs_nothing_next_and_money_in_its_own
         .iter()
         .map(|c| (c.target.as_str(), c.spends_money, json_body(c).clone()))
         .collect();
-    // The status alone and first, then the name, which costs nothing, then everything that commits
-    // money, which a run without `--allow-spending` holds as one call.
+    // The status alone and first, then the budget and the reload alone, which a person changes to
+    // stop spending, then the name, which costs nothing, then the schedule and the creatives.
+    // Everything but the status and the name commits money, which a run without `--allow-spending`
+    // holds, each call as one.
     assert_eq!(
         shown,
         [
             ("status", false, json!({"status": "PAUSED"})),
+            (
+                "budget",
+                true,
+                json!({"budget": {"amountMicros": "7000000"}, "autoReloadAdCreditEnabled": true})
+            ),
             ("main", false, json!({"name": "Autumn Sale"})),
             (
                 "money",
                 true,
-                json!({"budget": {"amountMicros": "7000000"}, "creativeAssetIds": ["222"]})
+                json!({"schedule": {"durationInDays": 14}, "creativeAssetIds": ["222"]})
             ),
         ]
     );
     assert!(calls.iter().all(|c| c.params["id"] == json!("555")));
     assert!(calls.iter().all(|c| c.op == CAMPAIGN_UPDATE));
+}
+
+#[test]
+fn a_budget_alone_is_one_call_that_spends_money_and_carries_nothing_else() {
+    let d = campaign();
+    let (calls, left) = plan_update(
+        &d,
+        &desired(&[("budget.amountMicros", json!("3000000"))]),
+        &context(),
+    )
+    .unwrap();
+    assert!(left.is_empty());
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].target, "budget");
+    assert!(calls[0].spends_money);
+    assert_eq!(
+        json_body(&calls[0]),
+        &json!({"budget": {"amountMicros": "3000000"}})
+    );
 }
 
 #[test]

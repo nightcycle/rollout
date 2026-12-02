@@ -527,6 +527,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         out_of_time: false,
         hand: Hand {
             address: String::new(),
+            replaces: None,
             writes_before: client.writes_dispatched(),
         },
         unsaved_creates: Vec::new(),
@@ -631,13 +632,24 @@ pub(crate) fn lease_end(locked_at: Duration, now: u64, expires_at: u64) -> Durat
         .saturating_sub(WALL_ROUNDING)
 }
 
+/// The call that makes a new item, for what a run says of a create that was started: the address,
+/// and the ID of the item it replaces when it is a replacement.
+#[derive(Debug, Clone, Copy)]
+struct Making<'a> {
+    address: &'a str,
+    /// The item being replaced, which the address is still bound to.
+    replaces: Option<&'a str>,
+}
+
 /// What a run says when a renewal of its lock landed late while it was waiting to learn what became
 /// of a write it had sent. `op` is the call; `operation` is the operation Roblox started for it
-/// when it started one (an upload does). `create` is the address when the call is the one that
+/// when it started one (an upload does). `create` says what the call makes when it is the one that
 /// makes a new item: its pending entry stays, and a person settles it once they have looked on
-/// Roblox. The wording of the operation follows the wait that gives up after five minutes
+/// Roblox. For a replacement the address is bound to the old item still, so `rollout state bind`
+/// takes `--force` to adopt the new one, and the old ID again to keep the old one and clear the
+/// entry. The wording of the operation follows the wait that gives up after five minutes
 /// (`operation <id> had not finished ...`).
-fn renewed_late_after(op: &str, operation: Option<&str>, create: Option<&str>) -> String {
+fn renewed_late_after(op: &str, operation: Option<&str>, create: Option<Making<'_>>) -> String {
     let mut text = format!(
         "the lease ended while the lock was being renewed, after {op} was sent; whether it was carried out is not known"
     );
@@ -645,10 +657,20 @@ fn renewed_late_after(op: &str, operation: Option<&str>, create: Option<&str>) -
         text.push_str(&format!(", operation {operation}"));
     }
     text.push('.');
-    if let Some(address) = create {
-        text.push_str(&format!(
+    match create {
+        None => {}
+        Some(Making {
+            address,
+            replaces: None,
+        }) => text.push_str(&format!(
             " It is kept as a create that was started: check on Roblox, then rollout state bind {address} <id> if it is there, or rollout state unbind {address} if it is not."
-        ));
+        )),
+        Some(Making {
+            address,
+            replaces: Some(old),
+        }) => text.push_str(&format!(
+            " It is kept as a replacement that was started, and {address} is still bound to {old}, the item it would replace: check on Roblox, then rollout state bind {address} <id> --force if the new item is there ({old} then stays on Roblox, unmanaged), or rollout state bind {address} {old} if it is not, which keeps {old} and clears the entry."
+        )),
     }
     text.push_str(" Run rollout plan.");
     text
@@ -711,6 +733,9 @@ enum Sent {
 struct Hand {
     /// The resource's address, which a person settles by hand if its create was started.
     address: String,
+    /// The ID of the item the resource replaces, when it is a replacement: the address is bound to
+    /// it still, so settling a create that was started takes `--force`, or the old ID again.
+    replaces: Option<String>,
     /// What [`Client::writes_dispatched`] read when the resource came into hand: the writes the
     /// client has dispatched since are the resource's, whatever became of them.
     writes_before: usize,
@@ -952,11 +977,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
     }
 
-    /// Put the resource at `address` in hand: nothing of it has been sent yet. An order, and the
-    /// end of a run, have no resource, and put the empty address in hand.
-    fn take_in_hand(&mut self, address: &str) {
+    /// Put the resource at `address` in hand: nothing of it has been sent yet. `replaces` is the ID
+    /// of the item it replaces, when it is a replacement. An order, and the end of a run, have no
+    /// resource, and put the empty address in hand.
+    fn take_in_hand(&mut self, address: &str, replaces: Option<&str>) {
         self.hand = Hand {
             address: address.to_owned(),
+            replaces: replaces.map(str::to_owned),
             writes_before: self.client.writes_dispatched(),
         };
     }
@@ -976,10 +1003,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return LOCK_LOST.to_owned();
         }
         // Only the call that makes a new item leaves a create to be settled by hand.
-        let create = call
-            .id_pointer
-            .is_some()
-            .then_some(self.hand.address.as_str());
+        let create = call.id_pointer.is_some().then_some(Making {
+            address: self.hand.address.as_str(),
+            replaces: self.hand.replaces.as_deref(),
+        });
         renewed_late_after(&call.op, Some(operation), create)
     }
 
@@ -1243,7 +1270,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             Err(SaveStop::RenewedLate) => {
                 // No resource is in hand at the end of a run: this is a save, and nothing of it
                 // was sent.
-                self.take_in_hand("");
+                self.take_in_hand("", None);
                 self.lost_message()
             }
             Err(SaveStop::Error(error)) => error.to_string(),
@@ -1271,7 +1298,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         for (index, rp) in planned.resources.iter().enumerate() {
             // This resource is the one in hand, and nothing of it has been sent yet: a lock lost
             // before its first call says so, whatever the resource before it had sent.
-            self.take_in_hand(&rp.address);
+            // A replacement leaves its address bound to the old item until the new one is saved.
+            let replaces = (rp.action == Action::Replace)
+                .then_some(rp.id.as_deref())
+                .flatten();
+            self.take_in_hand(&rp.address, replaces);
             if rp.action == Action::None {
                 out.push(unchanged(rp));
             } else if !self.keep_lock().await {
@@ -1835,11 +1866,22 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 }
                 // A create that came back after the lease ended is not trusted, but the ID in its
                 // answer is what whoever adopts the item would otherwise have to find.
+                // For a replacement the address is bound to the old item, which `bind` replaces
+                // only with `--force`; the old ID again keeps it and clears the entry.
+                let replaces = (rp.action == Action::Replace)
+                    .then_some(rp.id.as_deref())
+                    .flatten();
                 let adopt = self.late_create_id.take().map_or_else(String::new, |id| {
-                    format!(
-                        " Roblox answered with the ID {id}; if the item is there, adopt it with rollout state bind {} {id}.",
-                        rp.address
-                    )
+                    match replaces {
+                        None => format!(
+                            " Roblox answered with the ID {id}; if the item is there, adopt it with rollout state bind {} {id}.",
+                            rp.address
+                        ),
+                        Some(old) => format!(
+                            " Roblox answered with the ID {id}; if the item is there, adopt it with rollout state bind {address} {id} --force: {address} is bound to {old}, the item it would replace, and {old} then stays on Roblox, unmanaged. If it is not, rollout state bind {address} {old} keeps the old item and clears the entry.",
+                            address = rp.address
+                        ),
+                    }
                 });
                 fail(
                     result,
@@ -2329,7 +2371,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     async fn write_order_outcome(&mut self, order: &OrderPlan) -> OrderOutcome {
         // An order is not a resource, and none is in hand: what a lost lock says of the order's
         // call is about that call.
-        self.take_in_hand("");
+        self.take_in_hand("", None);
         let input = self.input;
         let Some(definition) = input.definitions.iter().find(|d| d.kind == order.kind) else {
             return OrderOutcome::Failed(format!("no definition for the kind `{}`", order.kind));

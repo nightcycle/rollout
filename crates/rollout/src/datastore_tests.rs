@@ -973,6 +973,7 @@ fn datastore_import_that_fails_to_save_still_releases_the_lock() {
     // After a conflict the backend asks for the version that is there now.
     t.expect(Method::Get, "/state");
     t.release();
+    let before = std::fs::read(project.0.join("rollout.yml")).unwrap();
     let result = run(&project, &["import", "--no-files"], &t);
     assert_eq!(
         result.code, 1,
@@ -980,20 +981,70 @@ fn datastore_import_that_fails_to_save_still_releases_the_lock() {
 {}",
         result.out, result.err
     );
-    // The check under the lock passed and the save was refused all the same, so the file was
-    // written and the state was not: the message says so, and what to check (round 10, fix 1).
+    // The check under the lock passed and the save was refused all the same. The file was written
+    // before the save, and is put back, so the message says that nothing was written (round 13,
+    // fix 3: it used to say the file was written, and what to check before running import again).
     assert!(
-        result.err.contains(SAVED_SINCE_YML_WRITTEN),
+        result.err.contains(SAVED_SINCE_NOTHING_WRITTEN),
         "{}",
         result.err
+    );
+    assert_eq!(
+        std::fs::read(project.0.join("rollout.yml")).unwrap(),
+        before,
+        "rollout.yml is not as it was"
     );
     assert!(t.0.lock().unwrap().lock.is_none(), "the lock was left held");
     t.done();
 }
 
-/// What import says when its save is refused as stale after the check under the lock passed, and
-/// `rollout.yml` was written. The same words as in `import_tests.rs`: one wording, pinned twice.
-const SAVED_SINCE_YML_WRITTEN: &str = "another run saved the state for production after this import checked it, so state was not written. rollout.yml was written. Before running rollout import again, compare the labels import added to rollout.yml with the bindings in state (rollout state show --env production), and remove a label for an item that state binds under another label: the next plan would create that item again.";
+/// What import says when its save is refused as stale after the check under the lock passed: what
+/// it had written is put back. The same words as in `import_tests.rs`: one wording, pinned twice.
+const SAVED_SINCE_NOTHING_WRITTEN: &str = "another run saved the state for production after this import checked it, so state was not written. Nothing was written: rollout.yml and the downloaded files are as they were. Run rollout import again.";
+
+#[test]
+fn datastore_import_whose_save_may_have_been_made_leaves_rollout_yml_and_says_what_to_check() {
+    // Round 13, fix 3. The save is answered with a 500: the request reached Roblox, and the state
+    // may or may not be saved. Putting `rollout.yml` back could leave a state that binds labels the
+    // file no longer has, so it stays, the lock is let go, and the message says what to check and
+    // what to do in each case.
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    script_an_empty_experience(&t);
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    t.json(
+        Method::Post,
+        &format!("{ROOT}?id=state"),
+        500,
+        json!({"message": "internal error"}),
+    );
+    t.release();
+    let before = std::fs::read(project.0.join("rollout.yml")).unwrap();
+    let result = run(&project, &["import", "--no-files"], &t);
+    assert_eq!(
+        result.code, 1,
+        "{}
+{}",
+        result.out, result.err
+    );
+    let said = result.err.lines().last().unwrap();
+    assert!(said.starts_with("error: cannot write state: "), "{said}");
+    assert!(said.contains("HTTP 500"), "{said}");
+    assert!(
+        said.contains(
+            "Whether state for production was saved is not known: the request may have reached Roblox before it failed. rollout.yml was written; it was left as it is, because putting it back could leave state binding labels that rollout.yml no longer has. Check rollout state show --env production: if it shows serial 1 or later, the save was made and nothing more is needed. If it says there is no state yet, it was not made: run rollout import --env production again."
+        ),
+        "{said}"
+    );
+    // The file import wrote is there, and the lock is let go.
+    let after = std::fs::read(project.0.join("rollout.yml")).unwrap();
+    assert_ne!(after, before, "rollout.yml was put back");
+    assert!(t.0.lock().unwrap().lock.is_none(), "the lock was left held");
+    t.done();
+}
 
 #[test]
 fn datastore_import_stops_under_the_lock_when_the_state_moved_and_writes_nothing() {

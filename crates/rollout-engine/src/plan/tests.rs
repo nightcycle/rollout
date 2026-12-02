@@ -1003,7 +1003,7 @@ async fn a_started_create_whose_label_left_the_project_is_counted_by_the_plan() 
         planned.unsettled,
         [UnsettledCreate {
             address: "passes.vip".to_owned(),
-            reason: "a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it: rollout state bind passes.vip <id> if Roblox has it, or rollout state unbind passes.vip if not.".to_owned()
+            reason: "a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it. If Roblox has the item and rollout.yml names it under another label now: rollout state bind passes.<that label> <id>, then rollout state unbind passes.vip, in that order. If Roblox has it and the project should not: rollout state bind passes.vip <id>, and the next apply removes it as it removes anything taken out of rollout.yml. If Roblox does not have it: rollout state unbind passes.vip.".to_owned()
         }]
     );
     // It is something to settle and not a change to carry out.

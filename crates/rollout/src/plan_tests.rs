@@ -420,7 +420,7 @@ fn a_started_create_whose_label_left_the_project_is_a_change_for_detailed_exitco
     // Named, one line under a heading, before the plan's own last line.
     assert!(
         plain.out.contains(
-            "\nCreates an earlier run started and never recorded:\n  passes.vip: a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it: rollout state bind passes.vip <id> if Roblox has it, or rollout state unbind passes.vip if not.\n\nPlan: no changes.\n"
+            "\nCreates an earlier run started and never recorded:\n  passes.vip: a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it. If Roblox has the item and rollout.yml names it under another label now: rollout state bind passes.<that label> <id>, then rollout state unbind passes.vip, in that order. If Roblox has it and the project should not: rollout state bind passes.vip <id>, and the next apply removes it as it removes anything taken out of rollout.yml. If Roblox does not have it: rollout state unbind passes.vip.\n\nPlan: no changes.\n"
         ),
         "{}",
         plain.out
@@ -442,7 +442,7 @@ fn a_started_create_whose_label_left_the_project_is_a_change_for_detailed_exitco
         value["unsettledCreates"],
         json!([{
             "address": "passes.vip",
-            "reason": "a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it: rollout state bind passes.vip <id> if Roblox has it, or rollout state unbind passes.vip if not."
+            "reason": "a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it. If Roblox has the item and rollout.yml names it under another label now: rollout state bind passes.<that label> <id>, then rollout state unbind passes.vip, in that order. If Roblox has it and the project should not: rollout state bind passes.vip <id>, and the next apply removes it as it removes anything taken out of rollout.yml. If Roblox does not have it: rollout state unbind passes.vip."
         }])
     );
 }

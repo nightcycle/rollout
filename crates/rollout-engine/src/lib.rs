@@ -60,6 +60,8 @@ mod scheduled_tests;
 #[cfg(test)]
 mod secret_tests;
 #[cfg(test)]
+mod settle_tests;
+#[cfg(test)]
 mod shared_source_tests;
 #[cfg(test)]
 mod spending_tests;
@@ -104,4 +106,6 @@ pub use reader::{
     read_fresh, read_sources, read_sources_status,
 };
 pub use seal::{SealError, Sealing, Secret, seal};
-pub use staging::{STALE_STAGING_SECONDS, Staging, remove_stale_staging};
+pub use staging::{
+    PlaceError, Placed, STAGING_MARKER, STALE_STAGING_SECONDS, Staging, remove_stale_staging,
+};

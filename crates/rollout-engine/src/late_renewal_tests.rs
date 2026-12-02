@@ -310,6 +310,62 @@ async fn the_upload_a_late_renewal_cut_short_stays_pending_and_the_lock_is_relea
     assert!(!ended.report().succeeded());
 }
 
+/// The asset definition with its file made again instead of updated: no built-in kind replaces an
+/// item, and a patch file can restore one.
+fn an_asset_that_is_replaced() -> Definition {
+    let text = include_str!("../../../resources/asset.yml").replace(
+        "    write: [create:/fileContent, main:/fileContent]\n",
+        "    write: create:/fileContent\n    recreate: true\n",
+    );
+    assert!(
+        text.contains("recreate: true"),
+        "the asset's file is not recreated"
+    );
+    Definition::from_yaml_str(&text).unwrap()
+}
+
+#[tokio::test]
+async fn a_late_renewal_while_a_replacements_upload_is_waited_for_names_force_and_the_old_item() {
+    // Round 13: the eleventh review's minor point. `assets.model` is bound to 555 and its file
+    // changed, so the upload makes a new asset first. Its operation is waited for, and the renewal
+    // that falls due at the first poll lands late. The address is bound to the item it would
+    // replace, so `rollout state bind assets.model <id>` is refused: the message says `--force`, and
+    // the old ID again to keep the old item and clear the entry.
+    let mut run = an_upload_whose_operation_is_waited_for();
+    run.definitions = vec![an_asset_that_is_replaced()];
+    run.state.bind("assets.model", "555");
+    assert!(run.state.bind_file(
+        "assets.model",
+        "file",
+        rollout_state::FileBinding::new("old-hash", "3", false)
+    ));
+    run.routes.route_json(
+        Method::Get,
+        "assets/v1/assets/555",
+        200,
+        json!({
+            "assetId": "555", "displayName": "Model", "description": "d", "assetType": "Model",
+            "creationContext": {"creator": {"userId": "1"}}, "revisionId": "3", "state": "Active"
+        }),
+    );
+    let ended = run.go().await;
+    let model = ended.resource("assets.model");
+    assert_eq!(model.outcome, Outcome::Failed, "{model:?}");
+    assert_eq!(
+        model.error.as_deref(),
+        Some(
+            "the lease ended while the lock was being renewed, after POST apis/assets/v1/assets was sent; whether it was carried out is not known, operation op1. It is kept as a replacement that was started, and assets.model is still bound to 555, the item it would replace: check on Roblox, then rollout state bind assets.model <id> --force if the new item is there (555 then stays on Roblox, unmanaged), or rollout state bind assets.model 555 if it is not, which keeps 555 and clears the entry. Run rollout plan."
+        ),
+        "{model:?}"
+    );
+    // The old item is bound still, the entry is pending, and the old item was not removed.
+    let stored = ended.stored.as_ref().expect("a state was saved");
+    assert_eq!(stored.resource("assets.model").unwrap().id, "555");
+    assert!(stored.is_pending("assets.model"), "{:?}", stored.pending);
+    assert_eq!(ended.writes.len(), 1, "{:?}", ended.writes);
+    assert_eq!(ended.lock, None);
+}
+
 #[tokio::test]
 async fn a_late_renewal_while_an_update_is_waited_for_says_it_was_sent_without_advice_for_a_create()
 {
