@@ -730,6 +730,135 @@ fn publish_controls_the_builtin_place_upload_and_stamps_state() {
     }
 }
 
+// ------------------------------------- a create started by an earlier run (round 10, fix 3)
+
+/// The line `apply` ends with while a create that an earlier run started is still to be settled.
+const SETTLING: &str = "1 create(s) started by an earlier run need settling: see above.\n";
+
+/// A project that wants the pass `vip` (and `extra`), and a state in which an earlier run started
+/// creating it and never recorded the outcome: the run lost its lock, or was killed.
+fn with_a_started_create(extra: &str) -> Project {
+    let p = Project::with(&format!("{extra}passes:\n  vip:\n    name: VIP\n"));
+    let mut state = State::new();
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime().block_on(p.store().write(&state, None)).unwrap();
+    p
+}
+
+#[test]
+fn an_apply_that_finds_only_a_started_create_exits_1_and_says_so_on_its_last_line() {
+    let p = with_a_started_create("");
+    let result = p.apply(&["--env", "production"], "", &RoutedTransport::new(), &[]);
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    // The plan says what waits, in the skip's own words, and the last line says that it does.
+    assert!(
+        result
+            .out
+            .contains("a previous run started creating passes.vip and did not record the outcome."),
+        "{}",
+        result.out
+    );
+    assert!(result.out.ends_with(SETTLING), "{}", result.out);
+    assert_eq!(result.out.matches("need settling").count(), 1);
+    // Nothing was asked, sent or saved: the pending entry is what it was.
+    assert!(result.requests.is_empty(), "{:?}", result.requests);
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert!(state.is_pending("passes.vip"));
+    assert_eq!(state.serial, 1);
+    assert!(runtime().block_on(p.store().read_lock()).unwrap().is_none());
+}
+
+#[test]
+fn an_apply_that_counts_each_started_create() {
+    let p = Project::with("passes:\n  vip:\n    name: VIP\n  plus:\n    name: Plus\n");
+    let mut state = State::new();
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    state.add_pending("passes.plus", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime().block_on(p.store().write(&state, None)).unwrap();
+    let result = p.apply(&["--env", "production"], "", &RoutedTransport::new(), &[]);
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .ends_with("2 create(s) started by an earlier run need settling: see above.\n"),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn an_apply_that_does_its_changes_and_leaves_a_started_create_exits_1_with_the_line_last() {
+    // The experience is updated, as asked. The pass is held back, and the run does not end green.
+    let p = with_a_started_create("experience:\n  visibility: public\n");
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &transport(),
+        &[(Method::Patch, PATCH)],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .contains("experience: updated\n    wrote: visibility\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.ends_with(&format!(
+            "Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.\n{SETTLING}"
+        )),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn with_json_the_settling_line_is_on_standard_error_and_standard_output_stays_one_object() {
+    let p = with_a_started_create("");
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &RoutedTransport::new(),
+        &[],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert!(value["apply"].is_null());
+    assert!(value["plan"].is_object());
+    assert!(!result.out.contains("need settling"), "{}", result.out);
+    assert!(result.err.ends_with(SETTLING), "{}", result.err);
+}
+
+#[test]
+fn an_ordinary_skip_keeps_apply_green_and_prints_no_settling_line() {
+    // A place file that needs `--publish` is skipped, and the run is as green as it was: only a
+    // create started by an earlier run makes a run that carried out its plan end in 1.
+    let p = Project::with("places:\n  start:\n    file: build/start.rbxl\n");
+    p.write("build/start.rbxl", "binary-place-fixture");
+    p.bind(&[("places.start", "5")]);
+    let t = RoutedTransport::new();
+    t.route_json(
+        Method::Get,
+        "/place-version-history-api/v1/5/history",
+        200,
+        json!({"placeVersions":[{"version":1}]}),
+    );
+    let result = p.apply(&["--env", "production", "--yes"], "", &t, &[]);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .contains("places.start: skipped\n    skipped: file - needs --publish\n"),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("need settling"), "{}", result.out);
+    assert!(!result.err.contains("need settling"), "{}", result.err);
+}
+
 #[test]
 fn allow_purchases_controls_builtin_badge_creation() {
     const CREATE: &str = "https://apis.roblox.com/legacy-badges/v1/universes/100/badges";

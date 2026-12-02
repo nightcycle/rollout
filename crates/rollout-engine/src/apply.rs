@@ -65,8 +65,14 @@ const LOCK_LOST: &str =
     "the state lock was lost, so another run may be writing; apply stopped before its next write";
 /// What a run says when a renewal of its lock came back after the lease it renewed had ended: the
 /// run still owns the record it renewed, and releases it, but another run may have looked at the
-/// lock in the gap, seen it expired, and planned.
+/// lock in the gap, seen it expired, and planned. This is for a resource of which nothing was sent
+/// ("Nothing was sent" is true of it). A resource that had been written to says another thing
+/// ([`RENEWED_LATE_AFTER_WRITES`]), and one whose write is in flight a third
+/// ([`renewed_late_after`]).
 const RENEWED_LATE: &str = "the lease ended while the lock was being renewed; another run may have planned in the gap. Nothing was sent. Run rollout plan.";
+/// As [`RENEWED_LATE`], for a resource that an earlier call of this run had already written to,
+/// whose outcome is known and is in its report: only what comes after is not sent or saved.
+const RENEWED_LATE_AFTER_WRITES: &str = "the lease ended while the lock was being renewed; another run may have planned in the gap. Calls for this resource were sent before that, and what they wrote is listed with it; nothing more was sent or saved. Run rollout plan.";
 /// What a run says when a call ran out of the time its lease allowed, and the lease itself still
 /// holds: nothing more is sent to Roblox, but the state is still saved.
 const OUT_OF_TIME: &str = "the time allowed for the call ran out (the lock's lease is too near its end for another attempt), so apply stopped before its next write; the lock was not lost";
@@ -510,6 +516,10 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         renewed_late: false,
         late_create_id: None,
         out_of_time: false,
+        hand: Hand {
+            address: String::new(),
+            writes_before: client.writes_dispatched(),
+        },
         unsaved_creates: Vec::new(),
         expected: Vec::new(),
         pending_added: Vec::new(),
@@ -612,6 +622,29 @@ pub(crate) fn lease_end(locked_at: Duration, now: u64, expires_at: u64) -> Durat
         .saturating_sub(WALL_ROUNDING)
 }
 
+/// What a run says when a renewal of its lock landed late while it was waiting to learn what became
+/// of a write it had sent. `op` is the call; `operation` is the operation Roblox started for it
+/// when it started one (an upload does). `create` is the address when the call is the one that
+/// makes a new item: its pending entry stays, and a person settles it once they have looked on
+/// Roblox. The wording of the operation follows the wait that gives up after five minutes
+/// (`operation <id> had not finished ...`).
+fn renewed_late_after(op: &str, operation: Option<&str>, create: Option<&str>) -> String {
+    let mut text = format!(
+        "the lease ended while the lock was being renewed, after {op} was sent; whether it was carried out is not known"
+    );
+    if let Some(operation) = operation {
+        text.push_str(&format!(", operation {operation}"));
+    }
+    text.push('.');
+    if let Some(address) = create {
+        text.push_str(&format!(
+            " It is kept as a create that was started: check on Roblox, then rollout state bind {address} <id> if it is there, or rollout state unbind {address} if it is not."
+        ));
+    }
+    text.push_str(" Run rollout plan.");
+    text
+}
+
 fn lock_warning(found: &str) -> Warning {
     Warning {
         context: "state lock".to_owned(),
@@ -664,6 +697,25 @@ enum Sent {
     Failed(String, Option<u16>, Fate),
 }
 
+/// The resource now in hand, and a mark from which what was sent for it can be counted, so that
+/// what the run says when its lock is lost is true of that resource ([`Applier::lost_message`]).
+struct Hand {
+    /// The resource's address, which a person settles by hand if its create was started.
+    address: String,
+    /// What [`Client::writes_dispatched`] read when the resource came into hand: the writes the
+    /// client has dispatched since are the resource's, whatever became of them.
+    writes_before: usize,
+}
+
+/// Why a save of state did not happen.
+enum SaveStop {
+    /// A renewal of the lock landed after the lease it renewed had ended: nothing more is sent or
+    /// saved, and the resource in hand is what fails, with the report of the run kept.
+    RenewedLate,
+    /// Any other reason, as the error the run ends with.
+    Error(EngineError),
+}
+
 /// Bookkeeping for one resource while its calls run.
 #[derive(Default)]
 struct Work {
@@ -684,6 +736,9 @@ struct Work {
     failed: bool,
     /// Something was not attempted.
     blocked: bool,
+    /// The run lost its lock to a renewal that landed late while saving this resource's state, and
+    /// the failure has been recorded: nothing more of the resource is done.
+    stopped: bool,
     /// State changed since the last save.
     unsaved: bool,
     /// The item is being removed by setting values, so a read of its kind's list that no longer
@@ -748,6 +803,8 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     /// had not ended. Nothing more is sent to Roblox, but the lock is still held, so state is
     /// still saved and the lock released.
     out_of_time: bool,
+    /// The resource now in hand, and what has been sent for it.
+    hand: Hand,
     /// The address and ID of each item created in this run whose binding no save has stored yet.
     unsaved_creates: Vec<(String, String)>,
     /// What the plan saw of the local files of the resource now being written.
@@ -846,14 +903,50 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
     }
 
-    /// What a run says when its lock is lost: the renewal that landed late has a message of its
-    /// own, because the lease had ended while it was in flight.
-    fn lost_message(&self) -> &'static str {
-        if self.renewed_late {
-            RENEWED_LATE
+    /// What a run says when its lock is lost and the call or the save in hand was not sent: the
+    /// renewal that landed late has a message of its own, because the lease had ended while it was
+    /// in flight, and the message says what is true of the resource in hand. "Nothing was sent"
+    /// is said only when nothing of it was; when an earlier call of the resource was sent, that
+    /// call's outcome is known and is in the resource's report, and the message says so.
+    fn lost_message(&self) -> String {
+        if !self.renewed_late {
+            LOCK_LOST.to_owned()
+        } else if !self.hand_was_written_to() {
+            RENEWED_LATE.to_owned()
         } else {
-            LOCK_LOST
+            RENEWED_LATE_AFTER_WRITES.to_owned()
         }
+    }
+
+    /// Put the resource at `address` in hand: nothing of it has been sent yet. An order, and the
+    /// end of a run, have no resource, and put the empty address in hand.
+    fn take_in_hand(&mut self, address: &str) {
+        self.hand = Hand {
+            address: address.to_owned(),
+            writes_before: self.client.writes_dispatched(),
+        };
+    }
+
+    /// Whether a write has been dispatched for the resource in hand. The client counts the
+    /// requests it puts on the wire, so a call that was not made (no credential for it, a body that
+    /// could not be built, a time that ran out before it left) is not among them.
+    fn hand_was_written_to(&self) -> bool {
+        self.client.writes_dispatched() > self.hand.writes_before
+    }
+
+    /// What a run says when its lock is lost while it waits for the operation `operation` that the
+    /// write `call` started: the write was sent, so a renewal that landed late cannot say that
+    /// nothing was. Any other loss of the lock says what it always said.
+    fn lost_while_waiting(&self, call: &WriteCall, operation: &str) -> String {
+        if !self.renewed_late {
+            return LOCK_LOST.to_owned();
+        }
+        // Only the call that makes a new item leaves a create to be settled by hand.
+        let create = call
+            .id_pointer
+            .is_some()
+            .then_some(self.hand.address.as_str());
+        renewed_late_after(&call.op, Some(operation), create)
     }
 
     /// The limit a call to the state store carries: the end of the lease as it stands, on both
@@ -1080,8 +1173,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             self.state.add_pending(address, at);
             self.pending_added.push(address.to_owned());
         }
-        self.save().await?;
-        Ok(true)
+        match self.save().await {
+            Ok(()) => Ok(true),
+            // A renewal that landed late. Nothing has been sent, so the run stops as it does when
+            // the lock is lost just before: no resource is begun.
+            Err(SaveStop::RenewedLate) => Ok(false),
+            Err(SaveStop::Error(error)) => Err(error),
+        }
     }
 
     /// A create for `address` is over. When nothing was made, its pending entry goes at the next
@@ -1106,14 +1204,22 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         if !self.pending_dirty {
             return;
         }
-        if let Err(error) = self.save().await {
-            self.warnings.push(Warning {
-                context: "state".to_owned(),
-                pointer: String::new(),
-                expected: "the pending creates that made nothing to be cleared".to_owned(),
-                found: format!("could not save that: {error}"),
-            });
-        }
+        let why = match self.save().await {
+            Ok(()) => return,
+            Err(SaveStop::RenewedLate) => {
+                // No resource is in hand at the end of a run: this is a save, and nothing of it
+                // was sent.
+                self.take_in_hand("");
+                self.lost_message()
+            }
+            Err(SaveStop::Error(error)) => error.to_string(),
+        };
+        self.warnings.push(Warning {
+            context: "state".to_owned(),
+            pointer: String::new(),
+            expected: "the pending creates that made nothing to be cleared".to_owned(),
+            found: format!("could not save that: {why}"),
+        });
     }
 
     async fn run(
@@ -1125,15 +1231,18 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let mut written = vec![false; planned.orders.len()];
         self.read_contexts(planned).await;
         if !self.record_pending(planned).await? {
-            stop_run(planned, 0, &mut out, self.lost_message());
+            stop_run(planned, 0, &mut out, &self.lost_message());
             return Ok((out, orders));
         }
         for (index, rp) in planned.resources.iter().enumerate() {
+            // This resource is the one in hand, and nothing of it has been sent yet: a lock lost
+            // before its first call says so, whatever the resource before it had sent.
+            self.take_in_hand(&rp.address);
             if rp.action == Action::None {
                 out.push(unchanged(rp));
             } else if !self.keep_lock().await {
                 // Stop here: this resource and every one after it are left alone.
-                stop_run(planned, index, &mut out, self.lost_message());
+                stop_run(planned, index, &mut out, &self.lost_message());
                 return Ok((out, orders));
             } else if self.out_of_time {
                 // A call ran out of time and the lock is still held: nothing more is sent, but
@@ -1180,11 +1289,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
     }
 
-    async fn save(&mut self) -> Result<(), EngineError> {
+    async fn save(&mut self) -> Result<(), SaveStop> {
         // A save is a write like any other: it is made only under a lease that has not run out.
         if !self.keep_lock().await {
-            return Err(EngineError::State {
-                message: format!("{}{}", self.lost_message(), self.orphans()),
+            // A renewal that landed late is reported through the resource in hand, so that the
+            // run's report is kept. Any other loss of the lock ends the run with this error.
+            return Err(if self.renewed_late {
+                SaveStop::RenewedLate
+            } else {
+                SaveStop::Error(EngineError::State {
+                    message: format!("{}{}", self.lost_message(), self.orphans()),
+                })
             });
         }
         let options = &self.input.options;
@@ -1204,16 +1319,59 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 self.pending_dirty = false;
                 Ok(())
             }
-            Err(StoreError::Conflict { .. }) => Err(EngineError::State {
+            Err(StoreError::Conflict { .. }) => Err(SaveStop::Error(EngineError::State {
                 message: format!(
                     "the state changed while apply was running; someone else saved it{}",
                     self.orphans()
                 ),
-            }),
-            Err(other) => Err(EngineError::State {
+            })),
+            Err(other) => Err(SaveStop::Error(EngineError::State {
                 message: format!("could not save the state: {other}{}", self.orphans()),
-            }),
+            })),
         }
+    }
+
+    /// Save the state of the resource in hand. When a renewal of the lock lands late while it is
+    /// saved, the run is not lost with an error: the resource fails, with a message that is true of
+    /// it, and the resources done before it are reported as they are in any other failed run.
+    /// `created` is the create call whose answer has just been bound, when the save is to record
+    /// the ID that answer gave. `Ok(false)` says the resource failed that way (`work.stopped`), and
+    /// nothing more of it is to be done.
+    async fn save_resource(
+        &mut self,
+        result: &mut ResourceResult,
+        work: &mut Work,
+        created: Option<&WriteCall>,
+    ) -> Result<bool, EngineError> {
+        match self.save().await {
+            Ok(()) => Ok(true),
+            Err(SaveStop::Error(error)) => Err(error),
+            Err(SaveStop::RenewedLate) => {
+                // When the resource has already failed, its message is about the call that met the
+                // late renewal first, and says what was sent: this save only found the lock lost
+                // again, and says nothing of its own.
+                if !work.failed {
+                    let message = match created {
+                        Some(call) => self.renewed_late_after_create(call),
+                        None => self.lost_message(),
+                    };
+                    fail(result, work, message);
+                }
+                work.stopped = true;
+                Ok(false)
+            }
+        }
+    }
+
+    /// What a run says when a renewal landed late at the save of a create's answer: the create was
+    /// sent and answered, and the ID is in the answer but in no saved state. Each item created in
+    /// this run and not saved is listed with the command that adopts it, as for any failed save.
+    fn renewed_late_after_create(&self, call: &WriteCall) -> String {
+        format!(
+            "the lease ended while the lock was being renewed, after {} was sent and answered; another run may have planned in the gap{}. Run rollout plan.",
+            call.op,
+            self.orphans()
+        )
     }
 
     /// What to add to a save error: each item this run created that no saved state names, with
@@ -1379,6 +1537,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             },
         }
 
+        if work.stopped {
+            // The lock was lost to a renewal that landed late while this resource's state was
+            // being saved. The failure is recorded; nothing more is read, sent or saved for it.
+            result.outcome = Outcome::Failed;
+            return Ok(result);
+        }
+
         if let Some(id) = result.id.clone() {
             self.finish_files(definition, &mut result, &mut work);
             self.confirm(definition, &id, ctx, &mut result, &mut work)
@@ -1395,8 +1560,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             work.unbound = true;
             work.unsaved = true;
         }
-        if work.unsaved {
-            self.save().await?;
+        if work.unsaved && !self.save_resource(&mut result, &mut work, None).await? {
+            // The lock was lost at the save: what the resource's calls did is in its report, and
+            // the state they changed was not saved.
+            result.outcome = Outcome::Failed;
+            return Ok(result);
         }
 
         result.outcome = if work.failed {
@@ -1572,7 +1740,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 self.changed.insert(definition.kind.clone());
                 self.created.insert(rp.address.clone());
                 work.created = true;
-                self.save().await?;
+                self.save_resource(result, work, None).await?;
             } else {
                 result.id = before;
             }
@@ -1665,7 +1833,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         result.id = Some(new_id.clone());
         work.created = true;
         work.made += 1;
-        self.save().await?;
+        if !self.save_resource(result, work, Some(&call)).await? {
+            // The lock was lost at the save. The create was made and answered, and its ID is in
+            // the message, not in any saved state: nothing more of the resource is done.
+            return Ok(());
+        }
 
         // The follow-up call, if the target has one. The resource is recorded already; when the
         // follow-up does not complete, the properties are not counted as written.
@@ -1714,6 +1886,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         self.create(definition, rp, ctx, result, work).await?;
         if !work.created {
             // Nothing was made, so the old binding and the old item stand.
+            return Ok(());
+        }
+        if work.stopped {
+            // The new item was made, and the lock was lost before its ID was saved: the item is
+            // not recorded, so nothing is said of its replacing the old one, which stands.
             return Ok(());
         }
         let new_id = result.id.clone().unwrap_or_default();
@@ -2073,6 +2250,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     }
 
     async fn write_order_outcome(&mut self, order: &OrderPlan) -> OrderOutcome {
+        // An order is not a resource, and none is in hand: what a lost lock says of the order's
+        // call is about that call.
+        self.take_in_hand("");
         let input = self.input;
         let Some(definition) = input.definitions.iter().find(|d| d.kind == order.kind) else {
             return OrderOutcome::Failed(format!("no definition for the kind `{}`", order.kind));
@@ -2204,7 +2384,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             );
         }
         if !self.keep_lock().await {
-            return Sent::Failed(self.lost_message().to_owned(), None, Fate::NotSent);
+            return Sent::Failed(self.lost_message(), None, Fate::NotSent);
         }
         if self.out_of_time {
             return Sent::Failed(OUT_OF_TIME.to_owned(), None, Fate::NotSent);
@@ -2217,15 +2397,20 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         // other plan made from the version before it is refused, however far this run gets. A
         // run that sends no write saves nothing.
         if !self.moved
-            && let Err(error) = self.save().await
+            && let Err(stop) = self.save().await
         {
-            return Sent::Failed(error.to_string(), None, Fate::NotSent);
+            let message = match stop {
+                // Nothing has been sent yet: this is the first write of the run.
+                SaveStop::RenewedLate => self.lost_message(),
+                SaveStop::Error(error) => error.to_string(),
+            };
+            return Sent::Failed(message, None, Fate::NotSent);
         }
         // Every write is held to the lease down to the request: see `dispatch_by`.
         let held = match self.dispatch_by() {
             Dispatch::Go(held) => held,
             Dispatch::Lost => {
-                return Sent::Failed(self.lost_message().to_owned(), None, Fate::NotSent);
+                return Sent::Failed(self.lost_message(), None, Fate::NotSent);
             }
             Dispatch::TooShort => {
                 return Sent::Failed(OUT_OF_TIME.to_owned(), None, Fate::NotSent);
@@ -2304,7 +2489,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 let reason = if self.too_late() {
                     self.lost_message()
                 } else {
-                    OUT_OF_TIME
+                    OUT_OF_TIME.to_owned()
                 };
                 Sent::Failed(format!("{error}. {reason}"), None, fate)
             }
@@ -2363,7 +2548,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     call.op, wait.operation
                 ));
             };
-            finished = self.poll(wait, &named).await?;
+            finished = self.poll(call, wait, &named).await?;
             operation = Some(named);
         }
         let reason = match (&wait.failed, &finished.json) {
@@ -2398,8 +2583,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
     /// Ask the wait's operation until it is done: after 1 second, then 2, 4, 8, then every 15,
     /// sleeping through the client's clock, for at most five minutes of waiting in all. A progress
-    /// call that fails in a way that could pass (429, 5xx, no answer) is asked again.
-    async fn poll(&mut self, wait: &WaitCall, operation: &str) -> Result<CallOutcome, String> {
+    /// call that fails in a way that could pass (429, 5xx, no answer) is asked again. `call` is the
+    /// write that started the operation: it was sent, so a lock lost while waiting is said so of it.
+    async fn poll(
+        &mut self,
+        call: &WriteCall,
+        wait: &WaitCall,
+        operation: &str,
+    ) -> Result<CallOutcome, String> {
         let mut waited: u64 = 0;
         let mut step = 0;
         loop {
@@ -2411,7 +2602,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 ));
             }
             if !self.keep_lock().await {
-                return Err(self.lost_message().to_owned());
+                return Err(self.lost_while_waiting(call, operation));
             }
             if self.out_of_time {
                 return Err(OUT_OF_TIME.to_owned());
@@ -2419,7 +2610,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             // A progress call is a request like the others: held to the lease.
             let held = match self.dispatch_by() {
                 Dispatch::Go(held) => held,
-                Dispatch::Lost => return Err(self.lost_message().to_owned()),
+                Dispatch::Lost => return Err(self.lost_message()),
                 Dispatch::TooShort => return Err(OUT_OF_TIME.to_owned()),
             };
             self.client.sleep(Duration::from_secs(delay)).await;
@@ -2441,7 +2632,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     let reason = if self.too_late() {
                         self.lost_message()
                     } else {
-                        OUT_OF_TIME
+                        OUT_OF_TIME.to_owned()
                     };
                     return Err(format!(
                         "waiting for operation {operation} failed: {error}. {reason}"

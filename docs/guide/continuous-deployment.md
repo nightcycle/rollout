@@ -146,9 +146,9 @@ rollout plan --env staging --detailed-exitcode
 
 | Exit code | Meaning |
 |---|---|
-| 0 | The completed plan has no changes. It may still contain skipped properties. |
+| 0 | The completed plan has no changes and no create waiting to be settled. It may still contain skipped properties. |
 | 1 | The command failed, for example because the project or state could not be loaded. |
-| 2 | The completed plan has changes. Nothing else exits 2. |
+| 2 | The completed plan has changes, or holds back a create that an earlier run started and never recorded, which a person has to settle (see "Locks and interrupted runs" below). Nothing else exits 2. |
 | 64 | The command was used wrongly: an unknown flag, a missing value, or a bad argument. Nothing ran. A job that mistypes a flag cannot mistake this for a plan with changes. |
 
 Without the detailed flag, a completed plan exits 0 whether it has changes or not. Save standard output as the plan and standard error as its diagnostics, and upload both as CI artifacts for reviewers. The example below also prints both in the job log. If another program needs the report, JSON is available:
@@ -167,7 +167,7 @@ The report is for review, not an input to a later apply. The deploy command make
 rollout apply --env staging --yes
 ```
 
-Apply prints a plan and carries out that plan. Use `--yes`. When changes exist and standard input is not a terminal, as in CI, apply without `--yes` does not wait for an answer and never approves by itself: it prints the plan, then `Not applying: there is no terminal to ask. Run again with --yes to apply this plan without asking.`, makes no write and exits 1. Only at a terminal does it ask, and then anything other than lower-case `yes` prints `Cancelled. Nothing was changed.` and exits 1. With no changes it exits 0 without asking.
+Apply prints a plan and carries out that plan. Use `--yes`. When changes exist and standard input is not a terminal, as in CI, apply without `--yes` does not wait for an answer and never approves by itself: it prints the plan, then `Not applying: there is no terminal to ask. Run again with --yes to apply this plan without asking.`, makes no write and exits 1. Only at a terminal does it ask, and then anything other than lower-case `yes` prints `Cancelled. Nothing was changed.` and exits 1. With no changes it exits 0 without asking, unless the plan holds back a create that an earlier run started and never recorded: then it prints the plan and `1 create(s) started by an earlier run need settling: see above.`, asks nothing, writes nothing, and exits 1.
 
 A successful property update ends like this:
 
@@ -177,7 +177,7 @@ experience: updated
 Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.
 ```
 
-Exit 0 means no resource or order write was reported as failed. Skips and `unconfirmed` values still allow exit 0; read them before declaring a deployment complete. Exit 1 covers a failed resource or order write, setup or state errors, a held lock, declined confirmation, and no terminal to ask when `--yes` is missing. Usage errors exit 64; requesting JSON without `--yes` also exits 64. To keep a machine-readable report, use both flags:
+Exit 0 means no resource or order write was reported as failed, and no create is waiting to be settled. Skips and `unconfirmed` values still allow exit 0; read them before declaring a deployment complete. Exit 1 covers a failed resource or order write, a create that an earlier run started and never recorded (the run does the rest of its plan first, and its last line is `N create(s) started by an earlier run need settling: see above.`; with `--json` that line is on standard error), setup or state errors, a held lock, declined confirmation, and no terminal to ask when `--yes` is missing. Usage errors exit 64; requesting JSON without `--yes` also exits 64. To keep a machine-readable report, use both flags:
 
 ```
 rollout apply --env staging --yes --json
@@ -198,7 +198,7 @@ Some changes may have been made before this error. Run rollout plan to see where
 
 Once the lock has run out, and until a minute after, the message says when it can be taken over: `(owner other-run, expired at 2027-01-15T08:10:00Z; it can be taken over at 2027-01-15T08:11:00Z)`.
 
-The lock lasts ten minutes, and apply renews it as it runs: when less than half of it remains, before each resource and before each wait for an operation. A renewal replaces the lock in one step, so there is never a moment with no lock for another run to take. The lease is counted on the monotonic clock and on the wall clock, and it ends when either says so, so a run whose machine was suspended past the lease does not wake up and write. A run that finds its lock gone or taken by someone else stops before its next write, leaves that lock alone, and reports that another run may be writing. A renewal is held to the lease it renews: rollout does not send it, or retry it, after that lease ends. If a renewal that was sent comes back after the old lease had ended (a slow answer, a rate limit), another run may have read the lock in the gap, seen it expired, and planned. The run then stops, sends nothing more, releases the lock record it had just renewed, and says `the lease ended while the lock was being renewed; another run may have planned in the gap. Nothing was sent. Run rollout plan.` Keep CI concurrency control as well, including for long jobs; the example does not cancel a running deploy when a newer push arrives.
+The lock lasts ten minutes, and apply renews it as it runs: when less than half of it remains, before each resource and before each wait for an operation. A renewal replaces the lock in one step, so there is never a moment with no lock for another run to take. The lease is counted on the monotonic clock and on the wall clock, and it ends when either says so, so a run whose machine was suspended past the lease does not wake up and write. A run that finds its lock gone or taken by someone else stops before its next write, leaves that lock alone, and reports that another run may be writing. A renewal is held to the lease it renews: rollout does not send it, or retry it, after that lease ends. If a renewal that was sent comes back after the old lease had ended (a slow answer, a rate limit), another run may have read the lock in the gap, seen it expired, and planned. The run then stops, sends nothing more, releases the lock record it had just renewed, and says what is true of the resource it was on: `the lease ended while the lock was being renewed; another run may have planned in the gap. Nothing was sent. Run rollout plan.` when nothing of that resource had been sent; and when something had, what: an upload or other create whose operation was being waited for says `after POST apis/assets/v1/assets was sent; whether it was carried out is not known, operation <id>`, and how to settle it (look on Roblox, then `rollout state bind <address> <id>` if the item is there, or `rollout state unbind <address>` if it is not), and a create whose answer came but whose ID could not be saved says the ID and the command that adopts it. A create that was started stays pending, so the next plan holds it back and `rollout apply` ends in failure until it is settled (below). The report of the run is kept either way. Keep CI concurrency control as well, including for long jobs; the example does not cancel a running deploy when a newer push arrives.
 
 The lock cannot recall a request Roblox has already been sent, and Roblox may act on one after rollout gave it up. rollout sends nothing that the lease could not outlast (a write goes out only while more than one request's time limit, 60 seconds, remains), and it does not trust a call that comes back after the lease ended, but a run whose lease has expired can still have a request in flight. So run one rollout job at a time for an environment, with your CI system's own concurrency control (the `concurrency` group in the workflow below). The lock is the backstop, not the scheduler.
 
@@ -225,7 +225,7 @@ rollout plan --env staging
 rollout apply --env staging --yes
 ```
 
-The new plan reads current values and the saved bindings. If it offers to create an item that already exists, repair state first, as below.
+The new plan reads current values and the saved bindings. If it offers to create an item that already exists, repair state first, as below. A create that was started and never recorded is not offered again: the plan skips it, says `a previous run started creating <address> and did not record the outcome`, and tells you to look on Roblox and run `rollout state bind <address> <id>` or `rollout state unbind <address>`. Until you do, every `rollout apply` for that environment exits 1 with the last line `N create(s) started by an earlier run need settling: see above.`, so a deploy job does not stay green over it, and `rollout plan --detailed-exitcode` exits 2.
 
 ## A nightly check
 
@@ -313,7 +313,7 @@ jobs:
           cat "$RUNNER_TEMP/rollout-plan-errors.txt" >&2
           case "$status" in
             0|2)
-              # Exit 2 means only that the plan has changes; a usage error exits 64.
+              # Exit 2 means the plan has changes, or holds back a create an earlier run started; a usage error exits 64.
               grep -q '^rollout plan: staging (universe ' "$RUNNER_TEMP/rollout-plan.txt"
               grep -q '^Plan: ' "$RUNNER_TEMP/rollout-plan.txt"
               ;;

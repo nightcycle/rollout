@@ -1246,6 +1246,43 @@ fn plan_create<T: Transport, C: Clock>(
     })
 }
 
+/// The `name` of the skip that concerns the creation of a whole resource, not one property.
+const CREATE_SKIP: &str = "(create)";
+
+/// How the reason begins that a plan gives for holding back a create whose address is pending: a
+/// previous run started it and never recorded the outcome. One text, made in
+/// [`hold_for_pending`] and found again by [`ResourcePlan::is_held_for_pending_create`].
+const PENDING_HOLD: &str = "a previous run started creating ";
+
+impl ResourcePlan {
+    /// Whether the plan holds this resource back because a previous run started creating it and
+    /// never recorded the outcome: it may exist on Roblox, and a person must settle it
+    /// (`rollout state bind` or `unbind`) before anything is created for the address. Such a
+    /// resource has no change, and it is not settled either.
+    pub fn is_held_for_pending_create(&self) -> bool {
+        self.action == Action::None
+            && self
+                .skipped
+                .iter()
+                .any(|skip| skip.name == CREATE_SKIP && skip.reason.starts_with(PENDING_HOLD))
+    }
+}
+
+impl Plan {
+    /// The addresses of the resources the plan holds back because a previous run started creating
+    /// them and never recorded the outcome (see [`ResourcePlan::is_held_for_pending_create`]), in
+    /// plan order. A plan with any has no change to carry out for them, but a person has
+    /// something to settle, so `rollout apply` ends in failure and `rollout plan
+    /// --detailed-exitcode` says the plan has changes.
+    pub fn pending_creates(&self) -> Vec<&str> {
+        self.resources
+            .iter()
+            .filter(|resource| resource.is_held_for_pending_create())
+            .map(|resource| resource.address.as_str())
+            .collect()
+    }
+}
+
 /// What a plan says of a create or a replacement whose address has a pending create: a previous
 /// run started it and never recorded the outcome, so the item may exist. Not a change.
 fn hold_for_pending(state: &State, mut plan: ResourcePlan) -> ResourcePlan {
@@ -1266,9 +1303,9 @@ fn hold_for_pending(state: &State, mut plan: ResourcePlan) -> ResourcePlan {
         String::new()
     };
     plan.skipped.push(Skipped {
-        name: "(create)".to_owned(),
+        name: CREATE_SKIP.to_owned(),
         reason: format!(
-            "a previous run started creating {address} and did not record the outcome. If it exists on Roblox, adopt it with rollout state bind {address} <id>; if it does not, clear this with rollout state unbind {address}.{bound} An entry brought back by rollout state rollback may be old: rollout state show lists them.",
+            "{PENDING_HOLD}{address} and did not record the outcome. If it exists on Roblox, adopt it with rollout state bind {address} <id>; if it does not, clear this with rollout state unbind {address}.{bound} An entry brought back by rollout state rollback may be old: rollout state show lists them.",
             address = plan.address
         ),
     });

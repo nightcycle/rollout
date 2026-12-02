@@ -4912,10 +4912,12 @@ async fn a_create_waiting_for_its_operation_when_a_renewal_lands_late_stays_pend
     .await
     .unwrap();
     assert_eq!(report.resources[0].outcome, Outcome::Failed, "{report:?}");
+    // Round 10: the upload was sent and its operation was being waited for, so the message says
+    // that and names the operation, instead of "Nothing was sent".
     assert_eq!(
         report.resources[0].error.as_deref(),
         Some(
-            "the lease ended while the lock was being renewed; another run may have planned in the gap. Nothing was sent. Run rollout plan."
+            "the lease ended while the lock was being renewed, after POST apis/assets/v1/assets was sent; whether it was carried out is not known, operation abc. It is kept as a create that was started: check on Roblox, then rollout state bind assets.model <id> if it is there, or rollout state unbind assets.model if it is not. Run rollout plan."
         ),
         "{report:?}"
     );

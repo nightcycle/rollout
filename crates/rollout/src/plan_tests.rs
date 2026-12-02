@@ -374,6 +374,37 @@ fn no_changes_prints_the_header_and_exits_zero() {
 }
 
 #[test]
+fn a_started_create_is_a_change_for_detailed_exitcode_and_nothing_else_does() {
+    // Round 10, fix 3. An earlier run started creating `passes.vip` and never recorded the outcome.
+    // The plan holds it back, so it has no change to apply; but it is not clean either, and a job
+    // that asks for a detailed exit code must not read it as clean. Without the flag the plan
+    // completes as it always did.
+    let project = Project::with_yml(&project_text("passes:\n  vip:\n    name: VIP\n"));
+    let mut state = State::new();
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime()
+        .block_on(FileStore::new(project.state_dir("production")).write(&state, None))
+        .unwrap();
+    let plain = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(plain.code, 0, "{}", plain.err);
+    assert!(
+        plain
+            .out
+            .contains("a previous run started creating passes.vip and did not record the outcome."),
+        "{}",
+        plain.out
+    );
+    assert!(plain.out.contains("Plan: no changes."), "{}", plain.out);
+    let detailed = project.plan(
+        &["--env", "production", "--detailed-exitcode"],
+        FakeTransport::new(),
+    );
+    assert_eq!(detailed.code, 2, "{}\n{}", detailed.out, detailed.err);
+    assert_eq!(detailed.out, plain.out);
+}
+
+#[test]
 fn full_plan_text_and_exit_codes() {
     let project = full_project();
     let result = project.plan(&["--env", "production"], full_transport());

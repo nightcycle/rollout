@@ -803,36 +803,95 @@ fn a_list_that_answers_with_the_first_page_again_is_reported_as_one_that_could_n
     );
 }
 
+/// What import says when its save of state is refused as stale after the check under the lock
+/// passed (a save that races past it), and `rollout.yml` was written: what was written, and what to
+/// check before running import again (round 10, fix 1).
+const SAVED_SINCE_YML_WRITTEN: &str = "another run saved the state for production after this import checked it, so state was not written. rollout.yml was written. Before running rollout import again, compare the labels import added to rollout.yml with the bindings in state (rollout state show --env production), and remove a label for an item that state binds under another label: the next plan would create that item again.";
+
+/// As above, when `rollout.yml` was not changed: there is nothing to check.
+const SAVED_SINCE_YML_UNTOUCHED: &str = "another run saved the state for production after this import checked it, so state was not written. rollout.yml was not changed. Run rollout import again.";
+
+/// A context for production in `dir`, as `import` builds it, with the version of the state it is
+/// taken to have read replaced by `read_at`.
+fn context_reading(
+    dir: &Dir,
+    router: &Router,
+    read_at: Option<&str>,
+) -> crate::context::Context<Router, FakeClock> {
+    let project = crate::context::read_project(&dir.0).unwrap().unwrap();
+    let environment = project.environment("production").unwrap().clone();
+    let mut err = Vec::new();
+    let mut context = runtime()
+        .block_on(crate::context::build_context(
+            &dir.0,
+            &project,
+            environment,
+            rollout_client::Credentials::from_lookup(lookup),
+            router.clone(),
+            FakeClock::new(),
+            &mut err,
+        ))
+        .unwrap();
+    context.state_version = read_at.map(str::to_owned);
+    context
+}
+
+fn an_empty_result() -> rollout_engine::ImportResult {
+    rollout_engine::ImportResult {
+        sections: serde_json::Map::new(),
+        bindings: Vec::new(),
+        files: Vec::new(),
+        skipped: Vec::new(),
+        warnings: Default::default(),
+    }
+}
+
 #[test]
 fn a_state_conflict_is_reported_and_says_what_was_written() {
-    let dir = Dir::local();
-    let router = scenario("100", "VIP");
-    // Another run writes state after this one has read it.
-    let state_dir = dir.state_dir("production");
-    router.on_first_request(move || {
-        let mut other = State::new();
-        other.bind("experience", "100");
-        other.stamp("another run", "2026-12-01T09:00:00Z");
-        std::fs::create_dir_all(&state_dir).unwrap();
-        std::fs::write(state_dir.join("state.json"), other.to_json_string()).unwrap();
-    });
-    let result = dir.import(&["--env", "production", "--universe", "100"], &router);
-    assert_eq!(result.code, 1);
-    assert!(
-        result.err.contains("another run changed the state")
-            && result.err.contains("run `rollout import` again"),
-        "{}",
-        result.err
-    );
-    assert!(
-        result.err.contains("rollout.yml was written") && result.err.contains("not written"),
-        "{}",
-        result.err
-    );
-    assert!(result.out.is_empty());
-    assert!(dir.yml().is_some());
-    // The other run's state is intact.
-    assert_eq!(dir.state("production").unwrap().written_by, "another run");
+    // A save that races past the check under the lock: the stored state moved after import read
+    // it, and again after the check. Nothing but the file can have been written, and the message
+    // says what was and what to look at, instead of only to run import again.
+    for (write_yml, expected) in [
+        (true, SAVED_SINCE_YML_WRITTEN),
+        (false, SAVED_SINCE_YML_UNTOUCHED),
+    ] {
+        // A comment, which writing the project back drops: it says whether the file was written.
+        let dir = Dir::with_yml(
+            "# dropped when the file is written again\nenvironments:\n  production:\n    universe: 100\nstate: local\n",
+        );
+        let router = scenario("100", "VIP");
+        // The stored state is at serial 2. Import is taken to have read it at serial 1.
+        let mut stored = State::new();
+        stored.bind("experience", "100");
+        stored.stamp("another run", "2026-12-01T09:00:00Z");
+        stored.stamp("another run", "2026-12-01T09:30:00Z");
+        runtime()
+            .block_on(dir.store().write(&stored, None))
+            .unwrap();
+        let mut context = context_reading(&dir, &router, Some("0000000001"));
+        let project = project_of(&dir);
+        let written = runtime().block_on(super::write_under_the_lock(
+            &mut context,
+            &project,
+            &dir.0,
+            &an_empty_result(),
+            write_yml,
+            "production",
+        ));
+        assert_eq!(written.unwrap_err(), expected, "write_yml: {write_yml}");
+        // The file is written when it was to be, and left alone when it was not.
+        let yml_after = dir.yml().unwrap();
+        assert_eq!(
+            yml_after.contains("# dropped when the file is written again"),
+            !write_yml,
+            "{yml_after}"
+        );
+        assert!(project_of(&dir).environment("production").is_some());
+        // The other run's state is intact.
+        let state = dir.state("production").unwrap();
+        assert_eq!(state.written_by, "another run");
+        assert_eq!(state.serial, 2);
+    }
 }
 
 // ---------------------------------------------------------- the lock
@@ -918,29 +977,6 @@ fn an_import_takes_the_lock_for_its_save_and_releases_it() {
     );
     ok(&quiet);
     assert_eq!(dir.lock(), None);
-}
-
-#[test]
-fn an_import_that_fails_to_save_its_state_releases_the_lock() {
-    let dir = Dir::local();
-    let router = scenario("100", "VIP");
-    // Another run saves state after this one has read it, without taking the lock.
-    let state_dir = dir.state_dir("production");
-    router.on_first_request(move || {
-        let mut other = State::new();
-        other.bind("experience", "100");
-        other.stamp("another run", "2026-12-01T09:00:00Z");
-        std::fs::create_dir_all(&state_dir).unwrap();
-        std::fs::write(state_dir.join("state.json"), other.to_json_string()).unwrap();
-    });
-    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
-    assert_eq!(result.code, 1);
-    assert!(
-        result.err.contains("another run changed the state"),
-        "{}",
-        result.err
-    );
-    assert_eq!(dir.lock(), None, "the lock was left held");
 }
 
 #[test]
@@ -1034,6 +1070,158 @@ fn a_lock_that_changed_after_the_import_looked_at_it_is_not_taken_over() {
     assert_eq!(dir.yml(), before);
     assert!(dir.state("production").is_none());
     assert_eq!(dir.lock().unwrap().expires_at, NOW - 200);
+}
+
+// ------------------------------------------- state that moved while import read Roblox
+
+/// What an import says when the state it read has been saved by someone else by the time it holds
+/// the lock (round 10, fix 1: the ninth review's finding 1).
+const STATE_MOVED: &str = "error: state for production changed while this import was reading Roblox (someone else saved it). Nothing was written; run rollout import again.";
+
+/// The ninth review's sequence. The project names a pass `premium`, which state does not bind yet.
+/// Import reads the state (none), sees the lock free and reads Roblox; while it reads, another
+/// job's apply creates the pass for `premium` (ID 555, "VIP Pass"), saves the binding and releases
+/// the lock. Import then takes the lock.
+struct Overlap {
+    dir: Dir,
+    router: Router,
+    /// The project file before the first import.
+    yml_before: String,
+    /// What the other job's apply saved: the first import's outcome follows from it.
+    other: State,
+    first: Outcome,
+}
+
+fn an_import_overlapped_by_an_apply() -> Overlap {
+    let dir = Dir::with_yml(
+        "environments:\n  production:\n    universe: 100\nstate: local\npasses:\n  premium:\n    name: VIP Pass\n    price: 499\n",
+    );
+    let router = scenario("100", "VIP Pass");
+    let mut other = State::new();
+    other.bind("passes.premium", "555");
+    other.stamp("the other job's apply", "2026-12-01T09:00:00Z");
+    let state_dir = dir.state_dir("production");
+    let saved = other.clone();
+    router.on_first_request(move || {
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::write(state_dir.join("state.json"), saved.to_json_string()).unwrap();
+    });
+    let yml_before = dir.yml().unwrap();
+    let first = dir.import_at(&["--env", "production"], &router, NOW);
+    Overlap {
+        dir,
+        router,
+        yml_before,
+        other,
+        first,
+    }
+}
+
+#[test]
+fn an_import_that_finds_the_state_moved_under_the_lock_stops_and_says_so() {
+    let overlap = an_import_overlapped_by_an_apply();
+    assert_eq!(overlap.first.code, 1, "{}", overlap.first.out);
+    assert_eq!(overlap.first.err.lines().last().unwrap(), STATE_MOVED);
+    // It stopped before it printed a report.
+    assert!(overlap.first.out.is_empty(), "{}", overlap.first.out);
+    // The lock it took is let go.
+    assert_eq!(overlap.dir.lock(), None, "the lock was left held");
+}
+
+#[test]
+fn an_import_that_finds_the_state_moved_under_the_lock_writes_neither_the_file_nor_the_state() {
+    let overlap = an_import_overlapped_by_an_apply();
+    // The project file is as it was, byte for byte: no label was added for pass 555.
+    assert_eq!(overlap.dir.yml().unwrap(), overlap.yml_before);
+    assert!(!overlap.dir.path("rollout.yml.tmp").exists());
+    // The state is what the other job saved: not written over, and not written beside.
+    let state = overlap.dir.state("production").unwrap();
+    assert_eq!(state, overlap.other);
+    assert_eq!(state.serial, 1);
+}
+
+#[test]
+fn an_import_that_stopped_for_moved_state_can_be_run_again_and_adds_no_second_label() {
+    // The error says to run import again. The second import reads the state the other job saved,
+    // binds `premium` to the pass it created, and adds no label of its own for it.
+    let overlap = an_import_overlapped_by_an_apply();
+    let second = overlap
+        .dir
+        .import_at(&["--env", "production"], &overlap.router, NOW);
+    ok(&second);
+    let project = project_of(&overlap.dir);
+    let passes: Vec<&String> = project.sections["passes"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(passes, ["premium"], "{}", overlap.dir.yml().unwrap());
+    let state = overlap.dir.state("production").unwrap();
+    assert_eq!(state.resource("passes.premium").unwrap().id, "555");
+    assert!(state.resource("passes.vipPass").is_none());
+    assert_eq!(overlap.dir.lock(), None);
+    // The plan after it creates nothing: there is one pass on Roblox and one label for it.
+    let plan = plan_text(&overlap.dir, "production", &overlap.router);
+    assert!(!plan.contains("(create)"), "{plan}");
+    assert!(plan.contains(NOTHING), "{plan}");
+}
+
+#[test]
+fn an_import_whose_state_has_not_moved_still_writes_the_file_and_the_state() {
+    // The check is a read. With the state where import found it, import writes what it always did.
+    let dir = Dir::local();
+    let mut earlier = State::new();
+    earlier.bind("experience", "100");
+    earlier.stamp("an earlier apply", "2026-12-01T08:00:00Z");
+    earlier.stamp("an earlier apply", "2026-12-01T08:30:00Z");
+    runtime()
+        .block_on(dir.store().write(&earlier, None))
+        .unwrap();
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production"], &router, NOW);
+    ok(&result);
+    assert!(
+        result
+            .err
+            .lines()
+            .all(|line| !line.contains("changed while")),
+        "{}",
+        result.err
+    );
+    let project = project_of(&dir);
+    assert!(
+        project.sections["passes"].get("vip").is_some(),
+        "{}",
+        dir.yml().unwrap()
+    );
+    let state = dir.state("production").unwrap();
+    assert_eq!(state.serial, 3);
+    assert_eq!(state.resource("passes.vip").unwrap().id, "555");
+    assert_eq!(state.resource("experience").unwrap().id, "100");
+    assert_eq!(dir.lock(), None);
+}
+
+#[test]
+fn an_import_that_cannot_read_the_state_to_check_it_writes_nothing() {
+    // The state is unreadable when import looks at it under the lock.
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let state_dir = dir.state_dir("production");
+    router.on_first_request(move || {
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::write(state_dir.join("state.json"), "this is not a state file").unwrap();
+    });
+    let before = dir.yml();
+    let result = dir.import_at(&["--env", "production"], &router, NOW);
+    assert_eq!(result.code, 1, "{}", result.out);
+    let message = result.err.lines().last().unwrap();
+    assert!(
+        message.starts_with("error: could not read the state to check it before writing: "),
+        "{message}"
+    );
+    assert!(message.ends_with(" Nothing was written."), "{message}");
+    assert_eq!(dir.yml(), before);
+    assert_eq!(dir.lock(), None, "the lock was left held");
 }
 
 // ---------------------------------------------------------- existing projects

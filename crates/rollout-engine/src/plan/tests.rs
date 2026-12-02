@@ -944,3 +944,45 @@ async fn an_invalid_later_section_is_reported_before_any_call() {
     }
     assert!(transport.requests().is_empty());
 }
+
+#[tokio::test]
+async fn a_plan_lists_the_resources_it_holds_back_for_a_create_an_earlier_run_started() {
+    // Round 10, fix 3. `vip` has a pending create in state: the plan holds it back, and says so in
+    // a way a caller can ask about. `plus` is an ordinary create, and `bare` is a create skipped
+    // for another reason (the project does not set what Roblox requires): neither is held back
+    // for a started create, and neither is listed.
+    let (client, _transport) = client();
+    let mut state = State::new();
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    let planned = run(
+        &client,
+        &["pass"],
+        json!({"passes": {"vip": {"name": "VIP"}, "plus": {"name": "Plus"}, "bare": {}}}),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(planned.pending_creates(), ["passes.vip"]);
+    let vip = find(&planned, "passes.vip");
+    assert_eq!(vip.action, Action::None);
+    assert!(vip.is_held_for_pending_create());
+    let plus = find(&planned, "passes.plus");
+    assert_eq!(plus.action, Action::Create);
+    assert!(!plus.is_held_for_pending_create());
+    let bare = find(&planned, "passes.bare");
+    assert!(!bare.skipped.is_empty(), "{bare:?}");
+    assert!(!bare.is_held_for_pending_create(), "{bare:?}");
+    // Holding a create back is not a change: the plan's own answer to `has_changes` is the
+    // creation of `plus` alone.
+    assert!(planned.has_changes());
+    let held_only = run(
+        &client,
+        &["pass"],
+        json!({"passes": {"vip": {"name": "VIP"}}}),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert!(!held_only.has_changes());
+    assert_eq!(held_only.pending_creates(), ["passes.vip"]);
+}

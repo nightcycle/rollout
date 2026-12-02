@@ -98,7 +98,7 @@ async fn run_inner<T: Transport, C: Clock>(
     // lock before it reads Roblox, as `rollout apply` does, and stops if another run holds it. An
     // apply that is running would find its next save of state refused once import had saved. The
     // state was read above, so a run that saves state after this sees its lock here, or has moved
-    // the state, which import's save then refuses.
+    // the state, which import finds when it holds the lock (below) and refuses to write over.
     let seen = see_lock(&context.client, &context.store).await;
     let name = context.environment.name.clone();
     match &seen {
@@ -209,16 +209,24 @@ async fn run_inner<T: Transport, C: Clock>(
         });
     }
 
-    // Both writes are made under the lock, and the lock is released whichever way they end.
-    let written = write_under_the_lock(
-        &mut context,
-        &project,
-        &args.project,
-        &result,
-        write_yml,
-        &name,
-    )
-    .await;
+    // The state is looked at again, under the lock and before anything is written: what import
+    // read of Roblox, and the labels it chose, were made from the state as it was read at the
+    // start, and another job's apply may have saved it since. Then both writes are made, and the
+    // lock is released whichever way it all ends.
+    let written = match check_state_unmoved(&context, &name).await {
+        Ok(()) => {
+            write_under_the_lock(
+                &mut context,
+                &project,
+                &args.project,
+                &result,
+                write_yml,
+                &name,
+            )
+            .await
+        }
+        Err(message) => Err(message),
+    };
     match release_lock(&context.store, &owner).await {
         Ok(true) => {}
         Ok(false) => {
@@ -251,9 +259,59 @@ async fn run_inner<T: Transport, C: Clock>(
     Ok(())
 }
 
-/// Write `rollout.yml` when it changes, and save the state, under the lock the caller holds. The
-/// save is conditional on the version of the state that was read, so a save that was made since is
-/// not overwritten.
+/// What import says when the stored state is not the version it read at the start. Nothing has
+/// been written: this is said before the first write.
+fn state_moved_message(name: &str) -> String {
+    format!(
+        "state for {name} changed while this import was reading Roblox (someone else saved it). Nothing was written; run rollout import again."
+    )
+}
+
+/// What import says when its save of the state is refused as stale although the check under the lock
+/// found the state as it was read: another writer got in between the two. `rollout.yml` may have
+/// been written by then, and then it holds labels that state does not bind. Import's labels were
+/// chosen from the state as it was read, so one of them can be for an item that the other writer's
+/// state binds under another label, and the next plan would create that item a second time. Saying
+/// "run import again" and no more would leave that to be found out.
+fn saved_since_message(name: &str, yml_written: bool) -> String {
+    let cause = format!(
+        "another run saved the state for {name} after this import checked it, so state was not written."
+    );
+    if yml_written {
+        format!(
+            "{cause} rollout.yml was written. Before running rollout import again, compare the labels import added to rollout.yml with the bindings in state (rollout state show --env {name}), and remove a label for an item that state binds under another label: the next plan would create that item again."
+        )
+    } else {
+        format!("{cause} rollout.yml was not changed. Run rollout import again.")
+    }
+}
+
+/// Checks, under the lock and before anything is written, that the stored state is still the
+/// version import read at the start (or still absent, if it read none), as `apply` does before it
+/// sends anything. If it is not, another job saved it while import was reading Roblox, and what
+/// import is about to write was made without that save: the error says nothing was written.
+async fn check_state_unmoved<T: Transport, C: Clock>(
+    context: &crate::context::Context<T, C>,
+    name: &str,
+) -> Result<(), String> {
+    match context.store.read().await {
+        Ok(stored) => {
+            let found = stored.as_ref().map(|versioned| versioned.version.as_str());
+            if found == context.state_version.as_deref() {
+                Ok(())
+            } else {
+                Err(state_moved_message(name))
+            }
+        }
+        Err(error) => Err(format!(
+            "could not read the state to check it before writing: {error}. Nothing was written."
+        )),
+    }
+}
+
+/// Write `rollout.yml` when it changes, and save the state, under the lock the caller holds, after
+/// it has checked that the state has not moved ([`check_state_unmoved`]). The save is conditional
+/// on the version of the state that was read, so a save that was made since is not overwritten.
 async fn write_under_the_lock<T: Transport, C: Clock>(
     context: &mut crate::context::Context<T, C>,
     project: &Project,
@@ -279,10 +337,8 @@ async fn write_under_the_lock<T: Transport, C: Clock>(
         .await;
     if let Err(error) = written {
         let cause = match error {
-            StoreError::Conflict { .. } => {
-                "another run changed the state while import was working; run `rollout import` again"
-                    .to_owned()
-            }
+            // The check under the lock found the state as it was read, and it has been saved since.
+            StoreError::Conflict { .. } => return Err(saved_since_message(name, write_yml)),
             other => format!("cannot write state: {other}"),
         };
         let yml = if write_yml {

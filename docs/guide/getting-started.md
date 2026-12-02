@@ -236,9 +236,9 @@ A create is also skipped when it would lack a field Roblox requires. The reason 
 
 Warnings print on standard error after the plan, one per line, starting `warning: `. They name the resource, the field and what was found. When there are warnings, the plan ends with a hint to run `rollout patch new`.
 
-Useful flags: `--env <name>` chooses the environment, `--json` prints the plan as JSON on standard output, and `--detailed-exitcode` makes the exit code 2 when the plan has changes (the default is 0). `--project <dir>` points at a project folder other than the current one.
+Useful flags: `--env <name>` chooses the environment, `--json` prints the plan as JSON on standard output, and `--detailed-exitcode` makes the exit code 2 when the plan has changes, or when it holds back a create that an earlier run started and never recorded (see [State](state.md#rollout-state-bind-and-rollout-state-unbind); the default is 0). `--project <dir>` points at a project folder other than the current one.
 
-Exit 2 means only that `plan --detailed-exitcode` found changes. A command used wrongly, such as an unknown flag or a missing argument, exits 64. A command that runs and fails exits 1.
+Exit 2 means only that `plan --detailed-exitcode` found changes, or a create an earlier run started that is still to be settled. A command used wrongly, such as an unknown flag or a missing argument, exits 64. A command that runs and fails exits 1.
 
 A mistake in your file, such as a misspelled property, stops the plan before it reads the managed resources. State is kept in a data store by default, so it may already have been read from Roblox:
 
@@ -287,7 +287,7 @@ Each resource that changed gets a line with its outcome: `created` or `replaced`
 - `skipped:` marks something rollout chose not to do, with the reason.
 - `error:` gives the reason for a failure.
 
-An order write gets its own line, such as `thumbnails: order written` or `thumbnails: order failed`; the source-language thumbnail order write was refused live on 2026-12-01. The completed apply exits 1 if any resource or order write failed and 0 otherwise. Skipped and unconfirmed items do not make it 1.
+An order write gets its own line, such as `thumbnails: order written` or `thumbnails: order failed`; the source-language thumbnail order write was refused live on 2026-12-01. The completed apply exits 1 if any resource or order write failed, or if the plan held back a create that an earlier run started and never recorded (a lost lock or a killed run leaves one; see [State](state.md#rollout-state-bind-and-rollout-state-unbind)), and 0 otherwise. In that second case the report ends with the line `N create(s) started by an earlier run need settling: see above.`, where `N` is how many addresses wait, and a plan with nothing else in it prints that line and exits 1 as well. Other skips and unconfirmed items do not make it 1.
 
 Before sending each write, apply checks the built body for required fields, including fields inside a JSON value. A call that lacks one is not sent and the resource fails, for example `not sent: Roblox requires filter/1/values`. A response with HTTP 200 can also be a failed write: when the definition names a failure field, rollout checks it. Translations use `failedOperations` for this.
 

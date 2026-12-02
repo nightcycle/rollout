@@ -188,11 +188,16 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         if args.json { err } else { out },
     );
     print_warnings(&planned.warnings, err);
+    // A create that an earlier run started and never recorded is held back by the plan: there is
+    // nothing to apply for it, and it is not settled. A job that ends green over it is a job
+    // nobody looks at, so a run that finds any ends in failure, whatever else it does.
+    let waiting = planned.pending_creates().len();
     if !planned.has_changes() {
         if args.json {
             print_json(plan_value, None, out);
         }
-        return 0;
+        say_creates_wait(waiting, if args.json { err } else { out });
+        return i32::from(waiting > 0);
     }
 
     if !args.yes && !input_is_terminal {
@@ -261,13 +266,15 @@ pub(crate) async fn run<T: Transport, C: Clock>(
                 print_report(&report, err);
                 print_warnings(&report.warnings, err);
                 print_summary(&report, err);
+                say_creates_wait(waiting, err);
                 print_json(plan_value, Some(&report), out);
             } else {
                 print_report(&report, out);
                 print_warnings(&report.warnings, err);
                 print_summary(&report, out);
+                say_creates_wait(waiting, out);
             }
-            i32::from(!report.succeeded())
+            i32::from(!report.succeeded() || waiting > 0)
         }
         Err(error) => {
             match &error {
@@ -299,6 +306,18 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             }
             1
         }
+    }
+}
+
+/// The last line of an apply that found `count` creates an earlier run started and never recorded
+/// (`Plan::pending_creates`): the plan above lists each with what to do about it. Nothing is said
+/// for none.
+fn say_creates_wait(count: usize, out: &mut dyn Write) {
+    if count > 0 {
+        let _ = writeln!(
+            out,
+            "{count} create(s) started by an earlier run need settling: see above."
+        );
     }
 }
 

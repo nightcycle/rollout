@@ -30,7 +30,7 @@ pub struct PlanArgs {
     /// Print JSON on stdout.
     #[arg(long)]
     json: bool,
-    /// Exit 2 when the plan has changes.
+    /// Exit 2 when the plan has changes, or a create an earlier run started is still unsettled.
     #[arg(long)]
     detailed_exitcode: bool,
     /// Send a sealed value again, as <section>.<label>.<property>, such as secrets.DISCORD.value.
@@ -164,7 +164,9 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             "If Roblox renamed a field, rollout patch new writes a patch for it."
         );
     }
-    if args.detailed_exitcode && plan.has_changes() {
+    // A create that an earlier run started and never recorded is held back, so it is not a change
+    // to apply; but it is something to settle, and a plan that has it is not a clean one.
+    if args.detailed_exitcode && (plan.has_changes() || !plan.pending_creates().is_empty()) {
         2
     } else {
         0

@@ -116,7 +116,7 @@ Flags for `plan` and `apply`:
 | `--publish` | Apply | Includes changed place files as live versions. |
 | `--universe <id>` | Apply | Refuses a selected environment with a different universe ID. |
 | `--allow-purchases` | Apply | Permits creates marked as potentially costing Robux: badges and assets. Both definitions request a cost of zero. |
-| `--detailed-exitcode` | Plan | Exits 2 when the plan has changes. Exit 2 means nothing else: a command used wrongly (an unknown flag, a missing value, a bad argument) exits 64 for every command. |
+| `--detailed-exitcode` | Plan | Exits 2 when the plan has changes, or when a create an earlier run started is still unsettled. Exit 2 means nothing else: a command used wrongly (an unknown flag, a missing value, a bad argument) exits 64 for every command. |
 
 `--strict` is not built and is rejected as an unknown flag.
 

@@ -883,6 +883,9 @@ fn datastore_import_writes_only_remote_state_and_preserves_the_setting() {
     t.expect(Method::Get, "/lock");
     script_an_empty_experience(&t);
     t.acquire();
+    // Under the lock, and before anything is written, the state is read again to see that it has
+    // not moved (round 10, fix 1). There was none, and there still is none.
+    t.expect(Method::Get, "/state");
     t.expect(Method::Post, "?id=state");
     t.release();
     let result = run(&project, &["import", "--no-files"], &t);
@@ -937,8 +940,8 @@ fn datastore_import_reads_state_then_lock_and_stops_at_a_held_lock_before_readin
 #[test]
 fn datastore_import_that_fails_to_save_still_releases_the_lock() {
     // The order of the store's calls: state, lock (a look), Roblox, then the lock is taken, the
-    // save is refused (another writer that does not respect the lock got there first), and the lock
-    // is released all the same.
+    // state is read again and has not moved, the save is refused (another writer that does not
+    // respect the lock got there between the two), and the lock is released all the same.
     let project = remote_project("");
     let t = FakeDataStore::default();
     t.seed(&State::new());
@@ -946,6 +949,7 @@ fn datastore_import_that_fails_to_save_still_releases_the_lock() {
     t.expect(Method::Get, "/lock");
     script_an_empty_experience(&t);
     t.acquire();
+    t.expect(Method::Get, "/state");
     t.step(Method::Patch, &format!("{ROOT}/state"), Reply::Conflict);
     // After a conflict the backend asks for the version that is there now.
     t.expect(Method::Get, "/state");
@@ -957,11 +961,55 @@ fn datastore_import_that_fails_to_save_still_releases_the_lock() {
 {}",
         result.out, result.err
     );
+    // The check under the lock passed and the save was refused all the same, so the file was
+    // written and the state was not: the message says so, and what to check (round 10, fix 1).
     assert!(
-        result.err.contains("another run changed the state"),
+        result.err.contains(SAVED_SINCE_YML_WRITTEN),
         "{}",
         result.err
     );
+    assert!(t.0.lock().unwrap().lock.is_none(), "the lock was left held");
+    t.done();
+}
+
+/// What import says when its save is refused as stale after the check under the lock passed, and
+/// `rollout.yml` was written. The same words as in `import_tests.rs`: one wording, pinned twice.
+const SAVED_SINCE_YML_WRITTEN: &str = "another run saved the state for production after this import checked it, so state was not written. rollout.yml was written. Before running rollout import again, compare the labels import added to rollout.yml with the bindings in state (rollout state show --env production), and remove a label for an item that state binds under another label: the next plan would create that item again.";
+
+#[test]
+fn datastore_import_stops_under_the_lock_when_the_state_moved_and_writes_nothing() {
+    // The order of the store's calls: state (read at version e1), lock (a look), Roblox, the lock
+    // is taken, and then the state is read again, under the lock. Someone saved it meanwhile
+    // (version e2), so import writes nothing and lets the lock go: no request for the state's
+    // creation or update is in the script, so one would fail the test.
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    t.seed(&State::new());
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    script_an_empty_experience(&t);
+    t.acquire();
+    t.json(
+        Method::Get,
+        &format!("{ROOT}/state"),
+        200,
+        json!({"etag": "e2", "value": sample(2).to_value()}),
+    );
+    t.release();
+    let before = std::fs::read_to_string(project.0.join("rollout.yml")).unwrap();
+    let result = run(&project, &["import", "--no-files"], &t);
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    assert_eq!(
+        result.err.lines().last().unwrap(),
+        "error: state for production changed while this import was reading Roblox (someone else saved it). Nothing was written; run rollout import again."
+    );
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert_eq!(
+        std::fs::read_to_string(project.0.join("rollout.yml")).unwrap(),
+        before
+    );
+    // The data store's state is what was seeded; the lock is let go.
+    assert_eq!(t.state().unwrap().serial, 0);
     assert!(t.0.lock().unwrap().lock.is_none(), "the lock was left held");
     t.done();
 }
@@ -1837,6 +1885,7 @@ fn a_first_import_into_an_empty_folder_makes_a_project_that_says_nothing_of_stat
     t.expect(Method::Get, "/lock");
     script_an_empty_experience(&t);
     t.acquire();
+    t.expect(Method::Get, "/state");
     t.expect(Method::Post, "?id=state");
     t.release();
     // The key alone, as the other import tests here have it: what only a cookie reads is skipped.
@@ -1874,6 +1923,7 @@ fn an_import_that_writes_the_file_again_keeps_the_state_setting_it_found() {
         script_an_empty_experience(&t);
         if setting == "datastore" {
             t.acquire();
+            t.expect(Method::Get, "/state");
             t.expect(Method::Post, "?id=state");
             t.release();
         }

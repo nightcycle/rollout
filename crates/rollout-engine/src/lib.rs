@@ -30,6 +30,8 @@ mod json_map_tests;
 #[cfg(test)]
 mod l10n_tests;
 #[cfg(test)]
+mod late_renewal_tests;
+#[cfg(test)]
 mod lease_tests;
 #[cfg(test)]
 mod list_failed_tests;
