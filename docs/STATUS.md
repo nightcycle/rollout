@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 18:03
+Last updated: 2026-12-01 18:07
 
 ## Progress
 
@@ -12,7 +12,7 @@ Each milestone's weight is its share of the estimated work, taken from the token
 |---|---|---|---|
 | M0 Scaffold | 1% | 100% | Workspace, lints, pinned spec, CI file, `.env.example`. |
 | M1 Spec and generic client | 9% | 100% | Five crates built and reviewed. The live check passed through the real binary. The forgiveness suite covers three response shapes. |
-| M2 Spec watcher | 5% | 88% | The diff, the report and pin commands, the hourly workflow, and classification by what rollout uses are committed and pushed. Pull request 1 brings the workflow to the default branch; the watcher runs once that is merged. |
+| M2 Spec watcher | 5% | 92% | The diff, the report and pin commands, the hourly workflow, and classification by what rollout uses are committed and pushed. **Its report was run by hand on a real change on 2026-12-01**: Roblox's document changed that morning, and the report classed it rightly (one operation added, thirteen text-only edits, nothing rollout uses affected). Left: the workflow itself running on GitHub, which needs pull request 1 merged and one repository setting changed. |
 | M3 State | 5% | 99% | The format, storage trait, lock logic, two local backends, the data store backend, and every `rollout state` command. **State kept in a data store ran live on 2026-12-01**: more than a hundred saves; applies started at once, of which exactly one won each time; a dead run's lock refused, cleared and taken over; a rollback, undone from the file it keeps. The local store uses an operating-system lock and writes its lock record whole. Left: making the data store the default. |
 | M4 Read-only resources | 15% | 100% | Definitions, reader, `plan` and `import`, in the engine and the binary. Live on the sandbox: import, then a plan with no changes. |
 | M5 Writes for the core resources | 15% | 95% | **Proven live on 2026-12-01**, through the real binary against the sandbox: experience settings through the key and the cookie, place settings, a place published, and a pass, a product and a badge each created, changed and removed. 55 properties are marked `verified`. Seven reviews; the seventh's five findings are in round 8. Left: round 8, and an eighth reading. |
@@ -66,7 +66,9 @@ The live results are in `docs/09-verification.md`.
 | Question | Blocks | Where |
 |---|---|---|
 | The ID of a plugin the test account owns | Step 21 | the same |
-| Merge pull request 1, `dev` into `main`, when its checks pass and the owner is content | The hourly watcher and the nightly check run only from the default branch, and each needs its repository secrets set | https://github.com/nightcycle/rollout/pull/1 |
+| Merge pull request 1, `dev` into `main`, when the owner is content. Its checks pass on Linux, macOS and Windows | The hourly watcher and the nightly check run only from the default branch | https://github.com/nightcycle/rollout/pull/1 |
+| After merging: in the repository's Settings, Actions, General, turn on "Allow GitHub Actions to create and approve pull requests" | The watcher's pull request that moves the pin when Roblox's document changes. Without it the watcher still opens its issue. Roblox's document already changed on 2026-12-01, so the first run will have something to report | "The watcher's report on a real change" in `docs/09-verification.md` |
+| After merging: add three repository secrets, `ROLLOUT_API_KEY`, `ROBLOSECURITY` and `ROLLOUT_TEST_UNIVERSE_ID`, if the nightly read-only check of the sandbox is wanted | The nightly live check, which skips itself without them. It only reads. The director has not put any credential on GitHub and will not without being asked | `.github/workflows/live.yml` |
 | How far should rollout manage data that changes while a game runs: data store entries, memory stores, bans, ad campaigns? | Those rows of M8. The survey's advice: explicit commands for seeding and one-off actions, not reconciliation on every apply. | open question 6, and the survey's "Suggested order" |
 | Does an identity-only read count as seamless? | Nothing now. Built to the recommendation: icons upload in `apply`; a place file is published only with `--publish`. Both ran live. | `docs/11-decisions.md`, open question 1 |
 | What happens to a removed pass, product or badge? | Nothing now. Built to the recommendation, and run live: a pass or product is taken off sale, a badge is disabled, and each is dropped from state. | open question 5 |

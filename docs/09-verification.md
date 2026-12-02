@@ -548,6 +548,19 @@ Between 17:28 and 17:29, with a binary built from `b32a5c5`.
 
 With this, a secret has been through its whole round trip against Roblox: created, listed, its domain changed, its value sent again, deleted.
 
+### The watcher's report on a real change, on 2026-12-01
+
+The hourly watcher cannot run until its workflow is on the default branch. At 18:06 its own steps were run by hand, from a clean copy of the commit: Roblox's API document had changed that morning (creator-docs `b7aed4d40c`, 2026-12-01 10:11 UTC, against the pinned `47ec857d6a`), so the newer copy was downloaded and `cargo xtask spec-report` was run on the two.
+
+| What it reported | Checked against a direct comparison of the two documents |
+|---|---|
+| Class `additive`; title `Spec desync: 1 added (creator-docs 47ec857 → b7aed4d)`; labels `spec-desync` and `opportunity` | |
+| One operation added: `GET apis/universe-performance-raqi/v1/events/logging/universe/{universeId}/log-details` | Right. Two models were added with it. |
+| None removed, none changed, 13 with text-only edits | Right. Seven operations of the homepage-thumbnail API changed in their descriptions only. Six ownership-transfer operations gained `tags` and `externalDocs`, which a cruder comparison would call structural; the watcher rightly does not. |
+| "No operation or field rollout uses is affected", and the contract check passed against the new document | Right: rollout uses none of the fourteen. |
+
+So for this change the watcher would open one issue and one pull request moving the pin. It has still not run on GitHub. Two settings of the repository, read at the same time, will matter when it does: the repository does not let Actions create pull requests (`can_approve_pull_request_reviews` is false), so the pin pull request would fail while the issue is opened; and no repository secrets are set, so the nightly live check will skip itself.
+
 ## Tests
 
 ### Unit tests
