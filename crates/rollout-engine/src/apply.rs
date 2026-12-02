@@ -67,6 +67,13 @@ const REMOVAL_NOT_CONFIRMED: &str =
     "the list could not be read in full, so the removal is not confirmed";
 const LOCK_LOST: &str =
     "the state lock was lost, so another run may be writing; apply stopped before its next write";
+/// What a run says when a renewal of its lock failed with an error, and not with the answer that the
+/// lock is not its own. A renewal is a conditional update that is sent again after a failure that may
+/// have been carried out; when the retries are spent, or the read that would tell cannot be made,
+/// nobody can say whether the lock was renewed ("A lock for the runs that write" in `docs/06`). That
+/// is no sign that another run holds it, so the run does not say so, and it releases the record at
+/// its end (which does nothing when the record is not its own).
+const RENEWAL_NOT_KNOWN: &str = "the state lock could not be renewed, and whether the renewal was made is not known, so apply stopped before its next write";
 /// What apply says of the calls a definition marks `even-if-unsaved`, which are sent when the save of
 /// a new item's ID failed: `Before it stopped, apply sent <this> of <address> (ID <id>): ...`.
 const CANNOT_WAIT_FOR_THE_SAVE: &str = "what the definition says cannot wait for the save";
@@ -83,6 +90,10 @@ const RENEWED_LATE: &str = "the lease ended while the lock was being renewed; an
 /// As [`RENEWED_LATE`], for a resource that an earlier call of this run had already written to,
 /// whose outcome is known and is in its report: only what comes after is not sent or saved.
 const RENEWED_LATE_AFTER_WRITES: &str = "the lease ended while the lock was being renewed; another run may have planned in the gap. Calls for this resource were sent before that, and what they wrote is listed with it; nothing more was sent or saved. Run rollout plan.";
+/// Why the calls that cannot wait for the save of a new item's ID were not sent, when a renewal of the
+/// lock landed late at that save: the lock is lost then, and a lost lock sends nothing.
+const RENEWED_LATE_NOTHING_MORE: &str =
+    "the lease ended while the lock was being renewed, so nothing more was sent";
 /// What a run says when a call ran out of the time its lease allowed, and the lease itself still
 /// holds: nothing more is sent to Roblox, but the state is still saved.
 const OUT_OF_TIME: &str = "the time allowed for the call ran out (the lock's lease is too near its end for another attempt), so apply stopped before its next write; the lock was not lost";
@@ -545,6 +556,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         expires_at: options.now.saturating_add(options.lock_seconds),
         lock_lost: false,
         renewed_late: false,
+        renewal_unknown: false,
         late_create_id: None,
         out_of_time: false,
         unknown_save: None,
@@ -566,6 +578,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         saves,
         lock_lost,
         renewed_late,
+        renewal_unknown,
         out_of_time,
         ..
     } = applier;
@@ -577,8 +590,9 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
 
     // A lock someone else holds is not this run's to release. A lock whose renewal landed late is
     // still this run's record, so it is released (as every release is, only if it is still the
-    // record this run wrote).
-    if lock_lost && !renewed_late {
+    // record this run wrote). So is one whose renewal cannot be confirmed: the record may be this
+    // run's own, renewed, and the release leaves it alone when it is not.
+    if lock_lost && !renewed_late && !renewal_unknown {
         warnings.push(lock_warning(
             "the lock was lost during the run; it was left as it is",
         ));
@@ -715,12 +729,79 @@ fn save_not_known(serial: u64, another_state_stored: bool) -> String {
     }
 }
 
+/// The values of `left` (what the create of a new item could not carry, and the project sets) that
+/// the definition marks to be sent even when the ID of the new item could not be saved.
+fn wanted_unsaved(definition: &Definition, left: &[(String, Value)]) -> Vec<(String, Value)> {
+    left.iter()
+        .filter(|(name, value)| goes_out_unsaved(definition, name, value))
+        .cloned()
+        .collect()
+}
+
+/// What a run says of the calls that cannot wait for the save of a new item's ID when one could not
+/// be sent, whatever the reason: `item` is the address and the ID, and `why` says why.
+fn could_not_send(item: &str, why: &str) -> String {
+    format!(
+        "Apply could not send {CANNOT_WAIT_FOR_THE_SAVE} of {item}: {}.",
+        why.trim_end_matches('.')
+    )
+}
+
+/// What a run says of the calls a definition marks `even-if-unsaved` when a renewal of its lock
+/// landed late at the save of a new item's ID (`left` is what the create could not carry). The lock is
+/// lost then, and a lost lock sends nothing, so none of them was sent: the sentence names them, in the
+/// words every other lost lock at this save uses ([`could_not_send`]). `None` when the definition has
+/// no call of the kind for the item, which then says what it said.
+fn unsent_after_a_late_renewal(
+    definition: &Definition,
+    address: &str,
+    id: &str,
+    left: &[(String, Value)],
+) -> Option<String> {
+    let wanted = wanted_unsaved(definition, left);
+    if wanted.is_empty() {
+        return None;
+    }
+    let names: Vec<String> = wanted
+        .iter()
+        .map(|(name, value)| format!("{name} {}", show_value(value, false)))
+        .collect();
+    Some(could_not_send(
+        &format!("{address} (ID {id})"),
+        &format!("{} ({RENEWED_LATE_NOTHING_MORE})", names.join(", ")),
+    ))
+}
+
+/// Whether a save of the state that failed may have been made all the same. An attempt of the
+/// request may have been carried out before it failed ([`StoreError::SaveUnknown`]), or it was
+/// carried out and answered with a body that cannot be read ([`StoreError::Corrupt`], which a data
+/// store says when the answer has no usable etag): the state stored may be the one that was sent, and
+/// the version this run holds is not the stored one. `rollout import` takes both for an outcome that
+/// is not known. A local folder says `Corrupt` too, for a write it refused before it made it: the run
+/// then stops as if it did not know, which is safe, and `rollout state show` says what is stored.
+fn save_outcome_not_known(error: &StoreError) -> bool {
+    matches!(
+        error,
+        StoreError::SaveUnknown { .. } | StoreError::Corrupt(_)
+    )
+}
+
 fn lock_warning(found: &str) -> Warning {
     Warning {
         context: "state lock".to_owned(),
         pointer: String::new(),
         expected: "the lock to be released".to_owned(),
         found: found.to_owned(),
+    }
+}
+
+/// What the store said when a renewal of the lock failed and nobody can say whether it was made.
+fn renewal_warning(error: &StoreError) -> Warning {
+    Warning {
+        context: "state lock".to_owned(),
+        pointer: String::new(),
+        expected: "the lock to be renewed".to_owned(),
+        found: format!("the renewal failed, and whether it was made is not known: {error}"),
     }
 }
 
@@ -897,12 +978,19 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     expires_at: u64,
     /// The lock is lost: the lease ran out by the clock, or a renewal found the lock gone or
     /// someone else's, or came back after the lease it asked for, or the lease it renewed, had
-    /// ended. Nothing more is written, to Roblox or to state.
+    /// ended, or failed so that nobody can say whether it was made. Nothing more is written, to
+    /// Roblox or to state.
     lock_lost: bool,
     /// The lock is lost because a renewal landed after the lease it renewed had ended. Unlike
     /// any other lost lock, the record in the store is then this run's own (the renewal replaced
     /// it), so the run releases it.
     renewed_late: bool,
+    /// The lock is lost because a renewal failed with an error: nobody can say whether it was made
+    /// ([`RENEWAL_NOT_KNOWN`]). The record in the store may be this run's own, renewed, and it holds
+    /// every other job off until it expires, so the run releases it at its end, as it does after a
+    /// renewal that landed late. At most one of this and `renewed_late` is set: the renewal that
+    /// first lost the lock sets it, and a lost lock is not renewed again.
+    renewal_unknown: bool,
     /// The ID a create's answer carried when the answer came back after the lease had ended: it is
     /// not trusted and not bound, but whoever adopts the item is told it, by the create's message.
     late_create_id: Option<String>,
@@ -910,7 +998,8 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     /// had not ended. Nothing more is sent to Roblox, but the lock is still held, so state is
     /// still saved and the lock released.
     out_of_time: bool,
-    /// A save of the state failed and may have been made all the same ([`StoreError::SaveUnknown`]):
+    /// A save of the state failed and may have been made all the same ([`StoreError::SaveUnknown`],
+    /// or an answer that cannot be read, [`save_outcome_not_known`]):
     /// the version this run holds may be stale by its own doing, so a second save would be refused
     /// and blamed on someone else. The run stops as it does for a lost lock: nothing more is begun,
     /// sent or saved, and the lock, which is still this run's, is released. What the resources it
@@ -935,8 +1024,8 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
 impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// Make sure the run still holds its lock, renewing it when less than half its length is left.
     /// False when the lock is lost: its time has run out by the clock, or a renewal found it gone
-    /// or someone else's, or came back after the lease it asked for had already run out. The run
-    /// must then write nothing more.
+    /// or someone else's, or came back after the lease it asked for had already run out, or failed
+    /// so that nobody can say whether it was made. The run must then write nothing more.
     ///
     /// A lease that has run out is not renewed: another run may have taken the lock and written,
     /// and nothing here can know it did not.
@@ -1009,8 +1098,20 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 self.lease_end = self.lease_end.max(end);
                 true
             }
-            Ok(false) | Err(_) => {
+            // The store says that the lock is not this run's: another run holds it, it was taken
+            // over, or it is gone.
+            Ok(false) => {
                 self.lock_lost = true;
+                false
+            }
+            // The renewal failed, and the store cannot say whether it was carried out: the update
+            // may have been made before it failed, and the read that would tell did not answer.
+            // That is not the answer that the lock is another run's. The run stops sending all the
+            // same, and says what is true: it does not know.
+            Err(error) => {
+                self.lock_lost = true;
+                self.renewal_unknown = true;
+                self.warnings.push(renewal_warning(&error));
                 false
             }
         }
@@ -1039,9 +1140,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// renewal that landed late has a message of its own, because the lease had ended while it was
     /// in flight, and the message says what is true of the resource in hand. "Nothing was sent"
     /// is said only when nothing of it was; when an earlier call of the resource was sent, that
-    /// call's outcome is known and is in the resource's report, and the message says so.
+    /// call's outcome is known and is in the resource's report, and the message says so. A renewal
+    /// that failed, so that nobody can say whether it was made, is no loss of the lock to another
+    /// run, and does not say so ([`RENEWAL_NOT_KNOWN`]).
     fn lost_message(&self) -> String {
-        if !self.renewed_late {
+        if self.renewal_unknown {
+            RENEWAL_NOT_KNOWN.to_owned()
+        } else if !self.renewed_late {
             LOCK_LOST.to_owned()
         } else if !self.hand_was_written_to() {
             RENEWED_LATE.to_owned()
@@ -1070,10 +1175,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
     /// What a run says when its lock is lost while it waits for the operation `operation` that the
     /// write `call` started: the write was sent, so a renewal that landed late cannot say that
-    /// nothing was. Any other loss of the lock says what it always said.
+    /// nothing was. Any other loss of the lock says what [`Applier::lost_message`] says.
     fn lost_while_waiting(&self, call: &WriteCall, operation: &str) -> String {
         if !self.renewed_late {
-            return LOCK_LOST.to_owned();
+            return self.lost_message();
         }
         // Only the call that makes a new item leaves a create to be settled by hand.
         let create = call.id_pointer.is_some().then_some(Making {
@@ -1475,14 +1580,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     self.orphans()
                 ),
             })),
-            // An attempt of the save may have been carried out although it failed. Nobody can say
-            // whether the state was saved, and the run goes no further.
-            Err(
-                other @ StoreError::SaveUnknown {
-                    another_state_stored,
-                    ..
-                },
-            ) => {
+            // An attempt of the save may have been carried out although it failed, or it was carried
+            // out and its answer cannot be read. Nobody can say whether the state was saved, and the
+            // run goes no further.
+            Err(other) if save_outcome_not_known(&other) => {
+                let another_state_stored = matches!(
+                    other,
+                    StoreError::SaveUnknown {
+                        another_state_stored: true,
+                        ..
+                    }
+                );
                 self.unknown_save = Some(SAVE_NOT_KNOWN_STOP.to_owned());
                 Err(SaveStop::Error(EngineError::State {
                     message: format!(
@@ -1570,11 +1678,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let EngineError::State { message } = error else {
             return error;
         };
-        let wanted: Vec<(String, Value)> = left
-            .iter()
-            .filter(|(name, value)| goes_out_unsaved(definition, name, value))
-            .cloned()
-            .collect();
+        let wanted = wanted_unsaved(definition, left);
         if wanted.is_empty() {
             return EngineError::State { message };
         }
@@ -1639,10 +1743,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             ));
         }
         if let Some(why) = &sent.error {
-            said.push(format!(
-                "Apply could not send {CANNOT_WAIT_FOR_THE_SAVE} of {item}: {}.",
-                why.trim_end_matches('.')
-            ));
+            said.push(could_not_send(&item, why));
         }
         if said.is_empty() {
             return EngineError::State { message };
@@ -2177,14 +2278,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         // label for it would make taking either out of the project remove what the other still
         // wants (`state bind` refuses it too). Roblox answers with such an item when a create it
         // has seen is sent again: a campaign's key gives back the campaign made the first time.
-        // Nothing is bound, and the entry stays, so that a person settles it.
+        // Nothing is bound, and the entry stays, so that a person settles it. The label leaves the
+        // project before the record is cleared, in both options, as `state bind`'s advice has it:
+        // with the record cleared and the label still there, an apply between the two commands
+        // creates it again.
         if let Some(other) = self.bound_elsewhere(&rp.address, &new_id) {
             self.unknown_outcome.insert(rp.address.clone());
             fail(
                 result,
                 work,
                 format!(
-                    "Roblox answered the create of {address} with the ID {new_id}, which {other} is bound to already: the item is already managed under {other}, so nothing was bound to {address}. The create stays recorded as started, so that nothing makes {address} again until it is settled: if {address} is a copy of {other}, take it out of rollout.yml and clear the record with rollout state unbind {address}; if it is the label the item should have, clear the record with rollout state unbind {address}, then move the binding with rollout state mv {other} {address}.",
+                    "Roblox answered the create of {address} with the ID {new_id}, which {other} is bound to already: the item is already managed under {other}, so nothing was bound to {address}. The create stays recorded as started, so that nothing makes {address} again until it is settled: if {address} is a copy of {other}, take it out of rollout.yml and clear the record with rollout state unbind {address}; if it is the label the item should have, take {address} out of rollout.yml first, clear the record with rollout state unbind {address}, run rollout state mv {other} {address}, and rename {other} to {address} in rollout.yml.",
                     address = rp.address
                 ),
             );
@@ -2208,8 +2312,18 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         match self.save_resource(result, work, Some(&call)).await {
             Ok(true) => {}
             // The lock was lost at the save. The create was made and answered, and its ID is in
-            // the message, not in any saved state: nothing more of the resource is done.
-            Ok(false) => return Ok(()),
+            // the message, not in any saved state: nothing more of the resource is done. A lost
+            // lock sends nothing, the calls that cannot wait for the save included, and the message
+            // says so, as it does for any other lost lock at this save.
+            Ok(false) => {
+                if let Some(said) =
+                    unsent_after_a_late_renewal(definition, &rp.address, &new_id, &left_values)
+                    && let Some(error) = result.error.take()
+                {
+                    result.error = Some(format!("{}. {said}", error.trim_end_matches('.')));
+                }
+                return Ok(());
+            }
             // The ID could not be saved, and the run holds it. It stops, but first it sends the
             // calls the definition says go out even then: a campaign cannot be created paused, and
             // the entry that holds the address would keep every later run from pausing it.

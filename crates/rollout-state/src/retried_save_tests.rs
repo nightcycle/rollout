@@ -379,6 +379,39 @@ async fn an_ordinary_save_is_one_request_and_says_nothing() {
     assert!(backend.take_notes().is_empty());
 }
 
+/// The fourteenth reading's `x5`. A save that was carried out and answered 200 with a body that
+/// cannot be read (no etag, an empty one, no object) is a corrupt-answer error, and not
+/// `SaveUnknown`: the store cannot tell the version the entry has now. It is what the answer to a
+/// save looks like when the save was made, so a caller that changed other things for the save must
+/// not take it for a save that was refused. Import does not; apply took it for one until round 17,
+/// and now stops as it does for a `SaveUnknown`.
+#[tokio::test]
+async fn a_save_carried_out_whose_answer_cannot_be_read_is_a_corrupt_answer() {
+    let state = the_state_sent(2);
+    for (label, answer) in [
+        ("no etag", json!({"value": state.to_value()})),
+        (
+            "an empty etag",
+            json!({"etag": "", "value": state.to_value()}),
+        ),
+        (
+            "an etag that is not text",
+            json!({"etag": 7, "value": state.to_value()}),
+        ),
+        ("no object", json!(["not an object"])),
+    ] {
+        let (backend, transport) = retrying_backend();
+        transport.push_json(200, answer);
+        let saved = backend.write(&state, Some("etag-1")).await;
+        assert!(
+            matches!(saved, Err(StoreError::Corrupt(_))),
+            "{label}: {saved:?}"
+        );
+        // It was answered, so it is not sent again.
+        assert_eq!(methods(&transport), [Method::Patch], "{label}");
+    }
+}
+
 #[tokio::test]
 async fn a_save_that_was_retried_and_then_went_through_says_nothing_either() {
     // 503 on the first attempt, which was not carried out; the retry is accepted. Nothing to say.

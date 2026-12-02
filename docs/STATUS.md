@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 08:48
+Last updated: 2026-12-02 09:30
 
 ## Progress
 
@@ -51,11 +51,10 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 17, the fourteenth reading's three small findings and one message: a renewal that cannot be confirmed releases the lock and is not called lost; a save answered unreadably is an outcome not known; a late renewal at a new ID's save says the pause was not sent | Claude Sonnet | M5 | 08:48 |
 
 ## Next
 
-1. Round 17: the fourteenth reading's three findings and one message, all small. Then no further reading of the engine unless a round changes what it sends.
+1. The rest of `docs/14`'s order, each of which needs the definition format extended first: thumbnails for other languages, place scoring assignments, localization table entries.
 2. The owner's call on a first release (M9), once pull request 2 is merged.
 2. The rest of `docs/14`'s order after the three rows now being built: place scoring assignments, thumbnails for other languages, localization table entries. Live checks stay on the sandbox (decision 32).
 3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
@@ -119,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-02 09:30 | Claude (director) | Round 17 committed after the gate (3,017 tests): the fourteenth reading's three findings and one message. Checked by the director against its diff, not by a fifteenth reading, since it changes what a run says and when it releases its own lock, not what it sends to Roblox. `docs/13` and a Proposed row in `docs/11` brought up to date with it. | Left, as the round 17 implementer reported: a plain lost lock at the save of a new ID does not name the pause it did not send (a late renewal now does); the `rollout state` commands print a save's unreadable answer as it comes, without the not-known advice; a release answered with another run's release marker counts as this run's. |
 | 2026-12-02 08:48 | Claude (director) | The fourteenth reading recorded (`docs/09`): round 16 sound; three small findings (a renewal that cannot be confirmed leaves the run's own lock behind; a save answered unreadably taken for not made; a late renewal's message silent about the pause). | **Before a production job is given `--allow-spending`**, one sandbox round trip of a campaign is needed (create, immediate pause, a cut while paused, a resume): it needs an ad account and the owner's go-ahead, which decision 32 defers. |
 | 2026-12-02 08:12 | Claude (director) | Round 16 committed after the gate (3,005 tests): the thirteenth reading's six findings, and a resume held while a budget cut, this run's or an earlier one's, is queued. New target key `even-if-unsaved`. The fourteenth reading started. | Not done: apply does not treat a save whose answer cannot be read (`StoreError::Corrupt`) as one whose outcome is not known; no note is printed when a lock renewal or release is found made. `rollout state mv` refuses a waiting address, so the advice for a waiting label clears the record before any move. |
 | 2026-12-02 07:00 | Claude (director) | The thirteenth reading recorded (`docs/09`): `plan` and `apply` fit, `import` fit for a person; six findings, none of which makes apply write wrongly or twice on its own. M5 done. | **Ad campaigns are not for a production job with `--allow-spending` yet**: nothing about them has run against Roblox (the owner keeps live checks to the sandbox, decision 32), a new one needs a start well ahead, and a started campaign create must be settled by binding its own label. The reading's repros are in `target/w-b/review/thirteenth/repros/` (untracked). |

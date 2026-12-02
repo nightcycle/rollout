@@ -436,6 +436,10 @@ async fn a_pause_that_roblox_refuses_is_said_and_the_run_still_stops() {
 /// The save that is the late renewal is a lost lock, and a lost lock sends nothing. The create takes
 /// 350 seconds of the 600 the lease lasts, so the renewal falls due at the save, and it takes 300
 /// seconds more: it lands after the lease it renews has ended.
+///
+/// Round 17 (the fourteenth reading's `x7`): the message says what became of the pause, as the
+/// message of a lost lock at the same save does (below), in the same words. This test used to assert
+/// that it said nothing of it (`!contains("apply sent")`, `!contains("could not send")`).
 #[tokio::test]
 async fn a_save_that_meets_a_late_renewal_sends_no_pause() {
     let ran = with_a_slow_create(RenewalGoes::Late).await;
@@ -455,11 +459,82 @@ async fn a_save_that_meets_a_late_renewal_sends_no_pause() {
         error.starts_with("the lease ended while the lock was being renewed"),
         "{error}"
     );
-    assert!(!error.contains("apply sent"), "{error}");
-    assert!(!error.contains("could not send"), "{error}");
+    // It says that the pause the project wanted was not sent, and why, in the words a lost lock at
+    // the same save uses, and it ends with them.
+    assert!(
+        error.ends_with(&format!(
+            "Run rollout plan. Apply could not send {CANNOT_WAIT} of adCampaigns.summer (ID 555): status paused (the lease ended while the lock was being renewed, so nothing more was sent)."
+        )),
+        "{error}"
+    );
+    assert!(
+        error.contains("adCampaigns.summer is ID 555 (rollout state bind adCampaigns.summer 555)"),
+        "{error}"
+    );
+    // The pause was not sent, so it is not said to have been.
+    assert!(!error.contains("Before it stopped, apply sent"), "{error}");
     // The entry stays and the ID is not bound.
     assert!(ran.ran.stored.is_pending("adCampaigns.summer"));
     assert!(ran.ran.stored.resource("adCampaigns.summer").is_none());
+    // The run released the record it had renewed: it is its own.
+    assert_eq!(ran.ran.lock, None);
+}
+
+/// A campaign the project wants running has no call that cannot wait for the save: a late renewal at
+/// the save of its ID says what it said, and nothing of a pause.
+#[tokio::test]
+async fn a_late_renewal_at_the_save_of_a_campaign_to_be_running_says_nothing_of_a_pause() {
+    let routes = RoutedTransport::new();
+    routes.set_request_limit(Duration::from_secs(60));
+    routes.route_json(Method::Post, CAMPAIGNS, 200, json!({"id": "555"}));
+    let clock = FakeClock::new();
+    clock.set_wall(1000);
+    let transport = SlowCreate {
+        inner: routes.clone(),
+        clock: clock.clone(),
+        slow: Arc::new(Mutex::new(VecDeque::from([350]))),
+    };
+    let client = Client::new(
+        Arc::new(rollout_spec::Spec::embedded().unwrap()),
+        Sender::new(transport, clock.clone(), RetryPolicy::default()),
+        Credentials {
+            api_key: Some(Secret::new(KEY)),
+            cookie: Some(Secret::new(COOKIE)),
+        },
+    );
+    let store = WrongRenewal {
+        inner: MemoryStore::new(),
+        clock: clock.clone(),
+        goes: RenewalGoes::Late,
+        armed: AtomicBool::new(true),
+    };
+    let ran = apply_over(
+        &client,
+        &store,
+        &store.inner,
+        &[definition("adCampaign")],
+        &json!({"adCampaigns": {"summer": summer(Some("active"))}}),
+        true,
+    )
+    .await;
+    assert_eq!(
+        writes(&routes, "adCampaigns.summer"),
+        [(
+            "POST ads-management/v1/campaigns".to_owned(),
+            created_body()
+        )]
+    );
+    assert_matched(&routes);
+    let r = &ran.result.as_ref().unwrap().resources[0];
+    assert_eq!(r.outcome, Outcome::Failed, "{r:?}");
+    let error = r.error.as_deref().unwrap();
+    assert!(
+        error.starts_with("the lease ended while the lock was being renewed"),
+        "{error}"
+    );
+    assert!(error.ends_with("Run rollout plan."), "{error}");
+    assert!(!error.contains(CANNOT_WAIT), "{error}");
+    assert!(!error.contains("paus"), "{error}");
 }
 
 /// The renewal answers that the lock is not this run's: the lock is lost, the save is not made, and
@@ -488,6 +563,43 @@ async fn a_lost_lock_sends_no_pause_and_the_message_says_why() {
     );
     assert!(ran.ran.stored.is_pending("adCampaigns.summer"));
     assert!(ran.ran.stored.resource("adCampaigns.summer").is_none());
+}
+
+/// Round 17: the renewal that falls due at the save fails with an error, and nobody can say whether
+/// it was made. The lock is not said to be lost, and no pause is sent all the same (the run cannot
+/// tell that the lock is its own): the message says that the pause was not sent, and why, and the
+/// run releases the record, which is its own or not.
+#[tokio::test]
+async fn a_renewal_that_cannot_be_confirmed_at_the_save_of_a_new_id_sends_no_pause_and_says_so() {
+    let ran = with_a_slow_create(RenewalGoes::Unconfirmed).await;
+    assert_eq!(
+        ran.writes,
+        [(
+            "POST ads-management/v1/campaigns".to_owned(),
+            created_body()
+        )]
+    );
+    let error = ran.ran.error();
+    assert!(
+        error.starts_with(
+            "the state lock could not be renewed, and whether the renewal was made is not known, so apply stopped before its next write. These items were created in this run and are not in the saved state: "
+        ),
+        "{error}"
+    );
+    assert!(
+        error.contains("adCampaigns.summer is ID 555 (rollout state bind adCampaigns.summer 555)"),
+        "{error}"
+    );
+    assert!(
+        error.ends_with(&format!(
+            "Apply could not send {CANNOT_WAIT} of adCampaigns.summer (ID 555): the state lock could not be renewed, and whether the renewal was made is not known, so apply stopped before its next write."
+        )),
+        "{error}"
+    );
+    assert!(!error.contains("another run may be writing"), "{error}");
+    assert!(ran.ran.stored.is_pending("adCampaigns.summer"));
+    assert!(ran.ran.stored.resource("adCampaigns.summer").is_none());
+    assert_eq!(ran.ran.lock, None);
 }
 
 /// A patch file that names `paused` in a campaign's `money` makes the pause a call that commits
@@ -624,6 +736,8 @@ enum RenewalGoes {
     Late,
     /// It finds the lock is not this run's.
     Lost,
+    /// It fails with an error, and nobody can say whether it was made (round 17).
+    Unconfirmed,
 }
 
 /// A memory store whose first renewal by `me` goes wrong as `goes` says.
@@ -656,6 +770,11 @@ impl StateStore for WrongRenewal {
         {
             match self.goes {
                 RenewalGoes::Lost => return Ok(false),
+                RenewalGoes::Unconfirmed => {
+                    return Err(StoreError::Io(
+                        "PATCH lock: HTTP 503: service unavailable".to_owned(),
+                    ));
+                }
                 RenewalGoes::Late => {
                     self.clock.advance(Duration::from_secs(300));
                     let wall = self.clock.wall_secs().unwrap();
@@ -854,6 +973,60 @@ async fn a_create_answered_with_an_id_another_label_holds_binds_nothing_and_says
         .find(|r| r.address == "adCampaigns.summerSale")
         .unwrap();
     assert_eq!(sale.outcome, Outcome::Unchanged, "{sale:?}");
+}
+
+/// Round 17 (the fourteenth reading's small inconsistency). The second option of the message cleared
+/// the record (`state unbind`) while the label was still in `rollout.yml`, the order that
+/// `rollout state bind`'s advice warns against: an apply between the two commands creates the label
+/// again, and Roblox answers with the same item or makes another. It gives that advice's order: take
+/// the label out of `rollout.yml` first.
+#[tokio::test]
+async fn the_second_option_of_the_message_takes_the_label_out_of_the_file_before_the_record_is_cleared()
+ {
+    let (client, transport) = routed_client();
+    transport.route_json(Method::Post, CAMPAIGNS, 200, live("555"));
+    let store = MemoryStore::new();
+    let seeded = campaign_state(&[("adCampaigns.summerSale", "555")]);
+    let version = store.write(&seeded, None).await.unwrap();
+    let mut state = seeded;
+    let mut version = Some(version);
+    let project = json!({"adCampaigns": {
+        "summer": summer(Some("active")),
+        "summerSale": summer(Some("active"))
+    }});
+    let report = apply(
+        &client,
+        &ApplyInput {
+            definitions: &[definition("adCampaign")],
+            sections: project.as_object().unwrap(),
+            universe: "100",
+            project_dir: Path::new("unused"),
+            options: options(true),
+        },
+        &mut state,
+        &mut version,
+        &store,
+    )
+    .await
+    .unwrap();
+    // Only the create was sent.
+    assert_eq!(
+        writes(&transport, "adCampaigns.summer"),
+        [(
+            "POST ads-management/v1/campaigns".to_owned(),
+            created_body()
+        )]
+    );
+    let error = report
+        .resources
+        .iter()
+        .find(|r| r.address == "adCampaigns.summer")
+        .and_then(|r| r.error.as_deref())
+        .unwrap();
+    assert_eq!(
+        error,
+        "Roblox answered the create of adCampaigns.summer with the ID 555, which adCampaigns.summerSale is bound to already: the item is already managed under adCampaigns.summerSale, so nothing was bound to adCampaigns.summer. The create stays recorded as started, so that nothing makes adCampaigns.summer again until it is settled: if adCampaigns.summer is a copy of adCampaigns.summerSale, take it out of rollout.yml and clear the record with rollout state unbind adCampaigns.summer; if it is the label the item should have, take adCampaigns.summer out of rollout.yml first, clear the record with rollout state unbind adCampaigns.summer, run rollout state mv adCampaigns.summerSale adCampaigns.summer, and rename adCampaigns.summerSale to adCampaigns.summer in rollout.yml."
+    );
 }
 
 /// An ID that only an address of another section is bound to is not in the way: a pass and a

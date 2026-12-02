@@ -52,6 +52,8 @@ mod list_failed_tests;
 #[cfg(test)]
 mod order_tests;
 #[cfg(test)]
+mod outcome_unknown_tests;
+#[cfg(test)]
 mod people_plugin_tests;
 #[cfg(test)]
 mod report_fields_tests;

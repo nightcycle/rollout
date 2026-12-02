@@ -287,6 +287,43 @@ async fn a_renewal_that_cannot_tell_whether_it_was_made_says_so() {
     }
 }
 
+/// The fourteenth reading's `x2`. The renewal's update is carried out and answered 503, and every
+/// retry meets the rate limit until the attempts are spent. Nothing is read to tell (the comparison
+/// runs only after a conflict), so nobody can say whether the renewal was made: the store answers with
+/// an error, and not with `Ok(false)`, which is what a lock that is not the run's is. Apply took the
+/// error for a lost lock and left the record it had renewed behind; since round 17 it says that
+/// whether the renewal was made is not known, and releases the lock.
+#[tokio::test]
+async fn a_renewal_carried_out_and_then_met_by_the_rate_limit_is_an_error_and_not_a_lost_lock() {
+    let (backend, transport) = retrying_backend();
+    let held = lock("me", 2000);
+    transport.push_json(200, entry(&held, "lock-1"));
+    transport.push_json(503, json!({"message": "service unavailable"}));
+    for _ in 0..3 {
+        transport.push_json(429, json!({"message": "slow down"}));
+    }
+
+    let replaced = backend
+        .replace_lock_by(&lock("me", 2300), &held, &SendLimit::default())
+        .await;
+
+    assert!(
+        matches!(&replaced, Err(StoreError::Io(text)) if text.contains("HTTP 429")),
+        "{replaced:?}"
+    );
+    // The read of the lock, and the four attempts of the update: nothing was read to tell.
+    assert_eq!(
+        methods(&transport),
+        [
+            Method::Get,
+            Method::Patch,
+            Method::Patch,
+            Method::Patch,
+            Method::Patch
+        ]
+    );
+}
+
 /// A transport that lets `seconds` pass on the clock for each request it answers.
 #[derive(Clone)]
 struct Ticking {
