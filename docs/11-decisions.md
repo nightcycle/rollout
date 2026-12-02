@@ -26,6 +26,12 @@ Stated by the project owner on 2026-11-30.
 | 23 | rollout uses only the calls in Roblox's published API document. Asked on 2026-12-01 whether to try the three undocumented calls Mantle used for the source language's icon and thumbnails, the owner said: "Let's stay back from anything undocumented as that will likely change / break without warning." Where the documented calls cannot do something, rollout reads and imports it and does not write it. This answers open question 2 as well. |
 | 24 | Writing to the sandbox experience is allowed for live checks ("yes, write to the sandbox", 2026-12-01): that experience only, nothing that costs Robux, one step at a time with the plan read first. |
 | 25 | A cryptography dependency may be added, to seal a secret's value (2026-12-01). |
+| 26 | Changed icons and asset files are uploaded by `apply`: an identity read counts as seamless for them. A place file is published only with `--publish`. Built to the director's recommendation and run live; confirmed by the owner on 2026-12-01 ("your four choices seem fine"). Answers open question 1. |
+| 27 | The cookie comes only from the `ROBLOSECURITY` variable or `.env`, never from a Roblox Studio login. Confirmed by the owner on 2026-12-01. Answers open question 4. |
+| 28 | A pass or product removed from the project is taken off sale, a badge is disabled, and each is dropped from state; nothing is renamed. Confirmed by the owner on 2026-12-01. Answers open question 5. |
+| 29 | The README's table covers experience infrastructure; every operation in the document stays callable with `rollout api`. Confirmed by the owner on 2026-12-01. Answers open question 6. |
+| 30 | Assets are uploaded per environment: each environment's project uploads its own copy and records it in its own state, though Roblox would let one upload serve two experiences. The owner, 2026-12-01: "why wouldn't we want to upload per universe". Answers open question 7. |
+| 31 | Ad campaigns are to be managed like other infrastructure: a project can start a campaign from a pull request. The owner, 2026-12-01: "why are ad campaigns being excluded? I could imagine wanting to start one of those with a pr". They are taken out of the question about data that changes while a game runs (open question 8). |
 
 ## Proposed
 
@@ -76,6 +82,8 @@ These need an answer. Each lists the milestone it blocks and a recommendation.
 
 ### 1. Does an identity-only read count as seamless?
 
+**Answered on 2026-12-01: yes, as recommended (decision 26).**
+
 Icons, place files and asset files return an ID or a version, not content. rollout can still detect a change by keeping the local file's hash beside that ID in state.
 
 - **If yes:** `apply` uploads changed files automatically, and publishing a place is part of `apply`.
@@ -103,6 +111,8 @@ Blocks: M4.
 
 ### 4. Where does the cookie come from?
 
+**Answered on 2026-12-01: the variable or `.env` only, as recommended (decision 27).**
+
 Mantle read it from a local Roblox Studio login when the environment variable was missing, and sometimes picked the wrong account (issue #240).
 
 Recommendation: the `ROBLOSECURITY` variable or `.env` only. Reading from Studio stays out unless asked for.
@@ -110,6 +120,8 @@ Recommendation: the `ROBLOSECURITY` variable or `.env` only. Reading from Studio
 Blocks: M6.
 
 ### 5. What happens to a pass, product or badge removed from the project?
+
+**Answered on 2026-12-01: as recommended (decision 28).**
 
 Roblox cannot delete them. Mantle renamed them `zzz_DEPRECATED(<date>)`.
 
@@ -119,6 +131,8 @@ Blocks: M5.
 
 ### 6. How far does "full coverage" go in the README table?
 
+**Answered on 2026-12-01: as recommended (decision 29).**
+
 The document has 958 distinct operations. A large share concern accounts, avatars, trades and friends.
 
 Recommendation: every operation is callable through `rollout api`, but the README table lists only experience infrastructure. The table says so.
@@ -127,11 +141,23 @@ Blocks: M8.
 
 ### 7. Should resources shared across environments exist?
 
+**Answered on 2026-12-01: no; each environment uploads its own (decision 30).**
+
 Assets belong to a user or group, not to an experience, so staging and production could share one upload. State is per experience, which has no place for that.
 
 Recommendation: upload per environment at first. Revisit if duplicate uploads become a cost; audio uploads are quota-limited.
 
 Blocks: the assets work in M8.
+
+### 8. How far should rollout manage data that changes while a game runs?
+
+Data store entries, ordered data store entries, memory stores and bans change while a game is played. Reconciling them on every apply would overwrite what players did.
+
+**Partly answered on 2026-12-01:** ad campaigns were taken out of this group; the owner wants them managed from a project like other infrastructure (decision 31).
+
+Recommendation for the rest: rollout does not reconcile them on `apply`. Each stays callable with `rollout api`, and explicit commands for one-off actions (seeding an entry, banning a user) can be added when someone needs them.
+
+Blocks: sections 23 to 26 of `docs/14-remaining-resources.md`, which nothing is scheduled to build.
 
 ## Not yet tested
 

@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 19:27
+Last updated: 2026-12-01 19:38
 
 ## Progress
 
@@ -57,7 +57,7 @@ The live results are in `docs/09-verification.md`.
 ## Next
 
 1. Round 9, then a ninth reading (by Codex if it is back, 2026-12-04; otherwise by another Claude reviewer that has not seen the code).
-2. The four definitions pieces above, then the rest of `docs/14`'s order: the Creator Store listing, updates to an existing homepage personalization.
+2. The four definitions pieces above, then the rest of `docs/14`'s order: the Creator Store listing, ad campaigns with a guard on spending (wanted by the owner, decision 31), updates to an existing homepage personalization.
 3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 4. The owner's decision on runtime data (data store entries, memory stores, bans, ad campaigns).
 
@@ -65,16 +65,13 @@ The live results are in `docs/09-verification.md`.
 
 | Question | Blocks | Where |
 |---|---|---|
-| The ID of a plugin the test account owns | Step 21 | the same |
 | Merge pull request 1, `dev` into `main`, when the owner is content. Its checks pass on Linux, macOS and Windows | The hourly watcher and the nightly check run only from the default branch. The owner has done the rest (18:12): Actions may open pull requests, and the nightly check's repository secrets are set | https://github.com/nightcycle/rollout/pull/1 |
-| How far should rollout manage data that changes while a game runs: data store entries, memory stores, bans, ad campaigns? | Those rows of M8. The survey's advice: explicit commands for seeding and one-off actions, not reconciliation on every apply. | open question 6, and the survey's "Suggested order" |
-| Does an identity-only read count as seamless? | Nothing now. Built to the recommendation: icons upload in `apply`; a place file is published only with `--publish`. Both ran live. | `docs/11-decisions.md`, open question 1 |
-| What happens to a removed pass, product or badge? | Nothing now. Built to the recommendation, and run live: a pass or product is taken off sale, a badge is disabled, and each is dropped from state. | open question 5 |
-| Where does the cookie come from? | M6 | open question 4 |
+| How far should rollout manage data that changes while a game runs: data store entries, memory stores, bans? (Ad campaigns are answered: wanted, decision 31.) | Sections 23 to 26 of the survey, which nothing is scheduled to build. The recommendation: not reconciled on `apply`; explicit commands for one-off actions later | `docs/11-decisions.md`, open question 8 |
+| Before ad campaigns can be tried live: an ad account on the test account (Ads Manager), and a budget the owner is willing to spend on a test, or a decision to stop at Roblox's free validation call | Live checks of ad campaigns, once they are built. Seen at 19:37: without an ad account every campaign call is refused | `docs/14-remaining-resources.md`, section 31 |
 
 The owner removed the `ROBLOSECURITY` repository secret on 2026-12-01 (seen gone at 18:53), after being told that Roblox ties a cookie to a region: the nightly check will read what the API key can.
 
-Answered on 2026-12-01: the director may write to the sandbox ("yes, write to the sandbox"); a cryptography dependency may be added; a second account was named for the translator step, which then passed; **rollout stays away from anything undocumented** ("that will likely change / break without warning"), so the calls Mantle used for the source language's icon and thumbnails will not be tried, and those stay read and import only; and a pull request from `dev` to `main` was opened at 17:07, with `dev` pushed as far as `37d1214`. The `universe.localization:read` scope needs no answer: Roblox's own catalog of scopes has no such scope, so no key can have it, and rollout reads those with the cookie.
+Answered on 2026-12-01, between 19:27 and 19:35: the four choices built to the director's recommendation stand (uploads in `apply` and `--publish` for places; the cookie from the environment only; removed items taken off sale or disabled; the README table covers infrastructure), assets are uploaded per environment, and ad campaigns are wanted (decisions 26 to 31). Earlier that day: the director may write to the sandbox ("yes, write to the sandbox"); a cryptography dependency may be added; a second account was named for the translator step, which then passed; **rollout stays away from anything undocumented** ("that will likely change / break without warning"), so the calls Mantle used for the source language's icon and thumbnails will not be tried, and those stay read and import only; and a pull request from `dev` to `main` was opened at 17:07, with `dev` pushed as far as `37d1214`. The `universe.localization:read` scope needs no answer: Roblox's own catalog of scopes has no such scope, so no key can have it, and rollout reads those with the cookie.
 
 The project file is YAML, as recommended, unless the owner says otherwise.
 
