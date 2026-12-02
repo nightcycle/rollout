@@ -870,8 +870,15 @@ fn transport_failures_and_repeated_cursor_never_print_private_details() {
         )
         .unwrap_err();
     assert_eq!(error.to_string(), "connection failed: could not connect");
+    // A loop: the page at the cursor brings a pass not listed before, and the same cursor again.
     let project = Project::new();
     let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "pageToken=",
+        200,
+        json!({"gamePasses": [{"gamePassId": ITEM_ID + 1}], "nextPageToken": PRIVATE}),
+    );
     transport.route_json(
         Method::Get,
         "/game-passes/creator",
@@ -881,6 +888,31 @@ fn transport_failures_and_repeated_cursor_never_print_private_details() {
     let result = project.run(&["--universe", "100", "--kind", "pass"], transport);
     assert_eq!(result.code, 0);
     assert!(result.out.contains("the page cursor came back twice"));
+    assert!(!result.out.contains(PRIVATE) && !result.err.contains(PRIVATE));
+}
+
+/// A list that goes round, as Roblox's list of secrets does: the same page under the same cursor
+/// again brings nothing new, so the list is whole and there is no error.
+#[test]
+fn a_list_that_only_repeats_itself_is_read_once() {
+    let project = Project::new();
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "/game-passes/creator",
+        200,
+        json!({"gamePasses": [{"gamePassId": ITEM_ID}], "nextPageToken": PRIVATE}),
+    );
+    transport.route_json(
+        Method::Get,
+        &format!("/{ITEM_ID}/creator"),
+        200,
+        pass_body(),
+    );
+    let result = project.run(&["--universe", "100", "--kind", "pass"], transport);
+    assert_eq!(result.code, 0);
+    assert!(!result.out.contains("came back twice"), "{}", result.out);
+    assert!(result.out.contains("passes (1 read)"), "{}", result.out);
 }
 
 #[test]

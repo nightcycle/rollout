@@ -439,6 +439,11 @@ pub async fn list_read<T: Transport, C: Clock>(
     let mut complete = true;
     let mut items_whole = true;
     let mut seen_cursors: BTreeSet<String> = BTreeSet::new();
+    // Every row so far, as Roblox returned it, so that a row returned a second time is not listed
+    // twice and a page of rows already listed is known to have brought nothing new. The whole row
+    // is compared, not its ID: two rows of one list can share an ID (a user and a group among
+    // the translators).
+    let mut seen_rows: BTreeSet<String> = BTreeSet::new();
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_PAGES {
         let mut params: Map<String, Value> = base.clone();
@@ -455,11 +460,16 @@ pub async fn list_read<T: Transport, C: Clock>(
         };
 
         let array = Reader::new(&body, read_context.clone(), warnings).array(&items_pointer);
-        let mut page_was_empty = true;
+        // Whether this page listed a row that was not already listed.
+        let mut page_brought_something = false;
         match array {
             Lookup::Known(array) => {
-                page_was_empty = array.is_empty();
                 for item in array {
+                    if !seen_rows.insert(item.to_string()) {
+                        // The same row again: it is the item already listed.
+                        continue;
+                    }
+                    page_brought_something = true;
                     let passes = list_item_matches(list, item, &ctx.values).map_err(list_error)?;
                     // A row that is not one of the kind's is read quietly: it matters only for
                     // knowing whether the list shows an item to be gone.
@@ -537,10 +547,13 @@ pub async fn list_read<T: Transport, C: Clock>(
         };
         if !seen_cursors.insert(next.clone()) {
             // Asking again with a cursor already used or returned in this read can only return
-            // what was already returned, so an empty page at such a cursor is the end. (Roblox's
-            // list of secrets does this: seen live on 2026-12-01.) A page with items at one is a
-            // loop. An empty page at a cursor not seen before is followed.
-            if page_was_empty {
+            // what was already returned. So when the page that brought such a cursor listed
+            // nothing that was not already listed, the list has been read to its end and has
+            // come round. Roblox's list of secrets goes round: followed by hand on 2026-12-01,
+            // the page after the last is empty, and its cursor leads back to the first page.
+            // A page that brought something new under a cursor already seen is a loop with no
+            // end. A page that brought nothing under a cursor not seen before is followed.
+            if !page_brought_something {
                 return Ok(ListRead {
                     items,
                     row_ids,

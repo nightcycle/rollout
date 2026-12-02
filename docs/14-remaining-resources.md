@@ -632,7 +632,7 @@ Seen live on 2026-12-01: Roblox accepted the Spanish name and description in sep
 | public key | string (byte/base64) | key:/secret | — | Read-only key material |
 | domain | string | existing item:/domain | create:/domain; update:/domain | Existing property; included only because create shares its body |
 
-**Fits the format today?** (as of 2026-12-01, 24 kinds) built: decision 25 approved the dependency, and `secret.value` uses `sealed` to encrypt an environment variable on create, on `--rewrite` and when `domain` lists it in `sent-with`. The value is never compared, imported or printed, the key and key ID come from context, and the pager's ordinary rule handles the list's cursor on its last page: a list ends at an empty page whose cursor has already been used.
+**Fits the format today?** (as of 2026-12-01, 24 kinds) built: decision 25 approved the dependency, and `secret.value` uses `sealed` to encrypt an environment variable on create, on `--rewrite` and when `domain` lists it in `sent-with`. The value is never compared, imported or printed, the key and key ID come from context, and the pager's ordinary rule handles this list, which goes round: a list ends when a cursor comes back with nothing that was not already listed.
 
 **Risks.** Max 500 secrets per universe. Only owner/authorized group members can manage them. Inference: replacing a secret can affect HTTP calls from the game. Neither plaintext nor encryption inputs should enter logs/state. Rates, where published, are in the operations table; absence means the spec does not say.
 
@@ -1166,7 +1166,7 @@ Extensions from the old table that are now built, using the names in docs/13:
 - **Targets**, **Properties**, and **A property's `write`**: `whole` targets carry the project's values, else live values or defaults, and leave absent values out; `sent-with` adds required companions, including a sealed value from the project.
 - **Properties** and **What a read produces**: `omitted-when-unset` can name the exact omitted field by pointer, distinguishing an absent signal from a damaged parent or weight field.
 - **Sealed values**: public-key encryption from an environment variable, create, explicit `--rewrite`, and a domain change carrying the sealed value; no comparison, fingerprint or plaintext in output/state.
-- **`list`**: a list ends at a missing cursor, or at an empty page whose cursor has already been used, so a list that returns a cursor even on its last page, as the secrets list does, needs no key of its own; a cursor that cannot be read fails the list.
+- **`list`**: a list ends at a missing cursor, or when a cursor comes back with nothing that was not already listed, so a list that goes round, as the secrets list does, needs no key of its own; a row returned twice is listed once; a cursor that cannot be read fails the list.
 - **Types**: `time` compares RFC 3339 values as instants, and an enum value can be read-only, as an event's `moderated` visibility is.
 - **A failure inside a success** and **What Roblox requires**: `failed` checks application-level failures, and required-field checks cover the bodies sent.
 - **A property's `write`**: a value in a parameter, using `$value` for the one property of a `body: none` update. Chosen create IDs use `id: label` and `$id`, not `$value`.

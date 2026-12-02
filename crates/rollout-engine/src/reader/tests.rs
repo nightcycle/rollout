@@ -484,13 +484,73 @@ async fn an_empty_page_whose_cursor_was_already_used_ends_the_list_without_error
 
 #[tokio::test]
 async fn the_live_sequence_with_one_secret_ends_without_error_after_three_requests() {
-    // Seen live: the first page has the secret and a cursor; the next is empty with a second.
+    // Followed by hand on 2026-12-01 at 18:35, for seven pages: the first page has the secret and
+    // a cursor; the page at that cursor is empty and has another; the page at that one is the
+    // first page again, with the secret and the first cursor. The list goes round.
     let (client, transport) = client();
     transport.push_json(200, secret_page(&["S1"], json!("c1")));
-    transport.push_json(200, secret_page(&[], json!("c2")));
-    transport.push_json(200, secret_page(&[], json!("c2")));
+    transport.push_json(200, secret_page(&[], json!("c3")));
+    transport.push_json(200, secret_page(&["S1"], json!("c1")));
     let items = list_secrets(&client).await.unwrap();
-    assert_eq!(items.len(), 1);
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["S1"],
+        "the secret is listed once, though Roblox returned it twice"
+    );
+    assert_eq!(transport.requests().len(), 3);
+}
+
+/// A list that goes round, with its items on more than one page: it ends when a cursor comes
+/// back with nothing that was not already listed.
+#[tokio::test]
+async fn a_list_that_goes_round_is_read_once_and_ends_where_it_began() {
+    let (client, transport) = client();
+    transport.push_json(200, secret_page(&["S1"], json!("c1")));
+    transport.push_json(200, secret_page(&["S2"], json!("c2")));
+    transport.push_json(200, secret_page(&[], json!("c3")));
+    transport.push_json(200, secret_page(&["S1"], json!("c1")));
+    let items = list_secrets(&client).await.unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["S1", "S2"]
+    );
+    assert_eq!(transport.requests().len(), 4);
+}
+
+/// Two rows of one list can share an ID and still be two rows: among the translators a user and
+/// a group can. Only a row that is the same in every field is the row already listed.
+#[tokio::test]
+async fn two_rows_with_one_id_that_differ_elsewhere_are_both_listed() {
+    let (client, transport) = client();
+    transport.push_json(
+        200,
+        json!({"secrets": [{"id": "7", "domain": "a.example"}, {"id": "7", "domain": "b.example"}], "nextPageCursor": null}),
+    );
+    let items = list_secrets(&client).await.unwrap();
+    assert_eq!(items.len(), 2);
+}
+
+/// A row Roblox returns twice under cursors not seen before is one item, and the list goes on.
+#[tokio::test]
+async fn an_item_returned_twice_is_listed_once() {
+    let (client, transport) = client();
+    transport.push_json(200, secret_page(&["S1", "S2"], json!("c1")));
+    transport.push_json(200, secret_page(&["S2", "S3"], json!("c2")));
+    transport.push_json(200, secret_page(&["S3"], Value::Null));
+    let items = list_secrets(&client).await.unwrap();
+    assert_eq!(
+        items
+            .iter()
+            .map(|item| item.id.as_str())
+            .collect::<Vec<_>>(),
+        ["S1", "S2", "S3"]
+    );
     assert_eq!(transport.requests().len(), 3);
 }
 
