@@ -66,3 +66,21 @@ As it turned out: no dashboard was created and the icon was not changed, both re
 ## Afterwards
 
 Each property that came through a full round trip has its mark in the definitions changed to `verified`, the README table is regenerated, and whatever the live API contradicted is fixed, with a patch file where the published document was wrong. If state in a data store works, the warning on `state: datastore` is removed and the default is reconsidered. (Done the same day: the data store is the default, and the warning is gone.)
+
+## Ad campaigns: the live check, when the owner allows it
+
+Ad campaigns were built on 2026-12-01 and have never run against Roblox. A campaign spends real money, so each step below says what it spends, and nothing past step 2 is run without the owner's go-ahead for that step, with the amount named.
+
+**Before anything:** the test account needs an ad account in Ads Manager (without one every call answers `No ad account is associated with this user`), a way to pay (ad credit of at least the minimum daily budget, or a verified card), a user-owned API key with `ad.campaign:read` and `ad.campaign:write` (Roblox does not offer those on a group-owned key), and an image asset the account may use.
+
+| # | What is run | What it spends | What it proves |
+|---|---|---|---|
+| 1 | Reads: the campaign options for the sandbox, its campaigns and creatives; `rollout plan` and `rollout import` with empty ad sections | Nothing | The reads, and that an account with no campaigns plans clean |
+| 2 | Roblox's validation call (`campaigns:validate`) with the body `rollout plan --json` shows for a campaign | Nothing: Roblox documents it as creating nothing | The body, and the idempotency key's format |
+| 3 | A creative registered under `adCreatives`, then removed (archived), then registered again | Nothing | Register, archive, and that registering again unarchives |
+| 4 | One campaign, with a start at least a day ahead, a one-day duration and the minimum budget, by `rollout apply --allow-spending` | Nothing before its start, by Roblox's document; that is itself one of the things checked | The create, the key (the same body resent within a day is the same campaign), and a clean plan after |
+| 5 | Changes before the start: its name, a creative added, its schedule, paused and active, its budget raised and cut | Nothing before the start | The updates, the guard on spending (budget changes need the flag) and the schedule doubt |
+| 6 | The campaign removed from the project, which cancels it | Nothing; it is permanent | Cancellation, and that a cancelled campaign refuses edits |
+| 7 | Only if the owner wants it: a campaign that runs | Up to one day's budget, then cancelled | A budget cut applied at midnight (the `scheduled` read), and resuming a paused campaign |
+
+Each property that comes through a round trip has its mark changed to `verified`, as for the first live writes.
