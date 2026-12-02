@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 14:15
+Last updated: 2026-12-02 14:42
 
 ## Progress
 
@@ -51,7 +51,6 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The fifteenth reading, by a Claude Opus agent new to the code: the format extensions and the two kinds added since the fourteenth (`07c9d35..cac6645`), which change what the engine reads and sends, and whether any older kind changed | Claude Opus | M8 | 14:15 |
 
 ## Next
 
@@ -119,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-02 14:42 | Claude (director) | The fifteenth reading recorded (`docs/09`): no regression; thumbnails in other languages and a place's configuration fit; six findings, the first serious. | **Do not apply `customSignals` unattended** until round 18: a signal is matched by its name alone, so a signal of the same name in another configuration can be overwritten and later deleted. |
 | 2026-12-02 14:15 | Claude (director) | CI passed on everything pushed since the Actions outage (`cac6645`, 14:14, Linux, macOS, Windows). The fifteenth reading started. | |
 | 2026-12-02 13:57 | Claude (director) | Custom signals run live again (`docs/09`): create, weight through the configuration, update, delete, all confirmed; the sandbox left as it was. `customSignalWeights` and a signal's `description` are `verified`; the weights' doubt says a signal the map leaves out keeps its weight. | A map that leaves out a signal Roblox still has is reported `unconfirmed` on every run: Roblox does not take a weight away by omission (set it to 0). A follow-up could compare the map as "the live map has every entry the project names". |
 | 2026-12-02 13:43 | Claude (director) | The matchmaking fix committed (3,282 tests), by a Claude Sonnet worker: a signal's weight is the configuration's (`customSignalWeights`, written by its update), the signal's `weight` read-only with a sentence that says where to set it; a signal's update carries `scoringConfigurationId` (`$property` now allowed in an update target's `fixed`); 66 properties `verified`. **The 12:40 line below is wrong about the weight**: it is not `customSignals.<name>.weight`. | A weight for a signal made in the same apply is set by the next apply (a configuration runs before its signals). |

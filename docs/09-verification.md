@@ -511,6 +511,20 @@ And a small inconsistency: the second option in apply's message for a create ans
 
 Its judgement: **`plan` and `apply` fit** to run unattended, on the earlier conditions (every writer in one concurrency group, clocks within a minute, jobs queued and not cancelled, a started create settled before its label is renamed, jobs gating on the exit code); **`import` fit to be run by a person**. **On ad campaigns:** a job never given `--allow-spending` is fit, as far as an offline review can show; a production job given it is not yet, until one sandbox round trip (create, an immediate pause, a cut while paused, a resume) has been run, every new campaign has a start well ahead, and a person settles any started create the same day. Findings A to C and the inconsistency are in round 17.
 
+**The fifteenth reading** (received by 14:42 on 2026-12-02), of everything from `07c9d35` to `cac6645`: thumbnails in other languages, a place's scoring configuration, custom signals, and the definition format extensions they needed. By an eighth Claude Opus agent new to the code. It found no regression in the older kinds, judged thumbnails in other languages and a place's scoring configuration fit as built, and found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | **A custom signal is matched by its name alone, while Roblox names it by its configuration and its name.** A project's signal in one configuration is matched to a signal of the same name in another configuration the project never names: rollout overwrites that signal with the project's values, records it as managed, and a later removal deletes it. |
+| 2 | A property marked `money` that a create takes only in a parameter does not hold the create without `--allow-spending`, though the plan says it spends (needs a patch file). |
+| 3 | `customSignalWeights` is compared and sent as one value while Roblox merges into it, so a map that leaves out a signal Roblox has is a change on every run. |
+| 4 | A configuration listed without its signals map, or as null, makes every signal in it a create, with no warning: an incomplete list is taken as proof that the signal is not there. |
+| 5 | `unset:` with `sent-with` sends the write target as well as the unset call (needs a patch file). |
+| 6 | The contract check accepts `$property` in the params of an update target's `then` and `wait` (definitions built in code only; loading refuses them). |
+
+Its judgement: **`plan` and `apply` fit** on the fourteenth reading's conditions, **except for custom signals**: until finding 1 is fixed, do not apply `customSignals` unattended where another scoring configuration has a signal of the same name. `import` fit for a person. All six are in round 18.
+
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
