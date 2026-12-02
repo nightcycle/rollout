@@ -1,0 +1,77 @@
+# The distribution and base price of a Creator Store product, adopted by its ID.
+# The format is documented in docs/13-resource-definitions.md.
+#
+# A Creator Store product is not part of the sandbox experience, so nothing here can be tried live
+# (decision 32): it is checked against the pinned spec and by offline tests only.
+kind: creatorStoreProduct
+section: creatorStoreProducts
+
+# No parent, list or label: adopt a product with `rollout state bind creatorStoreProducts.<label> <id>`.
+read:
+  product:
+    op: GET apis/cloud/v2/creator-store-products/{creator_store_product_id}
+    params: { creator_store_product_id: $id }
+
+# No create: Roblox answers one with a resource path (`creator-store-products/<id>`) the format cannot split.
+update:
+  main:
+    op: PATCH apis/cloud/v2/creator-store-products/{creator_store_product_id}
+    params: { creator_store_product_id: $id }
+    body: json
+    mask: updateMask
+
+# Roblox has no call that deletes a product, so removal unpublishes it, as a pass is taken off sale.
+remove: { set: { published: false } }
+
+properties:
+  published:
+    type: boolean
+    read: product:/published
+    write: main:/published
+    doubt: "Roblox's document lists a rate limit on distributing an asset on the Creator Store, and does not say whether publishing a product counts against it or what the update answers when it is used up."
+  # The base price is one field to Roblox, so the three parts are written together.
+  basePrice.currencyCode:
+    type: string
+    read: product:/basePrice/currencyCode
+    write: main:/basePrice/currencyCode
+    doubt: "Roblox's document says only a base price in USD can be set, and that a free product must still set the currency code to USD."
+  basePrice.quantity.significand:
+    type: integer
+    read: product:/basePrice/quantity/significand
+    write: main:/basePrice/quantity/significand
+    doubt: "Roblox's document says each product type supports only a fixed set of prices, lists them for a plugin alone ($0, then $4.99 to $249.99), and refers to a `productType` attribute that its schema does not have."
+  basePrice.quantity.exponent:
+    type: integer
+    read: product:/basePrice/quantity/exponent
+    write: main:/basePrice/quantity/exponent
+    doubt: "Roblox's document says the exponent must be -9, but its example of a free product uses an exponent of 0."
+  # The asset the product sells. Roblox has a field for each type of asset, and sets the one that fits.
+  assetId:
+    type: string
+    read:
+      - product:/modelAssetId
+      - product:/pluginAssetId
+      - product:/audioAssetId
+      - product:/decalAssetId
+      - product:/meshPartAssetId
+      - product:/videoAssetId
+      - product:/fontFamilyAssetId
+    read-only: true
+  purchasable:
+    type: boolean
+    read: product:/purchasable
+    read-only: true
+  # The seller is a user or a group, and Roblox sets the one that fits.
+  seller.user:
+    type: string
+    read: product:/userSeller
+    read-only: true
+  seller.group:
+    type: string
+    read: product:/groupSeller
+    read-only: true
+  # What keeps a published product from being bought, as Roblox spells each restriction.
+  restrictions:
+    type: json
+    read: product:/restrictions
+    read-only: true

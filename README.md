@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-27 kinds, 222 properties: 143 documented, 24 probed, 55 verified, 10 in doubt.
+30 kinds, 238 properties: 159 documented, 24 probed, 55 verified, 15 in doubt.
 
 #### `experience`
 
@@ -456,6 +456,43 @@ Can be listed, created and updated. Creating one spends money and needs `--allow
 | `video.source` | enum | ✅ | ✅ | ✅ | documented, in doubt |
 | `deliveryStatus` | enum | ❌ | ✅ | ❌ | documented |
 
+#### `homepageThumbnails`
+
+Can be listed. rollout cannot create one. rollout cannot update one. Removing one only drops it from state.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `assetId` | integer | ❌ | ✅ | ❌ | documented |
+| `moderation` | enum | ❌ | ✅ | ❌ | documented |
+| `status` | enum | ❌ | ✅ | ❌ | documented |
+| `personalizationStatus` | enum | ❌ | ✅ | ❌ | documented |
+
+#### `homepagePersonalizations`
+
+Can be listed and updated. rollout cannot create one. Removing one only drops it from state.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `status` | enum | ❌ | ✅ | ❌ | documented |
+| `thumbnails` | json | ✅ | ✅ | ✅ | documented, in doubt |
+| `created` | time | ❌ | ✅ | ❌ | documented |
+
+#### `creatorStoreProducts`
+
+Can be updated. rollout cannot list this kind. rollout cannot create one. Removing one sets `published` to `false`.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `published` | boolean | ✅ | ✅ | ✅ | documented, in doubt |
+| `basePrice.currencyCode` | string | ✅ | ✅ | ✅ | documented, in doubt |
+| `basePrice.quantity.significand` | integer | ✅ | ✅ | ✅ | documented, in doubt |
+| `basePrice.quantity.exponent` | integer | ✅ | ✅ | ✅ | documented, in doubt |
+| `assetId` | string | ❌ | ✅ | ❌ | documented |
+| `purchasable` | boolean | ❌ | ✅ | ❌ | documented |
+| `seller.user` | string | ❌ | ✅ | ❌ | documented |
+| `seller.group` | string | ❌ | ✅ | ❌ | documented |
+| `restrictions` | json | ❌ | ✅ | ❌ | documented |
+
 **Write-only.** `secrets.value` is sealed: Roblox never returns the value, so it is never read, compared or imported. It is encrypted with the experience's public key and sent when the item is created, and afterwards only when `--rewrite` names it.
 
 **In doubt.**
@@ -470,6 +507,11 @@ Can be listed, created and updated. Creating one spends money and needs `--allow
 - `adCampaigns.status`: The spec does not say a campaign can be created paused, so a status set for a new campaign is an update straight after the create, and Roblox's document says any other edit to a cancelled campaign is refused.
 - `adCampaigns.targeting`: Roblox's update schema lists targeting, but its prose says targeting is fixed after creation and a request that includes it returns 400, so rollout writes it only when the campaign is created.
 - `adCampaigns.video.source`: Roblox's document says a request with video returns 400 when the campaign's billing account does not allow it.
+- `homepagePersonalizations.thumbnails`: Roblox's document says the update replaces the thumbnails of an active configuration, that up to five are supported, and lists a 404 for it without a reason, and it gives each thumbnail of a configuration a status of its own, Active or Inactive; it does not say whether the thumbnails must be approved, whether an empty list is accepted, whether their order is kept, or whether a thumbnail the update takes out stays listed as Inactive.
+- `creatorStoreProducts.published`: Roblox's document lists a rate limit on distributing an asset on the Creator Store, and does not say whether publishing a product counts against it or what the update answers when it is used up.
+- `creatorStoreProducts.basePrice.currencyCode`: Roblox's document says only a base price in USD can be set, and that a free product must still set the currency code to USD.
+- `creatorStoreProducts.basePrice.quantity.significand`: Roblox's document says each product type supports only a fixed set of prices, lists them for a plugin alone ($0, then $4.99 to $249.99), and refers to a `productType` attribute that its schema does not have.
+- `creatorStoreProducts.basePrice.quantity.exponent`: Roblox's document says the exponent must be -9, but its example of a free product uses an exponent of 0.
 
 <!-- coverage:end -->
 

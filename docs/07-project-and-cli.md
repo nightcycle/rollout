@@ -14,7 +14,7 @@ my-game/
 
 ## `rollout.yml`
 
-This example is illustrative. The [resource reference](guide/reference.md) gives the properties and accepted values for all twenty-seven built-in kinds; the root README tracks coverage.
+This example is illustrative. The [resource reference](guide/reference.md) gives the properties and accepted values for all thirty built-in kinds; the root README tracks coverage.
 
 ```yaml
 environments:

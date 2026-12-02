@@ -943,6 +943,86 @@ adCampaigns:
 | `video.source` | enum | `imageOnly`, `previewVideo` |  | Roblox leaves it out while unset; in doubt: Roblox's document says a request with video returns 400 when the campaign's billing account does not allow it. |
 | `deliveryStatus` | enum | `serving`, `inReview`, `notServing`, `rejected` |  | read-only |
 
+## `homepageThumbnails`
+
+A homepage thumbnail of the experience: an image Roblox can show on its homepage, listed and reported.
+
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `0f8fad5b-d9cb-469f-a165-70867728950e`.
+
+`rollout import` can discover items of this kind.
+rollout cannot create one.
+Removing one from the project only drops it from state.
+rollout does not manage the order of items.
+
+```yaml
+homepageThumbnails:
+  "0f8fad5b-d9cb-469f-a165-70867728950e": {}
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `assetId` | integer |  |  | read-only |
+| `moderation` | enum | `reviewing`, `rejected`, `approved`, `unspecified` |  | read-only |
+| `status` | enum | `active`, `spammy` |  | read-only |
+| `personalizationStatus` | enum | `active`, `inactive` |  | read-only |
+
+## `homepagePersonalizations`
+
+A thumbnail personalization configuration of the experience: the homepage thumbnails it serves, up to five.
+
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `7c9e6679-7425-40de-944b-e07fc1f90ae7`.
+
+`rollout import` can discover items of this kind.
+rollout cannot create one.
+Removing one from the project only drops it from state.
+rollout does not manage the order of items.
+
+```yaml
+homepagePersonalizations:
+  "7c9e6679-7425-40de-944b-e07fc1f90ae7":
+    thumbnails: []
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `status` | enum | `active`, `inactive` |  | read-only |
+| `thumbnails` | json |  | `[]` | in doubt: Roblox's document says the update replaces the thumbnails of an active configuration, that up to five are supported, and lists a 404 for it without a reason, and it gives each thumbnail of a configuration a status of its own, Active or Inactive; it does not say whether the thumbnails must be approved, whether an empty list is accepted, whether their order is kept, or whether a thumbnail the update takes out stays listed as Inactive.; a whole value: lists and maps are compared and written as one piece |
+| `created` | time |  |  | read-only |
+
+## `creatorStoreProducts`
+
+The distribution and base price of a Creator Store product, adopted by its ID.
+
+The label is your choice.
+
+`rollout import` cannot discover items of this kind.
+rollout cannot create one.
+Removing one from the project sets `published` to `false`, then drops it from state.
+rollout does not manage the order of items.
+
+```yaml
+creatorStoreProducts:
+  example:
+    published: true
+    basePrice:
+      currencyCode: "..."
+      quantity:
+        significand: 1
+        exponent: 1
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `published` | boolean |  |  | in doubt: Roblox's document lists a rate limit on distributing an asset on the Creator Store, and does not say whether publishing a product counts against it or what the update answers when it is used up. |
+| `basePrice.currencyCode` | string |  |  | written together with `basePrice.quantity.significand`, `basePrice.quantity.exponent`; in doubt: Roblox's document says only a base price in USD can be set, and that a free product must still set the currency code to USD. |
+| `basePrice.quantity.significand` | integer |  |  | written together with `basePrice.currencyCode`, `basePrice.quantity.exponent`; in doubt: Roblox's document says each product type supports only a fixed set of prices, lists them for a plugin alone ($0, then $4.99 to $249.99), and refers to a `productType` attribute that its schema does not have. |
+| `basePrice.quantity.exponent` | integer |  |  | written together with `basePrice.currencyCode`, `basePrice.quantity.significand`; in doubt: Roblox's document says the exponent must be -9, but its example of a free product uses an exponent of 0. |
+| `assetId` | string |  |  | read-only |
+| `purchasable` | boolean |  |  | read-only |
+| `seller.user` | string |  |  | read-only |
+| `seller.group` | string |  |  | read-only |
+| `restrictions` | json |  |  | read-only; a whole value: lists and maps are compared and written as one piece |
+
 ## Not in this page
 
 What has been proven live is in the [README coverage table](../../README.md#what-rollout-implements-today).

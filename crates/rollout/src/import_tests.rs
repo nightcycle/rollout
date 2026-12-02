@@ -633,7 +633,9 @@ fn a_thumbnail_copy_is_marked() {
             body: b"{}".to_vec(),
         },
     );
-    router.json(
+    // First in line: the empty list of the homepage thumbnails is routed by `/thumbnails`, which is
+    // also in the host `thumbnails.roblox.com`.
+    router.json_first(
         "thumbnails.roblox.com/v1/game-passes",
         json!({"data": [{"imageUrl": CDN}]}),
     );

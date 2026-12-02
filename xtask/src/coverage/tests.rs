@@ -469,7 +469,7 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 #[test]
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
-    assert!(block.contains("143 documented, 24 probed, 55 verified, 10 in doubt."));
+    assert!(block.contains("159 documented, 24 probed, 55 verified, 15 in doubt."));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
         .lines()
@@ -488,10 +488,59 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
             "adCampaigns.schedule.durationInDays",
             "adCampaigns.status",
             "adCampaigns.targeting",
-            "adCampaigns.video.source"
+            "adCampaigns.video.source",
+            "homepagePersonalizations.thumbnails",
+            "creatorStoreProducts.published",
+            "creatorStoreProducts.basePrice.currencyCode",
+            "creatorStoreProducts.basePrice.quantity.significand",
+            "creatorStoreProducts.basePrice.quantity.exponent"
         ]
     );
-    assert_eq!(block.matches(", in doubt |").count(), 10);
+    assert_eq!(block.matches(", in doubt |").count(), 15);
+}
+
+#[test]
+fn the_homepage_and_creator_store_kinds_say_what_they_can_do_and_show_no_cookie_mark() {
+    let block = builtin_block().unwrap();
+    let table = |section: &str| -> String {
+        let after = block
+            .split(&format!("#### `{section}`"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("no table for {section}"));
+        let end = ["\n#### ", "\n**"]
+            .iter()
+            .filter_map(|marker| after.find(marker))
+            .min()
+            .unwrap_or(after.len());
+        after[..end].to_owned()
+    };
+    for (section, lifecycle, rows) in [
+        (
+            "homepageThumbnails",
+            "Can be listed. rollout cannot create one. rollout cannot update one. Removing one only drops it from state.",
+            4,
+        ),
+        (
+            "homepagePersonalizations",
+            "Can be listed and updated. rollout cannot create one. Removing one only drops it from state.",
+            3,
+        ),
+        (
+            "creatorStoreProducts",
+            "Can be updated. rollout cannot list this kind. rollout cannot create one. Removing one sets `published` to `false`.",
+            9,
+        ),
+    ] {
+        let text = table(section);
+        assert!(text.contains(lifecycle), "{section}: {text}");
+        // Every operation of these kinds accepts a key, so no mark is a cookie.
+        assert!(!text.contains('🍪'), "{section}: {text}");
+        assert_eq!(
+            text.lines().filter(|line| line.starts_with("| `")).count(),
+            rows,
+            "{section}"
+        );
+    }
 }
 
 #[test]

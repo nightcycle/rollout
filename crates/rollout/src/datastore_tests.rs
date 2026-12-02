@@ -868,7 +868,7 @@ fn script_an_empty_experience(t: &FakeDataStore) {
             "https://apis.roblox.com/virtual-events/v3/universes/100/game-events?pageSize=100&endsAfter=1970-01-01T00%3A00%3A00Z",
             json!({"gameEvents": []}),
         ),
-        // The creatives of the ads, then the campaigns that name them: the last two.
+        // The creatives of the ads, then the campaigns that name them.
         (
             "https://apis.roblox.com/ads-management/v1/creatives?universeId=100&isArchived=false&maxPageSize=500",
             json!({"creatives": []}),
@@ -876,6 +876,16 @@ fn script_an_empty_experience(t: &FakeDataStore) {
         (
             "https://apis.roblox.com/ads-management/v1/campaigns?targetUniverseIds=100&maxPageSize=100",
             json!({"campaigns": []}),
+        ),
+        // The homepage thumbnails, then the active personalization configuration. A Creator Store
+        // product has no list, so import asks nothing for it.
+        (
+            "https://apis.roblox.com/thumbnail-personalization-api/v1/universes/100/thumbnails",
+            json!({"homepageThumbnails": []}),
+        ),
+        (
+            "https://apis.roblox.com/thumbnail-personalization-api/v1/universes/100/personalization?status=Active",
+            json!({"personalizedConfigs": []}),
         ),
     ] {
         t.json(Method::Get, url, 200, body);

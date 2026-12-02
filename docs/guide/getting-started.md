@@ -82,6 +82,11 @@ plugins: none in state (Roblox cannot list these; adopt one with rollout state b
 dashboards: none
 icons: none
 groupEvents: none
+adCreatives: none
+adCampaigns: none
+homepageThumbnails: none
+homepagePersonalizations: none
+creatorStoreProducts: none in state (Roblox cannot list these; adopt one with rollout state bind)
 
 Files: 2 downloaded
   places.start.file -> assets/places/start/file.rbxl
@@ -92,7 +97,7 @@ Wrote rollout.yml (14 values added) and state for production.
 
 Each line is a kind of resource and what was found. `skipped` in place of `none` means rollout could not list that kind, usually because the key lacks a scope; a `Skipped:` block after the files says why. The rest of the import still goes ahead.
 
-`none in state` means Roblox has no list for that kind and rollout has no bindings to read: import reads the assets and plugins already bound in state, and cannot discover others. A config repository is known by its name, so writing that name under `configs` in `rollout.yml` is enough: the next import reads it. One that has nothing published yet is left as you wrote it.
+`none in state` means Roblox has no list for that kind and rollout has no bindings to read: import reads the assets, plugins and Creator Store products already bound in state, and cannot discover others. A config repository is known by its name, so writing that name under `configs` in `rollout.yml` is enough: the next import reads it. One that has nothing published yet is left as you wrote it.
 
 On standard error, rollout also prints a line such as `` state: data store `rollout` in universe 5678901234 ``. That is where state is kept: in a data store in your experience, so the import needs the key to be able to write there. If the key cannot, the error says to grant it read and write on the experience's data stores, or to add `state: local` to keep state in the project folder.
 

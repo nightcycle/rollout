@@ -125,7 +125,7 @@ Changing the setting does not move existing state. Run `rollout state push --env
 
 ## Sections and properties
 
-Each section holds one kind of resource. There are twenty-seven built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip in the sandbox on 2026-12-01 as `verified`; the rest remain `documented` or `probed`.
+Each section holds one kind of resource. There are thirty built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip in the sandbox on 2026-12-01 as `verified`; the rest remain `documented` or `probed`.
 
 There are two shapes of section.
 
@@ -197,7 +197,7 @@ For most kinds, rollout finds a resource by state, which records the ID each lab
 - **Renaming a label is a remove plus a create.** If you change `vip` to `vipPass`, plan shows `- passes.vip (remove)` and `+ passes.vipPass (create)`. Apply would take the old pass off sale and make a second one. To rename a label without that, run `rollout state mv passes.vip passes.vipPass --env <name>` and rename it in the file too; see [State](state.md).
 - **Choose labels that are valid names in Luau**, such as `vip` or `fiftyCoins`. Import makes labels in lower camel case from the Roblox name. A label with other characters works, but is awkward in the module that `rollout outputs --format luau` writes.
 
-Some kinds use the label itself as the Roblox ID (`id: label` in their definitions): a config repository under `configs`, a language under `languages`, a translation under `translations`, and the users, groups and group roles who may translate, under `translators`, `translatorGroups` and `translatorGroupRoles`. Use the repository's exact name, such as `InExperienceConfig`, the language code, such as `es`, or the numeric ID of the user, group or role, such as `156`. These are Roblox names, not labels you can freely rename. rollout finds them by that name, whatever state holds: a language, a locale, a translation or a translator is looked up in its filtered list, and a config is read by its repository name, with a 404 planning its first publish. `rollout import` reads a config repository you have named in the file. `rollout state bind` accepts only the label itself as the ID for these kinds, and `rollout state mv` refuses them. Because the label is the ID, a label that cannot be one (`alice` under `translators`, which takes a numeric ID) is shown in the plan as a skip with the reason, and nothing is planned for it.
+Some kinds use the label itself as the Roblox ID (`id: label` in their definitions): a config repository under `configs`, a language under `languages`, a translation under `translations`, the users, groups and group roles who may translate, under `translators`, `translatorGroups` and `translatorGroupRoles`, and a homepage thumbnail and a homepage personalization configuration, under `homepageThumbnails` and `homepagePersonalizations`. Use the repository's exact name, such as `InExperienceConfig`, the language code, such as `es`, the numeric ID of the user, group or role, such as `156`, or the ID Roblox gives the thumbnail or the configuration, as written. These are Roblox names, not labels you can freely rename. rollout finds them by that name, whatever state holds: a language, a locale, a translation or a translator is looked up in its filtered list, and a config is read by its repository name, with a 404 planning its first publish. `rollout import` reads a config repository you have named in the file. `rollout state bind` accepts only the label itself as the ID for these kinds, and `rollout state mv` refuses them. Because the label is the ID, a label that cannot be one (`alice` under `translators`, which takes a numeric ID) is shown in the plan as a skip with the reason, and nothing is planned for it.
 
 ```yaml
 languages:
@@ -215,6 +215,56 @@ The translation's code must be a language the experience supports. The source la
 A config change overwrites a draft and then publishes it immediately. For an update, set all three writable values: `entries`, `conditionalRules.rules` and `conditionalRules.rulesOrder`. They are written together even when only one changes. If a companion is missing from the project or unreadable, apply skips the change so the overwrite cannot clear an unmanaged value. First publish, an entry change and its removal were seen live in the sandbox on 2026-12-01. Roblox returned null for no conditional rules; rollout treats that as empty rules and order.
 
 **Roblox refused the per-language upload, alt text, order and delete calls for thumbnails live on 2026-12-01,** and the documented upload with no language returned an ID the thumbnail list does not use. So rollout does not offer these writes: thumbnails are read and imported only. A label under `thumbnails` that is not bound is a skip that says `rollout cannot create a thumbnail`, not a create that would fail; setting `image` or `altText` is an error that says rollout cannot write the property; and removing a bound label forgets it and says Roblox still has the thumbnail. Roblox also refused the source-language upload for `experience.icon`, and no other documented call sets it, so the icon is read and imported only too. A project can put a write back with a patch file. Icons under `icons` and thumbnails for other languages were not tried. Whether Roblox's list order is the display order remains untested.
+
+## Homepage thumbnails
+
+**Nothing in this section has been run against Roblox.** It needs an API key with the scopes `universe.thumbnail:read` and `universe.thumbnail:write`, or a cookie. The spec marks both scopes `firstPartyOAuthOnly`. Scopes with that mark (notification strings, matchmaking) were used with a key live, so it does not by itself keep a key out, but whether a key can have these two is untested.
+
+`homepageThumbnails` are the homepage thumbnails of the experience, images Roblox can show on its homepage, and `homepagePersonalizations` are its thumbnail personalization configurations, each naming up to five of those thumbnails. Both are named by the ID Roblox gives, as written:
+
+```yaml
+homepageThumbnails:
+  "0f8fad5b-d9cb-469f-a165-70867728950e": {}
+  "8c1d4e3a-5f7b-4e8a-9d2c-1b3a5c7e9f01": {}
+
+homepagePersonalizations:
+  "7c9e6679-7425-40de-944b-e07fc1f90ae7":
+    thumbnails:
+      - "0f8fad5b-d9cb-469f-a165-70867728950e"
+      - "8c1d4e3a-5f7b-4e8a-9d2c-1b3a5c7e9f01"
+```
+
+- **A thumbnail is reported, not managed.** It has an `assetId`, a `moderation` state, a `status` and a `personalizationStatus`, all Roblox's, so `rollout import` writes each as an empty item. rollout does not upload one: Roblox's upload sends several files in one call and answers with maps keyed by file name and operation ID, which a definition cannot express. It does not delete one either: Roblox's document does not say a deletion can be undone, and rollout cannot upload the image again, so taking a label out of the file only forgets it.
+- **Only the active configuration is listed.** Roblox's list takes one status at a time, and its document describes the update for the active configuration. `thumbnails` is the list of thumbnail IDs the configuration shows, at most five by the document, and the update replaces the whole list, in the order written. The update keeps the configuration's ID and its statistics. The change is in doubt, and the plan says why: the document does not say whether a thumbnail must be approved, whether an empty list is accepted, whether the order is kept, or whether a thumbnail the update takes out stays listed as Inactive, which would show in the next read.
+- **A configuration is not created.** Roblox assigns its ID, which here is the label, and the document says a create deactivates the active configuration and starts new statistics. Make one in Creator Hub and run `rollout import`. If another configuration becomes active, the label in the file is no longer an item: the plan says `<id> does not exist on Roblox, and rollout cannot create a homepagePersonalization`, and `rollout import` finds the new one.
+- **An unknown label is a skip.** A label under `homepageThumbnails` that is not listed shows `<id> does not exist on Roblox, and rollout cannot create a homepageThumbnail`.
+
+## Creator Store products
+
+**Nothing in this section has been run against Roblox, and it cannot be tried on the sandbox experience**: a Creator Store product is not part of an experience. It needs an API key with the scopes `creator-store-product:read` and `creator-store-product:write`; no cookie is involved.
+
+A product is adopted by its ID, as a plugin is. The label is your choice:
+
+```
+rollout state bind creatorStoreProducts.terrainPlugin 123456789 --env production
+```
+
+```yaml
+creatorStoreProducts:
+  terrainPlugin:
+    published: true
+    basePrice:
+      currencyCode: USD
+      quantity:
+        significand: 4990000000
+        exponent: -9
+```
+
+- **A product is not created.** Roblox answers a create with a resource path (`creator-store-products/<id>`), and rollout cannot take the ID out of it. A label that is not bound shows `rollout cannot create a creatorStoreProduct: adopt an existing one with rollout state bind creatorStoreProducts.<label> <id>`.
+- **The base price is one field to Roblox**, so `basePrice.currencyCode`, `basePrice.quantity.significand` and `basePrice.quantity.exponent` are written together, and all three are set in the file. Setting one alone is a skip: ``set `basePrice.currencyCode` in the project too: the two are written together, and writing this alone could clear it``. The significand and the exponent are whole numbers, never fractions. Roblox's document says the exponent must be -9, with the significand written to match (4990000000 for $4.99), but its example of a free product uses an exponent of 0, and it supports only a fixed set of prices for each type of product, listing them for a plugin alone. The plan says so under a price change, since none of this has been tried.
+- **Publishing may count against a quota.** Roblox's document lists a rate limit on distributing an asset on the Creator Store and does not say whether publishing a product uses it. A published product can still be unavailable: `purchasable` and `restrictions` say whether it can be bought and what restricts it.
+- **Read-only.** `assetId` (the asset the product sells, from whichever typed field Roblox sets), `purchasable`, `seller.user`, `seller.group` and `restrictions` are reported and never written. The price a buyer sees, `purchasePrice`, is left out: Roblox derives it from the base price for each buyer's locale.
+- **Removing a product from the file unpublishes it.** Roblox has no call that deletes a product, so removal sets `published` to `false`, as a pass is taken off sale, and drops the label from state. Setting `published: true` again publishes it.
 
 ## Secrets
 
@@ -315,6 +365,9 @@ What removal does depends on the kind. This is taken from the `remove` key of ea
 | `translations` | Sets `name` and `description` to empty strings. Roblox removed the row live on 2026-12-01, but rollout kept its binding and offered removal again. `rollout state unbind translations.<code> --env <name>` clears the binding. |
 | `adCreatives` | Calls Roblox to archive the creative, then drops it from state. Roblox refuses while an enabled ad uses the asset. Registering the same ID again unarchives it. |
 | `adCampaigns` | Calls Roblox to cancel the campaign, then drops it from state. **Cancelling is permanent**: the campaign cannot be run again, and any other change to it is refused. |
+| `homepageThumbnails` | Nothing on Roblox: rollout does not delete a thumbnail (the document does not say a deletion can be undone, and rollout cannot upload the image again), so it forgets the label and Roblox still has the thumbnail. |
+| `homepagePersonalizations` | Drops the label from state. The configuration stays on Roblox: the spec has no call that deletes one. |
+| `creatorStoreProducts` | Sets `published` to `false`, then drops the label from state. Roblox has no call that deletes a product, and setting `published: true` again publishes it. |
 
 Where it says delete, the item is gone from Roblox. Read the plan's `-` lines before you answer `yes`.
 
@@ -322,7 +375,7 @@ Once an item is dropped from state, a label with the same name in your file woul
 
 ## Which sections can create
 
-rollout cannot create an experience, place or log attribute rule. Create them on Roblox, then run `rollout import`. A secret can be created, with its value from an environment variable (see "Secrets"). The experience is always selected by the environment's universe ID. An unbound label under `places` or `logAttributeRules` is shown in the plan as a skip, not a create, with `rollout cannot create a <kind>: create it on Roblox, then run rollout import`. A kind that cannot be listed, such as `plugins`, says `rollout cannot create a plugin: adopt an existing one with rollout state bind plugins.editor <id>` instead. A skip is not a change: `rollout plan --detailed-exitcode` does not count it.
+rollout cannot create an experience, place or log attribute rule. Create them on Roblox, then run `rollout import`. A secret can be created, with its value from an environment variable (see "Secrets"). The experience is always selected by the environment's universe ID. An unbound label under `places` or `logAttributeRules` is shown in the plan as a skip, not a create, with `rollout cannot create a <kind>: create it on Roblox, then run rollout import`. A kind that cannot be listed, such as `plugins` or `creatorStoreProducts`, says `rollout cannot create a plugin: adopt an existing one with rollout state bind plugins.editor <id>` instead. A label named by its ID that is not in the list, under `homepageThumbnails` or `homepagePersonalizations`, says `<id> does not exist on Roblox, and rollout cannot create a homepageThumbnail`. A skip is not a change: `rollout plan --detailed-exitcode` does not count it.
 
 For a kind rollout can create, the plan checks the proposed body against the required fields in the patched spec. If one is missing, it skips the create with a reason such as `Roblox requires name: set passes.vip.name`. Apply checks every built body again, including required fields inside `json` values, and fails a call without sending it if one is missing: `not sent: Roblox requires ...`.
 

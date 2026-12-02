@@ -111,6 +111,8 @@ mod kinds_events_tests;
 #[cfg(test)]
 mod kinds_group_event_tests;
 #[cfg(test)]
+mod kinds_homepage_tests;
+#[cfg(test)]
 mod kinds_icon_tests;
 #[cfg(test)]
 mod kinds_l10n_tests;
@@ -122,6 +124,8 @@ mod kinds_ops_tests;
 mod kinds_plugin_tests;
 #[cfg(test)]
 mod kinds_report_fields_tests;
+#[cfg(test)]
+mod kinds_store_product_tests;
 #[cfg(test)]
 mod kinds_translator_tests;
 #[cfg(test)]

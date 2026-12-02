@@ -295,7 +295,7 @@ Offline, by Codex, changing nothing: for the 106 operations the 24 definitions u
 | Enabling paid access needs the price in the same call (`15: Price is required when isForSale is true`); rollout sends only what changed. | Being fixed: a property may name others to be sent with it. |
 | Changing a private server price cancels every subscription, and unsetting it disables every active private server. Changing the avatar type shuts servers down. Deleting a secret is permanent. Changing the source language turns off automatic translation. | True as built, and unsaid. The plan will print each under the change (`caution`). |
 | A label under `icons` or `translations` must be a supported language (`53`). A place open in Team Create answers 409. Trials need the pass on sale. An archived experience cannot be public. | Left to Roblox's own refusal, which the apply reports. |
-| Limits a plan could check: a description of 1000 characters, an icon of 5 MB, names that must be unique, counts of at least 1. | Not built. The document states them in words, not in its schemas; recorded here as candidates. |
+| Limits a plan could check: a description of 1000 characters, an icon of 5 MB, names that must be unique, counts of at least 1, up to five thumbnails in a homepage personalization, a Creator Store price in USD from a fixed set. | Not built. The document states them in words, not in its schemas; recorded here as candidates. |
 | Rules inside the documents rollout carries whole (a dashboard's charts, a config's rules, an alert's webhooks). | Left to Roblox. rollout does not look inside a whole value. |
 
 ### Review of the write engine on 2026-12-01
