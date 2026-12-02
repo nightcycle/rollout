@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 03:50
+Last updated: 2026-12-02 03:51
 
 ## Progress
 
@@ -51,10 +51,11 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
+| The twelfth reading of the engine, by a Claude Opus agent new to the code: whether rounds 12 and 13 fixed the eleventh reading's findings, whether the guard on spending now keeps the owner's rule, and the three new kinds (`58b9070`), which no reviewer has read | Claude Opus | M5 | 03:50 |
 
 ## Next
 
-1. One reading of rounds 12 and 13, then its findings.
+1. The twelfth reading's findings, if any; then the draft pull request marked ready for the owner.
 2. The rest of `docs/14`'s order after the three rows now being built: place scoring assignments, thumbnails for other languages, localization table entries. Live checks stay on the sandbox (decision 32).
 3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 4. The draft pull request from `dev` to `main` marked ready once the eleventh reading's findings are fixed.
