@@ -301,13 +301,13 @@ impl<T: Transport, C: Clock> DataStoreBackend<T, C> {
         params
     }
 
-    /// The lock entry: the lock it holds (`None` for a released one) and its version (`None` if the
-    /// response had none, which only a caller that updates the entry minds). `None` when there is
-    /// no entry.
-    async fn read_lock_entry(
+    /// The lock entry as it is stored: its `value` exactly as Roblox returns it, and its version
+    /// (`None` if the response had none, which only a caller that updates the entry minds). `None`
+    /// when there is no entry.
+    async fn read_lock_raw(
         &self,
         limit: &SendLimit,
-    ) -> Result<Option<(Option<LockRecord>, Option<String>)>, StoreError> {
+    ) -> Result<Option<(Value, Option<String>)>, StoreError> {
         let params = self.entry_params(&self.names.lock_entry);
         let outcome = match self
             .client
@@ -319,21 +319,41 @@ impl<T: Transport, C: Clock> DataStoreBackend<T, C> {
             Err(err) => return Err(StoreError::Io(err.to_string())),
         };
 
-        let obj = response_object(outcome.json, "lock entry")?;
-        let Some(value) = obj.get("value") else {
+        let mut obj = response_object(outcome.json, "lock entry")?;
+        let etag = extract_etag(&obj).ok();
+        let Some(value) = obj.remove("value") else {
             return Err(StoreError::LockDamaged(
                 "the lock entry has no `value`".to_owned(),
             ));
         };
-        let etag = extract_etag(&obj).ok();
-        if is_released(value) {
+        Ok(Some((value, etag)))
+    }
+
+    /// The lock entry: the lock it holds (`None` for a released one) and its version (`None` if the
+    /// response had none, which only a caller that updates the entry minds). `None` when there is
+    /// no entry.
+    async fn read_lock_entry(
+        &self,
+        limit: &SendLimit,
+    ) -> Result<Option<(Option<LockRecord>, Option<String>)>, StoreError> {
+        let Some((value, etag)) = self.read_lock_raw(limit).await? else {
+            return Ok(None);
+        };
+        if is_released(&value) {
             return Ok(Some((None, etag)));
         }
-        let lock = parse_lock_value(value)?;
+        let lock = parse_lock_value(&value)?;
         Ok(Some((Some(lock), etag)))
     }
 
     /// Update the lock entry to `value` if its version is still `etag`. `false` when it is not.
+    ///
+    /// A refusal for the version is another run's change only when no attempt of this very request
+    /// may have been carried out. The sender sends a PATCH again after a transport error or a 5xx,
+    /// and Roblox may have carried the first attempt out before it failed: the retry then carries
+    /// the version from before that attempt, which that attempt made stale. So a conflict that
+    /// follows such an attempt reads the entry and compares it with `value`, as a save of state
+    /// does ([`Self::settle_after_retry`]): when the entry holds what was sent, the update was made.
     async fn update_lock_entry(
         &self,
         etag: &str,
@@ -353,17 +373,41 @@ impl<T: Transport, C: Clock> DataStoreBackend<T, C> {
                     status,
                     code,
                     message,
+                    earlier_attempt_may_have_been_carried_out: earlier,
                     ..
                 } = &err
-                    && matches!(
-                        classify_write_failure(*status, code.as_deref(), message),
-                        WriteFailure::Conflict | WriteFailure::NotFound
-                    )
                 {
-                    return Ok(false);
+                    match classify_write_failure(*status, code.as_deref(), message) {
+                        WriteFailure::Conflict if *earlier => {
+                            return self.settle_lock_after_retry(&err, &value, limit).await;
+                        }
+                        WriteFailure::Conflict | WriteFailure::NotFound => return Ok(false),
+                        WriteFailure::Other => {}
+                    }
                 }
                 Err(StoreError::Io(err.to_string()))
             }
+        }
+    }
+
+    /// An update of the lock entry was refused as a conflict after an attempt of it that may have
+    /// been carried out: read the entry. If it holds the record that was sent, the first attempt
+    /// made the update and the retry met the version it made, so the update was made. If it holds
+    /// anything else (another run's lock, the old record, a released lock, no entry), it was not
+    /// made, and the lock is not what this call set out to leave it as. An entry that cannot be read
+    /// leaves nobody able to say, and is an error, not a lost lock.
+    async fn settle_lock_after_retry(
+        &self,
+        refusal: &ClientError,
+        sent: &Value,
+        limit: &SendLimit,
+    ) -> Result<bool, StoreError> {
+        match self.read_lock_raw(limit).await {
+            Ok(Some((stored, _))) => Ok(same_lock_value(&stored, sent)),
+            Ok(None) => Ok(false),
+            Err(read) => Err(StoreError::Io(format!(
+                "{refusal}; an earlier attempt of the request may have been carried out, and the lock entry could not be read to tell whether it was: {read}"
+            ))),
         }
     }
 
@@ -744,6 +788,22 @@ fn released_lock_value() -> Value {
 
 fn is_released(value: &Value) -> bool {
     value.get("released").and_then(Value::as_bool) == Some(true)
+}
+
+/// Whether the lock entry holds what an update of it sent: the same record, or, for a release, a
+/// record that says the lock was released. Records are compared by what they say (a `note` that is
+/// null is no note), and a value that is not a lock is not the one sent.
+fn same_lock_value(stored: &Value, sent: &Value) -> bool {
+    if stored == sent {
+        return true;
+    }
+    if is_released(stored) || is_released(sent) {
+        return is_released(stored) && is_released(sent);
+    }
+    matches!(
+        (parse_lock_value(stored), parse_lock_value(sent)),
+        (Ok(stored), Ok(sent)) if stored == sent
+    )
 }
 
 fn lock_to_value(lock: &LockRecord) -> Value {

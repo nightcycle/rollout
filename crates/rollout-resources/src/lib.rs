@@ -37,7 +37,7 @@ pub use observe::{
 };
 pub use plan::{
     FilePart, ThenCall, ThenField, WaitCall, WriteBody, WriteCall, create_carries_nothing,
-    finish_then, fresh_reads, plan_create, plan_order, plan_remove, plan_update,
+    finish_then, fresh_reads, goes_out_unsaved, plan_create, plan_order, plan_remove, plan_update,
     plan_update_target, reported_failure, sent_with, then_reads, update_targets, wire_value,
     written_together,
 };
@@ -60,6 +60,8 @@ mod context_tests;
 mod doubt_tests;
 #[cfg(test)]
 mod each_tests;
+#[cfg(test)]
+mod even_if_unsaved_tests;
 #[cfg(test)]
 mod example_label_tests;
 #[cfg(test)]

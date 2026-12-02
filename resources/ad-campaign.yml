@@ -57,7 +57,11 @@ create:
 # it, and holds up every call after it.
 #   `status` is first and alone, and it is a pause (see `status` below), so that a pause is sent
 #   whatever becomes of the calls after it: one that Roblox refuses, or one that is held for want
-#   of the flag, cannot hold a pause up.
+#   of the flag, cannot hold a pause up. It is also sent when the save of a new campaign's ID
+#   failed (`even-if-unsaved`): a campaign cannot be created paused, so the pause is an update
+#   straight after the create, and a run that stopped between the two left the campaign running,
+#   with the entry that holds its address keeping every later run from pausing it. The calls that
+#   commit money are not marked: they wait for the save.
 #   `budget` is next and alone: the budget and the automatic reload of credit, which a person
 #   changes to stop spending. Roblox allows a schedule change only before a campaign starts and
 #   refuses it after, so with the schedule in the same call it refused a budget cut as well, on
@@ -76,6 +80,7 @@ update:
     op: PATCH apis/ads-management/v1/campaigns/{id}
     params: { id: $id }
     body: json
+    even-if-unsaved: true
   budget:
     op: PATCH apis/ads-management/v1/campaigns/{id}
     params: { id: $id }

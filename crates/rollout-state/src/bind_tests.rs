@@ -344,6 +344,7 @@ async fn bind_refuses_an_id_another_address_of_the_section_is_bound_to_and_names
             id: "555".to_owned(),
             other: "assets.logo".to_owned(),
             pending: false,
+            in_project: false,
         }
     );
     let text = err.to_string();
@@ -380,6 +381,7 @@ async fn the_refusal_for_an_address_with_a_started_create_says_to_clear_its_reco
             id: "555".to_owned(),
             other: "assets.logo".to_owned(),
             pending: true,
+            in_project: false,
         }
     );
     let text = err.to_string();
@@ -393,6 +395,104 @@ async fn the_refusal_for_an_address_with_a_started_create_says_to_clear_its_reco
     assert!(current.is_pending("assets.banner"));
     assert!(current.resource("assets.banner").is_none());
     assert_eq!(store.read_lock().await.unwrap(), None);
+}
+
+// Round 16, fix 2 (the thirteenth review's finding 2): the record of a create that was started is
+// what to clear, but a label that is in the project still is to leave it first.
+
+/// The refusal for `assets.banner`, whose create was started and never recorded, when `assets.logo`
+/// has the item.
+async fn refusal_for_a_waiting_banner() -> BindError {
+    let store = MemoryStore::new();
+    let mut state = State::new();
+    state.bind("assets.logo", "555");
+    state.add_pending("assets.banner", "2026-12-01T10:00:00Z");
+    state.stamp("rollout 0.1.0", "2026-12-01T10:00:00Z");
+    store.write(&state, None).await.unwrap();
+    bind_binding(&store, "assets.banner", "555", &options())
+        .await
+        .unwrap_err()
+}
+
+#[tokio::test]
+async fn the_library_does_not_see_the_project_and_gives_the_advice_it_gave_before() {
+    let err = refusal_for_a_waiting_banner().await;
+    assert!(
+        matches!(
+            &err,
+            BindError::BoundElsewhere {
+                in_project: false,
+                ..
+            }
+        ),
+        "{err:?}"
+    );
+    let text = err.to_string();
+    assert!(
+        text.contains("clear the record with `rollout state unbind assets.banner`"),
+        "{text}"
+    );
+    assert!(!text.contains("still in rollout.yml"), "{text}");
+}
+
+#[tokio::test]
+async fn a_caller_that_sees_the_label_in_the_project_is_told_to_take_it_out_first_and_why() {
+    let err = refusal_for_a_waiting_banner()
+        .await
+        .with_address_in_project(true);
+    let text = err.to_string();
+    // What the record is, as before.
+    assert!(
+        text.contains("`assets.logo` is bound to 555 already"),
+        "{text}"
+    );
+    assert!(
+        text.contains("its record is what to clear, with `rollout state unbind assets.banner`"),
+        "{text}"
+    );
+    // The label is to leave rollout.yml first, and the reason is said: the next apply creates it again.
+    assert!(
+        text.contains("`assets.banner` is still in rollout.yml, so take it out of the file first"),
+        "{text}"
+    );
+    assert!(text.contains("the next apply creates it again"), "{text}");
+    assert!(
+        text.contains("apply refuses to bind a second time"),
+        "{text}"
+    );
+    // The way to move the binding, for a person who wants the item under this label.
+    assert!(
+        text.contains("run `rollout state mv assets.logo assets.banner`"),
+        "{text}"
+    );
+    assert!(text.contains("pass --force"), "{text}");
+    // And saying it is not saying it was not in the project.
+    let back = err.with_address_in_project(false).to_string();
+    assert!(!back.contains("still in rollout.yml"), "{back}");
+}
+
+#[tokio::test]
+async fn the_project_changes_nothing_for_a_refusal_that_has_no_waiting_create() {
+    // The advice for an address with no create waiting is to move the binding, whatever the project
+    // says.
+    let (store, _, _) = stored().await;
+    let err = bind_binding(&store, "assets.banner", "555", &options())
+        .await
+        .unwrap_err();
+    let named = err.clone().with_address_in_project(true);
+    assert_eq!(named.to_string(), err.to_string());
+    assert!(
+        named
+            .to_string()
+            .contains("run `rollout state mv assets.logo assets.banner`"),
+        "{named}"
+    );
+    // Another refusal is not touched at all.
+    let already = BindError::AlreadyBound {
+        address: "assets.logo".to_owned(),
+        id: "555".to_owned(),
+    };
+    assert_eq!(already.clone().with_address_in_project(true), already);
 }
 
 #[tokio::test]

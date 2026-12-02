@@ -23,13 +23,17 @@ pub enum BindError {
     /// by address). Binding this one to it too makes two labels stand for one item, and taking the
     /// one out of the project removes the item the other still wants. `pending` is whether
     /// `address` has a create that was started and never recorded: that create may be the very
-    /// item, which has its label already, and the record is what to clear.
-    #[error("{}", bound_elsewhere_text(address, id, other, *pending))]
+    /// item, which has its label already, and the record is what to clear. `in_project` is whether
+    /// `address` is named in the project too, which only the caller can see (see
+    /// [`BindError::with_address_in_project`]): the library says `false`. The record is then not
+    /// what to clear first, since the next apply would create the label again.
+    #[error("{}", bound_elsewhere_text(address, id, other, *pending, *in_project))]
     BoundElsewhere {
         address: String,
         id: String,
         other: String,
         pending: bool,
+        in_project: bool,
     },
     /// State has no binding for the address.
     #[error("`{0}` is not bound in state, so there is nothing to forget")]
@@ -63,12 +67,56 @@ pub struct Rebound {
     pub shared_with: Option<String>,
 }
 
+impl BindError {
+    /// Say that the address the bind was for is, or is not, named in the project. The library reads
+    /// no project, so it cannot tell, and leaves the refusal as it is for an address that is not;
+    /// the caller that can see `rollout.yml` says so. It changes the advice of
+    /// [`BindError::BoundElsewhere`] for an address with a create that was started and never
+    /// recorded, and nothing else.
+    #[must_use]
+    pub fn with_address_in_project(self, named: bool) -> Self {
+        match self {
+            Self::BoundElsewhere {
+                address,
+                id,
+                other,
+                pending,
+                ..
+            } => Self::BoundElsewhere {
+                address,
+                id,
+                other,
+                pending,
+                in_project: named,
+            },
+            other => other,
+        }
+    }
+}
+
 /// What `rollout state bind` says when another address of the section has the ID.
-fn bound_elsewhere_text(address: &str, id: &str, other: &str, pending: bool) -> String {
+///
+/// For an address with a create that was started and never recorded, the record is what to clear,
+/// since the create may be the very item, which has a label already. But when the address is still
+/// in the project, a record cleared first lets the next apply create it again: Roblox then answers
+/// with the same item (a campaign's create is deduplicated by a key for a day), which apply refuses
+/// to bind under a second label, or makes another, which most kinds cannot delete and a campaign
+/// spends again. So the label is to leave the project first.
+fn bound_elsewhere_text(
+    address: &str,
+    id: &str,
+    other: &str,
+    pending: bool,
+    in_project: bool,
+) -> String {
     let first = format!(
         "`{other}` is bound to {id} already, so binding `{address}` to it too would make two labels stand for one item, and taking either out of rollout.yml would remove the item the other still wants."
     );
-    if pending {
+    if pending && in_project {
+        format!(
+            "{first} The create of `{address}` that is waiting may be that item: it has a label already, so its record is what to clear, with `rollout state unbind {address}`. But `{address}` is still in rollout.yml, so take it out of the file first: with its record cleared and the label still there, the next apply creates it again, and Roblox either answers with this same item, which apply refuses to bind a second time, or makes another, which most kinds cannot delete and a campaign spends again. To give the item the label `{address}` instead of `{other}`, take `{address}` out of rollout.yml, clear the record, run `rollout state mv {other} {address}`, and rename the label in rollout.yml. To have both stand for it all the same, pass --force."
+        )
+    } else if pending {
         format!(
             "{first} The create of `{address}` that is waiting may be that item: it has a label already, so clear the record with `rollout state unbind {address}`. To have both stand for it all the same, pass --force."
         )
@@ -225,6 +273,7 @@ async fn bind_locked<S: StateStore>(
             id: id.to_owned(),
             other: other.clone(),
             pending: cleared_pending,
+            in_project: false,
         });
     }
     state.bind(address, id);

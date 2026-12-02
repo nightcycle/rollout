@@ -15,6 +15,8 @@ use rollout_state::{
 use serde_json::{Value, json};
 
 use crate::apply_tests::{Project, runtime};
+
+const CAUTION: &str = "Some changes may have been made before this error. Run rollout plan to see where things stand.";
 use crate::context::DATA_STORE_KEY_ERROR;
 
 const KEY: &str = "fake-datastore-cli-key";
@@ -495,6 +497,89 @@ fn datastore_apply_whose_first_save_was_carried_out_and_refused_on_its_retry_goe
 }
 
 #[test]
+fn datastore_apply_whose_first_save_was_found_made_says_so_on_standard_error() {
+    // Round 16, the thirteenth review's finding 6. Import and the `state` commands print, as
+    // `note: ...`, what the data store found out about a save it sent more than once: that it was
+    // made although its answer was a failure. Apply did not, so a run that went on after such a
+    // save said nothing of it.
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    t.seed(&sample(7));
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    t.step(
+        Method::Patch,
+        &format!("{ROOT}/state"),
+        Reply::CarriedOut(503),
+    );
+    t.json(
+        Method::Patch,
+        &format!("{ROOT}/state"),
+        412,
+        json!({"code": "ABORTED", "message": "etag mismatch"}),
+    );
+    t.expect(Method::Get, "/state");
+    t.json(
+        Method::Patch,
+        "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/555",
+        200,
+        json!({}),
+    );
+    t.json(
+        Method::Get,
+        "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/555/creator",
+        200,
+        json!({"gamePassId": 555, "isForSale": false}),
+    );
+    t.expect(Method::Patch, "/state");
+    t.release();
+    let result = run(&project, &["apply", "--yes", "--json"], &t);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert_eq!(result.err.matches("note: ").count(), 1, "{}", result.err);
+    assert!(
+        result
+            .err
+            .contains("note: the save of the state was sent more than once: an attempt of it was carried out although its answer was a failure or never came"),
+        "{}",
+        result.err
+    );
+    // Standard output is still the one object.
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(value["apply"]["succeeded"], json!(true));
+}
+
+#[test]
+fn datastore_apply_without_a_save_that_was_retried_prints_no_note() {
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    t.seed(&sample(7));
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Patch, "/state");
+    t.json(
+        Method::Patch,
+        "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/555",
+        200,
+        json!({}),
+    );
+    t.json(
+        Method::Get,
+        "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/555/creator",
+        200,
+        json!({"gamePassId": 555, "isForSale": false}),
+    );
+    t.expect(Method::Patch, "/state");
+    t.release();
+    let result = run(&project, &["apply", "--yes"], &t);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(!result.err.contains("note: "), "{}", result.err);
+}
+
+#[test]
 fn datastore_apply_whose_first_save_may_have_been_overtaken_says_it_could_not_save() {
     // The entry holds another state when the retry is refused: nobody can say whether this save was
     // made. Apply stops before it sends anything, and says the outcome is not known.
@@ -546,6 +631,165 @@ fn datastore_apply_whose_first_save_may_have_been_overtaken_says_it_could_not_sa
         result.err
     );
     // The lock is let go.
+    assert!(t.0.lock().unwrap().lock.is_none(), "the lock was left held");
+}
+
+#[test]
+fn datastore_apply_whose_first_save_is_not_known_stops_after_that_one_save() {
+    // Round 16, the thirteenth review's finding 4. The save before the first write is carried out and
+    // answered 503, and its retries meet the rate limit until they are spent: nobody can say whether
+    // it was made. Apply went on to the second pass, whose save met the version this run's own first
+    // attempt had made, and said that someone else saved the state. Now it says that the outcome is
+    // not known and what to check, makes no second save and sends nothing.
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    let mut state = sample(7);
+    state.bind("passes.plus", "556");
+    t.seed(&state);
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    t.step(
+        Method::Patch,
+        &format!("{ROOT}/state"),
+        Reply::CarriedOut(503),
+    );
+    for _ in 0..3 {
+        t.json(
+            Method::Patch,
+            &format!("{ROOT}/state"),
+            429,
+            json!({"message": "slow down"}),
+        );
+    }
+    t.release();
+    let result = run(&project, &["apply", "--yes"], &t);
+    assert_eq!(
+        result.code, 1,
+        "{}
+{}",
+        result.out, result.err
+    );
+    // Both passes failed, the first with the save's own words, the second because the run stopped.
+    assert!(result.out.contains("passes.plus: failed"), "{}", result.out);
+    assert!(result.out.contains("passes.vip: failed"), "{}", result.out);
+    assert!(
+        result.out.contains("could not save the state: ")
+            && result.out.contains("HTTP 429")
+            && result
+                .out
+                .contains("Whether the state was saved is not known")
+            && result.out.contains("rollout state show")
+            && result.out.contains("serial 8 or later"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result
+            .out
+            .contains("an earlier save of the state may or may not have been made"),
+        "{}",
+        result.out
+    );
+    assert!(
+        !result.out.contains("someone else saved it"),
+        "{}",
+        result.out
+    );
+    // The save the first attempt made is the stored state, and nothing was written over it.
+    assert_eq!(t.state().unwrap().serial, 8);
+    // The lock is let go.
+    assert!(t.0.lock().unwrap().lock.is_none(), "the lock was left held");
+}
+
+#[test]
+fn datastore_apply_pauses_a_new_campaign_though_the_save_of_its_id_failed_and_still_stops() {
+    // Round 16, the thirteenth review's finding 1. A campaign the project wants paused is created
+    // (Roblox cannot create one paused) and the save of its ID is answered 503 on every attempt: the
+    // run used to stop there, and nothing paused the campaign, then or later, since the record of
+    // the started create holds its address. It still stops (exit 1), but the pause goes out first,
+    // and the error says so.
+    let project = remote_project(
+        "adCampaigns:
+  summer:
+    name: Summer Sale
+    objective: plays
+    paymentType: creditCard
+    budget:
+      type: daily
+      amountMicros: \"5000000\"
+    schedule:
+      startTime: \"2027-06-01T00:00:00Z\"
+      durationInDays: 14
+    creativeAssetIds: [\"111\"]
+    status: paused
+",
+    );
+    let t = FakeDataStore::default();
+    let mut seeded = State::new();
+    seeded.serial = 7;
+    t.seed(&seeded);
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    // The save that records the create as started.
+    t.expect(Method::Patch, "/state");
+    t.json(
+        Method::Post,
+        "https://apis.roblox.com/ads-management/v1/campaigns",
+        200,
+        json!({"id": "555"}),
+    );
+    // The save of the new ID: refused on all four attempts.
+    for _ in 0..4 {
+        t.json(
+            Method::Patch,
+            &format!("{ROOT}/state"),
+            503,
+            json!({"message": "service unavailable"}),
+        );
+    }
+    // The pause, to the ID that was answered.
+    t.json(
+        Method::Patch,
+        "https://apis.roblox.com/ads-management/v1/campaigns/555",
+        200,
+        json!({}),
+    );
+    t.release();
+    let result = run(&project, &["apply", "--yes", "--allow-spending"], &t);
+    assert_eq!(
+        result.code, 1,
+        "{}
+{}",
+        result.out, result.err
+    );
+    assert!(
+        result.err.contains("error: could not save the state: "),
+        "{}",
+        result.err
+    );
+    assert!(
+        result
+            .err
+            .contains("adCampaigns.summer is ID 555 (if rollout state show does not list it, rollout state bind adCampaigns.summer 555)"),
+        "{}",
+        result.err
+    );
+    assert!(
+        result.err.contains(
+            "Before it stopped, apply sent what the definition says cannot wait for the save of adCampaigns.summer (ID 555): status paused."
+        ),
+        "{}",
+        result.err
+    );
+    assert!(result.err.contains(CAUTION), "{}", result.err);
+    // The record of the started create is what the store holds, and nothing is bound.
+    let stored = t.state().unwrap();
+    assert!(stored.is_pending("adCampaigns.summer"));
+    assert!(stored.resource("adCampaigns.summer").is_none());
     assert!(t.0.lock().unwrap().lock.is_none(), "the lock was left held");
 }
 

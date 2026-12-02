@@ -132,6 +132,33 @@ impl Env {
             .route_json(Method::Patch, CAMPAIGN, 200, json!({}));
     }
 
+    /// Campaign 555 as Roblox reads it each time it is read, in order: the plan's read first, then
+    /// one for each read the run makes. The last answer is the answer from then on. Every PATCH is
+    /// accepted.
+    fn reads_in_order(&self, answers: Vec<Value>) {
+        let last = answers.len().saturating_sub(1);
+        for (at, answer) in answers.into_iter().enumerate() {
+            if at == last {
+                self.transport
+                    .route_json(Method::Get, CAMPAIGN, 200, answer);
+            } else {
+                self.transport
+                    .route_json_times(Method::Get, CAMPAIGN, 200, answer, 1);
+            }
+        }
+        self.transport
+            .route_json(Method::Patch, CAMPAIGN, 200, json!({}));
+    }
+
+    /// How many times the campaign was read.
+    fn reads_made(&self) -> usize {
+        self.transport
+            .requests()
+            .iter()
+            .filter(|r| r.method == Method::Get)
+            .count()
+    }
+
     /// The bodies of the requests that are not GETs, in order, after checking that each is a PATCH
     /// of the campaign.
     fn writes(&self) -> Vec<Value> {
@@ -273,7 +300,22 @@ async fn a_resume_beside_a_budget_cut_is_sent_after_the_cut() {
         &["budget", "amountMicros"],
         json!("3000000"),
     );
-    env.reads(live("PAUSED"), with_cut_queued(live("ACTIVE"), "3000000"));
+    // Roblox applies the cut at once to a campaign that is paused, so the read before the resume
+    // (round 16: "a resume waits for its changes to be in effect") shows it, and the resume goes.
+    // The read that confirms shows the campaign running, with the cut in effect.
+    env.reads_in_order(vec![
+        live("PAUSED"),
+        with(
+            live("PAUSED"),
+            &["budget", "amountMicros"],
+            json!("3000000"),
+        ),
+        with(
+            live("ACTIVE"),
+            &["budget", "amountMicros"],
+            json!("3000000"),
+        ),
+    ]);
     let r = run(&env, wanted, true).await;
     assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
     assert_eq!(r.written, ["budget.amountMicros", "status"]);
@@ -636,6 +678,425 @@ async fn a_new_campaign_that_is_active_is_created_and_then_resumed() {
         .find(|r| r.method == Method::Patch)
         .unwrap();
     assert_eq!(patch.body, Some(Body::Json(json!({"status": "ACTIVE"}))));
+}
+
+// ------------------------------------------- round 16, fix 3: a resume waits for its changes to be in effect
+
+/// What a held resume says it was held for, after the clauses: the definition's sentence, and that a
+/// later run makes the call.
+const HELD_FOR_LATER: &str =
+    ", and resuming first would spend on the old values; a later run makes this call";
+
+/// The thirteenth review's q2. A paused campaign that has started, which the project resumes and whose
+/// budget it cuts. The cut is sent first, while the campaign is paused, and Roblox queues it all the
+/// same: its document says a decrease on a running campaign is applied at the next midnight, and
+/// does not say what it does for a paused one. The resume went all the same, and the campaign ran on
+/// the old budget until midnight. Before the call that goes last, the item is read afresh, and the
+/// call is made only if every change this run made is in effect.
+#[tokio::test]
+async fn a_cut_that_roblox_queues_holds_the_resume_and_says_when_it_takes_effect() {
+    let env = Env::new();
+    let wanted = with(
+        summer("active"),
+        &["budget", "amountMicros"],
+        json!("3000000"),
+    );
+    // The plan's read; the read before the resume, which shows the cut queued; and the read that
+    // confirms the cut.
+    env.reads_in_order(vec![
+        live("PAUSED"),
+        with_cut_queued(live("PAUSED"), "3000000"),
+        with_cut_queued(live("PAUSED"), "3000000"),
+    ]);
+    let r = run(&env, wanted, true).await;
+    // Only the cut was sent. No resume went out.
+    assert_eq!(
+        env.writes(),
+        [json!({"budget": {"amountMicros": "3000000"}})]
+    );
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert_eq!(r.written, ["budget.amountMicros"]);
+    // The report says what was held, and why: the cut is queued, and until when.
+    assert_eq!(
+        held(&r),
+        [(
+            "status",
+            format!("the change to budget.amountMicros is queued until {WHEN}{HELD_FOR_LATER}")
+                .as_str()
+        )]
+    );
+    // The cut itself is confirmed, as a change Roblox applies later.
+    assert!(r.unconfirmed.is_empty(), "{r:?}");
+    assert_eq!(r.notes.len(), 1, "{r:?}");
+    assert_eq!(r.notes[0].name, "budget.amountMicros");
+    assert!(r.error.is_none(), "{r:?}");
+}
+
+/// The same cut and resume, and Roblox applies the cut at once to a campaign that is paused: the
+/// read before the resume shows the new budget, so the resume is sent. (Until round 16 this was the
+/// only case: the resume was sent without looking.)
+#[tokio::test]
+async fn a_cut_that_takes_effect_at_once_lets_the_resume_go() {
+    let env = Env::new();
+    let wanted = with(
+        summer("active"),
+        &["budget", "amountMicros"],
+        json!("3000000"),
+    );
+    env.reads_in_order(vec![
+        live("PAUSED"),
+        with(
+            live("PAUSED"),
+            &["budget", "amountMicros"],
+            json!("3000000"),
+        ),
+        with(
+            live("ACTIVE"),
+            &["budget", "amountMicros"],
+            json!("3000000"),
+        ),
+    ]);
+    let r = run(&env, wanted, true).await;
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert_eq!(r.written, ["budget.amountMicros", "status"]);
+    assert!(r.skipped.is_empty() && r.unconfirmed.is_empty(), "{r:?}");
+    assert_eq!(
+        env.writes(),
+        [
+            json!({"budget": {"amountMicros": "3000000"}}),
+            json!({"status": "ACTIVE"})
+        ]
+    );
+    // The plan read, the read before the resume, and the read that confirms.
+    assert_eq!(env.reads_made(), 3);
+}
+
+/// The read before the resume fails: nobody can say whether the cut is in effect, so the resume is
+/// not sent, and the report says why.
+#[tokio::test]
+async fn a_read_that_fails_before_the_resume_holds_it() {
+    let env = Env::new();
+    let wanted = with(
+        summer("active"),
+        &["budget", "amountMicros"],
+        json!("3000000"),
+    );
+    env.transport
+        .route_json_times(Method::Get, CAMPAIGN, 200, live("PAUSED"), 1);
+    env.transport
+        .route_json(Method::Get, CAMPAIGN, 500, json!({"message": "internal"}));
+    env.transport
+        .route_json(Method::Patch, CAMPAIGN, 200, json!({}));
+    let r = run(&env, wanted, true).await;
+    assert_eq!(
+        env.writes(),
+        [json!({"budget": {"amountMicros": "3000000"}})]
+    );
+    let held = held(&r);
+    assert_eq!(held.len(), 1, "{r:?}");
+    assert_eq!(held[0].0, "status");
+    assert!(
+        held[0]
+            .1
+            .starts_with("the change to budget.amountMicros could not be read back ("),
+        "{}",
+        held[0].1
+    );
+    assert!(held[0].1.contains("HTTP 500"), "{}", held[0].1);
+    assert!(held[0].1.ends_with(HELD_FOR_LATER), "{}", held[0].1);
+    // The read that confirms the cut fails too, and says so: nothing says the cut is in effect.
+    assert_eq!(r.unconfirmed.len(), 1, "{r:?}");
+}
+
+/// Roblox neither applies the cut nor queues it: the read before the resume shows the old budget and
+/// nothing queued. The campaign would run on the old budget, so the resume is not sent.
+#[tokio::test]
+async fn a_cut_that_is_neither_applied_nor_queued_holds_the_resume() {
+    let env = Env::new();
+    let wanted = with(
+        summer("active"),
+        &["budget", "amountMicros"],
+        json!("3000000"),
+    );
+    env.reads_in_order(vec![live("PAUSED"), live("PAUSED"), live("PAUSED")]);
+    let r = run(&env, wanted, true).await;
+    assert_eq!(
+        env.writes(),
+        [json!({"budget": {"amountMicros": "3000000"}})]
+    );
+    assert_eq!(
+        held(&r),
+        [(
+            "status",
+            format!(
+                "the change to budget.amountMicros is not in effect (Roblox has \"5000000\", not \"3000000\"){HELD_FOR_LATER}"
+            )
+            .as_str()
+        )]
+    );
+}
+
+/// A queued time that Roblox does not give is said as "for later".
+#[tokio::test]
+async fn a_queued_cut_with_no_time_is_said_to_be_queued_for_later() {
+    let env = Env::new();
+    let wanted = with(
+        summer("active"),
+        &["budget", "amountMicros"],
+        json!("3000000"),
+    );
+    let mut queued = with_cut_queued(live("PAUSED"), "3000000");
+    queued["budget"]
+        .as_object_mut()
+        .unwrap()
+        .remove("scheduledEffectiveTime");
+    env.reads_in_order(vec![live("PAUSED"), queued.clone(), queued]);
+    let r = run(&env, wanted, true).await;
+    assert_eq!(
+        held(&r),
+        [(
+            "status",
+            format!("the change to budget.amountMicros is queued for later{HELD_FOR_LATER}")
+                .as_str()
+        )]
+    );
+}
+
+/// The read is made only when this run wrote something that Roblox may apply later: a resume alone,
+/// a rename and a resume, and a pause make no read before the call, so there is nothing for it to
+/// fail.
+#[tokio::test]
+async fn nothing_is_read_before_a_resume_when_nothing_written_can_be_queued() {
+    // A resume alone: the plan's read, and the read that confirms it.
+    let env = Env::new();
+    env.reads(live("PAUSED"), live("ACTIVE"));
+    let r = run(&env, summer("active"), true).await;
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert_eq!(env.writes(), [json!({"status": "ACTIVE"})]);
+    assert_eq!(env.reads_made(), 2);
+
+    // A rename and a resume: the same two reads.
+    let env = Env::new();
+    env.reads(
+        live("PAUSED"),
+        with(live("ACTIVE"), &["name"], json!("Autumn Sale")),
+    );
+    let r = run(
+        &env,
+        with(summer("active"), &["name"], json!("Autumn Sale")),
+        true,
+    )
+    .await;
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert_eq!(
+        env.writes(),
+        [json!({"name": "Autumn Sale"}), json!({"status": "ACTIVE"})]
+    );
+    assert_eq!(env.reads_made(), 2);
+}
+
+/// A change that was not made holds the resume as it did, and without a read: what holds it first
+/// is the first thing said.
+#[tokio::test]
+async fn a_change_that_was_not_made_holds_the_resume_before_any_read_is_made() {
+    let env = Env::new();
+    let wanted = with(
+        summer("active"),
+        &["budget", "amountMicros"],
+        json!("100000"),
+    );
+    env.reads(live("PAUSED"), live("PAUSED"));
+    let r = run_refusing(
+        &env,
+        "budget",
+        "budget.amountMicros is below the minimum campaign budget of 1000000",
+        wanted,
+    )
+    .await;
+    assert_eq!(
+        held(&r),
+        [(
+            "status",
+            format!("the change to budget.amountMicros was not made, and {RESUMING_FIRST}")
+                .as_str()
+        )]
+    );
+    // The plan's read, and nothing between the refusal and the end of the run.
+    assert_eq!(env.reads_made(), 1);
+}
+
+// ----------------------------- what an earlier run left queued (the thirteenth reading's q1)
+
+/// Campaign 555, paused, as an earlier run left it: its budget cut from $5 to $3, which Roblox has
+/// queued for midnight, so that it reads $5 with the $3 beside it.
+fn left_queued() -> Value {
+    with_cut_queued(live("PAUSED"), "3000000")
+}
+
+/// The project that resumes campaign 555 with the budget the earlier run cut it to.
+fn resuming_at_three_dollars() -> Value {
+    with(
+        summer("active"),
+        &["budget", "amountMicros"],
+        json!("3000000"),
+    )
+}
+
+/// The thirteenth review's q1. An earlier run cut the budget of the running campaign from $5 to $3
+/// (Roblox queued it for midnight, as its document says of a cut on a running campaign) and paused
+/// it. Now the project resumes it. The plan reads the queued $3 as the project's value ("a change
+/// Roblox applies later") and makes no change to the budget, so nothing was left unmade, and the
+/// resume went: the campaign ran on $5 until midnight, and the run was green. The plan knows the cut
+/// is queued, from the read it made, so the resume is held for it, with no read of its own.
+#[tokio::test]
+async fn a_cut_an_earlier_run_left_queued_holds_the_resume_without_another_read() {
+    let env = Env::new();
+    env.reads_in_order(vec![left_queued()]);
+    let r = run(&env, resuming_at_three_dollars(), true).await;
+    // Nothing was sent: there is no change to make but the resume, and it is held.
+    assert!(env.writes().is_empty(), "{:?}", env.writes());
+    assert_eq!(r.outcome, Outcome::Skipped, "{r:?}");
+    assert_eq!(
+        held(&r),
+        [(
+            "status",
+            format!("the change to budget.amountMicros is queued until {WHEN}{HELD_FOR_LATER}")
+                .as_str()
+        )]
+    );
+    assert!(r.error.is_none() && r.unconfirmed.is_empty(), "{r:?}");
+    // The plan's read, and no other: the campaign was not read again for this.
+    assert_eq!(env.reads_made(), 1);
+}
+
+/// The same project and the same resume, once the cut has taken effect: Roblox reads $3 and nothing
+/// is queued, so the resume is sent.
+#[tokio::test]
+async fn the_same_after_the_cut_took_effect_lets_the_resume_go() {
+    let env = Env::new();
+    env.reads(
+        with(
+            live("PAUSED"),
+            &["budget", "amountMicros"],
+            json!("3000000"),
+        ),
+        with(
+            live("ACTIVE"),
+            &["budget", "amountMicros"],
+            json!("3000000"),
+        ),
+    );
+    let r = run(&env, resuming_at_three_dollars(), true).await;
+    assert_eq!(env.writes(), [json!({"status": "ACTIVE"})]);
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert_eq!(r.written, ["status"]);
+    assert!(r.skipped.is_empty() && r.unconfirmed.is_empty(), "{r:?}");
+    // The plan's read and the read that confirms the resume.
+    assert_eq!(env.reads_made(), 2);
+}
+
+/// A rename beside the held resume is made: only the call that goes last waits.
+#[tokio::test]
+async fn a_rename_beside_a_resume_held_for_a_queued_cut_is_sent() {
+    let env = Env::new();
+    env.reads_in_order(vec![
+        left_queued(),
+        with(left_queued(), &["name"], json!("Autumn Sale")),
+    ]);
+    let wanted = with(resuming_at_three_dollars(), &["name"], json!("Autumn Sale"));
+    let r = run(&env, wanted, true).await;
+    assert_eq!(env.writes(), [json!({"name": "Autumn Sale"})]);
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert_eq!(r.written, ["name"]);
+    assert_eq!(
+        held(&r),
+        [(
+            "status",
+            format!("the change to budget.amountMicros is queued until {WHEN}{HELD_FOR_LATER}")
+                .as_str()
+        )]
+    );
+}
+
+/// A pause is not a call that goes last, and never waits: whatever is queued, it is sent.
+#[tokio::test]
+async fn a_pause_is_sent_whatever_an_earlier_run_left_queued() {
+    let env = Env::new();
+    let running = with_cut_queued(live("ACTIVE"), "3000000");
+    env.reads_in_order(vec![running, left_queued()]);
+    let wanted = with(
+        summer("paused"),
+        &["budget", "amountMicros"],
+        json!("3000000"),
+    );
+    let r = run(&env, wanted, true).await;
+    assert_eq!(env.writes(), [json!({"status": "PAUSED"})]);
+    assert_eq!(r.outcome, Outcome::Updated, "{r:?}");
+    assert!(r.skipped.is_empty(), "{r:?}");
+}
+
+/// A resume alone is held for the flag first when it has none, as it always was: what the plan found
+/// queued is said once the call would otherwise be made.
+#[tokio::test]
+async fn a_resume_without_the_flag_says_the_flag_first_whatever_is_queued() {
+    let env = Env::new();
+    env.reads_in_order(vec![left_queued()]);
+    let r = run(&env, resuming_at_three_dollars(), false).await;
+    assert!(env.writes().is_empty(), "{:?}", env.writes());
+    assert_eq!(held(&r), [("status", SPENDING)]);
+}
+
+/// A queued change that Roblox gives no time for is said to be queued for later.
+#[tokio::test]
+async fn a_cut_left_queued_with_no_time_is_said_to_be_queued_for_later() {
+    let env = Env::new();
+    let mut queued = left_queued();
+    queued["budget"]
+        .as_object_mut()
+        .unwrap()
+        .remove("scheduledEffectiveTime");
+    env.reads_in_order(vec![queued]);
+    let r = run(&env, resuming_at_three_dollars(), true).await;
+    assert!(env.writes().is_empty(), "{:?}", env.writes());
+    assert_eq!(
+        held(&r),
+        [(
+            "status",
+            format!("the change to budget.amountMicros is queued for later{HELD_FOR_LATER}")
+                .as_str()
+        )]
+    );
+}
+
+/// A queued value that is not the project's is a change, as it always was: the plan offers the
+/// project's value, and the cut this run makes is read back before the resume.
+#[tokio::test]
+async fn a_queued_value_that_is_not_the_projects_is_a_change_the_run_makes_and_checks() {
+    let env = Env::new();
+    // Roblox has $2 queued; the project says $3, and resumes.
+    let other = with_cut_queued(live("PAUSED"), "2000000");
+    env.reads_in_order(vec![
+        other,
+        with(
+            live("PAUSED"),
+            &["budget", "amountMicros"],
+            json!("3000000"),
+        ),
+        with(
+            live("ACTIVE"),
+            &["budget", "amountMicros"],
+            json!("3000000"),
+        ),
+    ]);
+    let r = run(&env, resuming_at_three_dollars(), true).await;
+    assert_eq!(
+        env.writes(),
+        [
+            json!({"budget": {"amountMicros": "3000000"}}),
+            json!({"status": "ACTIVE"})
+        ]
+    );
+    assert!(r.skipped.is_empty() && r.unconfirmed.is_empty(), "{r:?}");
 }
 
 // ----------------------------------------------------------- fix 3: a change that cannot be judged

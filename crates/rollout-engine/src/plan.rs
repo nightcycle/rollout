@@ -255,6 +255,36 @@ pub(crate) fn name_list<S: AsRef<str>>(names: &[S]) -> String {
 }
 
 impl ResourcePlan {
+    /// The properties of this resource whose value in the project is what Roblox has queued and
+    /// not yet applied ("A change Roblox applies later" in `docs/13`): the live value differs, the
+    /// queued value is the project's, so the plan makes no change for the property and says so in a
+    /// note. Each is named with the time the note gives (`None` when Roblox gave none). A call that
+    /// goes after every other call of the resource is held for them, with no read of its own, since
+    /// the plan read the item and has said it: what an earlier run (or a person) left queued would
+    /// otherwise be sent past.
+    pub(crate) fn queued_by_roblox(
+        &self,
+        definition: &Definition,
+    ) -> Vec<(String, Option<String>)> {
+        self.notes
+            .iter()
+            .filter(|note| {
+                definition
+                    .property(&note.name)
+                    .is_some_and(|property| property.scheduled.is_some())
+            })
+            .filter_map(|note| {
+                if let Some(at) = note.text.strip_prefix(QUEUED_UNTIL) {
+                    Some((note.name.clone(), Some(at.to_owned())))
+                } else if note.text == QUEUED_FOR_LATER {
+                    Some((note.name.clone(), None))
+                } else {
+                    None
+                }
+            })
+            .collect()
+    }
+
     /// The reason apply fails this resource for what it could not judge, when it could not judge
     /// something that commits money (`ResourcePlan::unjudged`): each property and why, and what
     /// was done about it. `None` when nothing was left unjudged.
@@ -500,10 +530,16 @@ pub(crate) fn scheduled_text(
         return None;
     }
     Some(match queued.at {
-        Some(at) => format!("scheduled: takes effect at {at}"),
-        None => "scheduled: takes effect later".to_owned(),
+        Some(at) => format!("{QUEUED_UNTIL}{at}"),
+        None => QUEUED_FOR_LATER.to_owned(),
     })
 }
+
+/// What a note says of a value that Roblox has queued, with the time it takes effect after it
+/// (`scheduled_text`). [`ResourcePlan::queued_by_roblox`] reads them back from the notes.
+const QUEUED_UNTIL: &str = "scheduled: takes effect at ";
+/// What the note says when Roblox gives no time.
+const QUEUED_FOR_LATER: &str = "scheduled: takes effect later";
 
 /// What the plan says of a change to an add-only list: it adds these elements, and no more.
 const ADD_ONLY_NOTE: &str = "adds these to the list on Roblox; it cannot remove an element";

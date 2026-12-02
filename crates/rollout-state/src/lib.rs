@@ -20,6 +20,8 @@ mod datastore_tests;
 #[cfg(test)]
 mod file_exclusion_tests;
 #[cfg(test)]
+mod lock_retry_tests;
+#[cfg(test)]
 mod lock_tests;
 #[cfg(test)]
 mod mv_tests;

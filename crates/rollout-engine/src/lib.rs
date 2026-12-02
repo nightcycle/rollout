@@ -26,6 +26,8 @@ mod context_tests;
 #[cfg(test)]
 mod cookie_fallback_tests;
 #[cfg(test)]
+mod create_answer_tests;
+#[cfg(test)]
 mod dashboard_tests;
 #[cfg(test)]
 mod group_event_tests;
@@ -73,6 +75,8 @@ mod spending_tests;
 mod staging_tests;
 #[cfg(test)]
 mod testing;
+#[cfg(test)]
+mod unknown_save_tests;
 #[cfg(test)]
 mod value_body_tests;
 #[cfg(test)]

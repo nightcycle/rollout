@@ -839,6 +839,33 @@ impl Checker<'_> {
                     "`after-all` is only allowed on an update target".to_owned(),
                 );
             }
+            // A call that is sent when the ID of a new item could not be saved is a call of an update,
+            // and neither waits for the others nor commits money. Loading refuses the first two, so
+            // only a definition built another way gets here with one; the third, a call that commits
+            // money, loads (a patch file may name `paused` in `money`), and only this check says it.
+            if target.even_if_unsaved {
+                if !is_update {
+                    self.problem(
+                        "bad-write",
+                        &format!("{loc}.even-if-unsaved"),
+                        "`even-if-unsaved` is only allowed on an update target".to_owned(),
+                    );
+                } else {
+                    if target.after_all.is_some() {
+                        self.problem(
+                            "bad-write",
+                            &format!("{loc}.even-if-unsaved"),
+                            "`even-if-unsaved` and `after-all` cannot be used together".to_owned(),
+                        );
+                    }
+                    let name = loc.strip_prefix("update.").unwrap_or(&loc);
+                    if let Some(message) =
+                        crate::writes::unsaved_call_commits_money(name, &definition.properties)
+                    {
+                        self.problem("bad-write", &format!("{loc}.even-if-unsaved"), message);
+                    }
+                }
+            }
             // `$value` in a target that sends a body stays a `bad-expression`, as it always was.
             let takes_value = is_update && target.body == BodyKind::None;
             self.check_params(&target.op, &target.params, &loc, takes_value);

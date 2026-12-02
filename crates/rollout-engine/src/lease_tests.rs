@@ -1439,12 +1439,15 @@ async fn a_lease_that_ends_between_a_budget_cut_and_the_resume_stops_the_run_bef
     env.transport.write_seconds.store(400, Ordering::SeqCst);
     env.transport.wall_after_write.store(1400, Ordering::SeqCst);
     let url = "ads-management/v1/campaigns/555";
+    // The plan reads the old budget. The read before the resume (round 16: the item is read afresh
+    // before the call that goes last) shows the cut in effect, so that it is the lease and not the
+    // budget that stops the run before the resume.
     env.transport
         .inner
         .route_json_times(Method::Get, url, 200, paused_campaign("5000000"), 1);
     env.transport
         .inner
-        .route_json(Method::Get, url, 200, paused_campaign("5000000"));
+        .route_json(Method::Get, url, 200, paused_campaign("3000000"));
     env.transport
         .inner
         .route_json(Method::Patch, url, 200, json!({}));

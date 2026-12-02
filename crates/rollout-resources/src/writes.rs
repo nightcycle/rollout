@@ -61,6 +61,14 @@ pub struct TargetDef {
     /// `update`, and is made only if each of them was made. The text says what going before them
     /// would do; a call that is held says it. `None`: the call goes where its target is written.
     pub after_all: Option<String>,
+    /// Set on an update target only ("A call that is sent when the ID of a new item could not be
+    /// saved" in `docs/13`): when a run created the item, has its ID and still holds the lock, and
+    /// the save of that ID failed, the call is still sent to the new item, and then the run stops.
+    /// Roblox cannot create a campaign paused, so a campaign's pause is such a call: stopped before
+    /// it, the campaign would run, and the entry that holds the address would keep every later run
+    /// from pausing it. A call that commits money, or that waits for the others (`after-all`), is
+    /// not one.
+    pub even_if_unsaved: bool,
     /// Pointer, in the response (after `wait`, if there is one), to a failure the call reports
     /// inside a success ("A failure inside a success" in `docs/13`).
     pub failed: Option<String>,
@@ -434,6 +442,20 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
             "`after-all` is only allowed on an update target",
         );
     }
+    let unsaved_loc = o.at("even-if-unsaved");
+    let even_if_unsaved = o.boolean("even-if-unsaved")?.unwrap_or(false);
+    if even_if_unsaved && role != TargetRole::Update {
+        return invalid(
+            unsaved_loc,
+            "`even-if-unsaved` is only allowed on an update target",
+        );
+    }
+    if even_if_unsaved && after_all.is_some() {
+        return invalid(
+            unsaved_loc,
+            "`even-if-unsaved` and `after-all` cannot be used together: a call that waits for every other call to have been made is not one to send when the rest cannot be",
+        );
+    }
     let fixed_loc = o.at("fixed");
     let fixed_value = o.raw("fixed");
     let failed = parse_failed(&mut o)?;
@@ -463,6 +485,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         then,
         whole,
         after_all,
+        even_if_unsaved,
         failed,
         caution,
         not_found_is_not_gone,
@@ -875,6 +898,48 @@ fn check_one_body(loc: &str, body: BodyKind, pointers: &[&str]) -> Parsed<()> {
         }
     }
     Ok(())
+}
+
+/// Why the update target `name`, which is marked `even-if-unsaved`, is not one to send when the ID
+/// of a new item could not be saved: a property marked `money` is written to it, or its value
+/// chooses it and the value is one that `money` names. A call that is sent without its item's ID
+/// saved commits nothing: what spends waits for the save. `None` when the target is fine.
+///
+/// The contract check says it. Loading does not: a patch file may name `paused` in a campaign's
+/// `money`, and the definition then loads and means what it says, so apply is what does not send
+/// such a call without the ID saved ("A call that is sent when the ID of a new item could not be
+/// saved" in `docs/13`).
+pub(crate) fn unsaved_call_commits_money(
+    name: &str,
+    properties: &[(String, PropertyDef)],
+) -> Option<String> {
+    for (property_name, property) in properties {
+        if !property.money.is_marked() {
+            continue;
+        }
+        let writes = property
+            .write
+            .iter()
+            .chain(property.flag_writes.iter().map(|(_, r)| r))
+            .any(|r| r.target == name);
+        if writes {
+            return Some(format!(
+                "`even-if-unsaved` is for a call that commits no money, and `{property_name}`, which is marked `money`, is written to `{name}`"
+            ));
+        }
+        for (value, chosen) in &property.write_when {
+            if chosen.target == name && property.commits_money(value) {
+                let shown = match value {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                return Some(format!(
+                    "`even-if-unsaved` is for a call that commits no money, and `{property_name}` is marked `money` for `{shown}`, a value that chooses `{name}`"
+                ));
+            }
+        }
+    }
+    None
 }
 
 /// The pointer that writes a property's value as the whole body.

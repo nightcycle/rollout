@@ -260,6 +260,40 @@ fn a_campaign_is_updated_by_patch_in_five_calls_the_status_first_and_the_resume_
     );
 }
 
+/// Round 16, fix 1: a campaign cannot be created paused, so its pause is an update after the create,
+/// and the pause is the one call that goes out even when the save of the new campaign's ID failed.
+/// Nothing that commits money does (the definition could not load if one did).
+#[test]
+fn only_the_pause_goes_out_when_the_save_of_a_new_campaigns_id_failed() {
+    let d = campaign();
+    let unsaved: Vec<&str> = d
+        .update
+        .iter()
+        .filter(|(_, target)| target.even_if_unsaved)
+        .map(|(name, _)| name.as_str())
+        .collect();
+    assert_eq!(unsaved, ["status"]);
+    // The properties it takes: the status when it is `paused`, and nothing else.
+    assert!(goes_out_unsaved(&d, "status", &json!("paused")));
+    assert!(!goes_out_unsaved(&d, "status", &json!("active")));
+    for (name, value) in [
+        ("name", json!("Autumn Sale")),
+        ("budget.amountMicros", json!("3000000")),
+        ("schedule.durationInDays", json!(14)),
+        ("creativeAssetIds", json!(["111"])),
+        ("autoReloadAdCreditEnabled", json!(true)),
+        ("video.source", json!("imageOnly")),
+    ] {
+        assert!(!goes_out_unsaved(&d, name, &value), "{name}");
+    }
+    // And it commits no money: the call is not `spends-money`, and nothing marked `money` is
+    // written to it by a value that money names.
+    let status = d.property("status").unwrap();
+    assert!(!status.commits_money(&json!("paused")));
+    // A property that is not there is not sent.
+    assert!(!goes_out_unsaved(&d, "noSuchProperty", &json!(1)));
+}
+
 /// Round 14, fix 1: the value of the status chooses the call. A pause is written by `status`, a
 /// resume by `resume`, each at `/status` of its body, and nothing else writes the status.
 #[test]

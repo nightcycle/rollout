@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 07:01
+Last updated: 2026-12-02 08:12
 
 ## Progress
 
@@ -51,11 +51,12 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 16, the thirteenth reading's six findings: a new campaign paused even when the save of its ID fails; apply never binding an ID another label holds; a resume waiting for a queued budget cut; apply stopping after a save whose outcome is not known; the lock's renewal and release using the save's comparison; `apply --json` and apply's note | Claude Sonnet | M8 | 07:01 |
+| The fourteenth reading, of round 16 alone, by a Claude Opus agent new to the code: the stop paths it changed (a save whose outcome is not known, a failed save of a new ID), the lock's renewal and release after a retry, and a campaign's resume | Claude Opus | M5 | 08:12 |
 
 ## Next
 
-1. Round 16: the thirteenth reading's six findings. Pull request 2 was marked ready for the owner at the same time: nothing left in it makes `apply` write wrongly.
+1. The fourteenth reading's findings, if any.
+2. The owner's call on a first release (M9), once pull request 2 is merged.
 2. The rest of `docs/14`'s order after the three rows now being built: place scoring assignments, thumbnails for other languages, localization table entries. Live checks stay on the sandbox (decision 32).
 3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 4. The draft pull request from `dev` to `main` marked ready once the eleventh reading's findings are fixed.
@@ -118,6 +119,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-02 08:12 | Claude (director) | Round 16 committed after the gate (3,005 tests): the thirteenth reading's six findings, and a resume held while a budget cut, this run's or an earlier one's, is queued. New target key `even-if-unsaved`. The fourteenth reading started. | Not done: apply does not treat a save whose answer cannot be read (`StoreError::Corrupt`) as one whose outcome is not known; no note is printed when a lock renewal or release is found made. `rollout state mv` refuses a waiting address, so the advice for a waiting label clears the record before any move. |
 | 2026-12-02 07:00 | Claude (director) | The thirteenth reading recorded (`docs/09`): `plan` and `apply` fit, `import` fit for a person; six findings, none of which makes apply write wrongly or twice on its own. M5 done. | **Ad campaigns are not for a production job with `--allow-spending` yet**: nothing about them has run against Roblox (the owner keeps live checks to the sandbox, decision 32), a new one needs a start well ahead, and a started campaign create must be settled by binding its own label. The reading's repros are in `target/w-b/review/thirteenth/repros/` (untracked). |
 | 2026-12-02 06:19 | Claude (director) | Rounds 14 and 15 committed. Round 15 was built in a separate git worktree beside round 14 and brought over onto `dev` (`8a0a18d`) without conflict; the gate on both passed (2,934 tests). The documents brought into line: round 15's wording for `docs/04`, `docs/07`, `docs/11` and `docs/13`, and the new exit 2 and exit 1 for a change that commits money and could not be judged in every page that lists exit codes. The thirteenth reading started. | `rollout import` is for a person to run, not an unattended job (decision row in `docs/11`). Not done: `rollout apply` prints no note when a save of state was sent again and found made (the state commands and import do); `crates/rollout-engine/src/apply.rs` still reads a failed resource write that is a 4xx after a retried 5xx as refused, which round 15 left and the thirteenth reading is asked to weigh. |
 | 2026-12-02 04:53 | Claude (director) | The twelfth reading recorded: rounds 12 and 13 hold, the three new kinds hold, and five findings (`docs/09`). | **Do not run `rollout import` unattended until round 15 lands**: a save answered 503 and retried can be taken for a refusal, and import then puts back `rollout.yml` while state keeps the bindings. The reading's repro programs are in `target/w-b/review/twelfth/repros/` (untracked). |

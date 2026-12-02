@@ -197,6 +197,7 @@ fn the_contract_says_it_of_a_definition_built_another_way() {
         then: None,
         whole: false,
         after_all: Some("no".to_owned()),
+        even_if_unsaved: false,
         failed: None,
         caution: None,
         not_found_is_not_gone: None,

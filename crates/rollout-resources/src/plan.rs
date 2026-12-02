@@ -1487,6 +1487,21 @@ pub fn update_targets(
     Ok((targets, left))
 }
 
+/// Whether writing `name` as `value` to an existing item goes through a call marked `even-if-unsaved`
+/// ("A call that is sent when the ID of a new item could not be saved" in `docs/13`): such a call is
+/// sent to a new item even when the save of its ID failed, and nothing else is.
+pub fn goes_out_unsaved(definition: &Definition, name: &str, value: &Value) -> bool {
+    let Ok((targets, _)) = update_targets(definition, &[(name.to_owned(), value.clone())]) else {
+        return false;
+    };
+    targets.iter().any(|target| {
+        definition
+            .update
+            .iter()
+            .any(|(n, t)| n == target && t.even_if_unsaved)
+    })
+}
+
 /// The one call that writes these properties through the update target `name`: the properties
 /// that write to it, and those whose value chooses it with `write-when`. Build it with the
 /// context as it should be when the call is made, `$read` values included.

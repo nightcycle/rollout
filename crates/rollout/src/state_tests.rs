@@ -2149,6 +2149,66 @@ fn the_refusal_for_an_address_with_a_started_create_says_to_clear_its_record() {
     assert_eq!(current.resource("passes.vip").unwrap().id, "123456");
 }
 
+/// What `state bind` says of the create that waits, when the label is in `rollout.yml` still.
+const REFUSED_FOR_A_WAITING_LABEL_IN_THE_PROJECT: &str = "error: `passes.vip` is bound to 123456 already, so binding `passes.founder` to it too would make two labels stand for one item, and taking either out of rollout.yml would remove the item the other still wants. The create of `passes.founder` that is waiting may be that item: it has a label already, so its record is what to clear, with `rollout state unbind passes.founder`. But `passes.founder` is still in rollout.yml, so take it out of the file first: with its record cleared and the label still there, the next apply creates it again, and Roblox either answers with this same item, which apply refuses to bind a second time, or makes another, which most kinds cannot delete and a campaign spends again. To give the item the label `passes.founder` instead of `passes.vip`, take `passes.founder` out of rollout.yml, clear the record, run `rollout state mv passes.vip passes.founder`, and rename the label in rollout.yml. To have both stand for it all the same, pass --force.\n";
+
+#[test]
+fn the_refusal_for_a_waiting_label_that_is_still_in_the_project_says_to_take_it_out_first() {
+    // Round 16, the thirteenth review's finding 2. The record of `passes.founder` is what to clear,
+    // and the advice used to stop there. With `founder` still in rollout.yml, the next apply created
+    // it again: Roblox gave back the same item (within a day, by the key of the create) and apply
+    // bound it under both labels, or, later, made a second one.
+    let project = Project::with_yml(&format!(
+        "{BASE}passes:\n  vip:\n    name: VIP\n  founder:\n    name: Founder\n"
+    ));
+    let mut state = sample_state();
+    state.add_pending("passes.founder", "2026-12-01T11:00:00Z");
+    runtime()
+        .block_on(project.store("production").write(&state, None))
+        .unwrap();
+    assert_refused(
+        &project,
+        "bind",
+        &["passes.founder", "123456", "--env", "production"],
+        REFUSED_FOR_A_WAITING_LABEL_IN_THE_PROJECT,
+    );
+    // The entry is still there: nothing was cleared by the refusal.
+    let current = runtime()
+        .block_on(project.store("production").read())
+        .unwrap()
+        .unwrap()
+        .value;
+    assert!(current.is_pending("passes.founder"));
+}
+
+#[test]
+fn the_label_is_in_the_project_for_the_environment_that_names_it_and_not_for_another() {
+    // The environment's own overrides count, as they do for every other command: `founder` is in
+    // production's project and not in staging's.
+    let project = Project::with_yml(
+        "environments:\n  production:\n    universe: 100\n    branches: [no-such-branch-xyz]\n    overrides:\n      passes:\n        founder:\n          name: Founder\n  staging:\n    universe: 200\n    branches: [no-such-branch-abc]\nstate: local\npasses:\n  vip:\n    name: VIP\n",
+    );
+    for (environment, in_project) in [("production", true), ("staging", false)] {
+        let mut state = sample_state();
+        state.add_pending("passes.founder", "2026-12-01T11:00:00Z");
+        runtime()
+            .block_on(project.store(environment).write(&state, None))
+            .unwrap();
+        let result = project.state_at(
+            "bind",
+            &["passes.founder", "123456", "--env", environment],
+            DEC_2026,
+        );
+        assert_eq!(result.code, 1, "{environment}: {}", result.err);
+        assert_eq!(
+            result.problems().contains("is still in rollout.yml"),
+            in_project,
+            "{environment}: {}",
+            result.problems()
+        );
+    }
+}
+
 #[test]
 fn bind_of_an_id_that_only_another_section_has_is_not_refused() {
     // `passes.vip` is 123456, and so would `assets.logo` be: they are two different kinds of item.

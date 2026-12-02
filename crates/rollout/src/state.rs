@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use rollout_engine::project::StateBackend;
-use rollout_engine::select_environment;
+use rollout_engine::{Environment, Project, select_environment};
 use rollout_http::{Clock, Transport};
 use rollout_state::{
     BindError, MoveError, RollbackError, RollbackOptions, State, StateStore, StoreError,
@@ -260,6 +260,12 @@ async fn run_command<T: Transport, C: Clock>(
         StateCommand::Mv(_) | StateCommand::Bind(_) => named_sections(&target.project),
         _ => Vec::new(),
     };
+    // Whether the label a bind is for is in `rollout.yml` still: a refusal that says to clear the
+    // record of a create that was started has to say, when it is, to take the label out first.
+    let in_project = match &args.command {
+        StateCommand::Bind(bind) => address_in_project(&project, environment, &bind.address),
+        _ => false,
+    };
     let result = match args.command {
         StateCommand::Show(args) => run_show(args, env, &store, out).await.map(|()| 0),
         StateCommand::History(args) => run_history(args, env, &store, out).await.map(|()| 0),
@@ -271,7 +277,9 @@ async fn run_command<T: Transport, C: Clock>(
             Ok(run_restore(copy, env, &store, &project_dir, now, out, err).await)
         }
         StateCommand::Mv(args) => Ok(run_mv(args, env, &store, now, &named, out, err).await),
-        StateCommand::Bind(args) => Ok(run_bind(args, env, &store, now, &named, out, err).await),
+        StateCommand::Bind(args) => {
+            Ok(run_bind(args, env, &store, now, &named, in_project, out, err).await)
+        }
         StateCommand::Unbind(args) => Ok(run_unbind(args, env, &store, now, out, err).await),
         StateCommand::Pull(_) => Err("expected a state command".to_owned()),
     };
@@ -1115,12 +1123,27 @@ fn report_bind_error(error: BindError, env: &str, now: u64, err: &mut dyn Write)
     1
 }
 
+/// Whether the project names `address` (`section.label`) for `environment`: its overrides count, as
+/// they do for every command that reads the project.
+fn address_in_project(project: &Project, environment: &Environment, address: &str) -> bool {
+    let Some((section, label)) = address.split_once('.') else {
+        return false;
+    };
+    project
+        .resolved_sections(environment)
+        .get(section)
+        .and_then(Value::as_object)
+        .is_some_and(|labels| labels.contains_key(label))
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_bind(
     args: BindArgs,
     env: &str,
     store: &impl StateStore,
     now: u64,
     named: &[String],
+    in_project: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
@@ -1175,7 +1198,7 @@ async fn run_bind(
             }
             0
         }
-        Err(error) => report_bind_error(error, env, now, err),
+        Err(error) => report_bind_error(error.with_address_in_project(in_project), env, now, err),
     }
 }
 

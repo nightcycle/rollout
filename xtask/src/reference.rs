@@ -375,10 +375,32 @@ fn notes(
             .and_then(|(_, target)| target.after_all.as_deref());
         if let Some(why) = held {
             notes.push(format!(
-                "a change to {} is sent after every other change to the item, and only if each was made: {why}",
+                "a change to {} is sent after every other change to the item, and only if each was made and is in effect: {why}",
                 code(&yaml_value(key))
             ));
         }
+    }
+    // A value that chooses a call that goes out when the save of a new item's ID failed
+    // (`even-if-unsaved`), or a property written to one, says so: that change is not left unsent.
+    let unsaved = |target: &str| {
+        definition
+            .update
+            .iter()
+            .any(|(name, found)| name == target && found.even_if_unsaved)
+    };
+    for (key, write) in &property.write_when {
+        if unsaved(&write.target) {
+            notes.push(format!(
+                "a change to {} is still sent when the save of a new item's ID fails, before the run stops",
+                code(&yaml_value(key))
+            ));
+        }
+    }
+    if property.write.iter().any(|write| unsaved(&write.target)) {
+        notes.push(
+            "a change to it is still sent when the save of a new item's ID fails, before the run stops"
+                .to_owned(),
+        );
     }
     if property.add_only {
         notes.push("can only be added to: rollout adds the elements the project lists that Roblox lacks, and never removes one".to_owned());

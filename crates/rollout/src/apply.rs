@@ -114,7 +114,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             let human: &mut dyn Write = if args.json { err } else { out };
             let _ = writeln!(human, "{}", no_environment_message(&branch, &environments));
             if args.json {
-                print_json(Value::Null, None, 0, out);
+                print_json(Value::Null, None, false, out);
             }
             return 0;
         }
@@ -201,22 +201,25 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     // either: a plan with nothing to apply still ends in failure for it.
     let unjudged = planned.unjudged_resources();
     if !planned.has_changes() {
+        // With nothing to apply the run exits 1 for a create that waits and for a change that
+        // commits money that could not be judged, and for nothing else.
+        let fails = waiting > 0 || unjudged > 0;
         if args.json {
-            // Nothing is applied, so there is no report to speak of; with a create that waits the
-            // run exits 1, and `apply` is a report that says so (nothing in it, `succeeded` false)
-            // instead of `null`, so that the field agrees with the exit code. With nothing waiting
-            // the run exits 0 and `apply` is `null`.
-            let nothing = (waiting > 0).then(|| ApplyReport {
+            // Nothing is applied, so there is no report to speak of; when the run exits 1, `apply`
+            // is a report that says so (nothing in it, `succeeded` false) instead of `null`,
+            // whatever the reason, so that the field agrees with the exit code. With nothing to
+            // fail for the run exits 0 and `apply` is `null`.
+            let nothing = fails.then(|| ApplyReport {
                 resources: Vec::new(),
                 orders: Vec::new(),
                 warnings: rollout_lenient::Warnings::new(),
                 state_saves: 0,
             });
-            print_json(plan_value, nothing.as_ref(), waiting, out);
+            print_json(plan_value, nothing.as_ref(), fails, out);
         }
         say_creates_wait(waiting, if args.json { err } else { out });
         say_unjudged(unjudged, if args.json { err } else { out });
-        return i32::from(waiting > 0 || unjudged > 0);
+        return i32::from(fails);
     }
 
     if !args.yes && !input_is_terminal {
@@ -280,6 +283,13 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         &sealing,
     )
     .await;
+    // What the store found out about its own saves that the person should hear, as import and the
+    // `state` commands say it: a save that was sent more than once and looked as if it had failed
+    // was found to have been made. It is said before the report, on standard error, whatever the
+    // run came to.
+    for note in context.store.take_notes() {
+        let _ = writeln!(err, "note: {note}");
+    }
     match result {
         Ok(report) => {
             if args.json {
@@ -287,7 +297,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
                 print_warnings(&report.warnings, err);
                 print_summary(&report, err);
                 say_creates_wait(waiting, err);
-                print_json(plan_value, Some(&report), waiting, out);
+                print_json(plan_value, Some(&report), waiting > 0, out);
             } else {
                 print_report(&report, out);
                 print_warnings(&report.warnings, err);
@@ -322,7 +332,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
                 );
             }
             if args.json {
-                print_json(plan_value, None, waiting, out);
+                print_json(plan_value, None, waiting > 0, out);
             }
             1
         }
@@ -353,18 +363,18 @@ fn say_unjudged(count: usize, out: &mut dyn Write) {
     }
 }
 
-/// The one JSON object `--json` prints. `waiting` is how many creates an earlier run started and
-/// never recorded the plan found (`Plan::pending_creates`): the run exits 1 for them even when every
-/// change it made went through, so `apply.succeeded` is true only when the run exits 0, which is
-/// when the report has no failed resource or order write and nothing waits to be settled. A run that
-/// applied nothing and has nothing waiting has no report: `apply` is `null`, and so it is when the
-/// run stopped on an error before it had one. (A run that applied nothing and has a create waiting
-/// is given an empty report, so that `apply.succeeded` is there, false, as the exit code is 1.)
-fn print_json(plan: Value, report: Option<&ApplyReport>, waiting: usize, out: &mut dyn Write) {
+/// The one JSON object `--json` prints. `fails` is whether the run exits 1 for something the report
+/// does not say: creates an earlier run started and never recorded that the plan found
+/// (`Plan::pending_creates`), which fail the run even when every change it made went through, and, for
+/// a run that applied nothing, a change that commits money that could not be judged. So
+/// `apply.succeeded` is true only when the run exits 0, which is when the report has no failed
+/// resource or order write and nothing waits to be settled. A run that applied nothing and exits 0
+/// has no report: `apply` is `null`, and so it is when the run stopped on an error before it had one
+/// (the exit code is 1, and the error is on standard error). A run that applied nothing and exits 1 is
+/// given an empty report, so that `apply.succeeded` is there, false, as the exit code is 1.
+fn print_json(plan: Value, report: Option<&ApplyReport>, fails: bool, out: &mut dyn Write) {
     let mut apply = report.map(ApplyReport::to_json);
-    if waiting > 0
-        && let Some(object) = apply.as_mut().and_then(Value::as_object_mut)
-    {
+    if fails && let Some(object) = apply.as_mut().and_then(Value::as_object_mut) {
         object.insert("succeeded".to_owned(), json!(false));
     }
     let value = json!({"plan": plan, "apply": apply});

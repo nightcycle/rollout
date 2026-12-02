@@ -2658,6 +2658,85 @@ fn a_pause_that_cannot_be_read_fails_the_json_run_too_and_the_plan_says_which() 
 }
 
 #[test]
+fn with_json_a_run_that_exits_1_with_nothing_to_change_gives_the_empty_report_whatever_the_reason()
+{
+    // Round 16, the thirteenth review's finding 6 (its `s1`). Round 15 gave the empty report, with
+    // `succeeded` false, to a run with nothing to change that exits 1 for a create that waits, and
+    // round 14 made a run exit 1 for a campaign that could not be judged: merged, that run exited 1
+    // with `"apply": null`, and a job that reads `apply.succeeded` found nothing beside the exit code.
+    let (p, t) = a_campaign_whose_read_answers(500, json!({"message": "internal"}));
+    let result = p.apply(&["--env", "production", "--yes", "--json"], "", &t, &[]);
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(
+        value["apply"],
+        json!({
+            "succeeded": false,
+            "resources": [],
+            "orders": [],
+            "warnings": [],
+            "stateSaves": 0
+        }),
+        "{}",
+        result.out
+    );
+    assert!(value["plan"].is_object());
+    // Standard output is the one object: the line that says what failed is on standard error.
+    assert!(
+        !result.out.contains("could not be judged: see above"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.err.ends_with(
+            "1 resource(s) with a change that commits money could not be judged: see above. Nothing was sent for them, and the run fails.\n"
+        ),
+        "{}",
+        result.err
+    );
+}
+
+#[test]
+fn with_json_both_reasons_at_once_give_the_one_empty_report_and_both_lines() {
+    // A started create waits and a campaign cannot be judged: two reasons for one exit 1.
+    let p = Project::with(&format!(
+        "{SUMMER}    status: paused\npasses:\n  vip:\n    name: VIP\n"
+    ));
+    let mut state = State::new();
+    state.bind("adCampaigns.summer", "555");
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime().block_on(p.store().write(&state, None)).unwrap();
+    let t = RoutedTransport::new();
+    t.route_json(
+        Method::Get,
+        CAMPAIGN_555,
+        500,
+        json!({"message": "internal"}),
+    );
+    let result = p.apply(&["--env", "production", "--yes", "--json"], "", &t, &[]);
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(value["apply"]["succeeded"], json!(false), "{}", result.out);
+    assert_eq!(value["apply"]["resources"], json!([]));
+    assert!(result.err.contains("need settling"), "{}", result.err);
+    assert!(result.err.contains("could not be judged"), "{}", result.err);
+}
+
+#[test]
+fn with_json_the_apply_of_a_run_that_changes_nothing_and_fails_nothing_is_still_null() {
+    // The other side: exit 0, nothing applied, nothing unjudged, nothing waiting.
+    let p = Project::with(&format!("{SUMMER}    status: active\n"));
+    p.bind(&[("adCampaigns.summer", "555")]);
+    let t = RoutedTransport::new();
+    t.route_json(Method::Get, CAMPAIGN_555, 200, the_running_campaign());
+    let result = p.apply(&["--env", "production", "--yes", "--json"], "", &t, &[]);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert!(value["apply"].is_null(), "{}", result.out);
+}
+
+#[test]
 fn a_property_that_commits_no_money_and_cannot_be_read_is_skipped_and_the_run_passes() {
     // Every other kind of skip keeps its exit code: the name is unreadable, the project does not
     // pause anything, and the run exits 0 as it always did.

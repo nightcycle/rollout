@@ -995,7 +995,7 @@ fn a_value_that_chooses_a_call_that_goes_last_says_so_with_the_definitions_sente
     let text = section_text(&waits);
     assert!(
         text.contains(
-            "| `status` | enum | `active`, `paused` |  | spends money: a change to `active` needs `--allow-spending`, and a change to any other value does not; a change to `active` is sent after every other change to the item, and only if each was made: resuming first would spend on the old values |\n"
+            "| `status` | enum | `active`, `paused` |  | spends money: a change to `active` needs `--allow-spending`, and a change to any other value does not; a change to `active` is sent after every other change to the item, and only if each was made and is in effect: resuming first would spend on the old values |\n"
         ),
         "{text}"
     );
@@ -1006,6 +1006,53 @@ fn a_value_that_chooses_a_call_that_goes_last_says_so_with_the_definitions_sente
     );
     assert!(
         !section_text(&nothing).contains("is sent after every other change"),
+        "{}",
+        section_text(&nothing)
+    );
+}
+
+#[test]
+fn a_value_that_chooses_a_call_sent_when_the_id_could_not_be_saved_says_so() {
+    // `status: paused` chooses `stop`, which goes out even when the save of a new item's ID failed
+    // (round 16, fix 1); `active` chooses `resume`, which does not. The page says so of the value
+    // whose call goes out, and of it alone.
+    let sent = CAMPAIGN.replace(
+        "update: { main: { op: GET apis/key, body: json } }
+properties:
+",
+        "update:
+  stop: { op: GET apis/key, body: json, even-if-unsaved: true }
+  main: { op: GET apis/key, body: json }
+  resume: { op: GET apis/key, body: json, after-all: \"resuming first would spend on the old values\" }
+properties:
+  status: { type: enum, read: main:/status, money: [active], write-when: { paused: 'stop:/status', active: 'resume:/status' }, values: [{ name: active, wire: ACTIVE }, { name: paused, wire: PAUSED }] }
+",
+    );
+    let text = section_text(&sent);
+    assert!(
+        text.contains(
+            "a change to `paused` is still sent when the save of a new item's ID fails, before the run stops"
+        ),
+        "{text}"
+    );
+    assert!(
+        !text.contains("a change to `active` is still sent"),
+        "{text}"
+    );
+    // A property written to such a call says so too.
+    let written = sent.replace(
+        "write: [create:/name, main:/name]",
+        "write: [create:/name, stop:/name]",
+    );
+    assert!(
+        section_text(&written).contains("a change to it is still sent when the save of a new item's ID fails, before the run stops"),
+        "{}",
+        section_text(&written)
+    );
+    // A kind with no such call says nothing of the sort.
+    let nothing = sent.replace(", even-if-unsaved: true", "");
+    assert!(
+        !section_text(&nothing).contains("is still sent when the save"),
         "{}",
         section_text(&nothing)
     );

@@ -15,10 +15,10 @@ use rollout_lenient::{Presence, Reader, Warning, Warnings};
 use rollout_resources::{
     Definition, Difference, FreshValue, Observed, ParamContext, PropertyKind, ReadRef, RemoveDef,
     Sources, WaitCall, WriteBody, WriteCall, compare, create_carries_nothing, finish_then,
-    fresh_reads, listing_uses_context, missing_required, observe_property, plan_create, plan_order,
-    plan_remove, plan_update_target, reading_uses_context, reads_item, reported_failure,
-    resolve_params, sealed_variable, sent_with, sources_needed, then_reads, update_targets,
-    writing_uses_context,
+    fresh_reads, goes_out_unsaved, listing_uses_context, missing_required, observe_property,
+    observe_scheduled, plan_create, plan_order, plan_remove, plan_update_target,
+    reading_uses_context, reads_item, reported_failure, resolve_params, sealed_variable, sent_with,
+    sources_needed, then_reads, update_targets, writing_uses_context,
 };
 use rollout_state::{
     FileBinding, SeenLock, SendLimit, State, StateStore, StoreError, acquire_lock_over,
@@ -40,6 +40,9 @@ use crate::seal::{Sealing, not_set_reason, seal};
 
 const PURCHASE_REASON: &str = "creating this can cost Robux; pass --allow-purchases";
 const SPENDING_REASON: &str = "this spends money; pass --allow-spending";
+/// Why a call that commits money is not sent when the save of a new item's ID failed, whatever the
+/// flag says: what spends waits for the save, and the definition says only what does not may go out.
+const UNSAVED_SPENDING_REASON: &str = "this spends money, so it waits for the save";
 const PUBLISH_REASON: &str = "needs --publish";
 const CANNOT_WRITE_REASON: &str = "this property cannot be written";
 const UNCONFIRMED_REASON: &str = "written, but the live value did not change";
@@ -64,6 +67,12 @@ const REMOVAL_NOT_CONFIRMED: &str =
     "the list could not be read in full, so the removal is not confirmed";
 const LOCK_LOST: &str =
     "the state lock was lost, so another run may be writing; apply stopped before its next write";
+/// What apply says of the calls a definition marks `even-if-unsaved`, which are sent when the save of
+/// a new item's ID failed: `Before it stopped, apply sent <this> of <address> (ID <id>): ...`.
+const CANNOT_WAIT_FOR_THE_SAVE: &str = "what the definition says cannot wait for the save";
+/// What a run says of the resources it does not begin after a save of the state whose outcome is not
+/// known: the first failure says what the save said, and what to check.
+const SAVE_NOT_KNOWN_STOP: &str = "an earlier save of the state may or may not have been made, so apply stopped before its next write. Check rollout state show, then run rollout plan.";
 /// What a run says when a renewal of its lock came back after the lease it renewed had ended: the
 /// run still owns the record it renewed, and releases it, but another run may have looked at the
 /// lock in the gap, seen it expired, and planned. This is for a resource of which nothing was sent
@@ -538,6 +547,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         renewed_late: false,
         late_create_id: None,
         out_of_time: false,
+        unknown_save: None,
         hand: Hand {
             address: String::new(),
             replaces: None,
@@ -689,6 +699,22 @@ fn renewed_late_after(op: &str, operation: Option<&str>, create: Option<Making<'
     text
 }
 
+/// What a run says of a save of the state that failed and may have been made all the same: an attempt
+/// of the request may have been carried out before the failure, so nobody can say. `serial` is the
+/// serial the save carried, which `rollout state show` shows if it was made. When the entry holds a
+/// state that is not the one this run sent (`another_state_stored`), the serial says nothing, since
+/// another writer's save may have made it, and what the state binds is what to look at. It has no
+/// full stop at its end, as the messages that follow `could not save the state: ` have none.
+fn save_not_known(serial: u64, another_state_stored: bool) -> String {
+    if another_state_stored {
+        "Whether the state was saved is not known: the state stored now is not the one this run sent, so its serial does not say whether this save was made. Check what rollout state show says is bound. Apply goes no further: run rollout plan once you have looked".to_owned()
+    } else {
+        format!(
+            "Whether the state was saved is not known: an attempt of the request may have been carried out although it failed. Check rollout state show: if it shows serial {serial} or later, the save was made, and if not, it was not. Apply goes no further: run rollout plan once you have looked"
+        )
+    }
+}
+
 fn lock_warning(found: &str) -> Warning {
     Warning {
         context: "state lock".to_owned(),
@@ -823,6 +849,11 @@ struct Work {
     /// (`ResourcePlan::unjudged`). They are not changes, and nothing is sent for them, but a call
     /// that goes after every other call waits for them too.
     unjudged: Vec<String>,
+    /// The properties whose value in the project is what Roblox has queued and not yet applied, as
+    /// the plan found them (`ResourcePlan::queued_by_roblox`), each with the time it takes effect.
+    /// They are not changes either, and a call that goes after every other call waits for them,
+    /// whether this run or an earlier one made them.
+    queued: Vec<(String, Option<String>)>,
 }
 
 impl Work {
@@ -879,6 +910,12 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     /// had not ended. Nothing more is sent to Roblox, but the lock is still held, so state is
     /// still saved and the lock released.
     out_of_time: bool,
+    /// A save of the state failed and may have been made all the same ([`StoreError::SaveUnknown`]):
+    /// the version this run holds may be stale by its own doing, so a second save would be refused
+    /// and blamed on someone else. The run stops as it does for a lost lock: nothing more is begun,
+    /// sent or saved, and the lock, which is still this run's, is released. What the resources it
+    /// does not begin are told.
+    unknown_save: Option<String>,
     /// The resource now in hand, and what has been sent for it.
     hand: Hand,
     /// Each item created in this run whose binding no save has stored yet.
@@ -977,6 +1014,25 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 false
             }
         }
+    }
+
+    /// The address of the same section that state binds to `id` already, when there is one (the
+    /// first of them by address). Another section's binding is not in the way: a pass and a
+    /// campaign with the same number are two different items.
+    fn bound_elsewhere(&self, address: &str, id: &str) -> Option<String> {
+        let section = |address: &str| {
+            address
+                .split_once('.')
+                .map_or(address.to_owned(), |(s, _)| s.to_owned())
+        };
+        let wanted = section(address);
+        self.state
+            .resources
+            .iter()
+            .find(|(other, bound)| {
+                other.as_str() != address && section(other) == wanted && bound.id == id
+            })
+            .map(|(other, _)| other.clone())
     }
 
     /// What a run says when its lock is lost and the call or the save in hand was not sent: the
@@ -1322,6 +1378,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             self.take_in_hand(&rp.address, replaces);
             if rp.action == Action::None {
                 out.push(nothing_to_do(rp));
+            } else if let Some(why) = self.unknown_save.clone() {
+                // The save before this resource's first write may or may not have been made, and
+                // the run goes no further: this resource and every one after it are left alone.
+                stop_run(planned, index, &mut out, &why);
+                return Ok((out, orders));
             } else if !self.keep_lock().await {
                 // Stop here: this resource and every one after it are left alone.
                 stop_run(planned, index, &mut out, &self.lost_message());
@@ -1372,6 +1433,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     }
 
     async fn save(&mut self) -> Result<(), SaveStop> {
+        // After a save whose outcome is not known nothing more is saved: the version this run holds
+        // may be the one its own attempt made stale.
+        if let Some(why) = &self.unknown_save {
+            return Err(SaveStop::Error(EngineError::State {
+                message: why.clone(),
+            }));
+        }
         // A save is a write like any other: it is made only under a lease that has not run out.
         if !self.keep_lock().await {
             // A renewal that landed late is reported through the resource in hand, so that the
@@ -1407,6 +1475,24 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     self.orphans()
                 ),
             })),
+            // An attempt of the save may have been carried out although it failed. Nobody can say
+            // whether the state was saved, and the run goes no further.
+            Err(
+                other @ StoreError::SaveUnknown {
+                    another_state_stored,
+                    ..
+                },
+            ) => {
+                self.unknown_save = Some(SAVE_NOT_KNOWN_STOP.to_owned());
+                Err(SaveStop::Error(EngineError::State {
+                    message: format!(
+                        "could not save the state: {}. {}{}",
+                        other.to_string().trim_end_matches('.'),
+                        save_not_known(self.state.serial, another_state_stored),
+                        self.orphans_when(true)
+                    ),
+                }))
+            }
             Err(other) => Err(SaveStop::Error(EngineError::State {
                 message: format!("could not save the state: {other}{}", self.orphans()),
             })),
@@ -1458,22 +1544,142 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         )
     }
 
+    /// The save of the ID a create answered with failed (`error` says how), and the run has the ID
+    /// and holds the lock still, as far as it knows. The run stops with `error` all the same, but
+    /// first it sends the calls the definition marks `even-if-unsaved` to the new item
+    /// ("A call that is sent when the ID of a new item could not be saved" in `docs/13`): Roblox
+    /// cannot create a campaign paused, so its pause is an update after the create, and a run that
+    /// stopped between the two left the campaign running, with the entry that holds the address
+    /// keeping every later run from pausing it.
+    ///
+    /// Only those calls go out, and each goes as any call of a run does, so a lost lock, a lease
+    /// that has ended, a missing flag and Roblox's refusal send nothing, and say so. The error the
+    /// run ends with says what was sent and what was not, and is the error it had without them when
+    /// the definition has no such call for the item. The pending entry stays, as it does for any
+    /// create whose ID was not saved: nothing here saves.
+    #[allow(clippy::too_many_arguments)]
+    async fn stop_at_unsaved_create(
+        &mut self,
+        definition: &Definition,
+        rp: &ResourcePlan,
+        id: &str,
+        ctx: &ContextRead,
+        left: &[(String, Value)],
+        error: EngineError,
+    ) -> EngineError {
+        let EngineError::State { message } = error else {
+            return error;
+        };
+        let wanted: Vec<(String, Value)> = left
+            .iter()
+            .filter(|(name, value)| goes_out_unsaved(definition, name, value))
+            .cloned()
+            .collect();
+        if wanted.is_empty() {
+            return EngineError::State { message };
+        }
+        // What the calls came to, apart from the resource's own report: this run ends in an error,
+        // which is all that is said of them.
+        let mut sent = ResourceResult {
+            address: rp.address.clone(),
+            kind: rp.kind.clone(),
+            id: Some(id.to_owned()),
+            outcome: Outcome::Unchanged,
+            written: Vec::new(),
+            unconfirmed: Vec::new(),
+            skipped: Vec::new(),
+            notes: Vec::new(),
+            error: None,
+        };
+        let mut work = Work {
+            desired: rp.desired.clone(),
+            ..Work::default()
+        };
+        let known = Known {
+            desired: &rp.desired,
+            ..Known::default()
+        };
+        self.update_calls(
+            definition, id, ctx, &wanted, known, true, &mut sent, &mut work,
+        )
+        .await;
+        let shown = |names: &[String]| -> String {
+            names
+                .iter()
+                .map(|name| match wanted.iter().find(|(n, _)| n == name) {
+                    Some((_, value)) => format!("{name} {}", show_value(value, false)),
+                    None => name.clone(),
+                })
+                .collect::<Vec<_>>()
+                .join(", ")
+        };
+        let item = format!("{} (ID {id})", rp.address);
+        let mut said: Vec<String> = Vec::new();
+        if !sent.written.is_empty() {
+            said.push(format!(
+                "Before it stopped, apply sent {CANNOT_WAIT_FOR_THE_SAVE} of {item}: {}.",
+                shown(&sent.written)
+            ));
+        }
+        if !sent.skipped.is_empty() {
+            let held: Vec<String> = sent
+                .skipped
+                .iter()
+                .map(|s| {
+                    format!(
+                        "{} ({})",
+                        shown(std::slice::from_ref(&s.name)),
+                        s.reason.trim_end_matches('.')
+                    )
+                })
+                .collect();
+            said.push(format!(
+                "Apply did not send {CANNOT_WAIT_FOR_THE_SAVE} of {item}: {}.",
+                held.join("; ")
+            ));
+        }
+        if let Some(why) = &sent.error {
+            said.push(format!(
+                "Apply could not send {CANNOT_WAIT_FOR_THE_SAVE} of {item}: {}.",
+                why.trim_end_matches('.')
+            ));
+        }
+        if said.is_empty() {
+            return EngineError::State { message };
+        }
+        EngineError::State {
+            message: format!("{}. {}", message.trim_end_matches('.'), said.join(" ")),
+        }
+    }
+
     /// What to add to a save error: each item this run created that no saved state names, with
     /// the command that adopts it. A replacement says that the old item was not removed, in the
     /// words a replacement that failed afterwards uses, and its command carries `--force`: the
     /// address is bound to the old item still, and `state bind` refuses to replace a binding
     /// without it.
     fn orphans(&self) -> String {
+        self.orphans_when(false)
+    }
+
+    /// As [`Applier::orphans`]. With `not_known`, the save that failed may have been made, so the
+    /// items are not said to be missing from the saved state, only to be looked for in it.
+    fn orphans_when(&self, not_known: bool) -> String {
         if self.unsaved_creates.is_empty() {
             return String::new();
         }
         let items: Vec<String> = self
             .unsaved_creates
             .iter()
-            .map(|Unsaved { address, id, replaces }| match replaces {
-                None => format!("{address} is ID {id} (rollout state bind {address} {id})"),
-                Some(old) => format!(
+            .map(|Unsaved { address, id, replaces }| match (replaces, not_known) {
+                (None, false) => format!("{address} is ID {id} (rollout state bind {address} {id})"),
+                (None, true) => format!(
+                    "{address} is ID {id} (if rollout state show does not list it, rollout state bind {address} {id})"
+                ),
+                (Some(old), false) => format!(
                     "{address} is ID {id}, and the old item {old} was not removed (rollout state bind {address} {id} --force)"
+                ),
+                (Some(old), true) => format!(
+                    "{address} is ID {id}, and the old item {old} was not removed (if rollout state show does not list it, rollout state bind {address} {id} --force)"
                 ),
             })
             .collect();
@@ -1486,6 +1692,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         } else {
             ""
         };
+        if not_known {
+            return format!(
+                ". These items were created in this run, and whether the saved state names them is not known: {}. Adopt each that is missing with rollout state bind <address> <id>{force}, or it will be created again",
+                items.join("; ")
+            );
+        }
         format!(
             ". These items were created in this run and are not in the saved state: {}. Adopt each with rollout state bind <address> <id>{force}, or it will be created again",
             items.join("; ")
@@ -1549,6 +1761,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return Ok(result);
         };
 
+        work.queued = rp.queued_by_roblox(definition);
+
         let ctx = if needs_context(definition, rp) {
             self.context_for(definition, rp).await
         } else {
@@ -1588,6 +1802,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             ctx,
                             &values,
                             known,
+                            false,
                             &mut result,
                             &mut work,
                         )
@@ -1615,8 +1830,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         desired: values,
                         ..Known::default()
                     };
-                    self.update_calls(definition, id, ctx, values, known, &mut result, &mut work)
-                        .await;
+                    self.update_calls(
+                        definition,
+                        id,
+                        ctx,
+                        values,
+                        known,
+                        false,
+                        &mut result,
+                        &mut work,
+                    )
+                    .await;
                 }
                 (RemoveDef::Call(_), Some(id)) => {
                     self.remove_call(definition, id, ctx, &mut result, &mut work, true)
@@ -1836,8 +2060,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     desired: &rp.desired,
                     ..Known::default()
                 };
-                self.update_calls(definition, &new_id, ctx, &desired, known, result, work)
-                    .await;
+                self.update_calls(
+                    definition, &new_id, ctx, &desired, known, false, result, work,
+                )
+                .await;
             }
             if work.made > 0 {
                 self.state.bind(&rp.address, &new_id);
@@ -1947,6 +2173,24 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return Ok(());
         };
 
+        // An item that another label of the section is bound to is already managed, and a second
+        // label for it would make taking either out of the project remove what the other still
+        // wants (`state bind` refuses it too). Roblox answers with such an item when a create it
+        // has seen is sent again: a campaign's key gives back the campaign made the first time.
+        // Nothing is bound, and the entry stays, so that a person settles it.
+        if let Some(other) = self.bound_elsewhere(&rp.address, &new_id) {
+            self.unknown_outcome.insert(rp.address.clone());
+            fail(
+                result,
+                work,
+                format!(
+                    "Roblox answered the create of {address} with the ID {new_id}, which {other} is bound to already: the item is already managed under {other}, so nothing was bound to {address}. The create stays recorded as started, so that nothing makes {address} again until it is settled: if {address} is a copy of {other}, take it out of rollout.yml and clear the record with rollout state unbind {address}; if it is the label the item should have, clear the record with rollout state unbind {address}, then move the binding with rollout state mv {other} {address}.",
+                    address = rp.address
+                ),
+            );
+            return Ok(());
+        }
+
         // Bind and save before anything else can fail, so the new resource is never orphaned.
         self.state.bind(&rp.address, &new_id);
         self.unsaved_creates.push(Unsaved::of(rp, &new_id));
@@ -1955,10 +2199,25 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         result.id = Some(new_id.clone());
         work.created = true;
         work.made += 1;
-        if !self.save_resource(result, work, Some(&call)).await? {
+        // What the create could not carry, and the project sets: written by the calls after it.
+        let left_values: Vec<(String, Value)> = desired
+            .iter()
+            .filter(|(name, _)| left.contains(name))
+            .cloned()
+            .collect();
+        match self.save_resource(result, work, Some(&call)).await {
+            Ok(true) => {}
             // The lock was lost at the save. The create was made and answered, and its ID is in
             // the message, not in any saved state: nothing more of the resource is done.
-            return Ok(());
+            Ok(false) => return Ok(()),
+            // The ID could not be saved, and the run holds it. It stops, but first it sends the
+            // calls the definition says go out even then: a campaign cannot be created paused, and
+            // the entry that holds the address would keep every later run from pausing it.
+            Err(error) => {
+                return Err(self
+                    .stop_at_unsaved_create(definition, rp, &new_id, ctx, &left_values, error)
+                    .await);
+            }
         }
 
         // The follow-up call, if the target has one. The resource is recorded already; when the
@@ -1974,10 +2233,6 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         self.refresh_identities(definition, &call, (&files, identity), result, work);
         work.pending.extend(files);
 
-        let left_values: Vec<(String, Value)> = desired
-            .into_iter()
-            .filter(|(name, _)| left.contains(name))
-            .collect();
         if !left_values.is_empty() {
             // The values the create already carried count as the project's for the companions of
             // what is left: an overwrite that follows must carry everything.
@@ -1985,8 +2240,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 desired: &rp.desired,
                 ..Known::default()
             };
-            self.update_calls(definition, &new_id, ctx, &left_values, known, result, work)
-                .await;
+            self.update_calls(
+                definition,
+                &new_id,
+                ctx,
+                &left_values,
+                known,
+                false,
+                result,
+                work,
+            )
+            .await;
         }
         Ok(())
     }
@@ -2062,6 +2326,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     ctx,
                     values,
                     known,
+                    false,
                     &mut gone,
                     &mut gone_work,
                 )
@@ -2109,6 +2374,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// stopped by a failure), or a property that commits money could not be judged (it is not a
     /// change, and nothing is sent for it), the call is held, and says which, so that it never
     /// takes effect beside values it was to change with ("A call that goes last" in `docs/13`).
+    ///
+    /// With `unsaved_only`, only the calls the definition marks `even-if-unsaved` are made: this is
+    /// what a run does for a new item whose ID it could not save ("A call that is sent when the ID
+    /// of a new item could not be saved" in `docs/13`), and nothing else goes out.
     #[allow(clippy::too_many_arguments)]
     async fn update_calls(
         &mut self,
@@ -2117,6 +2386,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         ctx: &ContextRead,
         wanted: &[(String, Value)],
         known: Known<'_>,
+        unsaved_only: bool,
         result: &mut ResourceResult,
         work: &mut Work,
     ) {
@@ -2150,13 +2420,26 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         if values.is_empty() {
             return;
         }
-        let (targets, left) = match update_targets(definition, values) {
+        let (mut targets, mut left) = match update_targets(definition, values) {
             Ok(found) => found,
             Err(message) => {
                 fail(result, work, message);
                 return;
             }
         };
+        if unsaved_only {
+            // What no marked call carries waits for the save, and is not said to have been left.
+            targets.retain(|name| {
+                definition
+                    .update
+                    .iter()
+                    .any(|(n, target)| n == name && target.even_if_unsaved)
+            });
+            left.clear();
+            if targets.is_empty() {
+                return;
+            }
+        }
         // Build every call once with stand-in fresh values, so a call that cannot be built stops
         // the resource before anything is written. The real values are read call by call below.
         let mut stand_ins: Vec<FreshValue> = Vec::new();
@@ -2185,9 +2468,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         // What each call carries, as far as the probe could tell: a call that is held before it is
         // built is reported by its properties, and so is one that a stop keeps from being made.
         let mut carries: Vec<(String, Vec<String>)> = Vec::new();
+        // The calls that commit money: without the flag they are held for it, and say so first.
+        let mut spending: Vec<&str> = Vec::new();
         for name in &targets {
             match plan_update_target(definition, values, name, &probe) {
-                Ok(call) => carries.push((name.clone(), call.properties)),
+                Ok(call) => {
+                    if call.spends_money {
+                        spending.push(name);
+                    }
+                    carries.push((name.clone(), call.properties));
+                }
                 Err(message) => {
                     fail(result, work, message);
                     return;
@@ -2209,6 +2499,36 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 calls.hold(std::slice::from_ref(name), &unmade, &unjudged, result, work);
                 note_unmade(&mut unmade, calls.carried_by(name));
                 continue;
+            }
+            // And only if what they made is in effect: Roblox may queue a change for later (it
+            // applies a cut of a running campaign's budget at the next midnight), and the call would
+            // then take effect on the values the change was to replace. The item is read afresh, and
+            // a change that is queued, or is not there, or cannot be read back, holds the call. So
+            // does a value that Roblox has queued, which the plan found when it read the item and
+            // made no change for (an earlier run's cut, or a person's): it is no change of this
+            // run, and no read is made for it. A call that is held for want of the flag says so
+            // first, as it always did.
+            let held_for_the_flag =
+                spending.contains(&name.as_str()) && !self.input.options.allow_spending;
+            if calls.waits(name).is_some() && !held_for_the_flag {
+                let mut not_in_effect = self
+                    .changes_not_in_effect(definition, id, ctx, result, work)
+                    .await;
+                for (property, when) in &work.queued {
+                    if !result.written.contains(property) {
+                        not_in_effect.push(queued_clause(property, when.as_deref()));
+                    }
+                }
+                if !not_in_effect.is_empty() {
+                    calls.hold_until_in_effect(
+                        std::slice::from_ref(name),
+                        &not_in_effect,
+                        result,
+                        work,
+                    );
+                    note_unmade(&mut unmade, calls.carried_by(name));
+                    continue;
+                }
             }
             // What the call quotes from the item is read now, not taken from the plan.
             let reads = fresh_reads(definition, name);
@@ -2244,6 +2564,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 }
             };
             drop(to_send);
+            // A call sent for an item whose ID could not be saved commits no money, whatever the
+            // flag: a definition marks only what does not, and one that is patched to say otherwise
+            // (the contract check says it) is held here.
+            if unsaved_only && call.spends_money {
+                for property in &call.properties {
+                    skip(result, work, property, UNSAVED_SPENDING_REASON.to_owned());
+                }
+                note_unmade(&mut unmade, &call.properties);
+                continue;
+            }
             match self.send(&call).await {
                 Sent::Made(outcome, files, identity) => {
                     if let Err(message) = self.follow_up(definition, id, ctx, &call, &outcome).await
@@ -2275,6 +2605,125 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 }
             }
         }
+    }
+
+    /// The changes this run has made to the item that Roblox may apply later (a property with
+    /// `scheduled`), read afresh, and found not to be in effect: one clause for each ("A call that
+    /// goes last" in `docs/13`). Empty when every one is, and when this run wrote none, which is
+    /// the case for a resume alone, or beside a rename, and then nothing is read.
+    ///
+    /// A change is in effect when the read shows the value that was written. One that reads back as
+    /// the old value with the written one queued is queued, and says until when; one that reads
+    /// back as something else is not in effect; one that cannot be read back says why. A read that
+    /// fails is the last of these for every change it was to show.
+    async fn changes_not_in_effect(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        ctx: &ContextRead,
+        result: &ResourceResult,
+        work: &Work,
+    ) -> Vec<String> {
+        let names: Vec<&str> = result
+            .written
+            .iter()
+            .map(String::as_str)
+            .filter(|name| {
+                definition
+                    .property(name)
+                    .is_some_and(|p| p.scheduled.is_some() && !p.read.is_empty())
+            })
+            .collect();
+        if names.is_empty() {
+            return Vec::new();
+        }
+        let sources = self.read_again(definition, id, ctx, &names).await;
+        let mut clauses = Vec::new();
+        for name in names {
+            let Some(property) = definition.property(name) else {
+                continue;
+            };
+            let Some((_, wanted)) = work.values.iter().find(|(n, _)| n == name) else {
+                continue;
+            };
+            let observed = observe_property(
+                name,
+                property,
+                &sources,
+                &result.address,
+                &mut self.warnings,
+            );
+            match compare(property, wanted, &observed) {
+                Difference::Same => {}
+                Difference::Changed { from, .. } => {
+                    let queued =
+                        observe_scheduled(property, &sources, &result.address, &mut self.warnings)
+                            .filter(|queued| {
+                                compare(property, wanted, &Observed::Known(queued.value.clone()))
+                                    == Difference::Same
+                            });
+                    clauses.push(match (queued, from) {
+                        (Some(queued), _) => queued_clause(name, queued.at.as_deref()),
+                        (None, Some(live)) => format!(
+                            "the change to {name} is not in effect (Roblox has {}, not {})",
+                            show_value(&live, false),
+                            show_value(wanted, false)
+                        ),
+                        (None, None) => format!(
+                            "the change to {name} is not in effect (Roblox has no value for it, not {})",
+                            show_value(wanted, false)
+                        ),
+                    });
+                }
+                Difference::Unknown => clauses.push(format!(
+                    "the change to {name} could not be read back ({})",
+                    unknown_reason(definition, name, &sources)
+                )),
+            }
+        }
+        clauses
+    }
+
+    /// Read the item `id` again for these properties, as the read that confirms a write does: every
+    /// source they need is called afresh, and the context values are the ones the run has.
+    async fn read_again(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        ctx: &ContextRead,
+        names: &[&str],
+    ) -> Sources {
+        let needed = sources_needed(definition, Some(names));
+        let context = ReadContext {
+            experience_id: self.input.universe,
+            parent_id: parent_id(definition, self.input.universe),
+        };
+        let item = if reads_item(definition, Some(names)) {
+            let listed = list_read(self.client, definition, &context, ctx, &mut self.warnings)
+                .await
+                .map_err(|e| e.to_string())
+                .map(|read| read.items);
+            ItemRead::from_list(&listed, id)
+        } else {
+            ItemRead::NotNeeded
+        };
+        let fresh = ContextRead {
+            values: ctx.values.clone(),
+            ..ContextRead::default()
+        };
+        let mut sources = read_sources(
+            self.client,
+            definition,
+            id,
+            &context,
+            &fresh,
+            item.value(),
+            &needed,
+            &mut self.warnings,
+        )
+        .await;
+        item.note_failure(&mut sources);
+        sources
     }
 
     /// Read what a call's `$read` values name, afresh, for the item `id`.
@@ -2583,6 +3032,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         // The first write of a run is preceded by a save with the serial raised, so that every
         // other plan made from the version before it is refused, however far this run gets. A
         // run that sends no write saves nothing.
+        if !self.moved
+            && let Some(why) = &self.unknown_save
+        {
+            // The save before the first write may or may not have been made, and another would meet
+            // the version this run's own attempt made: nothing more is sent.
+            return Sent::Failed(why.clone(), None, Fate::NotSent);
+        }
         if !self.moved
             && let Err(stop) = self.save().await
         {
@@ -3293,6 +3749,15 @@ fn note_unmade(unmade: &mut Vec<String>, names: &[String]) {
     }
 }
 
+/// What a held call says of a change that Roblox has queued and not applied: `the change to <p> is
+/// queued until <time>`, or `is queued for later` when Roblox gave no time.
+fn queued_clause(name: &str, at: Option<&str>) -> String {
+    match at {
+        Some(at) => format!("the change to {name} is queued until {at}"),
+        None => format!("the change to {name} is queued for later"),
+    }
+}
+
 /// Why a call that goes after every other call of its resource was held: which changes were not
 /// made, which properties that commit money could not be judged, and what the definition says
 /// that going before them would do (`after-all`). Each of the first two is named only when there is
@@ -3360,6 +3825,32 @@ impl Calls<'_> {
                 continue;
             };
             let reason = waiting_reason(unmade, unjudged, why);
+            for property in self.carried_by(target) {
+                skip(result, work, property, reason.clone());
+            }
+        }
+    }
+
+    /// Hold each of these calls that goes after every other, with the reason that the changes the
+    /// run made are not in effect (`clauses`, one for each), and what the definition says that going
+    /// before they are would do. Each property it carries is skipped, as a call that is not made
+    /// always is. A run made after they take effect makes the call: the plan finds the rest of the
+    /// change to make, and nothing before it is left unmade.
+    fn hold_until_in_effect(
+        &self,
+        which: &[String],
+        clauses: &[String],
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        for target in which {
+            let Some(why) = self.waits(target) else {
+                continue;
+            };
+            let reason = format!(
+                "{}, and {why}; a later run makes this call",
+                clauses.join(", ")
+            );
             for property in self.carried_by(target) {
                 skip(result, work, property, reason.clone());
             }
