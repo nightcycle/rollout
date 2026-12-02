@@ -623,6 +623,10 @@ async fn read_state<T: Transport, C: Clock>(
             // already have value-free messages; local file errors describe paths/access.
             let reason = match error {
                 StoreError::Io(reason) => reason,
+                // The failure of a save, which reading state never makes: nothing of Roblox's is shown.
+                StoreError::SaveUnknown { .. } => {
+                    "a save of state that may have been made failed".to_owned()
+                }
                 StoreError::State(StateError::NewerFormat { .. }) => {
                     "the state format is newer than this version of rollout".to_owned()
                 }

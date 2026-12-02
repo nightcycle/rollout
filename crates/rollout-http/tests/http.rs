@@ -1264,3 +1264,194 @@ async fn an_unreadable_wall_clock_sends_nothing_when_a_wall_limit_is_set() {
         .unwrap();
     assert_eq!(response.status, 200);
 }
+
+// ---------- what the sender knows of the attempts before an answer (round 15) ----------
+//
+// A save of state is a PATCH the client treats as safe to repeat. When Roblox carries it out and
+// answers 503, the sender sends it again, and the second attempt meets the version the first one
+// made and is refused (412). That refusal is not a proof that the request was refused: an earlier
+// attempt of it may have been carried out. The sender is the one that knows, so it says so with the
+// answer.
+
+const SAVE: &str = "https://example.test/entries/state";
+
+/// A PATCH the caller has promised is safe to repeat, as the client makes an update of a data store
+/// entry.
+fn a_repeatable_patch() -> HttpRequest {
+    let mut request = HttpRequest::new(Method::Patch, SAVE);
+    request.idempotent = true;
+    request
+}
+
+/// Send `request` over a transport that gives these outcomes in turn, with the default policy (four
+/// attempts), and return the answer. A request that gets none fails the test that asked for it.
+#[allow(clippy::unwrap_used)]
+async fn answer_after(
+    outcomes: Vec<Result<u16, TransportError>>,
+    request: HttpRequest,
+) -> (rollout_http::Answer, usize) {
+    let transport = FakeTransport::new();
+    for outcome in outcomes {
+        match outcome {
+            Ok(status) => transport.push_response(status, vec![], "answer"),
+            Err(error) => transport.push_error(error),
+        }
+    }
+    let sender = Sender::new(transport.clone(), FakeClock::new(), RetryPolicy::default());
+    let answer = sender
+        .send_answer(request, SendOptions::default())
+        .await
+        .unwrap();
+    (answer, transport.requests().len())
+}
+
+#[tokio::test]
+async fn an_answer_after_a_server_error_says_an_earlier_attempt_may_have_been_carried_out() {
+    for first in [500u16, 502, 503, 504] {
+        let (answer, attempts) = answer_after(vec![Ok(first), Ok(412)], a_repeatable_patch()).await;
+        assert_eq!(answer.response.status, 412, "{first}");
+        assert_eq!(attempts, 2, "{first}");
+        assert!(
+            answer.earlier_attempt_may_have_been_carried_out,
+            "after a {first}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_answer_after_a_transport_error_says_so_too() {
+    for error in [
+        TransportError::Timeout,
+        TransportError::Connect("reset".to_owned()),
+        TransportError::Other("eof".to_owned()),
+    ] {
+        let (answer, attempts) =
+            answer_after(vec![Err(error.clone()), Ok(412)], a_repeatable_patch()).await;
+        assert_eq!(answer.response.status, 412, "{error:?}");
+        assert_eq!(attempts, 2, "{error:?}");
+        assert!(
+            answer.earlier_attempt_may_have_been_carried_out,
+            "{error:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_server_error_and_then_rate_limits_that_outlast_the_retries_end_on_a_429_that_says_so() {
+    // The first attempt may have been carried out; the three after it were refused for the rate. The
+    // answer is a 429, which on its own says "not done".
+    let (answer, attempts) = answer_after(
+        vec![Ok(503), Ok(429), Ok(429), Ok(429)],
+        a_repeatable_patch(),
+    )
+    .await;
+    assert_eq!(answer.response.status, 429);
+    assert_eq!(attempts, 4);
+    assert!(answer.earlier_attempt_may_have_been_carried_out);
+}
+
+#[tokio::test]
+async fn the_server_errors_before_a_final_server_error_are_the_earlier_attempts() {
+    let (answer, attempts) = answer_after(
+        vec![Ok(503), Ok(503), Ok(503), Ok(503)],
+        a_repeatable_patch(),
+    )
+    .await;
+    assert_eq!(answer.response.status, 503);
+    assert_eq!(attempts, 4);
+    assert!(answer.earlier_attempt_may_have_been_carried_out);
+}
+
+#[tokio::test]
+async fn an_answer_to_the_first_attempt_says_nothing_of_an_earlier_one() {
+    // Nothing came before it. A 5xx says what it is by its status; the flag is for the attempts
+    // before the answer.
+    for status in [200u16, 412, 409, 500, 503] {
+        let (answer, attempts) = answer_after(vec![Ok(status)], post_request(SAVE)).await;
+        assert_eq!(answer.response.status, status);
+        assert_eq!(attempts, 1, "{status}");
+        assert!(
+            !answer.earlier_attempt_may_have_been_carried_out,
+            "{status}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_rate_limit_is_not_an_attempt_that_may_have_been_carried_out() {
+    // A 429 is Roblox saying it did not do it. A refusal that follows only rate limits is a refusal.
+    let (answer, attempts) =
+        answer_after(vec![Ok(429), Ok(429), Ok(412)], a_repeatable_patch()).await;
+    assert_eq!(answer.response.status, 412);
+    assert_eq!(attempts, 3);
+    assert!(!answer.earlier_attempt_may_have_been_carried_out);
+    // The same for a request that is not safe to repeat, which is sent again after a 429 all the same.
+    let (answer, _) = answer_after(vec![Ok(429), Ok(503)], post_request(SAVE)).await;
+    assert_eq!(answer.response.status, 503);
+    assert!(!answer.earlier_attempt_may_have_been_carried_out);
+}
+
+#[tokio::test]
+async fn an_answer_that_is_not_sent_again_after_a_server_error_has_no_earlier_attempt() {
+    // A POST is not repeated after a 503: the 503 is the only attempt, and the answer.
+    let (answer, attempts) = answer_after(vec![Ok(503), Ok(200)], post_request(SAVE)).await;
+    assert_eq!(answer.response.status, 503);
+    assert_eq!(attempts, 1);
+    assert!(!answer.earlier_attempt_may_have_been_carried_out);
+}
+
+#[tokio::test]
+async fn send_still_gives_the_plain_response() {
+    let transport = FakeTransport::new();
+    transport.push_response(503, vec![], "failed");
+    transport.push_response(412, vec![], "stale");
+    let sender = Sender::new(transport.clone(), FakeClock::new(), RetryPolicy::default());
+    let response = sender
+        .send(a_repeatable_patch(), SendOptions::default())
+        .await
+        .unwrap();
+    assert_eq!(response.status, 412);
+}
+
+#[test]
+fn an_error_of_the_sender_says_whether_the_request_may_have_been_carried_out() {
+    // The last attempt ended in a transport error: nobody can say what became of it.
+    for source in [
+        TransportError::Timeout,
+        TransportError::Connect("refused".to_owned()),
+    ] {
+        let error = SendError::Transport {
+            attempts: 1,
+            source,
+        };
+        assert!(error.may_have_been_carried_out(), "{error:?}");
+    }
+    // The time allowed ran out: after an attempt that may have been carried out, or after none.
+    let after_one = SendError::TooLate {
+        attempts: 2,
+        outcome_unknown: true,
+    };
+    assert!(after_one.may_have_been_carried_out());
+    for attempts in [0, 1, 3] {
+        let none = SendError::TooLate {
+            attempts,
+            outcome_unknown: false,
+        };
+        assert!(!none.may_have_been_carried_out(), "{attempts}");
+    }
+}
+
+#[tokio::test]
+async fn an_error_the_sender_gives_after_retrying_a_transport_error_says_so() {
+    // The same through the sender: four transport errors, and the request failed.
+    let transport = FakeTransport::new();
+    for _ in 0..4 {
+        transport.push_error(TransportError::Timeout);
+    }
+    let sender = Sender::new(transport.clone(), FakeClock::new(), RetryPolicy::default());
+    let error = sender
+        .send_answer(a_repeatable_patch(), SendOptions::default())
+        .await
+        .unwrap_err();
+    assert!(error.may_have_been_carried_out(), "{error:?}");
+}

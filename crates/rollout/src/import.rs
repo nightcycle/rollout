@@ -263,6 +263,12 @@ async fn run_inner<T: Transport, C: Clock>(
     }
     written?;
 
+    // What the store found out about its own save that the person should hear: a save that looked as
+    // if it had failed was found to have been made.
+    for note in context.store.take_notes() {
+        let _ = writeln!(err, "note: {note}");
+    }
+
     print_report_for(
         &Report {
             environment: &context.environment,
@@ -356,19 +362,32 @@ fn refused_save_message(error: &StoreError, name: &str) -> String {
     }
 }
 
+/// What an import that does not know whether its save was made has left in the project.
+struct LeftInPlace<'a> {
+    /// `rollout.yml` was written.
+    yml_written: bool,
+    /// The files import put in the project, each as its path from the project folder. Files it
+    /// skipped because they were there are not among them.
+    files: &'a [String],
+}
+
 /// What import says when the save of state failed and nobody can tell whether the state was saved:
 /// the request may have reached Roblox before it failed. The files and `rollout.yml` stay, since a
 /// state that was saved binds the labels they have, and putting them back would leave a state that
 /// binds labels `rollout.yml` no longer has: the next plan would create the items again.
+///
+/// When the save was not made, import is run again, and it skips a file that is there. So the
+/// message names each file this import put in place, and says to remove those first. It does not say
+/// to pass `--overwrite-files`, which writes over every file import downloads, a person's own edits
+/// of other files included.
 fn unknown_save_message(
     error: &StoreError,
     name: &str,
-    left: (bool, bool),
+    left: &LeftInPlace<'_>,
     serials: (Option<u64>, u64),
 ) -> String {
-    let (yml_written, files_placed) = left;
     let (before, after) = serials;
-    let what = match (yml_written, files_placed) {
+    let what = match (left.yml_written, !left.files.is_empty()) {
         (true, true) => {
             "rollout.yml was written and the files import downloaded are in the project; they were left there, because putting them back could leave state binding labels that rollout.yml no longer has."
         }
@@ -380,19 +399,40 @@ fn unknown_save_message(
         }
         (false, false) => "rollout.yml was not changed.",
     };
-    let not_saved = match before {
-        Some(serial) => format!("If it still shows serial {serial}"),
-        None => "If it says there is no state yet".to_owned(),
+    let then = match left.files {
+        [] => format!("run rollout import --env {name} again"),
+        [only] => format!(
+            "remove the file this import put in place ({only}), which import would skip, then run rollout import --env {name} again, which downloads and records it"
+        ),
+        several => format!(
+            "remove the files this import put in place ({}), which import would skip, then run rollout import --env {name} again, which downloads and records them",
+            several.join(", ")
+        ),
     };
-    let then = if files_placed {
+    // The serial says whether the save was made only while nobody else has saved the state since: when
+    // the entry holds a state that is not the one this import sent, it does not, and what the state
+    // binds is the thing to look at.
+    let check = if matches!(
+        error,
+        StoreError::SaveUnknown {
+            another_state_stored: true,
+            ..
+        }
+    ) {
         format!(
-            "run rollout import --env {name} --overwrite-files again, which records the files that are in the project now (without the flag import skips a file that is there, and state holds no hash for it)"
+            "the state stored now is not the one this import sent, so its serial does not say whether this save was made. If it binds the items this import found, the save was made and nothing more is needed. If it does not, it was not made: {then}."
         )
     } else {
-        format!("run rollout import --env {name} again")
+        let not_saved = match before {
+            Some(serial) => format!("If it still shows serial {serial}"),
+            None => "If it says there is no state yet".to_owned(),
+        };
+        format!(
+            "if it shows serial {after} or later, the save was made and nothing more is needed. {not_saved}, it was not made: {then}."
+        )
     };
     format!(
-        "cannot write state: {error}. Whether state for {name} was saved is not known: the request may have reached Roblox before it failed. {what} Check rollout state show --env {name}: if it shows serial {after} or later, the save was made and nothing more is needed. {not_saved}, it was not made: {then}."
+        "cannot write state: {error}. Whether state for {name} was saved is not known: the request may have reached Roblox before it failed. {what} Check rollout state show --env {name}: {check}"
     )
 }
 
@@ -468,7 +508,14 @@ async fn write_under_the_lock<T: Transport, C: Clock>(
         }
         Err(error) => return Err(left_in_place(&error.message, &error.left)),
     };
-    let files_placed = writes.result.files.iter().any(|file| file.staged);
+    // The files this import put in the project, for a message that has to name them.
+    let placed_files: Vec<String> = writes
+        .result
+        .files
+        .iter()
+        .filter(|file| file.staged)
+        .map(|file| file.path.clone())
+        .collect();
 
     if let Some(text) = &text {
         // `rollout.yml` must be what import read: another import of another environment, or an
@@ -541,7 +588,10 @@ async fn write_under_the_lock<T: Transport, C: Clock>(
         SaveFailure::Unknown => Err(unknown_save_message(
             &error,
             name,
-            (text.is_some(), files_placed),
+            &LeftInPlace {
+                yml_written: text.is_some(),
+                files: &placed_files,
+            },
             (before, context.state.serial),
         )),
     }

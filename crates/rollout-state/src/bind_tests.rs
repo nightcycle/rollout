@@ -326,3 +326,164 @@ async fn bind_refuses_an_address_bound_to_another_id_and_the_text_names_the_old_
     assert!(text.contains("555 stays on Roblox, unmanaged"), "{text}");
     assert_unchanged(&store, &v1, &before).await;
 }
+
+// Round 15, fix 2 (the twelfth review's finding 3): `state bind` let two addresses of one section be
+// bound to one item, and taking out the one removed the item the other still wanted.
+
+#[tokio::test]
+async fn bind_refuses_an_id_another_address_of_the_section_is_bound_to_and_names_it() {
+    // `assets.logo` is bound to 555; `assets.banner` is not bound to anything.
+    let (store, v1, before) = stored().await;
+    let err = bind_binding(&store, "assets.banner", "555", &options())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        BindError::BoundElsewhere {
+            address: "assets.banner".to_owned(),
+            id: "555".to_owned(),
+            other: "assets.logo".to_owned(),
+            pending: false,
+        }
+    );
+    let text = err.to_string();
+    assert!(
+        text.contains("`assets.logo` is bound to 555 already"),
+        "{text}"
+    );
+    assert!(text.contains("two labels stand for one item"), "{text}");
+    assert!(
+        text.contains("run `rollout state mv assets.logo assets.banner`"),
+        "{text}"
+    );
+    assert!(text.contains("pass --force"), "{text}");
+    assert_unchanged(&store, &v1, &before).await;
+}
+
+#[tokio::test]
+async fn the_refusal_for_an_address_with_a_started_create_says_to_clear_its_record() {
+    // The create of `assets.banner` was started and never recorded, and Roblox has the item: it is
+    // bound under `assets.logo`. The record is the one to clear, not a second binding to make.
+    let store = MemoryStore::new();
+    let mut state = State::new();
+    state.bind("assets.logo", "555");
+    state.add_pending("assets.banner", "2026-12-01T10:00:00Z");
+    state.stamp("rollout 0.1.0", "2026-12-01T10:00:00Z");
+    store.write(&state, None).await.unwrap();
+    let err = bind_binding(&store, "assets.banner", "555", &options())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        BindError::BoundElsewhere {
+            address: "assets.banner".to_owned(),
+            id: "555".to_owned(),
+            other: "assets.logo".to_owned(),
+            pending: true,
+        }
+    );
+    let text = err.to_string();
+    assert!(
+        text.contains("clear the record with `rollout state unbind assets.banner`"),
+        "{text}"
+    );
+    assert!(!text.contains("rollout state mv"), "{text}");
+    // Nothing changed, and the entry is still there.
+    let current = store.read().await.unwrap().unwrap().value;
+    assert!(current.is_pending("assets.banner"));
+    assert!(current.resource("assets.banner").is_none());
+    assert_eq!(store.read_lock().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn rebind_binds_it_all_the_same_and_says_which_address_shares_the_item() {
+    let (store, v1, before) = stored().await;
+    let bound = rebind_binding(&store, "assets.banner", "555", &options())
+        .await
+        .unwrap();
+    assert_eq!(bound.shared_with.as_deref(), Some("assets.logo"));
+    assert_eq!(bound.previous_id, None);
+    assert_eq!(bound.state.resource("assets.banner").unwrap().id, "555");
+    // The other address is as it was, with its file binding.
+    assert_eq!(
+        bound.state.resource("assets.logo"),
+        before.resource("assets.logo")
+    );
+    assert_eq!(bound.replaced.as_deref(), Some(v1.as_str()));
+    let current = store.read().await.unwrap().unwrap();
+    assert_eq!(current.value, bound.state);
+    assert_eq!(store.read_lock().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn an_id_bound_in_another_section_is_not_in_the_way() {
+    // Sections are the kinds: a pass and an asset with the same number are two different items.
+    let (store, _, _) = stored().await;
+    let bound = bind_binding(&store, "passes.vip", "555", &options())
+        .await
+        .unwrap();
+    assert_eq!(bound.shared_with, None);
+    assert_eq!(bound.state.resource("passes.vip").unwrap().id, "555");
+    assert_eq!(bound.state.resource("assets.logo").unwrap().id, "555");
+}
+
+#[tokio::test]
+async fn a_bind_that_shares_nothing_says_nothing_of_sharing() {
+    let (store, _, _) = stored().await;
+    let bound = bind_binding(&store, "assets.banner", "123456", &options())
+        .await
+        .unwrap();
+    assert_eq!(bound.shared_with, None);
+    let forced = rebind_binding(&store, "assets.other", "777", &options())
+        .await
+        .unwrap();
+    assert_eq!(forced.shared_with, None);
+}
+
+#[tokio::test]
+async fn the_address_that_holds_the_id_is_not_another_address() {
+    // Binding an address to the ID it has is "already bound", as it was, not "bound elsewhere".
+    let (store, v1, before) = stored().await;
+    let err = bind_binding(&store, "assets.logo", "555", &options())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        err,
+        BindError::AlreadyBound {
+            address: "assets.logo".to_owned(),
+            id: "555".to_owned()
+        }
+    );
+    assert_unchanged(&store, &v1, &before).await;
+}
+
+#[tokio::test]
+async fn moving_a_binding_with_unbind_and_bind_is_not_refused() {
+    // The way to give an item another label: forget the first, then bind the second.
+    let (store, _, _) = stored().await;
+    unbind_binding(&store, "assets.logo", &options())
+        .await
+        .unwrap();
+    let bound = bind_binding(&store, "assets.banner", "555", &options())
+        .await
+        .unwrap();
+    assert_eq!(bound.shared_with, None);
+    assert!(bound.state.resource("assets.logo").is_none());
+}
+
+#[tokio::test]
+async fn the_refusal_is_for_the_first_address_in_the_sections_order_when_several_hold_the_id() {
+    let store = MemoryStore::new();
+    let mut state = State::new();
+    state.bind("assets.b", "555");
+    state.bind("assets.a", "555");
+    state.stamp("rollout 0.1.0", "2026-12-01T10:00:00Z");
+    store.write(&state, None).await.unwrap();
+    let err = bind_binding(&store, "assets.c", "555", &options())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(&err, BindError::BoundElsewhere { other, .. } if other == "assets.a"),
+        "{err:?}"
+    );
+}

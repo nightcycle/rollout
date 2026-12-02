@@ -2061,3 +2061,123 @@ fn a_command_that_takes_the_lock_says_when_a_lock_within_the_grace_can_be_taken_
     );
     assert_eq!(result.code, 0, "{}", result.err);
 }
+
+// ------------------ two addresses for one item (round 15, fix 2: the twelfth review's finding 3)
+
+/// What `state bind` says when the section already has the ID under another address.
+const REFUSED_FOR_123456_UNDER_VIP: &str = "error: `passes.vip` is bound to 123456 already, so binding `passes.founder` to it too would make two labels stand for one item, and taking either out of rollout.yml would remove the item the other still wants. To move the binding to `passes.founder`, run `rollout state mv passes.vip passes.founder`; to have both stand for it all the same, pass --force.\n";
+
+#[test]
+fn bind_refuses_an_id_that_another_address_of_the_section_is_bound_to_and_changes_nothing() {
+    // `passes.vip` is bound to 123456. A second label for the same pass was the way for a person who
+    // followed the plan's advice to make taking out one of them remove the item the other wanted.
+    let project = project_with_sample_state();
+    assert_refused(
+        &project,
+        "bind",
+        &["passes.founder", "123456", "--env", "production"],
+        REFUSED_FOR_123456_UNDER_VIP,
+    );
+    let current = runtime()
+        .block_on(project.store("production").read())
+        .unwrap()
+        .unwrap()
+        .value;
+    assert!(current.resource("passes.founder").is_none());
+    assert_eq!(
+        current.resource("passes.vip"),
+        sample_state().resource("passes.vip")
+    );
+}
+
+#[test]
+fn bind_with_force_binds_it_and_says_both_addresses_now_stand_for_one_item() {
+    let project = project_with_sample_state();
+    let result = project.state_at(
+        "bind",
+        &["passes.founder", "123456", "--force", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "Bound passes.founder to 123456 in state for production. Add it to rollout.yml, then run rollout plan to see how it differs.\npasses.vip is bound to 123456 too: both addresses now stand for one item, so taking either out of rollout.yml removes the item the other still wants.\n"
+    );
+    let current = runtime()
+        .block_on(project.store("production").read())
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(current.resource("passes.founder").unwrap().id, "123456");
+    assert_eq!(
+        current.resource("passes.vip"),
+        sample_state().resource("passes.vip"),
+        "the other address is as it was"
+    );
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn the_refusal_for_an_address_with_a_started_create_says_to_clear_its_record() {
+    // The create of `passes.founder` was started and never recorded; the pass is bound under
+    // `passes.vip`. Binding the entry's address to it too would be two labels for one pass.
+    let project = Project::with_yml(BASE);
+    let mut state = sample_state();
+    state.add_pending("passes.founder", "2026-12-01T11:00:00Z");
+    runtime()
+        .block_on(project.store("production").write(&state, None))
+        .unwrap();
+    assert_refused(
+        &project,
+        "bind",
+        &["passes.founder", "123456", "--env", "production"],
+        "error: `passes.vip` is bound to 123456 already, so binding `passes.founder` to it too would make two labels stand for one item, and taking either out of rollout.yml would remove the item the other still wants. The create of `passes.founder` that is waiting may be that item: it has a label already, so clear the record with `rollout state unbind passes.founder`. To have both stand for it all the same, pass --force.\n",
+    );
+    // The advice works: the record is cleared and the pass is as it was.
+    let cleared = project.state_at(
+        "unbind",
+        &["passes.founder", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(cleared.code, 0, "{}", cleared.err);
+    let current = runtime()
+        .block_on(project.store("production").read())
+        .unwrap()
+        .unwrap()
+        .value;
+    assert!(current.pending.is_empty());
+    assert_eq!(current.resource("passes.vip").unwrap().id, "123456");
+}
+
+#[test]
+fn bind_of_an_id_that_only_another_section_has_is_not_refused() {
+    // `passes.vip` is 123456, and so would `assets.logo` be: they are two different kinds of item.
+    let project = project_with_sample_state();
+    let result = project.state_at(
+        "bind",
+        &["assets.logo", "123456", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(!result.out.contains("too"), "{}", result.out);
+}
+
+#[test]
+fn moving_a_binding_with_mv_is_the_way_to_give_an_item_another_label() {
+    // What the refusal advises: the binding moves, with its files, and nothing stands for the item
+    // twice.
+    let project = project_with_sample_state();
+    let result = project.state_at(
+        "mv",
+        &["passes.vip", "passes.founder", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    let current = runtime()
+        .block_on(project.store("production").read())
+        .unwrap()
+        .unwrap()
+        .value;
+    assert!(current.resource("passes.vip").is_none());
+    assert_eq!(current.resource("passes.founder").unwrap().id, "123456");
+}

@@ -27,6 +27,9 @@ enum Reply {
     Store,
     Json(u16, Value),
     Conflict,
+    /// The request is carried out, as `Store` does, and the answer is this status: a server that
+    /// failed after it had written.
+    CarriedOut(u16),
 }
 
 struct Expected {
@@ -142,7 +145,7 @@ impl Transport for FakeDataStore {
                 script.history.insert(revision, winner.to_value());
                 return Ok(response(412, json!({"message": "etag mismatch"})));
             }
-            Reply::Store => {}
+            Reply::Store | Reply::CarriedOut(_) => {}
         }
         let suffix = request.url.strip_prefix(ROOT).unwrap();
         let body = match &request.body {
@@ -216,6 +219,10 @@ impl Transport for FakeDataStore {
             }
             _ => panic!("unexpected data store operation"),
         };
+        // A write that was carried out and answered with a failure.
+        if let Reply::CarriedOut(status) = expected.reply {
+            return Ok(response(status, json!({"message": "service unavailable"})));
+        }
         Ok(result)
     }
 }
@@ -433,6 +440,116 @@ fn datastore_apply_saves_a_removed_binding_under_the_lock() {
 }
 
 #[test]
+fn datastore_apply_whose_first_save_was_carried_out_and_refused_on_its_retry_goes_on() {
+    // Round 15, the twelfth review's finding 2, for apply. The save before the first write is a
+    // PATCH: Roblox carries it out and answers 503, the sender sends it again, and the retry is
+    // refused as stale. It used to be reported as another run's save (`the state changed while apply
+    // was running; someone else saved it`), and apply stopped before it had sent anything; a save of
+    // the creates it had started would have been reported as lost with the items it had made listed
+    // as "not in the saved state". Now the save is found to have been made, and apply goes on.
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    t.seed(&sample(7));
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    // The first save, before the first write: carried out, answered 503, refused on its retry, and
+    // then the entry is read to see that it holds what was sent.
+    t.step(
+        Method::Patch,
+        &format!("{ROOT}/state"),
+        Reply::CarriedOut(503),
+    );
+    t.json(
+        Method::Patch,
+        &format!("{ROOT}/state"),
+        412,
+        json!({"code": "ABORTED", "message": "etag mismatch"}),
+    );
+    t.expect(Method::Get, "/state");
+    t.json(
+        Method::Patch,
+        "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/555",
+        200,
+        json!({}),
+    );
+    t.json(
+        Method::Get,
+        "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/555/creator",
+        200,
+        json!({"gamePassId": 555, "isForSale": false}),
+    );
+    t.expect(Method::Patch, "/state");
+    t.release();
+    let result = run(&project, &["apply", "--yes", "--json"], &t);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        !result.err.contains("someone else saved it"),
+        "{}",
+        result.err
+    );
+    let state = t.state().unwrap();
+    assert!(state.resources.is_empty());
+    assert_eq!(state.serial, 9);
+}
+
+#[test]
+fn datastore_apply_whose_first_save_may_have_been_overtaken_says_it_could_not_save() {
+    // The entry holds another state when the retry is refused: nobody can say whether this save was
+    // made. Apply stops before it sends anything, and says the outcome is not known.
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    t.seed(&sample(7));
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    t.step(
+        Method::Patch,
+        &format!("{ROOT}/state"),
+        Reply::CarriedOut(503),
+    );
+    t.json(
+        Method::Patch,
+        &format!("{ROOT}/state"),
+        412,
+        json!({"code": "ABORTED", "message": "etag mismatch"}),
+    );
+    t.json(
+        Method::Get,
+        &format!("{ROOT}/state"),
+        200,
+        json!({"etag": "e9", "value": sample(40).to_value()}),
+    );
+    t.release();
+    let result = run(&project, &["apply", "--yes", "--json"], &t);
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    // The resource whose save it was fails, with what the store says. (The save is the first thing
+    // the removal of the pass does: nothing was sent for the pass, and the script has no call for it.)
+    assert!(result.err.contains("passes.vip: failed"), "{}", result.err);
+    assert!(
+        result.err.contains("could not save the state: ")
+            && result.err.contains("HTTP 412")
+            && result
+                .err
+                .contains("an earlier attempt of the request may have been carried out")
+            && result
+                .err
+                .contains("the state now stored is not the one this save sent"),
+        "{}",
+        result.err
+    );
+    assert!(
+        !result.err.contains("someone else saved it"),
+        "{}",
+        result.err
+    );
+    // The lock is let go.
+    assert!(t.0.lock().unwrap().lock.is_none(), "the lock was left held");
+}
+
+#[test]
 fn datastore_mv_bind_and_unbind_write_new_revisions() {
     let project = remote_project("");
     let t = FakeDataStore::default();
@@ -458,6 +575,60 @@ fn datastore_mv_bind_and_unbind_write_new_revisions() {
     );
     assert!(t.state().unwrap().resource("passes.vip").is_none());
     assert!(!project.0.join(".rollout").exists());
+}
+
+#[test]
+fn a_state_command_whose_save_was_carried_out_and_refused_on_its_retry_is_made_and_says_so() {
+    // Round 15, the twelfth review's finding 2, for the commands that save state besides import: a
+    // save that Roblox carried out and answered 503 is sent again, and the retry meets the version the
+    // first attempt made. It used to be reported as another run's save (`the state changed while it
+    // was being saved; nothing was written. Try again.`), though the binding was there.
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    t.seed(&sample(7));
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    t.step(
+        Method::Patch,
+        &format!("{ROOT}/state"),
+        Reply::CarriedOut(503),
+    );
+    t.json(
+        Method::Patch,
+        &format!("{ROOT}/state"),
+        412,
+        json!({"code": "ABORTED", "message": "etag mismatch"}),
+    );
+    t.expect(Method::Get, "/state");
+    t.release();
+    let result = run(&project, &["state", "bind", "passes.extra", "999"], &t);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .starts_with("Bound passes.extra to 999 in state for production."),
+        "{}",
+        result.out
+    );
+    assert!(
+        !result.err.contains("nothing was written"),
+        "{}",
+        result.err
+    );
+    assert_eq!(result.err.matches("note: ").count(), 1, "{}", result.err);
+    assert!(
+        result
+            .err
+            .contains("note: the save of the state was sent more than once"),
+        "{}",
+        result.err
+    );
+    assert_eq!(
+        t.state().unwrap().resource("passes.extra").unwrap().id,
+        "999"
+    );
+    assert_eq!(t.state().unwrap().serial, 8);
+    assert!(t.0.lock().unwrap().lock.is_none(), "the lock was left held");
 }
 
 #[test]
@@ -706,6 +877,44 @@ fn transfers_refuse_existing_destinations_then_force_appends_using_their_version
             );
         }
     }
+}
+
+#[test]
+fn a_push_whose_save_was_carried_out_and_refused_on_its_retry_is_made_and_says_so() {
+    // The copy to the data store is a conditional save like any other: carried out, answered 503,
+    // refused as stale on its retry. It is found to have been made, and the person is told.
+    let project = Project::with("");
+    let t = FakeDataStore::default();
+    runtime()
+        .block_on(project.store().write(&sample(30), None))
+        .unwrap();
+    t.seed(&sample(70));
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    t.step(
+        Method::Patch,
+        &format!("{ROOT}/state"),
+        Reply::CarriedOut(503),
+    );
+    t.json(
+        Method::Patch,
+        &format!("{ROOT}/state"),
+        412,
+        json!({"code": "ABORTED", "message": "etag mismatch"}),
+    );
+    t.expect(Method::Get, "/state");
+    t.release();
+    let result = run(&project, &["state", "push", "--force"], &t);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .starts_with("Copied state for production (serial 71"),
+        "{}",
+        result.out
+    );
+    assert_eq!(result.err.matches("note: ").count(), 1, "{}", result.err);
+    assert_eq!(t.state().unwrap().serial, 71);
 }
 
 #[test]
@@ -1042,6 +1251,125 @@ fn datastore_import_whose_save_may_have_been_made_leaves_rollout_yml_and_says_wh
     // The file import wrote is there, and the lock is let go.
     let after = std::fs::read(project.0.join("rollout.yml")).unwrap();
     assert_ne!(after, before, "rollout.yml was put back");
+    assert!(t.0.lock().unwrap().lock.is_none(), "the lock was left held");
+    t.done();
+}
+
+#[test]
+fn datastore_import_whose_save_was_carried_out_and_refused_on_its_retry_is_a_save_that_was_made() {
+    // Round 15, the twelfth review's finding 2. The save is a PATCH. Roblox carries it out and answers
+    // 503; the sender sends it again; the retry carries the etag from before the first attempt, which
+    // that attempt made stale, and is refused (412). Round 13 took that for a refusal: it put
+    // `rollout.yml` back and said "Nothing was written" while the state bound what import found.
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    t.seed(&State::new());
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    script_an_empty_experience(&t);
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    t.step(
+        Method::Patch,
+        &format!("{ROOT}/state"),
+        Reply::CarriedOut(503),
+    );
+    t.json(
+        Method::Patch,
+        &format!("{ROOT}/state"),
+        412,
+        json!({"code": "ABORTED", "message": "etag mismatch"}),
+    );
+    // After the conflict the backend reads the entry, to see whether the save was made.
+    t.expect(Method::Get, "/state");
+    t.release();
+    let before = std::fs::read(project.0.join("rollout.yml")).unwrap();
+    let result = run(&project, &["import", "--no-files"], &t);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    // Nothing false is said, and nothing is put back.
+    assert!(
+        !result.err.contains("Nothing was written"),
+        "{}",
+        result.err
+    );
+    assert!(
+        !result.err.contains("another run saved the state"),
+        "{}",
+        result.err
+    );
+    assert_ne!(
+        std::fs::read(project.0.join("rollout.yml")).unwrap(),
+        before,
+        "rollout.yml was put back"
+    );
+    // The state is what import saved, at the serial it made.
+    let stored = t.state().unwrap();
+    assert_eq!(stored.serial, 1);
+    assert_eq!(stored.resource("experience").unwrap().id, "100");
+    // It says how the save came to look as if it had failed, once, as a note.
+    assert_eq!(result.err.matches("note: ").count(), 1, "{}", result.err);
+    assert!(
+        result
+            .err
+            .contains("note: the save of the state was sent more than once"),
+        "{}",
+        result.err
+    );
+    assert!(t.0.lock().unwrap().lock.is_none(), "the lock was left held");
+    t.done();
+}
+
+#[test]
+fn datastore_import_whose_save_may_have_been_overtaken_after_a_retry_says_what_to_check() {
+    // The same, and the entry holds another state when the retry is refused: nobody can say whether
+    // this save was made. `rollout.yml` stays, the lock is let go, and the message says what to check.
+    let project = remote_project("");
+    let t = FakeDataStore::default();
+    t.seed(&State::new());
+    t.expect(Method::Get, "/state");
+    t.expect(Method::Get, "/lock");
+    script_an_empty_experience(&t);
+    t.acquire();
+    t.expect(Method::Get, "/state");
+    t.step(
+        Method::Patch,
+        &format!("{ROOT}/state"),
+        Reply::CarriedOut(503),
+    );
+    t.json(
+        Method::Patch,
+        &format!("{ROOT}/state"),
+        412,
+        json!({"code": "ABORTED", "message": "etag mismatch"}),
+    );
+    t.json(
+        Method::Get,
+        &format!("{ROOT}/state"),
+        200,
+        json!({"etag": "e9", "value": sample(9).to_value()}),
+    );
+    t.release();
+    let before = std::fs::read(project.0.join("rollout.yml")).unwrap();
+    let result = run(&project, &["import", "--no-files"], &t);
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    let said = result.err.lines().last().unwrap();
+    assert!(said.starts_with("error: cannot write state: "), "{said}");
+    assert!(said.contains("HTTP 412"), "{said}");
+    assert!(
+        said.contains("Whether state for production was saved is not known"),
+        "{said}"
+    );
+    assert!(
+        said.contains("the state stored now is not the one this import sent"),
+        "{said}"
+    );
+    assert!(!said.contains("Nothing was written"), "{said}");
+    // The file import wrote is there, and the lock is let go.
+    assert_ne!(
+        std::fs::read(project.0.join("rollout.yml")).unwrap(),
+        before,
+        "rollout.yml was put back"
+    );
     assert!(t.0.lock().unwrap().lock.is_none(), "the lock was left held");
     t.done();
 }

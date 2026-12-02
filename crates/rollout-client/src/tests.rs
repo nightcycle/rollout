@@ -1591,3 +1591,211 @@ fn plan_multipart_body_error_reports_operation_and_reason() {
             .starts_with(&format!("{op}: could not build the request body: "))
     );
 }
+
+// ---------- a request sent again after an attempt that may have been carried out (round 15) ----------
+//
+// The state store classifies the answer to a save: 412 is a conflict, 429 is a rate limit. Both say
+// "not done" when they answer the first attempt, and neither does when an earlier attempt of the
+// same request may have been carried out. The client hands the sender's knowledge on with the error.
+
+/// A client whose sender retries as it does in the binary: four attempts.
+fn retrying_client() -> (TestClient, FakeTransport) {
+    let transport = FakeTransport::new();
+    let sender = Sender::new(transport.clone(), FakeClock::new(), RetryPolicy::default());
+    let client = Client::new(Arc::new(fallback_spec()), sender, creds(true, false));
+    (client, transport)
+}
+
+const PATCH_W: &str = "PATCH svc/v1/w/{x}";
+const POST_W: &str = "POST svc/v1/w/{x}";
+
+fn patch_error(client: &TestClient) -> ClientError {
+    run(client.call(
+        PATCH_W,
+        &params(json!({"x": 1})),
+        CallBody::Json(json!({"value": 1})),
+        &CallOptions::default(),
+    ))
+    .unwrap_err()
+}
+
+#[test]
+fn a_refusal_that_follows_a_server_error_says_an_earlier_attempt_may_have_been_carried_out() {
+    let (client, transport) = retrying_client();
+    transport.push_json(503, json!({"message": "unavailable"}));
+    transport.push_json(412, json!({"message": "etag mismatch"}));
+    let error = patch_error(&client);
+    match &error {
+        ClientError::Http {
+            status,
+            earlier_attempt_may_have_been_carried_out,
+            ..
+        } => {
+            assert_eq!(*status, 412);
+            assert!(*earlier_attempt_may_have_been_carried_out);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(error.may_have_been_carried_out());
+    assert_eq!(transport.requests().len(), 2);
+}
+
+#[test]
+fn a_refusal_of_the_first_attempt_says_nothing_was_carried_out() {
+    let (client, transport) = retrying_client();
+    transport.push_json(412, json!({"message": "etag mismatch"}));
+    let error = patch_error(&client);
+    match &error {
+        ClientError::Http {
+            status,
+            earlier_attempt_may_have_been_carried_out,
+            ..
+        } => {
+            assert_eq!(*status, 412);
+            assert!(!*earlier_attempt_may_have_been_carried_out);
+        }
+        other => panic!("{other:?}"),
+    }
+    assert!(!error.may_have_been_carried_out());
+}
+
+#[test]
+fn a_refusal_that_follows_only_rate_limits_says_nothing_was_carried_out() {
+    let (client, transport) = retrying_client();
+    transport.push_json(429, json!({"message": "slow down"}));
+    transport.push_json(412, json!({"message": "etag mismatch"}));
+    let error = patch_error(&client);
+    assert!(matches!(error, ClientError::Http { status: 412, .. }));
+    assert!(!error.may_have_been_carried_out(), "{error:?}");
+    assert_eq!(transport.requests().len(), 2);
+}
+
+#[test]
+fn rate_limits_that_outlast_the_retries_after_a_server_error_say_so() {
+    let (client, transport) = retrying_client();
+    transport.push_json(503, json!({"message": "unavailable"}));
+    for _ in 0..3 {
+        transport.push_json(429, json!({"message": "slow down"}));
+    }
+    let error = patch_error(&client);
+    assert!(matches!(error, ClientError::Http { status: 429, .. }));
+    assert!(error.may_have_been_carried_out(), "{error:?}");
+    assert_eq!(transport.requests().len(), 4);
+}
+
+#[test]
+fn a_transport_error_after_retries_is_a_request_that_may_have_been_carried_out() {
+    let (client, transport) = retrying_client();
+    for _ in 0..4 {
+        transport.push_error(TransportError::Timeout);
+    }
+    let error = patch_error(&client);
+    assert!(matches!(error, ClientError::Transport { .. }), "{error:?}");
+    assert!(error.may_have_been_carried_out());
+}
+
+#[test]
+fn a_request_that_ran_out_of_time_may_have_been_carried_out_only_after_an_attempt_that_may() {
+    let (client, transport) = retrying_client();
+    transport.push_json(503, json!({"message": "unavailable"}));
+    transport.push_json(200, json!({}));
+    // The 503 is answered at once, and its retry would wait 500 ms: past 400 ms.
+    let after_a_5xx = run(client.call(
+        PATCH_W,
+        &params(json!({"x": 1})),
+        CallBody::Json(json!({})),
+        &CallOptions {
+            dispatch_by: Some(Duration::from_millis(400)),
+            ..CallOptions::default()
+        },
+    ))
+    .unwrap_err();
+    assert_eq!(after_a_5xx.ran_out_of_time(), Some(true));
+    assert!(after_a_5xx.may_have_been_carried_out(), "{after_a_5xx:?}");
+    // Past the time before anything was sent: nothing could have been carried out.
+    let (client, _) = retrying_client();
+    let before = run(client.call(
+        PATCH_W,
+        &params(json!({"x": 1})),
+        CallBody::Json(json!({})),
+        &CallOptions {
+            dispatch_by: Some(Duration::ZERO),
+            ..CallOptions::default()
+        },
+    ))
+    .unwrap_err();
+    assert_eq!(before.ran_out_of_time(), Some(false));
+    assert!(!before.may_have_been_carried_out(), "{before:?}");
+}
+
+#[test]
+fn an_answer_says_by_its_status_what_it_leaves_open() {
+    let http = |status: u16, earlier: bool| ClientError::Http {
+        operation: "PATCH svc/v1/w/{x}".to_owned(),
+        status,
+        message: String::new(),
+        code: None,
+        excerpt: String::new(),
+        earlier_attempt_may_have_been_carried_out: earlier,
+    };
+    // Roblox refusing the request, with nothing before it: not done.
+    for status in [400, 401, 403, 404, 409, 412, 422, 429, 499] {
+        assert!(!http(status, false).may_have_been_carried_out(), "{status}");
+    }
+    // A request that timed out, and a server that failed: nobody can say what became of it.
+    for status in [408, 500, 501, 502, 503, 504, 599] {
+        assert!(http(status, false).may_have_been_carried_out(), "{status}");
+    }
+    // Anything that is not an answer to a request ("not done") is not taken for a refusal.
+    for status in [301, 302, 307] {
+        assert!(http(status, false).may_have_been_carried_out(), "{status}");
+    }
+    // An earlier attempt that may have been carried out makes every answer open.
+    for status in [400, 404, 412, 429] {
+        assert!(http(status, true).may_have_been_carried_out(), "{status}");
+    }
+}
+
+#[test]
+fn an_error_for_a_request_that_was_never_sent_was_not_carried_out() {
+    for error in [
+        ClientError::UnknownOperation { id: "x".into() },
+        ClientError::MissingParameter {
+            operation: "op".into(),
+            name: "x".into(),
+        },
+        ClientError::NeedsCredential {
+            operation: "op".into(),
+            reason: "set ROLLOUT_API_KEY".into(),
+        },
+        ClientError::Body {
+            operation: "op".into(),
+            message: "bad".into(),
+        },
+    ] {
+        assert!(!error.may_have_been_carried_out(), "{error:?}");
+    }
+}
+
+#[test]
+fn a_post_that_was_answered_by_a_server_error_is_open_by_its_status_alone() {
+    // A create is never sent again, so the answer has no earlier attempt, and a 503 says what it is.
+    let (client, transport) = retrying_client();
+    transport.push_json(503, json!({"message": "unavailable"}));
+    let error = run(client.call(
+        POST_W,
+        &params(json!({"x": 1})),
+        CallBody::Json(json!({})),
+        &CallOptions::default(),
+    ))
+    .unwrap_err();
+    match &error {
+        ClientError::Http {
+            earlier_attempt_may_have_been_carried_out,
+            ..
+        } => assert!(!*earlier_attempt_may_have_been_carried_out),
+        other => panic!("{other:?}"),
+    }
+    assert!(error.may_have_been_carried_out());
+    assert_eq!(transport.requests().len(), 1);
+}

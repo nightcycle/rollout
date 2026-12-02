@@ -36,6 +36,8 @@ mod icon_tests;
 #[cfg(test)]
 mod idempotency_tests;
 #[cfg(test)]
+mod import_unsettled_tests;
+#[cfg(test)]
 mod json_map_tests;
 #[cfg(test)]
 mod l10n_tests;

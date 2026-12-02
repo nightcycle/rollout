@@ -202,7 +202,17 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     let unjudged = planned.unjudged_resources();
     if !planned.has_changes() {
         if args.json {
-            print_json(plan_value, None, waiting, out);
+            // Nothing is applied, so there is no report to speak of; with a create that waits the
+            // run exits 1, and `apply` is a report that says so (nothing in it, `succeeded` false)
+            // instead of `null`, so that the field agrees with the exit code. With nothing waiting
+            // the run exits 0 and `apply` is `null`.
+            let nothing = (waiting > 0).then(|| ApplyReport {
+                resources: Vec::new(),
+                orders: Vec::new(),
+                warnings: rollout_lenient::Warnings::new(),
+                state_saves: 0,
+            });
+            print_json(plan_value, nothing.as_ref(), waiting, out);
         }
         say_creates_wait(waiting, if args.json { err } else { out });
         say_unjudged(unjudged, if args.json { err } else { out });
@@ -346,7 +356,10 @@ fn say_unjudged(count: usize, out: &mut dyn Write) {
 /// The one JSON object `--json` prints. `waiting` is how many creates an earlier run started and
 /// never recorded the plan found (`Plan::pending_creates`): the run exits 1 for them even when every
 /// change it made went through, so `apply.succeeded` is true only when the run exits 0, which is
-/// when the report has no failed resource or order write and nothing waits to be settled.
+/// when the report has no failed resource or order write and nothing waits to be settled. A run that
+/// applied nothing and has nothing waiting has no report: `apply` is `null`, and so it is when the
+/// run stopped on an error before it had one. (A run that applied nothing and has a create waiting
+/// is given an empty report, so that `apply.succeeded` is there, false, as the exit code is 1.)
 fn print_json(plan: Value, report: Option<&ApplyReport>, waiting: usize, out: &mut dyn Write) {
     let mut apply = report.map(ApplyReport::to_json);
     if waiting > 0

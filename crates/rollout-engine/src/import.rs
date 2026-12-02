@@ -414,6 +414,17 @@ async fn import_with<T: Transport, C: Clock>(
             .map(str::to_owned)
             .collect();
         let mut labelled = Map::new();
+        // A create of this section that an earlier run started and nobody has settled, whose address
+        // is bound to nothing, may have made any item here that state gives no label: while one
+        // is there, import binds no new item in the section, whatever label it would get
+        // (`pendingCreates` in `docs/06`). An item named by the project (`id_is_label`) has no
+        // entry to be mistaken for, and no label to choose.
+        let unsettled = if definition.id_is_label() {
+            Vec::new()
+        } else {
+            unsettled_creates(input.state, &prefix)
+        };
+        let mut left_out: Vec<(String, Option<String>)> = Vec::new();
         for (kept, LiveItem { id, item }) in found {
             // An item named by the project, read by its label, may not exist yet: the first
             // source that is not optional says so with a 404, and then nothing is imported.
@@ -450,32 +461,27 @@ async fn import_with<T: Transport, C: Clock>(
             let label = if definition.id_is_label() {
                 id.clone()
             } else {
-                kept.or_else(|| {
+                let known = kept.or_else(|| {
                     bound_label(input.state, &prefix, &id)
                         .filter(|label| !labelled.contains_key(label))
-                })
-                .unwrap_or_else(|| suggest_label(definition, &sources, &taken))
+                });
+                match known {
+                    Some(label) => label,
+                    // A new item, which state gives no label. Binding one ends the pending create of
+                    // an address (the item found may be the very item the entry stands for, whatever
+                    // label import would give it), so while the section waits it is left alone:
+                    // nothing is bound for it, the project gets no label for it, and none of its
+                    // files is downloaded. (An address that is already bound to the item found keeps
+                    // its entry when it is bound again: see `note_pending_creates`.)
+                    None if !unsettled.is_empty() => {
+                        left_out.push((id, item_name(definition, &sources)));
+                        continue;
+                    }
+                    None => suggest_label(definition, &sources, &taken),
+                }
             };
             taken.insert(label.clone());
             let address = format!("{prefix}{label}");
-            // Binding an address ends its pending create, so an import that bound one would settle
-            // it without a word, and the hold on the creates of its section would lift: the item
-            // found may be the very item the entry stands for. It is left alone, and the project
-            // gets no label for it. (An address that is already bound to this item keeps its entry
-            // when it is bound again: see `note_pending_creates`.)
-            if input.state.is_pending(&address)
-                && input
-                    .state
-                    .resource(&address)
-                    .is_none_or(|bound| bound.id != id)
-            {
-                result.skipped.push(SkippedImport {
-                    address,
-                    property: None,
-                    reason: unsettled_create_reason(&id, item_name(definition, &sources)),
-                });
-                continue;
-            }
             result.bindings.push(Binding {
                 address: address.clone(),
                 id: id.clone(),
@@ -494,6 +500,14 @@ async fn import_with<T: Transport, C: Clock>(
             let value = import_resource(client, input, &resource, &sources, &mut result).await;
             labelled.insert(label, value);
         }
+        // Said once for the section, whatever number of items it left out.
+        if !left_out.is_empty() {
+            result.skipped.push(SkippedImport {
+                address: section.to_owned(),
+                property: None,
+                reason: held_section_reason(&unsettled, &left_out),
+            });
+        }
         if !labelled.is_empty() {
             result
                 .sections
@@ -504,14 +518,70 @@ async fn import_with<T: Transport, C: Clock>(
     Ok(result)
 }
 
-/// What import says of an item it did not bring in because the address it would take has a create
-/// an earlier run started and never recorded: Roblox has the item, which may be what that create
-/// made. `name` is what the item is called, when the list gives one.
-fn unsettled_create_reason(id: &str, name: Option<String>) -> String {
-    let known = name.map_or_else(String::new, |name| format!(" (\"{name}\")"));
+/// The addresses of one section (`prefix` is `<section>.`) that have a create an earlier run started
+/// and never recorded, and that state binds to nothing: what such a create made may be any item
+/// Roblox has that state gives no label. A bound address with an entry is a replacement that was
+/// started, and what it stands for is known (the old item); see [`note_pending_creates`].
+fn unsettled_creates(state: &State, prefix: &str) -> Vec<String> {
+    state
+        .pending
+        .keys()
+        .filter(|address| address.starts_with(prefix) && state.resource(address).is_none())
+        .cloned()
+        .collect()
+}
+
+/// What import says of a section whose new items it did not bind because a create there is
+/// unsettled: which entries hold it, and the items it left out, so that a person can look for the
+/// one the create made. `unsettled` is not empty.
+fn held_section_reason(unsettled: &[String], left_out: &[(String, Option<String>)]) -> String {
+    // The words that follow the number of entries.
+    let (entries, a_create, are, made, settle) = match unsettled {
+        [only] => (
+            only.clone(),
+            "a create",
+            "is",
+            "the item it made",
+            "Settle it",
+        ),
+        several => (
+            join_with_and(several),
+            "creates",
+            "are",
+            "the items they made",
+            "Settle them",
+        ),
+    };
     format!(
-        "a create an earlier run started is unsettled, and Roblox has {id}{known}, which may be it. Settle it as rollout plan says, then import again."
+        "no new item imported while {entries}, {a_create} an earlier run started, {are} unsettled: {made} may be among the items left out: {}. {settle} as rollout plan says, then import again.",
+        items_left_out(left_out)
     )
+}
+
+/// The items import left out, as `id ("name")`, the first five and then how many more.
+fn items_left_out(items: &[(String, Option<String>)]) -> String {
+    const SHOWN: usize = 5;
+    let shown: Vec<String> = items
+        .iter()
+        .take(SHOWN)
+        .map(|(id, name)| match name {
+            Some(name) => format!("{id} (\"{name}\")"),
+            None => id.clone(),
+        })
+        .collect();
+    match items.len().saturating_sub(SHOWN) {
+        0 => shown.join(", "),
+        more => format!("{} and {more} more", shown.join(", ")),
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn join_with_and(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
 }
 
 /// What a person knows the item by: the text the kind's label rule reads from it, when it reads

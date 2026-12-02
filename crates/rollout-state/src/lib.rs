@@ -26,6 +26,8 @@ mod mv_tests;
 #[cfg(test)]
 mod pending_tests;
 #[cfg(test)]
+mod retried_save_tests;
+#[cfg(test)]
 mod rollback_tests;
 #[cfg(test)]
 mod tests;

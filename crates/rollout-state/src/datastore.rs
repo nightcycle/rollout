@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use rollout_client::{CallBody, CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
@@ -99,6 +99,8 @@ pub struct DataStoreBackend<T: Transport, C: Clock> {
     client: Arc<Client<T, C>>,
     universe: String,
     names: DataStoreNames,
+    /// What the backend did that whoever runs the command should hear of. Shared by the clones.
+    notes: Arc<Mutex<Vec<String>>>,
 }
 
 impl<T: Transport, C: Clock> Clone for DataStoreBackend<T, C> {
@@ -107,6 +109,7 @@ impl<T: Transport, C: Clock> Clone for DataStoreBackend<T, C> {
             client: Arc::clone(&self.client),
             universe: self.universe.clone(),
             names: self.names.clone(),
+            notes: Arc::clone(&self.notes),
         }
     }
 }
@@ -122,7 +125,155 @@ impl<T: Transport, C: Clock> DataStoreBackend<T, C> {
             client,
             universe: universe.into(),
             names,
+            notes: Arc::new(Mutex::new(Vec::new())),
         }
+    }
+
+    /// What the backend did that a person running the command should hear of, in the order it
+    /// happened, and then forgets: a save that Roblox carried out and answered with a failure,
+    /// and that was found to have been made after its retry was refused as stale. The clones of a
+    /// backend share one list.
+    pub fn take_notes(&self) -> Vec<String> {
+        std::mem::take(&mut *self.notes.lock().unwrap_or_else(|e| e.into_inner()))
+    }
+
+    fn note(&self, text: String) {
+        self.notes
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .push(text);
+    }
+
+    /// What a failed call that wrote the state comes to. The request may have been carried out
+    /// before it failed, which is what [`ClientError::may_have_been_carried_out`] says (the sender
+    /// sends a PATCH again after a server error or a lost answer, and the answer to a retry is a
+    /// refusal by the version the first attempt made). Only a failure that nothing could have
+    /// carried out is an [`StoreError::Io`] or a [`StoreError::Conflict`], which say that nothing
+    /// was saved. A conflict that follows an attempt that may have been carried out reads the entry
+    /// and compares it with what was sent: if it is that, the save was made, and the call
+    /// succeeds. Everything else is [`StoreError::SaveUnknown`].
+    async fn failed_save(
+        &self,
+        err: ClientError,
+        sent: &Value,
+        expected: Option<&str>,
+        limit: &SendLimit,
+    ) -> Result<String, StoreError> {
+        if let ClientError::Http {
+            status,
+            code,
+            message,
+            earlier_attempt_may_have_been_carried_out: earlier,
+            ..
+        } = &err
+        {
+            match (
+                classify_write_failure(*status, code.as_deref(), message),
+                expected,
+            ) {
+                // The version is not the one expected. If an attempt of this very request may have
+                // been carried out before the one that was refused, the conflict may be with that
+                // attempt, which only the entry can say.
+                (WriteFailure::Conflict, _) if *earlier => {
+                    return self.settle_after_retry(&err, sent, limit).await;
+                }
+                (WriteFailure::Conflict, _) => {
+                    let found = self.fetch_current_etag(limit).await;
+                    return Err(StoreError::Conflict {
+                        expected: expected.map(str::to_owned),
+                        found,
+                    });
+                }
+                (WriteFailure::NotFound, Some(etag)) if !*earlier => {
+                    return Err(StoreError::Conflict {
+                        expected: Some(etag.to_owned()),
+                        found: None,
+                    });
+                }
+                _ => {}
+            }
+        }
+        Err(if err.may_have_been_carried_out() {
+            let mut reason = err.to_string();
+            if matches!(
+                err,
+                ClientError::Http {
+                    earlier_attempt_may_have_been_carried_out: true,
+                    ..
+                }
+            ) {
+                reason.push_str("; an earlier attempt of the request may have been carried out");
+            }
+            StoreError::SaveUnknown {
+                reason,
+                another_state_stored: false,
+            }
+        } else {
+            StoreError::Io(err.to_string())
+        })
+    }
+
+    /// A save was refused as a conflict after an attempt of it that may have been carried out: read
+    /// the entry. If it holds the state that was sent, the first attempt made it and the retry met
+    /// the version it made, so the save was made, and the version is the one the entry has now.
+    /// Otherwise (another state, no entry, an entry that cannot be read) nobody can say whether it
+    /// was made.
+    async fn settle_after_retry(
+        &self,
+        refusal: &ClientError,
+        sent: &Value,
+        limit: &SendLimit,
+    ) -> Result<String, StoreError> {
+        let unknown = |what: String, another_state_stored: bool| StoreError::SaveUnknown {
+            reason: format!(
+                "{refusal}; an earlier attempt of the request may have been carried out, and {what}"
+            ),
+            another_state_stored,
+        };
+        match self.read_state_entry(limit).await {
+            Ok(Some((stored, version))) if stored == *sent => {
+                self.note(
+                    "the save of the state was sent more than once: an attempt of it was carried out although its answer was a failure or never came, and the retry was refused because that attempt had moved the version. The state stored is the one this run sent, so the save was made."
+                        .to_owned(),
+                );
+                Ok(version)
+            }
+            Ok(Some(_)) => Err(unknown(
+                "the state now stored is not the one this save sent".to_owned(),
+                true,
+            )),
+            Ok(None) => Err(unknown("no state is stored".to_owned(), false)),
+            Err(read) => Err(unknown(
+                format!("the state stored could not be read to tell: {read}"),
+                false,
+            )),
+        }
+    }
+
+    /// The state entry as it is stored: its `value` exactly as Roblox returns it, and its version.
+    /// `None` when there is no entry.
+    async fn read_state_entry(
+        &self,
+        limit: &SendLimit,
+    ) -> Result<Option<(Value, String)>, StoreError> {
+        let params = self.entry_params(&self.names.state_entry);
+        let outcome = match self
+            .client
+            .call(OP_GET_ENTRY, &params, CallBody::None, &bookkeeping(limit))
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(ClientError::Http { status: 404, .. }) => return Ok(None),
+            Err(err) => return Err(StoreError::Io(err.to_string())),
+        };
+        let mut obj = response_object(outcome.json, "data store entry")?;
+        let version = extract_etag(&obj)?;
+        let Some(value) = obj.remove("value") else {
+            return Err(StoreError::Corrupt(
+                "data store entry response is missing `value`".to_owned(),
+            ));
+        };
+        Ok(Some((value, version)))
     }
 
     fn base_params(&self) -> Map<String, Value> {
@@ -263,80 +414,29 @@ impl<T: Transport, C: Clock> StateStore for DataStoreBackend<T, C> {
         limit: &SendLimit,
     ) -> Result<String, StoreError> {
         let state_value = state.to_value();
-
-        match expected {
-            None => {
-                let params = self.create_params(&self.names.state_entry);
-                let body = CallBody::Json(json!({ "value": state_value }));
-                let outcome = match self
-                    .client
-                    .call(OP_CREATE_ENTRY, &params, body, &bookkeeping(limit))
-                    .await
-                {
-                    Ok(outcome) => outcome,
-                    Err(err) => {
-                        if let ClientError::Http {
-                            status,
-                            code,
-                            message,
-                            ..
-                        } = &err
-                            && classify_write_failure(*status, code.as_deref(), message)
-                                == WriteFailure::Conflict
-                        {
-                            let found = self.fetch_current_etag(limit).await;
-                            return Err(StoreError::Conflict {
-                                expected: None,
-                                found,
-                            });
-                        }
-                        return Err(StoreError::Io(err.to_string()));
-                    }
-                };
-                let obj = response_object(outcome.json, "data store entry")?;
-                extract_etag(&obj)
-            }
-            Some(etag) => {
-                let params = self.entry_params(&self.names.state_entry);
-                let body = CallBody::Json(json!({ "etag": etag, "value": state_value }));
-                let outcome = match self
-                    .client
-                    .call(OP_UPDATE_ENTRY, &params, body, &bookkeeping(limit))
-                    .await
-                {
-                    Ok(outcome) => outcome,
-                    Err(err) => {
-                        if let ClientError::Http {
-                            status,
-                            code,
-                            message,
-                            ..
-                        } = &err
-                        {
-                            match classify_write_failure(*status, code.as_deref(), message) {
-                                WriteFailure::Conflict => {
-                                    let found = self.fetch_current_etag(limit).await;
-                                    return Err(StoreError::Conflict {
-                                        expected: Some(etag.to_owned()),
-                                        found,
-                                    });
-                                }
-                                WriteFailure::NotFound => {
-                                    return Err(StoreError::Conflict {
-                                        expected: Some(etag.to_owned()),
-                                        found: None,
-                                    });
-                                }
-                                WriteFailure::Other => {}
-                            }
-                        }
-                        return Err(StoreError::Io(err.to_string()));
-                    }
-                };
-                let obj = response_object(outcome.json, "data store entry")?;
-                extract_etag(&obj)
-            }
-        }
+        // A create makes the entry; an update is conditional on the version that was read.
+        let (operation, params, body) = match expected {
+            None => (
+                OP_CREATE_ENTRY,
+                self.create_params(&self.names.state_entry),
+                CallBody::Json(json!({ "value": state_value })),
+            ),
+            Some(etag) => (
+                OP_UPDATE_ENTRY,
+                self.entry_params(&self.names.state_entry),
+                CallBody::Json(json!({ "etag": etag, "value": state_value })),
+            ),
+        };
+        let outcome = match self
+            .client
+            .call(operation, &params, body, &bookkeeping(limit))
+            .await
+        {
+            Ok(outcome) => outcome,
+            Err(err) => return self.failed_save(err, &state_value, expected, limit).await,
+        };
+        let obj = response_object(outcome.json, "data store entry")?;
+        extract_etag(&obj)
     }
 
     async fn read_lock(&self) -> Result<Option<LockRecord>, StoreError> {

@@ -19,6 +19,18 @@ pub enum BindError {
         "`{address}` is already bound to {id}; run `rollout state unbind {address}` first if it should stand for something else, or pass --force to replace the binding. Either way {id} stays on Roblox, unmanaged: rollout stops managing it, and nothing removes it."
     )]
     AlreadyBound { address: String, id: String },
+    /// Another address of the same section is bound to the ID already (`other`, the first of them
+    /// by address). Binding this one to it too makes two labels stand for one item, and taking the
+    /// one out of the project removes the item the other still wants. `pending` is whether
+    /// `address` has a create that was started and never recorded: that create may be the very
+    /// item, which has its label already, and the record is what to clear.
+    #[error("{}", bound_elsewhere_text(address, id, other, *pending))]
+    BoundElsewhere {
+        address: String,
+        id: String,
+        other: String,
+        pending: bool,
+    },
     /// State has no binding for the address.
     #[error("`{0}` is not bound in state, so there is nothing to forget")]
     NotBound(String),
@@ -45,6 +57,33 @@ pub struct Rebound {
     /// anything else: an address that was not bound, or one bound to the very ID it was given, and
     /// every unbind.
     pub previous_id: Option<String>,
+    /// The other address of the same section that is bound to this very ID, when the bind made two
+    /// addresses stand for one item ([`rebind_binding`] does, and [`bind_binding`] refuses). The
+    /// first of them by address. `None` for anything else, and for every unbind.
+    pub shared_with: Option<String>,
+}
+
+/// What `rollout state bind` says when another address of the section has the ID.
+fn bound_elsewhere_text(address: &str, id: &str, other: &str, pending: bool) -> String {
+    let first = format!(
+        "`{other}` is bound to {id} already, so binding `{address}` to it too would make two labels stand for one item, and taking either out of rollout.yml would remove the item the other still wants."
+    );
+    if pending {
+        format!(
+            "{first} The create of `{address}` that is waiting may be that item: it has a label already, so clear the record with `rollout state unbind {address}`. To have both stand for it all the same, pass --force."
+        )
+    } else {
+        format!(
+            "{first} To move the binding to `{address}`, run `rollout state mv {other} {address}`; to have both stand for it all the same, pass --force."
+        )
+    }
+}
+
+/// The section of an address: what is before its first dot.
+fn section_of(address: &str) -> &str {
+    address
+        .split_once('.')
+        .map_or(address, |(section, _)| section)
 }
 
 /// `section.label` with both parts non-empty.
@@ -82,8 +121,10 @@ fn nameable(state: &State, address: &str) -> Result<(), BindError> {
 /// be bound already, to this ID or to another: binding it to another ID would replace the binding
 /// and leave that item on Roblox with nothing to remember it by, which is [`rebind_binding`]'s
 /// to do. The one exception is an address that is bound and has a pending create (a started
-/// replacement), bound to the ID it already has: that settles the entry and replaces nothing. With
-/// no saved state yet, the binding starts one.
+/// replacement), bound to the ID it already has: that settles the entry and replaces nothing. And no
+/// other address of the same section may be bound to the ID: two labels for one item are what
+/// [`rebind_binding`] makes, and this refuses with [`BindError::BoundElsewhere`]. With no saved
+/// state yet, the binding starts one.
 ///
 /// The state is read and written under the lock, and the lock is released whatever the result.
 pub async fn bind_binding<S: StateStore>(
@@ -98,7 +139,8 @@ pub async fn bind_binding<S: StateStore>(
 /// As [`bind_binding`], and an address that is bound to another ID is bound to this one instead:
 /// the binding is replaced, with the file bindings that went with it, and the ID it had is in
 /// [`Rebound::previous_id`]. The item with that ID stays on Roblox, and rollout no longer manages
-/// it. This is what `rollout state bind --force` does.
+/// it. An ID that another address of the section is bound to is bound again, and the other address
+/// is in [`Rebound::shared_with`]. This is what `rollout state bind --force` does.
 pub async fn rebind_binding<S: StateStore>(
     store: &S,
     address: &str,
@@ -165,6 +207,26 @@ async fn bind_locked<S: StateStore>(
             });
         }
     };
+    // Another address of the section that stands for this item already: binding this one too makes
+    // two labels for one item, and taking one out of the project removes the item the other still
+    // wants. Only `--force` does it.
+    let shared_with = state
+        .resources
+        .iter()
+        .find(|(other, bound)| {
+            other.as_str() != address && section_of(other) == section_of(address) && bound.id == id
+        })
+        .map(|(other, _)| other.clone());
+    if let Some(other) = &shared_with
+        && !replace
+    {
+        return Err(BindError::BoundElsewhere {
+            address: address.to_owned(),
+            id: id.to_owned(),
+            other: other.clone(),
+            pending: cleared_pending,
+        });
+    }
     state.bind(address, id);
     // The person has said which item the address stands for: that settles a pending create even
     // when the ID is the one the address already had.
@@ -178,6 +240,7 @@ async fn bind_locked<S: StateStore>(
         state,
         cleared_pending,
         previous_id,
+        shared_with,
     })
 }
 
@@ -238,5 +301,6 @@ async fn unbind_locked<S: StateStore>(
         state,
         cleared_pending,
         previous_id: None,
+        shared_with: None,
     })
 }

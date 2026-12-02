@@ -867,10 +867,69 @@ fn with_json_the_settling_line_is_on_standard_error_and_standard_output_stays_on
     );
     assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
     let value: Value = serde_json::from_str(&result.out).unwrap();
-    assert!(value["apply"].is_null());
+    // Round 15 (the twelfth review's minor point): the run exits 1 and `apply` was `null`, so a job
+    // that reads `apply.succeeded` found nothing beside the exit code. It says what the exit code
+    // says, with the shape of any report: nothing was applied.
+    assert_eq!(
+        value["apply"],
+        json!({
+            "succeeded": false,
+            "resources": [],
+            "orders": [],
+            "warnings": [],
+            "stateSaves": 0
+        }),
+        "{}",
+        result.out
+    );
     assert!(value["plan"].is_object());
     assert!(!result.out.contains("need settling"), "{}", result.out);
     assert!(result.err.ends_with(SETTLING), "{}", result.err);
+}
+
+#[test]
+fn with_json_and_nothing_to_change_and_no_create_waiting_apply_is_still_null_at_exit_0() {
+    // The other side of it: nothing was applied and nothing waits, the run exits 0, and there is no
+    // report to speak of.
+    let p = Project::with("experience:\n  visibility: private\n");
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &transport(),
+        &[],
+    );
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert!(value["apply"].is_null(), "{}", result.out);
+}
+
+#[test]
+fn with_json_the_succeeded_of_a_run_that_changes_nothing_agrees_with_every_count_of_waiting_creates()
+ {
+    // Two started creates wait: still exit 1, still `succeeded: false`, still no report.
+    let p = Project::with("passes:\n  vip:\n    name: VIP\n  plus:\n    name: Plus\n");
+    let mut state = State::new();
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    state.add_pending("passes.plus", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime().block_on(p.store().write(&state, None)).unwrap();
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &RoutedTransport::new(),
+        &[],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(value["apply"]["succeeded"], json!(false), "{}", result.out);
+    assert_eq!(value["apply"]["resources"], json!([]));
+    assert!(
+        result
+            .err
+            .ends_with("2 create(s) started by an earlier run need settling: see above.\n"),
+        "{}",
+        result.err
+    );
 }
 
 #[test]

@@ -138,8 +138,9 @@ struct BindArgs {
     /// The ID of the item on Roblox that the label stands for.
     #[arg(value_name = "ID")]
     id: String,
-    /// Replace the binding of a label that is bound to another ID. The item with that ID stays on
-    /// Roblox, and rollout no longer manages it.
+    /// Replace the binding of a label that is bound to another ID (the item with that ID stays on
+    /// Roblox, and rollout no longer manages it), or bind an ID that another label of the same
+    /// section is bound to (both labels then stand for one item).
     #[arg(long)]
     force: bool,
     #[command(flatten)]
@@ -237,6 +238,9 @@ async fn run_command<T: Transport, C: Clock>(
             _ => return Err("expected a state copy command".to_owned()),
         };
         let copied = copy_state(source, destination, force, now).await?;
+        for note in remote.take_notes() {
+            let _ = writeln!(err, "note: {note}");
+        }
         let _ = writeln!(
             out,
             "Copied state for {} (serial {}, {} resources) from {source_name} to {destination_name}.",
@@ -256,7 +260,7 @@ async fn run_command<T: Transport, C: Clock>(
         StateCommand::Mv(_) | StateCommand::Bind(_) => named_sections(&target.project),
         _ => Vec::new(),
     };
-    match args.command {
+    let result = match args.command {
         StateCommand::Show(args) => run_show(args, env, &store, out).await.map(|()| 0),
         StateCommand::History(args) => run_history(args, env, &store, out).await.map(|()| 0),
         StateCommand::Unlock(args) => run_unlock(args, env, &store, now, out).await.map(|()| 0),
@@ -270,7 +274,12 @@ async fn run_command<T: Transport, C: Clock>(
         StateCommand::Bind(args) => Ok(run_bind(args, env, &store, now, &named, out, err).await),
         StateCommand::Unbind(args) => Ok(run_unbind(args, env, &store, now, out, err).await),
         StateCommand::Pull(_) => Err("expected a state command".to_owned()),
+    };
+    // What the store found out about its own save: one that looked as if it had failed was made.
+    for note in store.take_notes() {
+        let _ = writeln!(err, "note: {note}");
     }
+    result
 }
 
 /// Copy one snapshot under the destination's lock; its version and serial belong
@@ -1147,6 +1156,14 @@ async fn run_bind(
                 let _ = writeln!(
                     out,
                     "Replaced the binding to {old}: that item is still on Roblox, and rollout no longer manages it."
+                );
+            }
+            // Only with `--force`: without it the bind was refused.
+            if let Some(other) = &bound.shared_with {
+                let _ = writeln!(
+                    out,
+                    "{other} is bound to {} too: both addresses now stand for one item, so taking either out of rollout.yml removes the item the other still wants.",
+                    bound.id
                 );
             }
             if bound.cleared_pending {

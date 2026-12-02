@@ -1081,9 +1081,12 @@ fn a_save_whose_outcome_is_not_known_leaves_the_files_and_rollout_yml_and_says_w
         "{message}"
     );
     assert!(
-        message.contains("Check rollout state show --env production: if it shows serial 1 or later, the save was made and nothing more is needed. If it says there is no state yet, it was not made: run rollout import --env production --overwrite-files again, which records the files that are in the project now"),
+        message.contains("Check rollout state show --env production: if it shows serial 1 or later, the save was made and nothing more is needed. If it says there is no state yet, it was not made: remove the file this import put in place (assets/passes/vip/icon.png), which import would skip, then run rollout import --env production again, which downloads and records it."),
         "{message}"
     );
+    // Round 15: `--overwrite-files` writes over every file import downloads, a person's own edits
+    // included. The advice names the files this import put in place instead.
+    assert!(!message.contains("--overwrite-files"), "{message}");
     assert!(!message.contains("Nothing was written"), "{message}");
 }
 
@@ -2036,10 +2039,12 @@ fn an_import_does_not_settle_a_started_create_and_the_next_plan_still_creates_no
     let router = scenario("100", "VIP");
     let result = dir.import_at(&["--env", "production", "--no-files"], &router, NOW);
     assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
-    // It says so, in the line of the skips that every other thing import left alone gets.
+    // It says so, in the line of the skips that every other thing import left alone gets. Since
+    // round 15 the line is for the section (it names the entry and the items left out), not for
+    // the one address the item would have taken.
     assert!(
         result.out.contains(
-            "Skipped: 1\n  passes.vip: a create an earlier run started is unsettled, and Roblox has 555 (\"VIP\"), which may be it. Settle it as rollout plan says, then import again.\n"
+            "Skipped: 1\n  passes: no new item imported while passes.vip, a create an earlier run started, is unsettled: the item it made may be among the items left out: 555 (\"VIP\"). Settle it as rollout plan says, then import again.\n"
         ),
         "{}",
         result.out
@@ -2139,6 +2144,152 @@ fn once_the_entry_is_settled_the_next_import_binds_the_label() {
     let state = dir.state("production").unwrap();
     assert_eq!(state.resource("passes.vipPass").unwrap().id, "555");
     assert!(state.pending.is_empty());
+}
+
+// The twelfth review's `c2` (round 15, fix 2). The entry's label is still in the project.
+
+/// A project whose pass is `vipPass`, and a state in which a create of `passes.vipPass` was started
+/// and never recorded. Roblox has the pass: 555, "VIP". Import would label it `vip`.
+fn a_label_still_in_the_project_with_a_started_create() -> Dir {
+    let dir = Dir::with_yml(
+        "environments:\n  production:\n    universe: 100\nstate: local\npasses:\n  vipPass:\n    name: VIP\n",
+    );
+    let mut state = State::new();
+    state.add_pending("passes.vipPass", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime().block_on(dir.store().write(&state, None)).unwrap();
+    dir
+}
+
+const HELD: &str = "  passes: no new item imported while passes.vipPass, a create an earlier run started, is unsettled: the item it made may be among the items left out: 555 (\"VIP\"). Settle it as rollout plan says, then import again.\n";
+
+#[test]
+fn c2_import_does_not_bind_a_started_creates_pass_under_a_label_of_its_own() {
+    // Round 13 left the address alone, but the pass would be labelled `vip`, which is not the
+    // address: import bound `passes.vip` to 555, added `vip` to rollout.yml, and said nothing. Two
+    // labels stood for one pass once the person settled `vipPass` as the plan says.
+    let dir = a_label_still_in_the_project_with_a_started_create();
+    let router = scenario("100", "VIP");
+    let before = dir.yml().unwrap();
+    let result = dir.import_at(&["--env", "production", "--no-files"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    // It says so once, in the skips, for the section.
+    assert!(
+        result.out.contains(&format!("Skipped: 1\n{HELD}")),
+        "{}",
+        result.out
+    );
+    assert_eq!(result.out.matches("no new item imported").count(), 1);
+    assert!(!result.err.contains("vip"), "{}", result.err);
+    // Nothing is bound, the entry is still there, and rollout.yml is what it was.
+    let state = dir.state("production").unwrap();
+    assert!(state.resource("passes.vip").is_none());
+    assert!(state.resource("passes.vipPass").is_none());
+    assert!(state.is_pending("passes.vipPass"), "{:?}", state.pending);
+    assert!(
+        state
+            .resources
+            .keys()
+            .all(|address| !address.starts_with("passes.")),
+        "{:?}",
+        state.resources
+    );
+    let project = project_of(&dir);
+    let passes: Vec<&String> = project.sections["passes"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(passes, ["vipPass"], "{}", dir.yml().unwrap());
+    assert!(
+        !dir.yml().unwrap().contains("vip:"),
+        "{}",
+        dir.yml().unwrap()
+    );
+    // The experience was imported: only the section with the entry waits. rollout.yml gains
+    // what the experience gave it, and the pass's own lines are untouched.
+    assert!(
+        dir.yml().unwrap().contains("vipPass:\n    name: VIP"),
+        "{}",
+        dir.yml().unwrap()
+    );
+    assert_ne!(before, "", "the project had a file");
+    // The plan that follows holds the create of `vipPass` and counts the entry: nothing is created.
+    let plan = dir.run(
+        "plan",
+        &["--env", "production", "--detailed-exitcode"],
+        &router,
+    );
+    assert_eq!(plan.code, 2, "{}\n{}", plan.out, plan.err);
+    assert!(!plan.out.contains("+ passes."), "{}", plan.out);
+    assert!(
+        plan.out.contains(
+            "a previous run started creating passes.vipPass and did not record the outcome. If it exists on Roblox, adopt it with rollout state bind passes.vipPass <id>"
+        ),
+        "{}",
+        plan.out
+    );
+}
+
+#[test]
+fn c2_once_the_entry_is_settled_the_next_import_binds_as_before() {
+    // The person follows the plan: Roblox has the pass, 555, and the project names it `vipPass`.
+    // Binding it clears the entry; the next import keeps that label and imports nothing under another.
+    let dir = a_label_still_in_the_project_with_a_started_create();
+    let router = scenario("100", "VIP");
+    runtime().block_on(async {
+        let options = rollout_state::RollbackOptions {
+            lock_owner: "person",
+            now: NOW,
+            lock_seconds: 600,
+            written_by: "person",
+            written_at: "2026-12-02T00:00:00Z",
+        };
+        rollout_state::bind_binding(&dir.store(), "passes.vipPass", "555", &options)
+            .await
+            .unwrap();
+    });
+    let result = dir.import_at(&["--env", "production", "--no-files"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        !result.out.contains("no new item imported"),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("is unsettled"), "{}", result.out);
+    let state = dir.state("production").unwrap();
+    assert_eq!(state.resource("passes.vipPass").unwrap().id, "555");
+    assert!(state.resource("passes.vip").is_none());
+    assert!(state.pending.is_empty());
+    let project = project_of(&dir);
+    let passes: Vec<&String> = project.sections["passes"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(passes, ["vipPass"], "{}", dir.yml().unwrap());
+}
+
+#[test]
+fn c2_a_new_pass_beside_a_settled_entry_is_imported_under_a_label_of_its_own() {
+    // With nothing waiting, a pass that is not bound is new, and is bound as it always was.
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production", "--no-files"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert_eq!(
+        dir.state("production")
+            .unwrap()
+            .resource("passes.vip")
+            .unwrap()
+            .id,
+        "555"
+    );
+    assert!(
+        !result.out.contains("no new item imported"),
+        "{}",
+        result.out
+    );
 }
 
 // ---------------------------------------------------------- existing projects
@@ -3324,3 +3475,8 @@ fn with_key_only_localization_import_skips_cookie_reads_without_sending_them() {
             .all(|(k, _)| !k.eq_ignore_ascii_case("cookie"))
     }));
 }
+
+// ---------------------------------------------------------- saves that are sent again (round 15)
+
+#[path = "import_retry_tests.rs"]
+mod retried_saves;
