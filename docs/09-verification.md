@@ -499,6 +499,18 @@ Its judgement: **fit for unattended use for `plan` and `apply`**, on the earlier
 
 Its judgement: **`plan` fit; `apply` fit**, on the earlier conditions (every writer in the one concurrency group, clocks within a minute, jobs queued and not cancelled, started creates settled before labels are renamed, and a job that gates on the exit code, not on `apply.succeeded`); **`import` fit to be run by a person**, not unattended. Not fit for jobs that overlap; nothing here changes that. **On ad campaigns:** a job never given `--allow-spending` is fit, as far as an offline review can show; a production job given the flag is not yet, because nothing about campaigns has run against Roblox, a new campaign needs a start well ahead (finding 1), and a started campaign create must be settled by a person the same day, by binding its own label (finding 2). Findings 1 to 6 are in round 16.
 
+**The fourteenth reading** (received by 08:47 on 2026-12-02), of round 16 (`3414b11`) alone, by a seventh Claude Opus agent new to the code. It judged round 16 sound: three of the thirteenth reading's findings fixed, three partly fixed (what remains is below), every fix covered by a test that fails without it; nothing it found spends money or sends a write wrongly or twice. It found, each reproduced:
+
+| # | Finding |
+|---|---|
+| A | A lock renewal that was carried out but cannot be confirmed (its retries end on 429s, or the read that would settle it fails) is reported as a lost lock, "another run may be writing", and the run leaves its own renewed record behind, so jobs are refused until it expires, up to about eleven minutes. `docs/06` and a Proposed row say such a run is not told that the lock is lost. |
+| B | Misleading: a save of state that was made but whose answer cannot be read (`Corrupt`) is still treated by apply as not made; import already treats it as an outcome not known. |
+| C | Misleading: after a late renewal at the save of a new campaign's ID, the error does not say that the pause was not sent. |
+
+And a small inconsistency: the second option in apply's message for a create answered with an ID another label holds clears the record while the label is still in `rollout.yml`, the order the new `state bind` advice warns against.
+
+Its judgement: **`plan` and `apply` fit** to run unattended, on the earlier conditions (every writer in one concurrency group, clocks within a minute, jobs queued and not cancelled, a started create settled before its label is renamed, jobs gating on the exit code); **`import` fit to be run by a person**. **On ad campaigns:** a job never given `--allow-spending` is fit, as far as an offline review can show; a production job given it is not yet, until one sandbox round trip (create, an immediate pause, a cut while paused, a resume) has been run, every new campaign has a start well ahead, and a person settles any started create the same day. Findings A to C and the inconsistency are in round 17.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
