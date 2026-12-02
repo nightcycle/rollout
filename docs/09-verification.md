@@ -754,6 +754,23 @@ With a binary built from `4fbd395`, against the sandbox, one step at a time, eac
 
 So `localizedThumbnail`'s `language`, `image` and `altText` are `verified`, and the image's doubt is gone. Not tried: an empty alt text (the document lists error 19 without saying what an empty one does), two languages at once, and whether two languages can share a thumbnail ID. The source language's thumbnails stay read and import only.
 
+### A place's scoring configuration and custom signals, on 2026-12-02
+
+With binaries built from `4516833` and then `c007be6`, against the sandbox, one step at a time, each plan read before it was applied. State was in the sandbox's data store. The sandbox had no scoring configuration, no player attribute and no custom signal before step M1.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| 0 | 12:40 | A read of the assignments, and an import into a throwaway project | `placeScoringConfigurations` was `{}`: a place with no configuration is left out of the map. The built-in definition then said so (`c007be6`), and an unassigned place read as not set instead of unknown. |
+| M1 | 12:50 | A player attribute (a number kept in a data store) and a scoring configuration (two built-in weights): two creates | Both made and confirmed; the configuration's create, which no longer carries `customSignalWeights`, was accepted. No changes after. |
+| M2 | 12:51 | `places.start.scoringConfiguration` set to the new configuration: the assign call | Assigned and confirmed; the map's member holds the whole configuration. No changes after. |
+| M3 | 12:51 | `customSignals.skill`, a player-numerical signal with weight 1: the signal's create | Made, and every field confirmed **but the weight, which Roblox stored as 0**: the create does not take the weight. |
+| M4 | 12:52 | The weight's update, by the signal's PATCH | **Refused: `HTTP 400: Value cannot be null. (Parameter 'value')`.** The same PATCH sent by hand with `scoringConfigurationId` in its body was accepted, so the update needs it there; and the weight was still 0 after it, so the signal's update does not take the weight either. |
+| probe | 12:52 | The configuration's PATCH by hand, with `customSignalWeights: {skill: 1}` | Accepted, and the signal's weight then read 1: **the weight is set through the configuration**, as it was before `4516833`. |
+| M5 | 12:53 | The signal taken out of the project: the signal's delete | Removed; no changes after. |
+| M6 | 12:53 | `places.start.scoringConfiguration: null`: the unassign call | Taken away; the map was `{}` again, and the plan after it had no changes. |
+
+The other types' configurations of a signal come back as `null`, and its description as `""`. So a place's configuration round-trips, and a signal's create and delete do; a signal's weight belongs to the configuration, and its update must carry the configuration's ID. Both are being put right (the definitions and one small format extension), and the signal's create, update and weight will be run again. The player attribute and the scoring configuration are still on the sandbox, for that run.
+
 ## Tests
 
 ### Unit tests

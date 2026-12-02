@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 12:40
+Last updated: 2026-12-02 12:54
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The live check of `place.scoringConfiguration` and `customSignal` on the sandbox, by the director | Claude (director) | M8 | 12:40 |
+| What the live check of matchmaking showed: a signal's weight is the configuration's after all, and a signal's update needs the configuration's ID in its body; then the check run again | Claude Sonnet, then the director | M8 | 12:54 |
 
 ## Next
 
@@ -119,6 +119,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-02 12:54 | Claude (director) | The live check of matchmaking (`docs/09`): a place's configuration and a signal's create and delete round-trip; Roblox ignores a signal's weight on its create and its update, sets it only through the configuration's `customSignalWeights`, and refuses a signal's update without `scoringConfigurationId` in the body. | The sandbox still has the player attribute `RolloutTestSkill` and the scoring configuration `RolloutTestScoring` from this check: the second run uses them, then removes them. |
 | 2026-12-02 12:40 | Claude (director) | The rest of matchmaking committed (32 kinds, 3,254 tests), by a Claude Sonnet worker. GitHub Actions has been in a major outage since about 11:00, so CI has not run on anything pushed after `07c9d35`; the local gate passes. | **Breaking for a project file:** `scoringConfigurations.<label>.customSignalWeights` is read-only now and refused at load; a signal's weight is `customSignals.<name>.weight`. A place with no assignment reads as unknown until a patch marks `place.scoringConfiguration` omitted when unset (the live check is to settle what Roblox gives). |
 | 2026-12-02 11:00 | Claude (director) | `localizedThumbnail` run live on the sandbox (`docs/09`): six steps, each plan read first, the sandbox left as it was. Its language, image and alt text are `verified`; the image's doubt removed. README's hand-written thumbnail rows and the guide updated. | Not tried live: an empty alt text, two languages at once. The order of each language's thumbnails is not built. |
 | 2026-12-02 10:45 | Claude (director) | `localizedThumbnail` committed (31 kinds, 3,119 tests), by a Claude Sonnet worker, with two format extensions: `list.groups` / `list.keep`, and `$property.<name>` in a call's parameters; and a create the list would not show is refused. | The list needs the cookie. Remove a language's thumbnails before the language: kinds run in order, and Roblox refuses a call that names a language the experience does not support (error 53). |
