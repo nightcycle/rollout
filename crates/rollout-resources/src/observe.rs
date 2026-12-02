@@ -117,7 +117,7 @@ pub fn observe(
         .map(|(name, p)| {
             (
                 name.clone(),
-                observe_with(p, sources, context, warnings, &mut warned),
+                observe_with(p, sources, context, warnings, &mut warned).0,
             )
         })
         .collect()
@@ -132,6 +132,18 @@ pub fn observe_property(
     warnings: &mut Warnings,
 ) -> Observed {
     let _ = name;
+    observe_with(property, sources, context, warnings, &mut BTreeSet::new()).0
+}
+
+/// As [`observe_property`], and whether the value is the definition's `default`: Roblox returned
+/// nothing for the property (it is absent), and the definition says what that means. A value
+/// Roblox returned, even one equal to the default, is not.
+pub fn observe_property_origin(
+    property: &PropertyDef,
+    sources: &Sources,
+    context: &str,
+    warnings: &mut Warnings,
+) -> (Observed, bool) {
     observe_with(property, sources, context, warnings, &mut BTreeSet::new())
 }
 
@@ -152,9 +164,9 @@ fn observe_with(
     context: &str,
     warnings: &mut Warnings,
     warned: &mut BTreeSet<String>,
-) -> Observed {
+) -> (Observed, bool) {
     if !readable(property) {
-        return Observed::Unknown;
+        return (Observed::Unknown, false);
     }
     // An alternative that yields a value also supersedes earlier warnings. Commit
     // warning deduplication only when those warnings are actually reported.
@@ -216,11 +228,11 @@ fn observe_with(
         *warned = pending_warned;
     }
     match lookup {
-        Lookup::Known(v) => Observed::Known(v),
-        Lookup::Unknown => Observed::Unknown,
+        Lookup::Known(v) => (Observed::Known(v), false),
+        Lookup::Unknown => (Observed::Unknown, false),
         Lookup::Absent => match &property.default {
-            Some(default) => Observed::Known(default.clone()),
-            None => Observed::Absent,
+            Some(default) => (Observed::Known(default.clone()), true),
+            None => (Observed::Absent, false),
         },
     }
 }

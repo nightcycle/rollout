@@ -1197,3 +1197,124 @@ fn a_plan_under_an_expired_lock_does_not_warn() {
     assert_eq!(outcome.code, 0, "{}", outcome.err);
     assert!(!outcome.err.contains("another apply"), "{}", outcome.err);
 }
+
+// ------------------------------------------------ round 8, fix 5: where a carried value is from
+
+/// A config whose `conditionalRules` Roblox returns as null, planned through the real planner and
+/// printed by the binary.
+fn config_plan(args: &[&str]) -> Outcome {
+    let project = Project::with_yml(&project_text(
+        "configs:\n  InExperienceConfig:\n    entries: { enabled: true }\n",
+    ));
+    let transport = FakeTransport::new();
+    // The published repository, then its draft: both say the same.
+    for _ in 0..4 {
+        transport.push_json(200, json!({"entries": {}, "conditionalRules": null}));
+    }
+    let mut argv = vec!["--env", "production"];
+    argv.extend_from_slice(args);
+    project.plan(&argv, transport)
+}
+
+#[test]
+fn values_the_definition_supplied_are_printed_as_defaults_not_as_from_roblox() {
+    let result = config_plan(&[]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .out
+            .contains("            conditionalRules.rules: {}  (default)\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result
+            .out
+            .contains("            conditionalRules.rulesOrder: []  (default)\n"),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("(from Roblox)"), "{}", result.out);
+}
+
+#[test]
+fn the_json_of_a_plan_says_default_for_those_values() {
+    let result = config_plan(&["--json"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let config = value["resources"]
+        .as_array()
+        .and_then(|all| {
+            all.iter()
+                .find(|r| r["address"] == "configs.InExperienceConfig")
+        })
+        .unwrap_or_else(|| panic!("no config resource: {value}"));
+    let sent = config["changes"][0]["sentWith"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no sentWith: {value}"));
+    assert_eq!(sent.len(), 2, "{value}");
+    assert!(
+        sent.iter().all(|entry| entry["from"] == "default"),
+        "{value}"
+    );
+}
+
+#[test]
+fn a_carried_value_longer_than_eighty_characters_is_printed_whole() {
+    let project = Project::with_yml(&project_text(
+        "configs:\n  InExperienceConfig:\n    entries: { enabled: true }\n",
+    ));
+    let transport = FakeTransport::new();
+    let long = "x".repeat(200);
+    let body = json!({"entries": {}, "conditionalRules": {"rules": {"r": {"note": long}}, "rulesOrder": ["r"]}});
+    for _ in 0..4 {
+        transport.push_json(200, body.clone());
+    }
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.out.contains(&long), "{}", result.out);
+    assert!(!result.out.contains('\u{2026}'), "{}", result.out);
+}
+
+#[test]
+fn a_changed_value_that_is_cut_says_so_on_its_line() {
+    // `categories` is a JSON property of an event; both sides are long.
+    let project = Project::with_yml(&project_text(
+        "configs:\n  InExperienceConfig:\n    entries: { enabled: true }\n",
+    ));
+    let transport = FakeTransport::new();
+    let long = "y".repeat(200);
+    for _ in 0..4 {
+        transport.push_json(
+            200,
+            json!({"entries": {"old": long}, "conditionalRules": null}),
+        );
+    }
+    let result = project.plan(&["--env", "production"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let line = result
+        .out
+        .lines()
+        .find(|line| line.starts_with("    entries:"))
+        .unwrap();
+    assert!(line.contains('\u{2026}'), "{line}");
+    assert!(
+        line.ends_with("\u{2026} (cut; rollout plan --json has all of it)"),
+        "{line}"
+    );
+    // The JSON has all of it.
+    let (json_project, transport) = (
+        Project::with_yml(&project_text(
+            "configs:\n  InExperienceConfig:\n    entries: { enabled: true }\n",
+        )),
+        FakeTransport::new(),
+    );
+    for _ in 0..4 {
+        transport.push_json(
+            200,
+            json!({"entries": {"old": long}, "conditionalRules": null}),
+        );
+    }
+    let as_json = json_project.plan(&["--env", "production", "--json"], transport);
+    assert!(as_json.out.contains(&long), "{}", as_json.out);
+}

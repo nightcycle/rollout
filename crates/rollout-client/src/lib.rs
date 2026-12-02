@@ -515,6 +515,12 @@ impl<T: Transport, C: Clock> Client<T, C> {
         self.sender.wall_secs()
     }
 
+    /// The longest one request can last on the client's transport: a write dispatched this long
+    /// before a deadline has ended, or been given up on this side, by the deadline.
+    pub fn request_limit(&self) -> Duration {
+        self.sender.request_limit()
+    }
+
     /// Sleep for `duration` through the client's clock. Anything that waits goes through this, so
     /// tests that use a fake clock never really sleep.
     pub async fn sleep(&self, duration: Duration) {

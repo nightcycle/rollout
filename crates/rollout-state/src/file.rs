@@ -466,6 +466,17 @@ fn clean_leftovers(dir: &Path, target: &str) {
     }
 }
 
+/// A test's function, called on the thread that writes, between a temporary file being whole and
+/// its being renamed into place: it is given the temporary name and the final one.
+#[cfg(test)]
+type RenameHook = Box<dyn Fn(&Path, &Path)>;
+
+#[cfg(test)]
+thread_local! {
+    pub(crate) static BEFORE_RENAME: std::cell::RefCell<Option<RenameHook>> =
+        std::cell::RefCell::new(None);
+}
+
 fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -496,6 +507,13 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> Result<(), StoreError> {
             tmp_path.display()
         )));
     }
+
+    #[cfg(test)]
+    BEFORE_RENAME.with(|hook| {
+        if let Some(hook) = &*hook.borrow() {
+            hook(&tmp_path, path);
+        }
+    });
 
     if let Err(err) = fs::rename(&tmp_path, path) {
         let _ = fs::remove_file(&tmp_path);

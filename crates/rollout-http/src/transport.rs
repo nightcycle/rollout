@@ -14,6 +14,14 @@ pub trait Transport: Send + Sync {
         &self,
         request: &HttpRequest,
     ) -> impl Future<Output = Result<HttpResponse, TransportError>> + Send;
+
+    /// The longest one request can last before this transport gives it up: the time after which
+    /// a request it was handed has ended, or been abandoned on this side. A caller that must not
+    /// have a request outlive some deadline stops dispatching that long before it. A transport
+    /// that does not know says zero.
+    fn request_limit(&self) -> Duration {
+        Duration::ZERO
+    }
 }
 
 /// Redirect policy for [`ReqwestTransport`].
@@ -31,6 +39,7 @@ pub enum Redirects {
 pub struct ReqwestTransport {
     client: reqwest::Client,
     redirects: Redirects,
+    timeout: Duration,
 }
 
 impl ReqwestTransport {
@@ -52,7 +61,11 @@ impl ReqwestTransport {
             .build()
             .map_err(|err| TransportError::Other(format!("failed to build HTTP client: {err}")))?;
 
-        Ok(Self { client, redirects })
+        Ok(Self {
+            client,
+            redirects,
+            timeout,
+        })
     }
 
     /// Return the redirect policy this transport was built with.
@@ -92,6 +105,10 @@ fn redirect_policy(redirects: Redirects) -> Policy {
 }
 
 impl Transport for ReqwestTransport {
+    fn request_limit(&self) -> Duration {
+        self.timeout
+    }
+
     async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
         let method = match request.method {
             Method::Get => reqwest::Method::GET,

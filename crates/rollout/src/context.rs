@@ -11,9 +11,7 @@ use rollout_engine::project::StateBackend;
 use rollout_engine::{AuthMode, Environment, Head, Project, git_head, select_environment_for_head};
 use rollout_http::{Clock, RetryPolicy, Sender, Transport};
 use rollout_resources::Definition;
-use rollout_state::{
-    DataStoreBackend, DataStoreNames, FileStore, LockRecord, State, StateStore, StoreError,
-};
+use rollout_state::{DataStoreBackend, DataStoreNames, FileStore, State, StateStore};
 use serde_json::{Map, Value};
 
 use crate::state_store::ProjectStore;
@@ -152,24 +150,6 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
         store,
         state_version,
     })
-}
-
-impl<T: Transport, C: Clock> Context<T, C> {
-    /// The lock another run holds on this environment's state, if there is one and it has not
-    /// expired. Read after the state and before anything is read from Roblox: a run that takes the
-    /// lock before its first save and holds it past its last write is then either seen here, or
-    /// its save is seen in the state this context read ("Concurrent runs" in `docs/06`). Reads
-    /// the lock; takes nothing. A clock that cannot be read counts the lock as held.
-    pub(crate) async fn lock_held_by_another(&self) -> Result<Option<LockRecord>, String> {
-        let held = self.store.read_lock().await.map_err(|error| match error {
-            StoreError::LockDamaged(_) => {
-                crate::state::lock_damaged_message(&self.environment.name)
-            }
-            other => other.to_string(),
-        })?;
-        let wall = self.client.wall_secs();
-        Ok(held.filter(|lock| wall.is_none_or(|wall| lock.expires_at > wall)))
-    }
 }
 
 /// Reads `rollout.yml` in `dir`. `None` when there is no such file.

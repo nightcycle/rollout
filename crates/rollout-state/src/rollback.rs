@@ -11,6 +11,10 @@ pub enum RollbackError {
     /// The revision is already the current state.
     #[error("revision `{0}` is already the current state")]
     AlreadyCurrent(String),
+    /// The stored state is no longer the version the caller showed (and kept) before it asked
+    /// for the replacement. Nothing was written.
+    #[error("the state changed after it was shown; nothing was replaced")]
+    Changed,
     #[error(transparent)]
     Store(#[from] StoreError),
 }
@@ -46,6 +50,27 @@ pub async fn rollback<S: StateStore>(
     revision: &str,
     options: &RollbackOptions<'_>,
 ) -> Result<RolledBack, RollbackError> {
+    rollback_core(store, revision, None, options).await
+}
+
+/// [`rollback`] for a caller that showed the current state first: the replacement is made only if
+/// the stored state is still `shown` (the version it read, `None` for no state at all). If it is
+/// not, nothing is written and the result is [`RollbackError::Changed`].
+pub async fn rollback_shown<S: StateStore>(
+    store: &S,
+    revision: &str,
+    shown: Option<&str>,
+    options: &RollbackOptions<'_>,
+) -> Result<RolledBack, RollbackError> {
+    rollback_core(store, revision, Some(shown), options).await
+}
+
+async fn rollback_core<S: StateStore>(
+    store: &S,
+    revision: &str,
+    shown: Option<Option<&str>>,
+    options: &RollbackOptions<'_>,
+) -> Result<RolledBack, RollbackError> {
     acquire_lock(
         store,
         options.lock_owner,
@@ -55,7 +80,7 @@ pub async fn rollback<S: StateStore>(
     )
     .await?;
 
-    let result = rollback_locked(store, revision, options).await;
+    let result = rollback_locked(store, revision, shown, options).await;
     let _ = release_lock(store, options.lock_owner).await;
     result
 }
@@ -69,6 +94,27 @@ pub async fn restore<S: StateStore>(
     from: &str,
     options: &RollbackOptions<'_>,
 ) -> Result<RolledBack, RollbackError> {
+    restore_core(store, state, from, None, options).await
+}
+
+/// [`restore`] for a caller that showed the current state first: see [`rollback_shown`].
+pub async fn restore_shown<S: StateStore>(
+    store: &S,
+    state: State,
+    from: &str,
+    shown: Option<&str>,
+    options: &RollbackOptions<'_>,
+) -> Result<RolledBack, RollbackError> {
+    restore_core(store, state, from, Some(shown), options).await
+}
+
+async fn restore_core<S: StateStore>(
+    store: &S,
+    state: State,
+    from: &str,
+    shown: Option<Option<&str>>,
+    options: &RollbackOptions<'_>,
+) -> Result<RolledBack, RollbackError> {
     acquire_lock(
         store,
         options.lock_owner,
@@ -78,6 +124,7 @@ pub async fn restore<S: StateStore>(
     )
     .await?;
     let result = match store.read().await {
+        Ok(current) if !is_shown(&current, shown) => Err(RollbackError::Changed),
         Ok(current) => replace_current(store, current, state, from, options).await,
         Err(error) => Err(error.into()),
     };
@@ -85,12 +132,22 @@ pub async fn restore<S: StateStore>(
     result
 }
 
+/// Whether the stored state is the one the caller showed. A caller that showed nothing (`None`)
+/// accepts whatever is stored.
+fn is_shown(current: &Option<crate::store::Versioned<State>>, shown: Option<Option<&str>>) -> bool {
+    shown.is_none_or(|version| current.as_ref().map(|v| v.version.as_str()) == version)
+}
+
 async fn rollback_locked<S: StateStore>(
     store: &S,
     revision: &str,
+    shown: Option<Option<&str>>,
     options: &RollbackOptions<'_>,
 ) -> Result<RolledBack, RollbackError> {
     let current = store.read().await?;
+    if !is_shown(&current, shown) {
+        return Err(RollbackError::Changed);
+    }
     let Some(target) = store.read_version(revision).await? else {
         return Err(RollbackError::NoSuchRevision(revision.to_owned()));
     };

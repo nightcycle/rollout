@@ -17,8 +17,8 @@ use serde_json::{Map, Value, json};
 
 use crate::apply::{ApplyInput, ApplyOptions, ApplyReport, Outcome, ResourceResult, apply};
 use crate::import::{ImportInput, ImportOptions, ImportResult, apply_to_state, import};
-use crate::plan::{Action, Plan, PlanInput, plan};
-use crate::testing::{RoutedClient, routed_client_with_clock};
+use crate::plan::{Action, Plan, PlanInput};
+use crate::testing::{RoutedClient, plan, routed_client_with_clock};
 
 /// An uploaded asset: a form with a `request` document and a `fileContent` file, an operation to
 /// wait for, and no list.

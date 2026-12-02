@@ -255,3 +255,21 @@ impl rollout_http::Transport for KeyRefusingTransport {
         self.routes.send(request).await
     }
 }
+
+/// A plan as `rollout apply` makes it, over a store with no lock: what the plan saw of the lock is
+/// recorded as free, so `apply_plan` takes it. Tests that plan and then apply use this.
+pub async fn plan<T: rollout_http::Transport, C: rollout_http::Clock>(
+    client: &Client<T, C>,
+    input: &crate::PlanInput<'_>,
+) -> Result<crate::Plan, crate::EngineError> {
+    plan_with(client, input, &crate::Sealing::none()).await
+}
+
+/// As [`plan`], with the environment sealed values are taken from.
+pub async fn plan_with<T: rollout_http::Transport, C: rollout_http::Clock>(
+    client: &Client<T, C>,
+    input: &crate::PlanInput<'_>,
+    sealing: &crate::Sealing<'_>,
+) -> Result<crate::Plan, crate::EngineError> {
+    crate::plan_guarded(client, input, &rollout_state::MemoryStore::new(), sealing).await
+}

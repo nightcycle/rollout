@@ -914,7 +914,7 @@ async fn to_json_has_a_stable_shape() {
             "kind": "pass",
             "id": "555",
             "action": "update",
-            "changes": [{"name": "price", "from": 100, "to": 250, "note": null}],
+            "changes": [{"name": "price", "from": 100, "to": 250, "note": null, "sentWith": []}],
             "skipped": []
         })
     );

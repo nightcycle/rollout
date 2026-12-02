@@ -194,6 +194,8 @@ Some changes may have been made before this error. Run rollout plan to see where
 
 The lock lasts ten minutes, and apply renews it as it runs: when less than half of it remains, before each resource and before each wait for an operation. A renewal replaces the lock in one step, so there is never a moment with no lock for another run to take. The lease is counted on the monotonic clock and on the wall clock, and it ends when either says so, so a run whose machine was suspended past the lease does not wake up and write. A run that finds its lock gone or taken by someone else stops before its next write, leaves that lock alone, and reports that another run may be writing. Keep CI concurrency control as well, including for long jobs; the example does not cancel a running deploy when a newer push arrives.
 
+The lock cannot recall a request Roblox has already been sent, and Roblox may act on one after rollout gave it up. rollout sends nothing that the lease could not outlast (a write goes out only while more than one request's time limit, 60 seconds, remains), and it does not trust a call that comes back after the lease ended, but a run whose lease has expired can still have a request in flight. So run one rollout job at a time for an environment, with your CI system's own concurrency control (the `concurrency` group in the workflow below). The lock is the backstop, not the scheduler.
+
 A killed run can leave its lock behind. Once you know the run has stopped:
 
 ```

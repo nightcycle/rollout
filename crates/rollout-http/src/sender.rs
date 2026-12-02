@@ -139,6 +139,11 @@ impl<T: Transport, C: Clock> Sender<T, C> {
         self.inner.rate_limiter.clock().wall_secs()
     }
 
+    /// The longest one request can last on this sender's transport ([`Transport::request_limit`]).
+    pub fn request_limit(&self) -> Duration {
+        self.inner.transport.request_limit()
+    }
+
     /// Sleep for `duration` through the sender's clock, so a caller that waits (for an operation
     /// to finish, say) is as testable as the sender's own retries.
     pub async fn sleep(&self, duration: Duration) {

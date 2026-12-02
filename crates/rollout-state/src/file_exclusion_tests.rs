@@ -469,3 +469,43 @@ fn a_new_lock_record_is_published_by_rename_so_no_empty_file_is_ever_there() {
     let text = std::fs::read_to_string(&lock_path).unwrap();
     assert!(serde_json::from_str::<LockRecord>(&text).is_ok(), "{text}");
 }
+
+#[test]
+fn a_new_lock_record_is_written_to_a_temporary_name_and_renamed_into_place() {
+    // Watched between the temporary file being written and its rename: the record is whole under
+    // a temporary name, and nothing is at the final name yet. A write made in place has no such
+    // moment, and the hook is never called.
+    let temp = TempDir::new("temporary-then-rename");
+    let lock_path = temp.path().join("lock.json");
+    let seen: Arc<Mutex<Vec<(String, String, bool)>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let final_path = lock_path.clone();
+    crate::file::BEFORE_RENAME.with(|hook| {
+        *hook.borrow_mut() = Some(Box::new(move |tmp: &Path, target: &Path| {
+            assert_eq!(target, final_path);
+            let name = tmp.file_name().unwrap().to_string_lossy().into_owned();
+            let content = std::fs::read_to_string(tmp).unwrap_or_default();
+            sink.lock()
+                .unwrap()
+                .push((name, content, final_path.exists()));
+        }));
+    });
+    let store = FileStore::new(temp.path());
+    let created = run(store.create_lock(&record("run", 1600)));
+    crate::file::BEFORE_RENAME.with(|hook| *hook.borrow_mut() = None);
+    assert!(created.unwrap());
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1, "{seen:?}");
+    let (name, content, final_existed) = &seen[0];
+    assert!(
+        name.starts_with(".lock.json.") && name.ends_with(".tmp"),
+        "{name}"
+    );
+    assert!(!final_existed, "the final name existed before the rename");
+    // The whole record was in the temporary file, and is what ends up at the final name.
+    assert_eq!(*content, std::fs::read_to_string(&lock_path).unwrap());
+    assert!(
+        serde_json::from_str::<LockRecord>(content).is_ok(),
+        "{content}"
+    );
+}

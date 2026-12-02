@@ -632,3 +632,34 @@ async fn rollback_ignores_lock_release_failure_on_success_and_error() {
     assert_eq!(rolled.state.resources, s1.resources);
     assert_eq!(rolled.state.serial, 3);
 }
+
+#[tokio::test]
+async fn the_shown_variants_replace_only_the_version_that_was_shown() {
+    let store = MemoryStore::new();
+    let mut s1 = State::new();
+    s1.bind("places.start", "100");
+    s1.stamp("rollout 0.1.0", "t");
+    let v1 = store.write(&s1, None).await.unwrap();
+    let mut s2 = s1.clone();
+    s2.bind("passes.vip", "200");
+    s2.stamp("rollout 0.1.0", "t");
+    let v2 = store.write(&s2, Some(&v1)).await.unwrap();
+
+    // Shown v1, but v2 is stored: nothing is written, by either variant.
+    let err = crate::rollback_shown(&store, &v1, Some(&v1), &default_options())
+        .await
+        .unwrap_err();
+    assert_eq!(err, RollbackError::Changed);
+    let err = crate::restore_shown(&store, s1.clone(), "file", Some(&v1), &default_options())
+        .await
+        .unwrap_err();
+    assert_eq!(err, RollbackError::Changed);
+    assert_eq!(store.read().await.unwrap().unwrap().version, v2);
+    assert_eq!(store.read_lock().await.unwrap(), None);
+
+    // Shown v2: it goes through.
+    let done = crate::rollback_shown(&store, &v1, Some(&v2), &default_options())
+        .await
+        .unwrap();
+    assert_eq!(done.replaced, Some(v2));
+}

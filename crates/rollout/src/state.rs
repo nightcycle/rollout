@@ -574,6 +574,21 @@ const KEPT_DIR: [&str; 2] = [".rollout", "rollback"];
 /// Save the state that is about to be replaced as a file in the project, so that it is not lost
 /// with the revision a data store drops after an hour. The file is the state's own JSON, as
 /// `state show --json` prints it. Returns where it is, for the person to read.
+/// Take back the copy `keep_replaced` wrote, when nothing was replaced after all. A file that was
+/// there before this run is left alone.
+fn drop_kept(dir: &Path, env: &str, serial: u64, existed: bool) {
+    if !existed {
+        let _ = std::fs::remove_file(kept_file(dir, env, serial));
+    }
+}
+
+fn kept_file(dir: &Path, env: &str, serial: u64) -> PathBuf {
+    KEPT_DIR
+        .iter()
+        .fold(dir.to_path_buf(), |path, part| path.join(part))
+        .join(format!("{env}-serial-{serial}.json"))
+}
+
 fn keep_replaced(dir: &Path, env: &str, current: &State) -> Result<PathBuf, String> {
     let folder = KEPT_DIR
         .iter()
@@ -664,7 +679,9 @@ async fn run_rollback(
 
     // The state this replaces is saved before anything is changed: a data store keeps about one
     // revision an hour, and the save below can push it out of that history.
+    let mut kept_here = None;
     if let Some(current) = &current {
+        let existed = kept_file(dir, env, current.value.serial).exists();
         match keep_replaced(dir, env, &current.value) {
             Ok(path) => {
                 let _ = writeln!(
@@ -672,6 +689,7 @@ async fn run_rollback(
                     "The state this replaces is kept in {}.",
                     path.display()
                 );
+                kept_here = Some((current.value.serial, existed));
             }
             Err(message) => {
                 let _ = writeln!(err, "error: {message}; nothing was changed");
@@ -679,6 +697,7 @@ async fn run_rollback(
             }
         }
     }
+    let shown = current.as_ref().map(|v| v.version.as_str());
 
     let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
     let written_at = rfc3339_utc(now);
@@ -691,7 +710,7 @@ async fn run_rollback(
         written_at: &written_at,
     };
 
-    match rollout_state::rollback(store, &args.revision, &options).await {
+    match rollout_state::rollback_shown(store, &args.revision, shown, &options).await {
         Ok(rolled) => {
             let _ = writeln!(
                 out,
@@ -699,6 +718,16 @@ async fn run_rollback(
                 rolled.version, rolled.state.serial
             );
             0
+        }
+        Err(RollbackError::Changed) => {
+            if let Some((serial, existed)) = kept_here {
+                drop_kept(dir, env, serial, existed);
+            }
+            let _ = writeln!(
+                err,
+                "error: state for {env} changed after it was shown (someone else saved it). Nothing was replaced; run the command again."
+            );
+            1
         }
         Err(RollbackError::AlreadyCurrent(_)) => {
             let _ = writeln!(
@@ -765,26 +794,14 @@ async fn run_restore(
             return 1;
         }
     };
-    // A state file says its format and has its resources. Anything else, such as another tool's
-    // JSON, would read as an empty state and wipe the bindings.
-    let looks_like_state = serde_json::from_str::<Value>(&text).is_ok_and(|value| {
-        value.get("format").is_some_and(Value::is_number)
-            && value.get("resources").is_some_and(Value::is_object)
-    });
-    if !looks_like_state {
-        let _ = writeln!(
-            err,
-            "error: {} is not a state file (it has no `format` and `resources`). Nothing was changed.",
-            file.display()
-        );
-        return 1;
-    }
-    let target = match State::from_json_str(&text) {
-        Ok((state, _)) => state,
-        Err(error) => {
+    // A state file is one the strict reader takes whole: another tool's JSON, or a state with a
+    // repaired format or binding, would read as a smaller state and drop bindings.
+    let target = match State::from_json_str_strict(&text) {
+        Ok(state) => state,
+        Err(reason) => {
             let _ = writeln!(
                 err,
-                "error: {} is not a state file: {error}. Nothing was changed.",
+                "error: {} is not a rollout state file: {reason}. Nothing was changed.",
                 file.display()
             );
             return 1;
@@ -825,7 +842,9 @@ async fn run_restore(
         let _ = writeln!(out, "Run again with --yes to restore.");
         return 1;
     }
+    let mut kept_here = None;
     if let Some(current) = &current {
+        let existed = kept_file(dir, env, current.value.serial).exists();
         match keep_replaced(dir, env, &current.value) {
             Ok(path) => {
                 let _ = writeln!(
@@ -833,6 +852,7 @@ async fn run_restore(
                     "The state this replaces is kept in {}.",
                     path.display()
                 );
+                kept_here = Some((current.value.serial, existed));
             }
             Err(message) => {
                 let _ = writeln!(err, "error: {message}; nothing was changed");
@@ -840,6 +860,7 @@ async fn run_restore(
             }
         }
     }
+    let shown = current.as_ref().map(|v| v.version.as_str());
     let written_by = format!("rollout {}", env!("CARGO_PKG_VERSION"));
     let written_at = rfc3339_utc(now);
     let lock_owner = rollout_state::new_lock_owner(now);
@@ -851,7 +872,7 @@ async fn run_restore(
         written_at: &written_at,
     };
     let from = file.display().to_string();
-    match rollout_state::restore(store, target, &from, &options).await {
+    match rollout_state::restore_shown(store, target, &from, shown, &options).await {
         Ok(restored) => {
             let _ = writeln!(
                 out,
@@ -859,6 +880,16 @@ async fn run_restore(
                 restored.version, restored.state.serial
             );
             0
+        }
+        Err(RollbackError::Changed) => {
+            if let Some((serial, existed)) = kept_here {
+                drop_kept(dir, env, serial, existed);
+            }
+            let _ = writeln!(
+                err,
+                "error: state for {env} changed after it was shown (someone else saved it). Nothing was replaced; run the command again."
+            );
+            1
         }
         Err(RollbackError::AlreadyCurrent(_)) => {
             let _ = writeln!(
@@ -1154,3 +1185,7 @@ fn state_diff(current: Option<&State>, target: &State) -> Vec<String> {
 #[cfg(test)]
 #[path = "datastore_tests.rs"]
 mod datastore_tests;
+
+#[cfg(test)]
+#[path = "state_race_tests.rs"]
+mod state_race_tests;

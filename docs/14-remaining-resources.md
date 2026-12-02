@@ -632,13 +632,13 @@ Seen live on 2026-12-01: Roblox accepted the Spanish name and description in sep
 | public key | string (byte/base64) | key:/secret | — | Read-only key material |
 | domain | string | existing item:/domain | create:/domain; update:/domain | Existing property; included only because create shares its body |
 
-**Fits the format today?** (as of 2026-12-01, 24 kinds) built: decision 25 approved the dependency, and `secret.value` uses `sealed` to encrypt an environment variable on create, on `--rewrite` and when `domain` lists it in `sent-with`. The value is never compared, imported or printed, the key and key ID come from context, and `list.page.last: empty` handles the list's cursor on its last page.
+**Fits the format today?** (as of 2026-12-01, 24 kinds) built: decision 25 approved the dependency, and `secret.value` uses `sealed` to encrypt an environment variable on create, on `--rewrite` and when `domain` lists it in `sent-with`. The value is never compared, imported or printed, the key and key ID come from context, and the pager's ordinary rule handles the list's cursor on its last page: a list ends at an empty page whose cursor has already been used.
 
 **Risks.** Max 500 secrets per universe. Only owner/authorized group members can manage them. Inference: replacing a secret can affect HTTP calls from the game. Neither plaintext nor encryption inputs should enter logs/state. Rates, where published, are in the operations table; absence means the spec does not say.
 
 **Spec doubts.** Shared Secret schema includes secret on list responses, but list prose explicitly says content is not returned; do not treat it as readable. The schema mentions environment but provides no environment field. The spec does not say key lifetime/rotation behavior, sealed-box parameters beyond LibSodium sealed box, plaintext encoding, or ciphertext size limits; linked guides were not opened.
 
-Seen live on 2026-12-01: Roblox accepted a sealed test value, rewrite and deletion, but refused a domain-only change with `Secret content required`; after round 7 the domain change passed with the sealed value, and the built-in pager stopped at the empty page despite its cursor. Opening the value inside a game was not checked.
+Seen live on 2026-12-01: Roblox accepted a sealed test value, rewrite and deletion, but refused a domain-only change with `Secret content required`; after round 7 the domain change passed with the sealed value, and the built-in pager read the list to its end despite the cursor on its last page. Opening the value inside a game was not checked.
 
 ## 21. Configs
 
@@ -1166,7 +1166,7 @@ Extensions from the old table that are now built, using the names in docs/13:
 - **Targets**, **Properties**, and **A property's `write`**: `whole` targets carry the project's values, else live values or defaults, and leave absent values out; `sent-with` adds required companions, including a sealed value from the project.
 - **Properties** and **What a read produces**: `omitted-when-unset` can name the exact omitted field by pointer, distinguishing an absent signal from a damaged parent or weight field.
 - **Sealed values**: public-key encryption from an environment variable, create, explicit `--rewrite`, and a domain change carrying the sealed value; no comparison, fingerprint or plaintext in output/state.
-- **`list`**: `page.last: empty` stops a list that returns a cursor even on its last empty page, as the secrets list does.
+- **`list`**: a list ends at a missing cursor, or at an empty page whose cursor has already been used, so a list that returns a cursor even on its last page, as the secrets list does, needs no key of its own; a cursor that cannot be read fails the list.
 - **Types**: `time` compares RFC 3339 values as instants, and an enum value can be read-only, as an event's `moderated` visibility is.
 - **A failure inside a success** and **What Roblox requires**: `failed` checks application-level failures, and required-field checks cover the bodies sent.
 - **A property's `write`**: a value in a parameter, using `$value` for the one property of a `body: none` update. Chosen create IDs use `id: label` and `$id`, not `$value`.

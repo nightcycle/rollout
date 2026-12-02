@@ -816,6 +816,11 @@ async fn check_kind<T: Transport, C: Clock>(
 struct CheckTransport<T>(T);
 
 impl<T: Transport> Transport for CheckTransport<T> {
+    /// A wrapper answers for the transport it wraps: it does not make a request any shorter.
+    fn request_limit(&self) -> std::time::Duration {
+        self.0.request_limit()
+    }
+
     async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
         if request.method != Method::Get {
             return Err(TransportError::Other(

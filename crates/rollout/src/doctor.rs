@@ -270,6 +270,11 @@ async fn diagnose<T: Transport, C: Clock>(
 struct CredentialTransport<T>(T);
 
 impl<T: Transport> Transport for CredentialTransport<T> {
+    /// A wrapper answers for the transport it wraps: it does not make a request any shorter.
+    fn request_limit(&self) -> std::time::Duration {
+        self.0.request_limit()
+    }
+
     async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
         if request.method != Method::Get {
             return Err(TransportError::Other(

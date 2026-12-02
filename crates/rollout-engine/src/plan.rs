@@ -13,14 +13,15 @@ use rollout_resources::{
     Sources, compare, listing_uses_context, missing_required, normalize_desired, observe_property,
     reading_uses_context, reads_item, sealed_variable, sources_needed,
 };
-use rollout_state::{ResourceState, State};
+use rollout_state::{ResourceState, State, StateStore, StoreError};
 use serde_json::{Map, Value, json};
 use sha2::{Digest, Sha256};
 
+use crate::companions::{SentWith, sent_values};
 use crate::project::leaves_for;
 use crate::reader::{
-    ContextCache, EngineError, ItemRead, LiveItem, ReadContext, list_items, read_sources_status,
-    unread_reason,
+    ContextCache, EngineError, ItemRead, LiveItem, ReadContext, list_items_whole,
+    read_sources_status, unread_reason,
 };
 use crate::seal::{Sealing, not_set_reason};
 
@@ -51,6 +52,28 @@ pub struct Plan {
     /// it again before its first write. A kind none of whose values was read is not here. Not part
     /// of the JSON output.
     pub contexts: Vec<(String, ContextValues)>,
+    /// What the plan saw of the state lock before it read Roblox, when it was made by
+    /// [`plan_guarded`] or [`plan_for_apply`]. `None` for a plan made any other way: such a plan
+    /// cannot say whether another run was applying while it was read, and `apply_plan_with`
+    /// refuses it. Not part of the JSON output.
+    pub lock: Option<LockSeen>,
+}
+
+/// What a plan saw of the state lock, read after the state and before Roblox ("Concurrent runs" in
+/// `docs/06`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum LockSeen {
+    /// No lock.
+    Free,
+    /// A lock whose time had passed on the wall clock. It is ignored, as `acquire_lock` ignores it.
+    Expired { owner: String, expires_at: u64 },
+    /// A lock another run holds, until `expires_at` (Unix seconds). A wall clock that cannot be
+    /// read counts every lock as held.
+    Held { owner: String, expires_at: u64 },
+    /// A lock record that cannot be read as one. Only a person can say whether it is held.
+    Damaged,
+    /// The lock could not be read at all; this says why.
+    Unreadable(String),
 }
 
 /// What would happen to the order of one section's items ("Order" in `docs/13`).
@@ -101,6 +124,13 @@ pub struct ResourcePlan {
     /// where the project does not set them: a change is sent with them. Not part of the JSON
     /// output.
     pub live: Vec<(String, Value)>,
+    /// The names in `live` whose value is the definition's `default`: Roblox returned nothing for
+    /// them. Not part of the JSON output.
+    pub defaulted: Vec<String>,
+    /// For each change, by its position in `changes`, the properties its write sends that are not
+    /// changes themselves, with their values and where the values come from. Made by the planner
+    /// (see [`crate::sent_values`]); `to_json` gives it as `sentWith`.
+    pub sent_with: Vec<(usize, Vec<SentWith>)>,
     /// Every local file the project sets for this resource, with the hash the plan saw and what it
     /// read live of the file's identity. Apply uploads a file only if it still has this hash, and
     /// confirms an upload only by a change from the identity read here. Not part of the JSON
@@ -189,11 +219,12 @@ impl Plan {
                     "kind": r.kind,
                     "id": r.id,
                     "action": r.action.name(),
-                    "changes": r.changes.iter().map(|c| json!({
+                    "changes": r.changes.iter().enumerate().map(|(index, c)| json!({
                         "name": c.name,
                         "from": c.from,
                         "to": c.to,
                         "note": c.note,
+                        "sentWith": sent_with_json(r, index),
                     })).collect::<Vec<_>>(),
                     "skipped": r.skipped.iter().map(|s| json!({
                         "name": s.name,
@@ -224,6 +255,32 @@ impl Plan {
             "warnings": warnings,
         })
     }
+}
+
+/// The `sentWith` of one change in the JSON form: every property its write carries that is not
+/// itself a change, as `{ "name", "value", "from" }`. `from` is `project`, `roblox`, `default` or
+/// `environment`; a sealed value is its variable's name, never its content.
+fn sent_with_json(resource: &ResourcePlan, change: usize) -> Value {
+    let items = resource
+        .sent_with
+        .iter()
+        .find(|(at, _)| *at == change)
+        .map(|(_, items)| items.as_slice())
+        .unwrap_or_default();
+    Value::Array(
+        items
+            .iter()
+            .map(|item| {
+                let value = if item.from == crate::companions::Origin::Environment {
+                    rollout_resources::sealed_variable(&item.value)
+                        .map_or(Value::Null, |n| json!(n))
+                } else {
+                    item.value.clone()
+                };
+                json!({"name": item.name, "value": value, "from": item.from.name()})
+            })
+            .collect(),
+    )
 }
 
 /// Lower-case hex SHA-256 of a file's contents.
@@ -701,6 +758,7 @@ async fn plan_existing<T: Transport, C: Clock>(
         });
     }
     let mut live: Vec<(String, Value)> = Vec::new();
+    let mut defaulted: Vec<String> = Vec::new();
     // The properties a change must be sent with whose live value is not there to take.
     let mut unreadable: Vec<String> = Vec::new();
     for name in listed {
@@ -716,8 +774,15 @@ async fn plan_existing<T: Transport, C: Clock>(
         // with the warning the reader gave). A field that is missing is unknown unless the
         // definition says Roblox omits it while unset.
         let carried = whole_listed.contains(&name);
-        match observe_property(name, property, &sources, address, warnings) {
-            Observed::Known(value) if !value.is_null() => live.push((name.to_owned(), value)),
+        let (observed, from_default) =
+            rollout_resources::observe_property_origin(property, &sources, address, warnings);
+        match observed {
+            Observed::Known(value) if !value.is_null() => {
+                if from_default {
+                    defaulted.push(name.to_owned());
+                }
+                live.push((name.to_owned(), value));
+            }
             Observed::Absent | Observed::Known(_) if carried => {}
             _ => unreadable.push(name.to_owned()),
         }
@@ -808,20 +873,21 @@ async fn plan_existing<T: Transport, C: Clock>(
     } else {
         Action::Update
     };
-    Ok(Existing {
-        plan: ResourcePlan {
-            address: address.to_owned(),
-            kind: definition.kind.clone(),
-            id: Some(id.to_owned()),
-            action,
-            changes,
-            skipped,
-            desired: desired.clone(),
-            live,
-            uploads,
-        },
-        gone,
-    })
+    let mut plan = ResourcePlan {
+        address: address.to_owned(),
+        kind: definition.kind.clone(),
+        id: Some(id.to_owned()),
+        action,
+        changes,
+        skipped,
+        desired: desired.clone(),
+        live,
+        defaulted,
+        sent_with: Vec::new(),
+        uploads,
+    };
+    plan.sent_with = sent_values(definition, &plan);
+    Ok(Existing { plan, gone })
 }
 
 fn key_text(value: &Value) -> String {
@@ -1013,6 +1079,8 @@ fn skipped_resource(
         skipped,
         desired: desired.clone(),
         live: Vec::new(),
+        defaulted: Vec::new(),
+        sent_with: Vec::new(),
         uploads: Vec::new(),
     }
 }
@@ -1171,6 +1239,8 @@ fn plan_create<T: Transport, C: Clock>(
         skipped: Vec::new(),
         desired: desired.clone(),
         live: Vec::new(),
+        defaulted: Vec::new(),
+        sent_with: Vec::new(),
         uploads,
     })
 }
@@ -1211,6 +1281,78 @@ pub async fn plan<T: Transport, C: Clock>(
     input: &PlanInput<'_>,
 ) -> Result<Plan, EngineError> {
     plan_with(client, input, &Sealing::none()).await
+}
+
+/// Read the state lock, for a plan to record what it saw ("Concurrent runs" in `docs/06`). The
+/// caller has read the state before this, and reads Roblox after it: a run that is applying takes
+/// the lock before its first save and holds it past its last write, so a plan made in that order
+/// either sees its save in the state, or sees its lock here. Reads the lock; takes nothing. A lock
+/// is expired only when the wall clock can be read and has reached its time.
+pub async fn see_lock<T: Transport, C: Clock, S: StateStore>(
+    client: &Client<T, C>,
+    store: &S,
+) -> LockSeen {
+    match store.read_lock().await {
+        Ok(None) => LockSeen::Free,
+        Ok(Some(lock)) => match client.wall_secs() {
+            Some(wall) if lock.expires_at <= wall => LockSeen::Expired {
+                owner: lock.owner,
+                expires_at: lock.expires_at,
+            },
+            _ => LockSeen::Held {
+                owner: lock.owner,
+                expires_at: lock.expires_at,
+            },
+        },
+        Err(StoreError::LockDamaged(_)) => LockSeen::Damaged,
+        Err(other) => LockSeen::Unreadable(other.to_string()),
+    }
+}
+
+/// As [`plan_with`], made under the engine's protection: the state lock is read first, before
+/// Roblox is, and what was seen is recorded in the plan (`Plan::lock`). It never refuses: a
+/// plan made while another run held the lock is returned as such, and `apply_plan_with` will not
+/// carry it out. `rollout plan` uses it, and says what it saw.
+pub async fn plan_guarded<T: Transport, C: Clock, S: StateStore>(
+    client: &Client<T, C>,
+    input: &PlanInput<'_>,
+    store: &S,
+    sealing: &Sealing<'_>,
+) -> Result<Plan, EngineError> {
+    let lock = see_lock(client, store).await;
+    let mut plan = plan_with(client, input, sealing).await?;
+    plan.lock = Some(lock);
+    Ok(plan)
+}
+
+/// As [`plan_guarded`], for a plan that is going to be applied: when another run holds the lock,
+/// or the lock cannot be read or is damaged, it fails before Roblox is read
+/// ([`EngineError::Locked`], [`EngineError::LockDamaged`], or [`EngineError::State`]).
+pub async fn plan_for_apply<T: Transport, C: Clock, S: StateStore>(
+    client: &Client<T, C>,
+    input: &PlanInput<'_>,
+    store: &S,
+    sealing: &Sealing<'_>,
+) -> Result<Plan, EngineError> {
+    let lock = see_lock(client, store).await;
+    match &lock {
+        LockSeen::Held { owner, expires_at } => {
+            return Err(EngineError::Locked {
+                holder: owner.clone(),
+                expires_at: *expires_at,
+            });
+        }
+        LockSeen::Damaged => return Err(EngineError::LockDamaged),
+        LockSeen::Unreadable(reason) => {
+            return Err(EngineError::State {
+                message: format!("could not read the state lock: {reason}"),
+            });
+        }
+        LockSeen::Free | LockSeen::Expired { .. } => {}
+    }
+    let mut plan = plan_with(client, input, sealing).await?;
+    plan.lock = Some(lock);
+    Ok(plan)
 }
 
 /// As `plan`, with the environment sealed values are taken from and the `--rewrite` arguments
@@ -1411,6 +1553,8 @@ pub async fn plan_with<T: Transport, C: Clock>(
                 skipped: Vec::new(),
                 desired: Vec::new(),
                 live: Vec::new(),
+                defaulted: Vec::new(),
+                sent_with: Vec::new(),
                 uploads: Vec::new(),
             });
         }
@@ -1444,6 +1588,7 @@ pub async fn plan_with<T: Transport, C: Clock>(
         orders,
         warnings,
         contexts,
+        lock: None,
     })
 }
 
@@ -1559,6 +1704,8 @@ async fn plan_named<T: Transport, C: Clock>(
         }],
         desired: desired.clone(),
         live: Vec::new(),
+        defaulted: Vec::new(),
+        sent_with: Vec::new(),
         uploads: Vec::new(),
     })
 }
@@ -1653,7 +1800,7 @@ async fn list_once<'l, T: Transport, C: Clock>(
             cache.without_context()
         };
         *listed = Some(
-            list_items(client, definition, &context, &ctx, warnings)
+            list_items_whole(client, definition, &context, &ctx, warnings)
                 .await
                 .map_err(|e| e.to_string()),
         );

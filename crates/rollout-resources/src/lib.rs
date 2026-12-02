@@ -29,7 +29,7 @@ pub use helpers::{
     resolve_context, resolve_params, resolve_pointer, resolve_pointer_for, sources_needed,
     suggest_label, to_label, writing_uses_context,
 };
-pub use observe::{Observed, Sources, observe, observe_property};
+pub use observe::{Observed, Sources, observe, observe_property, observe_property_origin};
 pub use plan::{
     FilePart, ThenCall, ThenField, WaitCall, WriteBody, WriteCall, create_carries_nothing,
     finish_then, fresh_reads, plan_create, plan_order, plan_remove, plan_update,

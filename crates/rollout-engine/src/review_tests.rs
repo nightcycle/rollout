@@ -17,9 +17,9 @@ use crate::apply::{
     ApplyInput, ApplyOptions, ApplyReport, OrderOutcome, Outcome, STALE_PLAN_MESSAGE, apply,
     apply_plan,
 };
-use crate::plan::{Action, Plan, PlanInput, plan};
+use crate::plan::{Action, Plan, PlanInput};
 use crate::reader::EngineError;
-use crate::testing::{RoutedClient, definition, routed_client};
+use crate::testing::{RoutedClient, definition, plan, routed_client};
 
 fn dir(name: &str) -> PathBuf {
     static NEXT: AtomicUsize = AtomicUsize::new(0);
@@ -131,6 +131,16 @@ impl Env {
             let problems = rollout_resources::validate(d, self.client.spec());
             assert!(problems.is_empty(), "{} contract: {problems:?}", d.kind);
         }
+        self.apply_unchecked(defs, project, state).await
+    }
+
+    /// As `apply`, for a definition altered in a test so that it no longer passes the contract.
+    async fn apply_unchecked(
+        &self,
+        defs: &[Definition],
+        project: Value,
+        state: &mut State,
+    ) -> ApplyReport {
         let store = MemoryStore::new();
         let report = apply(
             &self.client,
@@ -1503,7 +1513,7 @@ async fn a_state_save_after_the_lease_ran_out_is_not_made() {
     };
     let client = timing_client(late, clock.clone());
     let store = ClockStore::on(clock);
-    let error = apply_plan(
+    let report = apply_plan(
         &client,
         &input(&env, &defs, &project),
         &planned,
@@ -1512,14 +1522,21 @@ async fn a_state_save_after_the_lease_ran_out_is_not_made() {
         &store,
     )
     .await
-    .unwrap_err();
-    let text = error.to_string();
-    assert!(text.contains("lock was lost"), "{text}");
-    // The create was made, and the message says how to adopt it.
-    assert!(text.contains("rollout state bind passes.vip 11"), "{text}");
+    .unwrap();
+    // Round 8: a call that returns after the lease ended is not trusted, so it is not a success
+    // and its ID is not taken from the response. The create's pending entry, saved before it was
+    // sent, is what says the item may exist.
+    assert!(!report.succeeded(), "{report:?}");
+    assert_eq!(report.resources[0].outcome, Outcome::Failed);
+    let text = report.resources[0].error.clone().unwrap_or_default();
+    assert!(
+        text.contains("the lease ended while this call was in flight"),
+        "{text}"
+    );
     assert_eq!(env.writes().len(), 1);
     let stored = store.inner.read().await.unwrap().unwrap().value;
     assert!(stored.resource("passes.vip").is_none());
+    assert!(stored.is_pending("passes.vip"), "{:?}", stored.pending);
     env.assert_writes_are_among(&[(Method::Post, PASS_CREATE)]);
 }
 
@@ -4465,4 +4482,129 @@ fn the_built_in_thumbnail_and_icon_offer_no_write() {
     let icon = experience.property("icon").unwrap();
     assert!(icon.read_only && icon.write.is_empty() && icon.doubt.is_none());
     assert!(experience.update.iter().all(|(name, _)| name != "icon"));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Round 8, fix 3: a page cursor that cannot be read makes the list unreadable, so a removal is
+// not confirmed by it.
+// ---------------------------------------------------------------------------------------------
+
+#[tokio::test]
+async fn a_list_whose_cursor_cannot_be_read_does_not_confirm_a_removal() {
+    let env = Env::new("remove-bad-cursor");
+    let mut translation = definition("translation");
+    if let Some(list) = translation.list.as_mut() {
+        list.page = Some(rollout_resources::PageDef {
+            param: "pageToken".to_owned(),
+            next: "/nextPageToken".to_owned(),
+        });
+    }
+    let defs = [translation];
+    env.route(
+        Method::Get,
+        "source-language/games/100",
+        200,
+        json!({"languageCode":"en"}),
+    );
+    // The first page does not have the language, and says there is more, in a form that cannot be
+    // followed. The language may be on the next page.
+    env.route(
+        Method::Get,
+        "name-description/games/100",
+        200,
+        json!({"data":[{"languageCode":"fr","name":"Autre","description":"Autre"}],
+               "nextPageToken": {"token": "page2"}}),
+    );
+    env.route(
+        Method::Patch,
+        "name-description/games/100",
+        200,
+        json!({"failedOperations":[]}),
+    );
+    let mut state = bound("translations.es", "es");
+    let report = env.apply_unchecked(&defs, json!({}), &mut state).await;
+    assert_ne!(report.resources[0].outcome, Outcome::Removed, "{report:?}");
+    assert!(state.resource("translations.es").is_some(), "{report:?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// Round 8, fix 5: "sent with it" says where a carried value comes from, and Plan::to_json has it.
+// ---------------------------------------------------------------------------------------------
+
+/// A config whose `conditionalRules` Roblox returns as null, planned through the real planner.
+async fn config_plan_with_null_rules(name: &str) -> (Vec<Definition>, Plan) {
+    let env = Env::new(name);
+    let defs = vec![definition("config")];
+    env.route(
+        Method::Get,
+        "repositories/InExperienceConfig",
+        200,
+        json!({"entries": {}, "conditionalRules": null}),
+    );
+    let plan = env
+        .plan(
+            &defs,
+            json!({"configs": {"InExperienceConfig": {"entries": {"enabled": true}}}}),
+            &State::new(),
+        )
+        .await;
+    (defs, plan)
+}
+
+#[tokio::test]
+async fn values_the_definition_supplied_are_not_labelled_as_read_from_roblox() {
+    let (defs, plan) = config_plan_with_null_rules("origin-default").await;
+    let sent = crate::sent_values(&defs[0], &plan.resources[0]);
+    assert_eq!(sent[0].1.len(), 2, "{sent:?}");
+    assert!(
+        sent[0].1.iter().all(|v| v.from == crate::Origin::Default),
+        "{sent:?}"
+    );
+}
+
+#[tokio::test]
+async fn plan_to_json_carries_sent_with_and_says_default_for_a_default() {
+    let (_, plan) = config_plan_with_null_rules("origin-json").await;
+    let value = plan.to_json();
+    let sent = &value["resources"][0]["changes"][0]["sentWith"];
+    let sent = sent
+        .as_array()
+        .unwrap_or_else(|| panic!("no sentWith: {value}"));
+    assert_eq!(sent.len(), 2, "{value}");
+    assert!(
+        sent.iter().all(|entry| entry["from"] == "default"),
+        "{value}"
+    );
+    assert!(
+        sent.iter().any(|entry| entry["value"] == json!({})),
+        "{value}"
+    );
+    assert!(
+        sent.iter().any(|entry| entry["value"] == json!([])),
+        "{value}"
+    );
+}
+
+#[tokio::test]
+async fn a_value_roblox_returned_is_still_labelled_roblox() {
+    let env = Env::new("origin-roblox");
+    let defs = vec![definition("config")];
+    env.route(
+        Method::Get,
+        "repositories/InExperienceConfig",
+        200,
+        json!({"entries": {}, "conditionalRules": {"rules": {"r1": {"a": 1}}, "rulesOrder": ["r1"]}}),
+    );
+    let plan = env
+        .plan(
+            &defs,
+            json!({"configs": {"InExperienceConfig": {"entries": {"enabled": true}}}}),
+            &State::new(),
+        )
+        .await;
+    let sent = crate::sent_values(&defs[0], &plan.resources[0]);
+    assert!(
+        sent[0].1.iter().any(|v| v.from == crate::Origin::Roblox),
+        "{sent:?}"
+    );
 }

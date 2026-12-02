@@ -24,10 +24,10 @@ use crate::apply::{
     ApplyInput, ApplyOptions, ApplyReport, Outcome, ResourceResult, apply_plan_with, apply_with,
 };
 use crate::import::{ImportInput, ImportOptions, ImportResult, import};
-use crate::plan::{Action, Plan, PlanInput, plan_with};
+use crate::plan::{Action, Plan, PlanInput};
 use crate::reader::EngineError;
 use crate::seal::Sealing;
-use crate::testing::{RoutedClient, definition, routed_client};
+use crate::testing::{RoutedClient, definition, plan_with, routed_client};
 
 /// What the variable holds in these tests: distinctive, so a leak is easy to see.
 const PLAINTEXT: &str = "https://discord.example/api/webhooks/distinctive-plaintext-4217";
@@ -867,4 +867,87 @@ async fn import_brings_the_domain_and_never_a_value_and_says_so() {
     assert_eq!(env.key_reads(), 0);
     assert!(env.writes().is_empty());
     env.assert_matched();
+}
+
+// ------------------------------------------------------------------ round 8: lists read whole
+
+#[tokio::test]
+async fn a_secret_on_a_page_after_an_empty_page_is_found_and_no_create_is_planned() {
+    let env = Env::new("later-page");
+    let secret = |id: &str| json!({"id": id, "domain": "discord.com", "key_id": "key-1"});
+    env.route(
+        Method::Get,
+        "cursor=c2",
+        200,
+        json!({"secrets": [secret("DISCORD_WEBHOOK")], "nextPageCursor": null}),
+    );
+    env.route(
+        Method::Get,
+        "cursor=c1",
+        200,
+        json!({"secrets": [], "nextPageCursor": "c2"}),
+    );
+    env.route(
+        Method::Get,
+        "/secrets",
+        200,
+        json!({"secrets": [], "nextPageCursor": "c1"}),
+    );
+    let lookup = variables(&[("DISCORD", PLAINTEXT)]);
+    let planned = run_plan(&env, &project(Some("discord.com")), &lookup, &[])
+        .await
+        .unwrap();
+    assert_ne!(planned.resources[0].action, Action::Create, "{planned:?}");
+    let pages = env
+        .requests()
+        .iter()
+        .filter(|r| r.method == Method::Get && !r.url.contains("public-key"))
+        .count();
+    assert_eq!(pages, 3);
+}
+
+#[tokio::test]
+async fn a_list_with_an_unreadable_cursor_plans_no_create_for_a_named_secret() {
+    let env = Env::new("bad-cursor");
+    env.route(
+        Method::Get,
+        "/secrets",
+        200,
+        json!({"secrets": [{"id": "OTHER", "domain": "x.com"}], "nextPageCursor": {"token": "page2"}}),
+    );
+    let lookup = variables(&[("DISCORD", PLAINTEXT)]);
+    let planned = run_plan(&env, &project(Some("discord.com")), &lookup, &[])
+        .await
+        .unwrap();
+    assert_ne!(planned.resources[0].action, Action::Create, "{planned:?}");
+    assert!(
+        planned.resources[0]
+            .skipped
+            .iter()
+            .any(|s| s.reason.contains("next-page cursor")),
+        "{planned:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_list_read_only_in_part_is_not_proof_that_a_named_secret_is_absent() {
+    for (name, page) in [
+        // A row whose ID cannot be read might be the secret.
+        (
+            "unreadable-id",
+            json!({"secrets": [{"id": {"x": 1}, "domain": "discord.com"}], "nextPageCursor": null}),
+        ),
+    ] {
+        let env = Env::new(&format!("partial-{name}"));
+        env.route(Method::Get, "/secrets", 200, page);
+        let lookup = variables(&[("DISCORD", PLAINTEXT)]);
+        let planned = run_plan(&env, &project(Some("discord.com")), &lookup, &[])
+            .await
+            .unwrap();
+        assert_ne!(
+            planned.resources[0].action,
+            Action::Create,
+            "{name}: {planned:?}"
+        );
+    }
 }

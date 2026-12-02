@@ -36,6 +36,9 @@ pub enum EngineError {
     /// Someone else holds the state lock.
     #[error("state is locked by {holder} (until {expires_at})")]
     Locked { holder: String, expires_at: u64 },
+    /// The state lock record is damaged: only a person can say whether another run holds it.
+    #[error("the state lock record is damaged")]
+    LockDamaged,
     /// The command line asked for something that cannot be done, such as `--rewrite` naming an item
     /// that does not exist. A usage error, not a failure of the run.
     #[error("{message}")]
@@ -351,6 +354,27 @@ pub async fn list_items<T: Transport, C: Clock>(
         .map(|read| read.items)
 }
 
+/// As [`list_items`], for a caller that concludes an item does not exist when it is not listed. A
+/// row of the kind whose ID could not be read might be that item, so such a list is a failed list.
+/// (A page with no list field is still no items: Roblox leaves an empty list out.)
+pub async fn list_items_whole<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    context: &ReadContext<'_>,
+    ctx: &ContextRead,
+    warnings: &mut Warnings,
+) -> Result<Vec<LiveItem>, EngineError> {
+    let read = list_read(client, definition, context, ctx, warnings).await?;
+    if !read.items_whole {
+        return Err(EngineError::List {
+            kind: definition.kind.clone(),
+            message: "a row of the list had no usable ID, so the list could not be read in full"
+                .to_owned(),
+        });
+    }
+    Ok(read.items)
+}
+
 /// What listing a kind came to, with what is needed to tell whether an item is really absent.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListRead {
@@ -363,6 +387,10 @@ pub struct ListRead {
     /// Every page had its list field, as a list, and every row's ID could be read. Only then does
     /// an ID missing from `row_ids` mean the item is not on Roblox.
     pub complete: bool,
+    /// Every row that passes the list's filters had a usable ID. A row that is not one of the
+    /// kind's does not count against it, and neither does a page with no list field (Roblox
+    /// leaves an empty list out).
+    pub items_whole: bool,
 }
 
 impl ListRead {
@@ -409,6 +437,7 @@ pub async fn list_read<T: Transport, C: Clock>(
     let mut items = Vec::new();
     let mut row_ids: Vec<String> = Vec::new();
     let mut complete = true;
+    let mut items_whole = true;
     let mut seen_cursors: BTreeSet<String> = BTreeSet::new();
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_PAGES {
@@ -451,6 +480,7 @@ pub async fn list_read<T: Transport, C: Clock>(
                             // Whether the row is the item asked about is not known.
                             complete = false;
                             if passes {
+                                items_whole = false;
                                 warnings.push(Warning {
                                     context: read_context.clone(),
                                     pointer: list.id.clone(),
@@ -477,38 +507,45 @@ pub async fn list_read<T: Transport, C: Clock>(
                 items,
                 row_ids,
                 complete,
+                items_whole,
             });
         };
-        let next = Reader::new(&body, read_context.clone(), warnings)
-            .string(&page.next)
-            .known()
-            .filter(|c| !c.is_empty());
+        // A missing or null cursor, or an empty one, is the end. A cursor of any other type is a
+        // page that cannot be followed: ending the list there would report a short list as whole.
+        let next = match body.pointer(&page.next) {
+            None | Some(Value::Null) => None,
+            Some(Value::String(text)) if text.is_empty() => None,
+            Some(Value::String(text)) => Some(text.clone()),
+            Some(other) => {
+                let mut found = other.to_string();
+                if found.chars().count() > 60 {
+                    found = found.chars().take(60).collect::<String>() + "...";
+                }
+                return Err(list_error(format!(
+                    "the next-page cursor could not be read ({found} at `{}` is not text)",
+                    page.next
+                )));
+            }
+        };
         let Some(next) = next else {
             return Ok(ListRead {
                 items,
                 row_ids,
                 complete,
+                items_whole,
             });
         };
-        // A list that says so (`last: empty`) gives a cursor on its last page too: a page with no
-        // items is the end, whatever cursor comes with it, and not an error.
-        if page.last_empty && page_was_empty {
-            return Ok(ListRead {
-                items,
-                row_ids,
-                complete,
-            });
-        }
         if !seen_cursors.insert(next.clone()) {
-            // Some lists hand back a cursor even on their last page, and the same one again
-            // when it is followed: the secrets list answers `"nextPageCursor": "n"` with no
-            // items. An empty page at a cursor already seen is the end. A page with items at
-            // one is a loop.
+            // Asking again with a cursor already used or returned in this read can only return
+            // what was already returned, so an empty page at such a cursor is the end. (Roblox's
+            // list of secrets does this: seen live on 2026-12-01.) A page with items at one is a
+            // loop. An empty page at a cursor not seen before is followed.
             if page_was_empty {
                 return Ok(ListRead {
                     items,
                     row_ids,
                     complete,
+                    items_whole,
                 });
             }
             return Err(list_error(format!(

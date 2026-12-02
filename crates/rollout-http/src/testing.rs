@@ -100,6 +100,7 @@ struct Route {
 
 #[derive(Debug, Default)]
 struct RoutedTransportState {
+    request_limit: Duration,
     routes: Vec<Route>,
     requests: Vec<HttpRequest>,
     unmatched: Vec<HttpRequest>,
@@ -199,6 +200,12 @@ impl RoutedTransport {
         )
     }
 
+    /// Set what [`Transport::request_limit`] says. It is zero until a test sets it.
+    pub fn set_request_limit(&self, limit: Duration) {
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.request_limit = limit;
+    }
+
     /// Return a snapshot of every request received so far.
     pub fn requests(&self) -> Vec<HttpRequest> {
         let state = self.state.lock().unwrap_or_else(|e| e.into_inner());
@@ -213,6 +220,13 @@ impl RoutedTransport {
 }
 
 impl Transport for RoutedTransport {
+    fn request_limit(&self) -> Duration {
+        self.state
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .request_limit
+    }
+
     async fn send(&self, request: &HttpRequest) -> Result<HttpResponse, TransportError> {
         let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         state.requests.push(request.clone());

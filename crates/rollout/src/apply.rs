@@ -16,8 +16,8 @@ use crate::api::print_warnings;
 use crate::context::{Loaded, load_context, no_environment_message};
 use crate::import::rfc3339_utc;
 use crate::plan::{
-    add_cautions, add_doubts, add_sent_with, engine_message, error_code, plan_json, print_text,
-    undocumented_properties,
+    add_cautions, add_doubts, add_sent_with_doubts, engine_message, error_code, plan_json,
+    print_text, undocumented_properties,
 };
 
 #[derive(Debug, Args)]
@@ -117,31 +117,14 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         return 1;
     }
 
-    // The state was read above; the lock is read now, before anything is read from Roblox. A lock
-    // another run holds means that run may be writing, and a plan made now could be out of date
-    // before it is read.
-    match context.lock_held_by_another().await {
-        Ok(Some(lock)) => {
-            let _ = writeln!(
-                err,
-                "error: another apply is running on {} (owner {}, until {}). Wait for it to finish and run again.",
-                context.environment.name,
-                lock.owner,
-                rfc3339_utc(lock.expires_at)
-            );
-            return 1;
-        }
-        Ok(None) => {}
-        Err(message) => {
-            let _ = writeln!(err, "error: {message}");
-            return 1;
-        }
-    }
+    // The state was read above. The engine reads the lock now, before anything is read from
+    // Roblox: a lock another run holds means that run may be writing, and a plan made now could be
+    // out of date before it is read. It records what it saw in the plan, and apply checks it.
     let sealing = Sealing {
         env,
         rewrite: &args.rewrite,
     };
-    let planned = match rollout_engine::plan_with(
+    let planned = match rollout_engine::plan_for_apply(
         &context.client,
         &PlanInput {
             definitions: &context.definitions,
@@ -150,11 +133,29 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             universe: &context.environment.universe,
             project_dir: &context.dir,
         },
+        &context.store,
         &sealing,
     )
     .await
     {
         Ok(planned) => planned,
+        Err(EngineError::Locked { holder, expires_at }) => {
+            let _ = writeln!(
+                err,
+                "error: another apply is running on {} (owner {holder}, until {}). Wait for it to finish and run again.",
+                context.environment.name,
+                rfc3339_utc(expires_at)
+            );
+            return 1;
+        }
+        Err(EngineError::LockDamaged) => {
+            let _ = writeln!(
+                err,
+                "error: {}",
+                crate::state::lock_damaged_message(&context.environment.name)
+            );
+            return 1;
+        }
         Err(error) => {
             let _ = writeln!(err, "error: {}", engine_message(&error));
             return error_code(&error);
@@ -165,7 +166,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     let mut plan_value = plan_json(&planned, environment, &undocumented);
     add_doubts(&mut plan_value, &planned, &context.definitions);
     add_cautions(&mut plan_value, &planned, &context.definitions);
-    add_sent_with(&mut plan_value, &planned, &context.definitions);
+    add_sent_with_doubts(&mut plan_value, &planned, &context.definitions);
     print_text(
         &planned,
         environment,

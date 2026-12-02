@@ -855,11 +855,14 @@ async fn apply_still_skips_a_create_of_a_kind_that_has_none_when_the_plan_asks_f
                 skipped: Vec::new(),
                 desired: vec![("name".to_owned(), json!("VIP"))],
                 live: Vec::new(),
+                defaulted: Vec::new(),
+                sent_with: Vec::new(),
                 uploads: Vec::new(),
             }],
             orders: Vec::new(),
             warnings: Warnings::new(),
             contexts: Vec::new(),
+            lock: Some(crate::plan::LockSeen::Free),
         };
         let input = ApplyInput {
             definitions: &definitions,
@@ -1657,7 +1660,7 @@ async fn apply_plan_carries_out_the_plan_it_is_given_without_reading_again() {
         .as_object()
         .cloned()
         .unwrap();
-    let planned = crate::plan(
+    let planned = crate::testing::plan(
         &h.client,
         &crate::PlanInput {
             definitions: &definitions,

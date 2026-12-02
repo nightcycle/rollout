@@ -332,6 +332,55 @@ impl State {
         Self::from_value(value)
     }
 
+    /// Read a file that must be a state, for a person who hands one over (`push --from`). Unlike
+    /// [`State::from_json_str`] it takes nothing it had to repair: the file must be a JSON object
+    /// with a whole-number `format` that rollout supports, an object `resources`, and every
+    /// binding and pending create well formed. The reason is in the error text.
+    pub fn from_json_str_strict(text: &str) -> Result<State, String> {
+        let value: Value = serde_json::from_str(text).map_err(|err| format!("not JSON ({err})"))?;
+        let Value::Object(map) = &value else {
+            return Err("it is not a JSON object".to_owned());
+        };
+        match map.get("format") {
+            None => return Err("it has no `format`".to_owned()),
+            Some(found) => match found.as_u64() {
+                Some(n) if (1..=FORMAT).contains(&n) => {}
+                Some(n) => {
+                    return Err(format!(
+                        "`format` is {n}, and this rollout reads format {FORMAT}"
+                    ));
+                }
+                None => {
+                    return Err(format!(
+                        "`format` must be a whole number, and it is {}",
+                        kind_of(found)
+                    ));
+                }
+            },
+        }
+        if !map.get("resources").is_some_and(Value::is_object) {
+            return Err("it has no `resources` object".to_owned());
+        }
+        if let Some(Value::Object(resources)) = map.get("resources") {
+            for (label, entry) in resources {
+                let id = entry.get("id");
+                if !entry.is_object() || id.is_none_or(|id| id.as_str().is_none_or(str::is_empty)) {
+                    return Err(format!(
+                        "resources.{label}: a binding is an object with a text `id`"
+                    ));
+                }
+            }
+        }
+        let (state, warnings) = State::from_value(value).map_err(|error| error.to_string())?;
+        if let Some(first) = warnings.first() {
+            return Err(first.to_string());
+        }
+        if let Some(label) = state.unparsed_resources.keys().next() {
+            return Err(format!("resources.{label}: not a well-formed binding"));
+        }
+        Ok(state)
+    }
+
     /// Convert this state into a JSON value with stable key ordering.
     pub fn to_value(&self) -> Value {
         let mut map = Map::new();

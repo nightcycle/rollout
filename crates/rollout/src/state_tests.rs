@@ -1755,7 +1755,8 @@ fn push_from_a_file_that_is_not_a_state_is_refused_and_changes_nothing() {
         );
         assert_eq!(result.code, 1, "{name}: {}{}", result.out, result.err);
         assert!(
-            result.err.contains("not a state file") || result.err.contains("could not read"),
+            result.err.contains("not a rollout state file")
+                || result.err.contains("could not read"),
             "{name}: {}",
             result.err
         );

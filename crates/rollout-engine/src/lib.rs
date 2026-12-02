@@ -28,6 +28,8 @@ mod json_map_tests;
 #[cfg(test)]
 mod l10n_tests;
 #[cfg(test)]
+mod lease_tests;
+#[cfg(test)]
 mod list_failed_tests;
 #[cfg(test)]
 mod order_tests;
@@ -49,8 +51,9 @@ mod value_body_tests;
 mod words_tests;
 
 pub use apply::{
-    ApplyInput, ApplyOptions, ApplyReport, OrderOutcome, OrderResult, Outcome, ResourceResult,
-    STALE_PLAN_MESSAGE, apply, apply_plan, apply_plan_with, apply_with, show_value,
+    ApplyInput, ApplyOptions, ApplyReport, NOT_PROTECTED_MESSAGE, OrderOutcome, OrderResult,
+    Outcome, ResourceResult, STALE_PLAN_MESSAGE, apply, apply_plan, apply_plan_with, apply_with,
+    show_value,
 };
 pub use companions::{Origin, SentWith, sent_along, sent_values};
 pub use doctor::{
@@ -63,8 +66,8 @@ pub use import::{
     import, import_in_project, merge_into_sections, merge_into_sections_for,
 };
 pub use plan::{
-    Action, LiveFile, OrderPlan, Plan, PlanInput, PlannedUpload, PropertyChange, ResourcePlan,
-    Skipped, file_sha256, plan, plan_with,
+    Action, LiveFile, LockSeen, OrderPlan, Plan, PlanInput, PlannedUpload, PropertyChange,
+    ResourcePlan, Skipped, file_sha256, plan, plan_for_apply, plan_guarded, plan_with, see_lock,
 };
 pub use project::{
     AuthMode, Environment, Head, Project, ProjectError, current_branch, get_path, git_head,
@@ -73,7 +76,7 @@ pub use project::{
 };
 pub use reader::{
     ContextCache, ContextRead, EngineError, ItemRead, ListRead, LiveItem, ReadContext,
-    SharedSources, list_items, list_read, read_context, read_context_full, read_fresh,
-    read_sources, read_sources_status,
+    SharedSources, list_items, list_items_whole, list_read, read_context, read_context_full,
+    read_fresh, read_sources, read_sources_status,
 };
 pub use seal::{SealError, Sealing, Secret, seal};

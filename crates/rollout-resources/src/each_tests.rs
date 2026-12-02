@@ -170,26 +170,20 @@ fn the_pointer_is_in_the_elements_of_a_list_the_spec_describes() {
     );
 }
 
-// Round 7, fix 13: `last: empty` on a list's page.
+// Round 8, fix 3: `last` is not a key of a list's page; the pager needs none.
 
 #[test]
-fn page_last_accepts_only_empty() {
-    let make = |last: &str| {
-        let text = format!(
-            "kind: thing\nsection: things\nlabel: {{ from: 'item:/name' }}\nlist:\n  op: GET x/ID\n  items: /data\n  id: /id\n  page: {{ param: cursor, next: /next{last} }}\nproperties:\n  name: {{ type: string, read: 'item:/name' }}\n"
-        );
-        Definition::from_yaml_str(&text)
-    };
-    let plain = make("").unwrap();
-    assert!(!plain.list.unwrap().page.unwrap().last_empty);
-    let said = make(", last: empty").unwrap();
-    assert!(said.list.unwrap().page.unwrap().last_empty);
-    for bad in [", last: nonempty", ", last: true", ", last: 3"] {
-        match make(bad) {
-            Err(DefinitionError::Invalid { location, .. }) => {
-                assert_eq!(location, "list.page.last", "{bad}");
-            }
-            other => panic!("{bad}: {other:?}"),
-        }
-    }
+fn page_last_is_an_unknown_key_like_any_other() {
+    let text = "kind: thing
+section: things
+label: { from: 'item:/name' }
+list:
+  op: GET x/ID
+  items: /data
+  id: /id
+  page: { param: cursor, next: /next, last: empty }
+properties:
+  name: { type: string, read: 'item:/name' }
+";
+    assert!(Definition::from_yaml_str(text).is_err());
 }

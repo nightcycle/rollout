@@ -8,8 +8,8 @@ use std::path::PathBuf;
 use clap::Args;
 use rollout_client::Credentials;
 use rollout_engine::{
-    Action, EngineError, OrderPlan, Origin, Plan, PlanInput, ResourcePlan, Sealing, SentWith,
-    sent_values,
+    Action, EngineError, LockSeen, OrderPlan, Origin, Plan, PlanInput, ResourcePlan, Sealing,
+    SentWith,
 };
 use rollout_http::{Clock, Transport};
 use rollout_resources::{Definition, PropertyKind, RemoveDef, sealed_variable};
@@ -95,23 +95,6 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         }
     };
 
-    // The state was read above, and the lock is read now, before Roblox is: a run that is applying
-    // has taken it before its first save, so this plan is either made from a state that run has
-    // already moved, or sees the lock. It cannot be trusted until that run is over.
-    match context.lock_held_by_another().await {
-        Ok(Some(_)) => {
-            let _ = writeln!(
-                err,
-                "warning: another apply is running on {}; this plan may be out of date before it is read",
-                context.environment.name
-            );
-        }
-        Ok(None) => {}
-        Err(message) => {
-            let _ = writeln!(err, "warning: {message}");
-        }
-    }
-
     let input = PlanInput {
         definitions: &context.definitions,
         sections: &context.sections,
@@ -123,7 +106,12 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         env,
         rewrite: &args.rewrite,
     };
-    let plan = match rollout_engine::plan_with(&context.client, &input, &sealing).await {
+    // The state was read above, and the engine reads the lock before Roblox: a run that is
+    // applying has taken it before its first save, so this plan is either made from a state that
+    // run has already moved, or sees the lock. It cannot be trusted until that run is over.
+    let plan = match rollout_engine::plan_guarded(&context.client, &input, &context.store, &sealing)
+        .await
+    {
         Ok(plan) => plan,
         Err(error) => {
             let _ = writeln!(err, "error: {}", engine_message(&error));
@@ -131,12 +119,33 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         }
     };
 
+    match &plan.lock {
+        Some(LockSeen::Held { .. }) => {
+            let _ = writeln!(
+                err,
+                "warning: another apply is running on {}; this plan may be out of date before it is read",
+                context.environment.name
+            );
+        }
+        Some(LockSeen::Damaged) => {
+            let _ = writeln!(
+                err,
+                "warning: {}",
+                crate::state::lock_damaged_message(&context.environment.name)
+            );
+        }
+        Some(LockSeen::Unreadable(reason)) => {
+            let _ = writeln!(err, "warning: {reason}");
+        }
+        Some(LockSeen::Free | LockSeen::Expired { .. }) | None => {}
+    }
+
     let undocumented = undocumented_properties(&context.definitions, context.client.spec());
     if args.json {
         let mut value = plan_json(&plan, &context.environment.name, &undocumented);
         add_doubts(&mut value, &plan, &context.definitions);
         add_cautions(&mut value, &plan, &context.definitions);
-        add_sent_with(&mut value, &plan, &context.definitions);
+        add_sent_with_doubts(&mut value, &plan, &context.definitions);
         let text = serde_json::to_string_pretty(&value).unwrap_or_default();
         let _ = writeln!(out, "{text}");
     } else {
@@ -336,7 +345,7 @@ fn any_doubt(plan: &Plan, definitions: &[Definition]) -> bool {
             .changes
             .iter()
             .any(|c| doubt_of(definitions, &resource.kind, &c.name).is_some())
-            || sent_with_of(definitions, resource)
+            || sent_with_of(resource)
                 .iter()
                 .flat_map(|(_, items)| items)
                 .any(|item| doubt_of(definitions, &resource.kind, &item.name).is_some())
@@ -408,55 +417,34 @@ pub(crate) fn add_cautions(value: &mut Value, plan: &Plan, definitions: &[Defini
 
 /// The properties a change sends along that are not changes themselves, with their values and
 /// where the values come from, by the position of the change in its resource's `changes`.
-fn sent_with_of(
-    definitions: &[Definition],
-    resource: &ResourcePlan,
-) -> Vec<(usize, Vec<SentWith>)> {
-    definitions
-        .iter()
-        .find(|d| d.kind == resource.kind)
-        .map(|d| sent_values(d, resource))
-        .unwrap_or_default()
+fn sent_with_of(resource: &ResourcePlan) -> &[(usize, Vec<SentWith>)] {
+    &resource.sent_with
 }
 
-/// Adds `"sentWith"` to each change in the `--json` form: every property the write of the change
-/// carries that is not itself a change, as `{ "name", "value", "from" }` (`from` is `project`,
-/// `roblox`, `default` or `environment`), with the property's `doubt` when it has one. A sealed
-/// value is its variable's name and `from: environment`, never its content.
-pub(crate) fn add_sent_with(value: &mut Value, plan: &Plan, definitions: &[Definition]) {
+/// Adds the property's `doubt` to each `sentWith` entry of the `--json` form that has one. The
+/// entries themselves are the engine's (`Plan::to_json`): one JSON form of what a write sends.
+pub(crate) fn add_sent_with_doubts(value: &mut Value, plan: &Plan, definitions: &[Definition]) {
     for (resource, planned) in plan.resources.iter().enumerate() {
-        let along = sent_with_of(definitions, planned);
         for change in 0..planned.changes.len() {
-            let items: Vec<Value> = along
-                .iter()
-                .find(|(at, _)| *at == change)
-                .map(|(_, items)| items.as_slice())
-                .unwrap_or_default()
-                .iter()
-                .map(|item| {
-                    let shown = if item.from == Origin::Environment {
-                        sealed_variable(&item.value).map_or(Value::Null, |name| json!(name))
-                    } else {
-                        item.value.clone()
-                    };
-                    let mut entry = json!({
-                        "name": item.name,
-                        "value": shown,
-                        "from": item.from.name(),
-                    });
-                    if let Some(doubt) = doubt_of(definitions, &planned.kind, &item.name) {
-                        entry["doubt"] = json!(doubt);
-                    }
-                    entry
-                })
-                .collect();
-            if let Some(entry) = value
+            let Some(entries) = value
                 .get_mut("resources")
                 .and_then(|r| r.get_mut(resource))
                 .and_then(|r| r.get_mut("changes"))
                 .and_then(|c| c.get_mut(change))
-            {
-                entry["sentWith"] = Value::Array(items);
+                .and_then(|c| c.get_mut("sentWith"))
+                .and_then(Value::as_array_mut)
+            else {
+                continue;
+            };
+            for entry in entries {
+                let doubt = entry
+                    .get("name")
+                    .and_then(Value::as_str)
+                    .and_then(|name| doubt_of(definitions, &planned.kind, name))
+                    .map(str::to_owned);
+                if let Some(doubt) = doubt {
+                    entry["doubt"] = json!(doubt);
+                }
             }
         }
     }
@@ -555,27 +543,29 @@ fn print_resource(
             "    rollout only forgets it: Roblox has no way to remove it, so it stays"
         );
     }
-    let along = sent_with_of(definitions, resource);
+    let along = sent_with_of(resource);
     for (index, change) in resource.changes.iter().enumerate() {
         let kind = definition
             .and_then(|d| d.property(&change.name))
             .map(|p| &p.kind);
         let sealed = matches!(kind, Some(PropertyKind::Sealed { .. }));
-        let to = if sealed {
-            show_sealed(&change.to, change.note.as_deref())
+        let (to, to_cut) = if sealed {
+            (show_sealed(&change.to, change.note.as_deref()), false)
         } else {
-            show_property_value(&change.to, kind)
+            show_property_value_cut(&change.to, kind)
         };
+        let mut from_cut = false;
         let label = if undocumented.contains(&(resource.kind.clone(), change.name.clone())) {
             format!("{} (undocumented)", change.name)
         } else {
             change.name.clone()
         };
         let mut line = match &change.from {
-            Some(from) => format!(
-                "    {label}: {} \u{2192} {to}",
-                show_property_value(from, kind)
-            ),
+            Some(from) => {
+                let (shown, cut) = show_property_value_cut(from, kind);
+                from_cut = cut;
+                format!("    {label}: {shown} \u{2192} {to}")
+            }
             None => format!("    {label}: {to}"),
         };
         // A sealed value carries its note inside its own parentheses.
@@ -583,6 +573,9 @@ fn print_resource(
             && !sealed
         {
             line.push_str(&format!("  ({note})"));
+        }
+        if to_cut || from_cut {
+            line.push_str(CUT_NOTE);
         }
         let _ = writeln!(out, "{line}");
         if let Some((_, items)) = along.iter().find(|(at, _)| *at == index) {
@@ -593,7 +586,7 @@ fn print_resource(
                     .map(|p| &p.kind);
                 let shown = match item.from {
                     Origin::Environment => show_sealed(&item.value, None),
-                    _ => show_property_value(&item.value, item_kind),
+                    _ => show_whole_value(&item.value, item_kind),
                 };
                 let suffix = match item.from {
                     Origin::Project | Origin::Environment => "",
@@ -655,17 +648,37 @@ fn show_sealed(value: &Value, note: Option<&str>) -> String {
 }
 
 /// Whole JSON values retain JSON spelling and fit within 80 characters, including the ellipsis.
+#[cfg(test)]
 fn show_property_value(value: &Value, kind: Option<&PropertyKind>) -> String {
+    show_property_value_cut(value, kind).0
+}
+
+/// As [`show_property_value`], and whether the text was cut.
+fn show_property_value_cut(value: &Value, kind: Option<&PropertyKind>) -> (String, bool) {
     if matches!(kind, Some(PropertyKind::Json)) {
         let text = value.to_string();
         if text.chars().count() > 80 {
             let short: String = text.chars().take(79).collect();
-            return format!("{short}\u{2026}");
+            return (format!("{short}\u{2026}"), true);
         }
-        return text;
+        return (text, false);
+    }
+    (
+        show_value(value, matches!(kind, Some(PropertyKind::File { .. }))),
+        false,
+    )
+}
+
+/// A value that is sent with a change, printed whole: what the write carries is never cut.
+fn show_whole_value(value: &Value, kind: Option<&PropertyKind>) -> String {
+    if matches!(kind, Some(PropertyKind::Json)) {
+        return value.to_string();
     }
     show_value(value, matches!(kind, Some(PropertyKind::File { .. })))
 }
+
+/// What a line says when either side of its change was cut.
+const CUT_NOTE: &str = "  \u{2026} (cut; rollout plan --json has all of it)";
 
 pub(crate) use rollout_engine::show_value;
 
@@ -732,11 +745,14 @@ mod json_tests {
                 skipped: vec![],
                 desired: vec![],
                 live: vec![],
+                defaulted: vec![],
+                sent_with: vec![],
                 uploads: vec![],
             }],
             orders: vec![],
             warnings: Default::default(),
             contexts: Vec::new(),
+            lock: None,
         };
         let mut output = Vec::new();
         print_text(
@@ -777,11 +793,14 @@ mod json_tests {
                 }],
                 desired: vec![],
                 live: vec![],
+                defaulted: vec![],
+                sent_with: vec![],
                 uploads: vec![],
             }],
             orders: vec![],
             warnings: Default::default(),
             contexts: Vec::new(),
+            lock: None,
         };
         // Not a change: `--detailed-exitcode` has nothing to report, and the summary has no create.
         assert!(!plan.has_changes());
@@ -844,6 +863,8 @@ mod order_text_tests {
             skipped: vec![],
             desired: vec![],
             live: vec![],
+            defaulted: vec![],
+            sent_with: vec![],
             uploads: vec![],
         }
     }
@@ -869,6 +890,7 @@ mod order_text_tests {
             orders: vec![order(&["second", "hero"], &["hero", "second"])],
             warnings: Default::default(),
             contexts: Vec::new(),
+            lock: None,
         };
         assert_eq!(
             text(&plan),
@@ -891,6 +913,7 @@ mod order_text_tests {
             orders: vec![order(&["a", "b"], &["b", "a"])],
             warnings: Default::default(),
             contexts: Vec::new(),
+            lock: None,
         };
         assert!(plan.has_changes());
         assert_eq!(
@@ -909,6 +932,7 @@ mod order_text_tests {
             orders: vec![skipped],
             warnings: Default::default(),
             contexts: Vec::new(),
+            lock: None,
         };
         assert!(!plan.has_changes());
         assert_eq!(
@@ -927,6 +951,7 @@ mod order_text_tests {
             orders: vec![first],
             warnings: Default::default(),
             contexts: Vec::new(),
+            lock: None,
         };
         assert_eq!(
             text(&plan),
@@ -942,6 +967,7 @@ mod order_text_tests {
             orders: vec![order(&["second", "hero"], &["hero", "second"])],
             warnings: Default::default(),
             contexts: Vec::new(),
+            lock: None,
         };
         let value = plan_json(&plan, "production", &Undocumented::new());
         assert_eq!(value["resources"][0]["action"], "replace");
@@ -1018,6 +1044,8 @@ mod doubt_tests {
             skipped: vec![],
             desired: vec![],
             live: vec![],
+            defaulted: vec![],
+            sent_with: vec![],
             uploads: vec![],
         }
     }
@@ -1029,6 +1057,7 @@ mod doubt_tests {
             orders: vec![],
             warnings: Default::default(),
             contexts: Vec::new(),
+            lock: None,
         }
     }
 
@@ -1191,6 +1220,8 @@ mod caution_tests {
             skipped: vec![],
             desired: vec![],
             live: vec![],
+            defaulted: vec![],
+            sent_with: vec![],
             uploads: vec![],
         }
     }
@@ -1202,6 +1233,7 @@ mod caution_tests {
             orders: vec![],
             warnings: Default::default(),
             contexts: Vec::new(),
+            lock: None,
         }
     }
 
@@ -1372,7 +1404,7 @@ mod sent_with_tests {
                 .map(|(name, value)| (name.to_owned(), value))
                 .collect()
         };
-        ResourcePlan {
+        let mut plan = ResourcePlan {
             address: address.to_owned(),
             kind: kind.to_owned(),
             id: Some("10".to_owned()),
@@ -1381,8 +1413,15 @@ mod sent_with_tests {
             skipped: vec![],
             desired: own(desired),
             live: own(live),
+            defaulted: vec![],
+            sent_with: vec![],
             uploads: vec![],
+        };
+        // What the planner does: it works out what each change sends along.
+        if let Some(definition) = definitions().iter().find(|d| d.kind == plan.kind) {
+            plan.sent_with = rollout_engine::sent_values(definition, &plan);
         }
+        plan
     }
 
     fn plan_of(resources: Vec<ResourcePlan>) -> Plan {
@@ -1392,6 +1431,7 @@ mod sent_with_tests {
             orders: vec![],
             warnings: Default::default(),
             contexts: Vec::new(),
+            lock: None,
         }
     }
 
@@ -1410,7 +1450,7 @@ mod sent_with_tests {
     fn json_of(plan: &Plan) -> Value {
         let mut value = plan_json(plan, "production", &Undocumented::new());
         add_doubts(&mut value, plan, &definitions());
-        add_sent_with(&mut value, plan, &definitions());
+        add_sent_with_doubts(&mut value, plan, &definitions());
         value
     }
 
@@ -1498,31 +1538,6 @@ mod sent_with_tests {
         assert_eq!(
             value["resources"][0]["changes"][0]["sentWith"],
             json!([{"name": "socialLinks.discord.uri", "value": "https://discord.gg/abc", "from": "project"}])
-        );
-    }
-
-    #[test]
-    fn a_value_from_the_definitions_default_says_so() {
-        // Nothing read and nothing set for the custom signals: the definition's `{}` is sent.
-        let plan = plan_of(vec![resource(
-            "scoringConfigurations.casual",
-            "scoringConfiguration",
-            vec![change("weights.latency", Some(json!(2)), json!(3))],
-            vec![
-                ("name", json!("Casual Play")),
-                ("weights.latency", json!(3)),
-            ],
-            vec![],
-        )]);
-        let shown = text(&plan);
-        assert!(
-            shown.contains("            customSignalWeights: {}  (default)\n"),
-            "{shown}"
-        );
-        let value = json_of(&plan);
-        assert_eq!(
-            value["resources"][0]["changes"][0]["sentWith"][1]["from"],
-            "default"
         );
     }
 }

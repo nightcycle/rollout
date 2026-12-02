@@ -28,7 +28,8 @@ use sha2::{Digest, Sha256};
 
 use crate::companions::{Known, together, unread_names};
 use crate::plan::{
-    Action, LiveFile, OrderPlan, Plan, PlanInput, PlannedUpload, ResourcePlan, Skipped, plan_with,
+    Action, LiveFile, LockSeen, OrderPlan, Plan, PlanInput, PlannedUpload, ResourcePlan, Skipped,
+    plan_for_apply,
 };
 use crate::reader::{
     ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items, list_read,
@@ -53,6 +54,8 @@ const WAIT_LIMIT: u64 = 5 * 60;
 /// The `name` of a skip that concerns the whole run.
 const RUN_LOCK: &str = "(apply)";
 /// What apply says when the stored state is not the one the plan was made from.
+/// What apply says of a plan that does not record what it saw of the state lock.
+pub const NOT_PROTECTED_MESSAGE: &str = "this plan was not made under the engine's protection: it does not record whether another run held the state lock while it was made, so it may be out of date. Nothing was sent. Make the plan with plan_for_apply, or run rollout apply.";
 pub const STALE_PLAN_MESSAGE: &str = "state changed after this plan was made (someone else applied). Nothing was sent. Run rollout apply again.";
 /// Why a removal made by setting values stays unconfirmed when the list does not settle it.
 const REMOVAL_NOT_CONFIRMED: &str =
@@ -66,6 +69,9 @@ const OUT_OF_TIME: &str = "the time allowed for the call ran out (the lock's lea
 /// and the lock's expiry are in: `now` is the wall clock cut to the second, so the real time was
 /// up to a second later, and the lease up to a second shorter than it reads.
 const WALL_ROUNDING: Duration = Duration::from_secs(1);
+/// What a run says of a call that came back after its lease had ended: whatever it returned, a
+/// run that held no lock may have been planned around.
+const LEASE_ENDED_IN_FLIGHT: &str = "the lease ended while this call was in flight; another run may have planned without seeing it. Run rollout plan.";
 
 /// What apply may do beyond the ordinary.
 pub struct ApplyOptions<'a> {
@@ -329,7 +335,9 @@ pub async fn apply_with<T: Transport, C: Clock, S: StateStore>(
     store: &S,
     sealing: &Sealing<'_>,
 ) -> Result<ApplyReport, EngineError> {
-    let planned = plan_with(
+    // The lock is read before Roblox is, and a run that holds it is refused here: the plan could
+    // be out of date before it is read.
+    let planned = plan_for_apply(
         client,
         &PlanInput {
             definitions: input.definitions,
@@ -338,6 +346,7 @@ pub async fn apply_with<T: Transport, C: Clock, S: StateStore>(
             universe: input.universe,
             project_dir: input.project_dir,
         },
+        store,
         sealing,
     )
     .await?;
@@ -403,6 +412,8 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
             state_saves: 0,
         });
     }
+
+    refuse_unprotected_plan(planned)?;
 
     let options = &input.options;
     // A lease cannot be measured without the wall clock: with the clock unreadable it has ended
@@ -518,6 +529,24 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
     })
 }
 
+/// Fails for a plan that was not made under the engine's protection: one that does not say what
+/// it saw of the state lock, or was made while another run held it. Such a plan may not show what
+/// that run changed, and the lock cannot make it so afterwards.
+fn refuse_unprotected_plan(planned: &Plan) -> Result<(), EngineError> {
+    let message = match &planned.lock {
+        Some(LockSeen::Free | LockSeen::Expired { .. }) => return Ok(()),
+        None => NOT_PROTECTED_MESSAGE.to_owned(),
+        Some(LockSeen::Held { owner, expires_at }) => format!(
+            "this plan was made while another run held the state lock (owner {owner}, until {expires_at}), so it may not show what that run changed. Nothing was sent. Run rollout plan again."
+        ),
+        Some(LockSeen::Damaged) => "this plan was made while the state lock record was damaged, so it may not show what another run changed. Nothing was sent. Run rollout plan again.".to_owned(),
+        Some(LockSeen::Unreadable(reason)) => format!(
+            "this plan was made while the state lock could not be read ({reason}), so it may not show what another run changed. Nothing was sent. Run rollout plan again."
+        ),
+    };
+    Err(EngineError::State { message })
+}
+
 /// Fails when the stored state is not the version the plan's state was read at.
 async fn check_state_unmoved<S: StateStore>(
     store: &S,
@@ -561,6 +590,15 @@ fn lock_warning(found: &str) -> Warning {
         expected: "the lock to be released".to_owned(),
         found: found.to_owned(),
     }
+}
+
+/// Whether a request may be dispatched now, and under what limits.
+enum Dispatch {
+    Go(CallOptions),
+    /// The lease has ended.
+    Lost,
+    /// The lease holds, with less left than one request can last.
+    TooShort,
 }
 
 /// A file a write call uploaded, waiting for its identity to be confirmed and recorded.
@@ -708,7 +746,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return false;
         }
         let remaining = end.saturating_sub(now);
-        if remaining.saturating_mul(2) >= Duration::from_secs(options.lock_seconds) {
+        // Less than half the lease, or no more than one request can last: renew. A request sent
+        // with less than its own limit left could outlive the lease.
+        if remaining.saturating_mul(2) >= Duration::from_secs(options.lock_seconds)
+            && remaining > self.client.request_limit()
+        {
             return true;
         }
         // The lock record is in whole Unix seconds: the wall clock the run began at, and the whole
@@ -779,23 +821,52 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// request is sent does not move it. Every write carries it, so the sender, which retries and
     /// waits on its own, does not dispatch a request after the lease ran out ("Locks" in
     /// `docs/06`).
-    fn dispatch_by(&mut self) -> Option<CallOptions> {
+    ///
+    /// Nothing is dispatched that could outlive the lease: the time is the end of the lease less
+    /// the longest one request can last ([`Client::request_limit`]), on both clocks, so that by the
+    /// end of the lease a request has ended or been given up on this side. The sender holds every
+    /// retry to the same time.
+    fn dispatch_by(&mut self) -> Dispatch {
         if self.lock_lost {
-            return None;
+            return Dispatch::Lost;
         }
         let now = self.client.clock_now();
         let end = self.deadline(now);
         if now >= end {
             self.lock_lost = true;
-            return None;
+            return Dispatch::Lost;
         }
-        Some(CallOptions {
-            dispatch_by: Some(end),
+        let limit = self.client.request_limit();
+        let latest = end.saturating_sub(limit);
+        if now >= latest {
+            // The lease holds, and holds too little for a request: nothing is sent, and the lock
+            // is not lost.
+            self.out_of_time = true;
+            return Dispatch::TooShort;
+        }
+        let whole_limit = limit.as_secs() + u64::from(limit.subsec_nanos() > 0);
+        Dispatch::Go(CallOptions {
+            dispatch_by: Some(latest),
             // The sender checks the wall clock too, down to the dispatch: a suspended machine
             // moves the wall clock and hardly the monotonic one.
-            dispatch_by_wall: Some(self.expires_at.saturating_sub(WALL_ROUNDING.as_secs())),
+            dispatch_by_wall: Some(
+                self.expires_at
+                    .saturating_sub(WALL_ROUNDING.as_secs())
+                    .saturating_sub(whole_limit),
+            ),
             ..CallOptions::default()
         })
+    }
+
+    /// Whether the lease has ended, on either clock, as of now. A call that returns after that
+    /// has a result that cannot be trusted: another run may have planned without seeing it. The
+    /// lock is then counted as lost, so nothing more is sent or saved.
+    fn lease_ended(&mut self) -> bool {
+        let now = self.client.clock_now();
+        if now >= self.deadline(now) {
+            self.lock_lost = true;
+        }
+        self.lock_lost
     }
 
     /// A call came back with `SendError::TooLate`: say what that means. The sender refuses an
@@ -2061,15 +2132,31 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return Sent::Failed(error.to_string(), None, Fate::NotSent);
         }
         // Every write is held to the lease down to the request: see `dispatch_by`.
-        let Some(held) = self.dispatch_by() else {
-            return Sent::Failed(LOCK_LOST.to_owned(), None, Fate::NotSent);
+        let held = match self.dispatch_by() {
+            Dispatch::Go(held) => held,
+            Dispatch::Lost => return Sent::Failed(LOCK_LOST.to_owned(), None, Fate::NotSent),
+            Dispatch::TooShort => {
+                return Sent::Failed(OUT_OF_TIME.to_owned(), None, Fate::NotSent);
+            }
         };
         match self.client.call(&call.op, &call.params, body, &held).await {
+            Ok(_) if self.lease_ended() => {
+                // It was dispatched in time and came back too late: what it says is not trusted,
+                // and what it did is not known.
+                Sent::Failed(LEASE_ENDED_IN_FLIGHT.to_owned(), None, Fate::Unknown)
+            }
             Ok(outcome) => {
                 // With `wait`, what the write returned is only a receipt: the ID and the identity
                 // are read from the response of the finished operation.
                 let outcome = match &call.wait {
                     Some(wait) => match self.wait_for(call, wait, outcome).await {
+                        Ok(_) if self.lease_ended() => {
+                            return Sent::Failed(
+                                LEASE_ENDED_IN_FLIGHT.to_owned(),
+                                None,
+                                Fate::Unknown,
+                            );
+                        }
                         Ok(finished) => finished,
                         Err(message) => return Sent::Failed(message, None, Fate::Unknown),
                     },
@@ -2224,8 +2311,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 return Err(OUT_OF_TIME.to_owned());
             }
             // A progress call is a request like the others: held to the lease.
-            let Some(held) = self.dispatch_by() else {
-                return Err(LOCK_LOST.to_owned());
+            let held = match self.dispatch_by() {
+                Dispatch::Go(held) => held,
+                Dispatch::Lost => return Err(LOCK_LOST.to_owned()),
+                Dispatch::TooShort => return Err(OUT_OF_TIME.to_owned()),
             };
             self.client.sleep(Duration::from_secs(delay)).await;
             waited += delay;

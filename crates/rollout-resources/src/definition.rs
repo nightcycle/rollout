@@ -106,9 +106,6 @@ pub struct ListDef {
 pub struct PageDef {
     pub param: String,
     pub next: String,
-    /// `last: empty`: this list gives a cursor on its last page too, so a page with no items is
-    /// the end, whatever cursor comes with it.
-    pub last_empty: bool,
 }
 
 /// A request parameter: a literal, or an expression the engine fills in.
@@ -940,26 +937,8 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
             let mut p = Obj::new(v, "list.page")?;
             let param = p.required_string("param")?;
             let next = p.required_pointer("next")?;
-            let last_loc = p.at("last");
-            let last_empty = match p.raw("last") {
-                None => false,
-                Some(Value::String(text)) if text == "empty" => true,
-                Some(other) => {
-                    return invalid(
-                        last_loc,
-                        format!(
-                            "expected `empty`, the only way a list's last page is told, found {}",
-                            describe(other)
-                        ),
-                    );
-                }
-            };
             p.finish()?;
-            Some(PageDef {
-                param,
-                next,
-                last_empty,
-            })
+            Some(PageDef { param, next })
         }
     };
     Ok(ListDef {

@@ -297,7 +297,11 @@ pub fn sent_values(definition: &Definition, plan: &ResourcePlan) -> Vec<(usize, 
                 } else if plan.desired.iter().any(|(n, _)| *n == name) {
                     Origin::Project
                 } else if plan.live.iter().any(|(n, _)| *n == name) {
-                    Origin::Roblox
+                    if plan.defaulted.contains(&name) {
+                        Origin::Default
+                    } else {
+                        Origin::Roblox
+                    }
                 } else {
                     Origin::Default
                 };

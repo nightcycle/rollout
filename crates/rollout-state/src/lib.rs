@@ -38,5 +38,7 @@ pub use format::{
 pub use lock::{acquire_lock, new_lock_owner, release_lock, renew_lock};
 pub use memory::MemoryStore;
 pub use mv::{MoveError, Moved, move_binding};
-pub use rollback::{RollbackError, RollbackOptions, RolledBack, restore, rollback};
+pub use rollback::{
+    RollbackError, RollbackOptions, RolledBack, restore, restore_shown, rollback, rollback_shown,
+};
 pub use store::{LockRecord, Revision, StateStore, StoreError, Versioned};
