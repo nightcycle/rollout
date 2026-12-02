@@ -407,6 +407,28 @@ The cursors of Roblox's list of secrets were then followed by hand, read-only (1
 
 **That rule was wrong for a list with something in it, and the live check caught it** (18:34, with a binary built from round 8, `0b449a4`). With no secrets the plan was clean. With one, the read-back failed again: `the page cursor ... came back twice`. The director had followed the cursors by hand only for the empty list, and had assumed the rest. Followed for seven pages with one secret (18:35), the list goes round: the first page has the secret and a cursor; the page at that cursor is empty and has another; the page at that one is the first page again. So the rule is now: a list ends when a page brings a cursor already seen and lists nothing that was not already listed; a row returned twice is listed once; a cursor already seen that comes with something new is still a loop. Each of the three new tests was run on round 8's code first and seen to fail, the first with the live error.
 
+**The eighth reading** (19:17), of round 8 (`0b449a4`) with the pager of `69e5f8f`. Codex had reached its usage limit, so this reading was by a Claude Opus agent that had not seen the code before and was not told what anyone had concluded. It worked as Codex had: a copy of the commit, each earlier finding's repro adapted and run, and each fix removed in turn to see whether its test then fails (22 such runs).
+
+Of the seventh reading's five findings it judged four fixed (1, 2a, 4 and 5), one partly (3, the lists), and one not fixable by a client and now documented as a limit (2b, a request already sent when a lease ends). Both tests the seventh reading had shown to be too weak it judged adequate now. Every round 8 fix has a test that fails without it, except one: nothing fails when the wall-clock half of the dispatch margin is removed, though the behaviour is right.
+
+What it found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | A renewal of the lock that lands after the lease has ended is accepted, and the run goes on writing. Another run can read the lock as expired and plan in that gap, and its plan is then carried out stale. Needs two runs that overlap. Nothing holds a lock call to the lease, so a renewal can take minutes. |
+| 2 | The director's pager rule of `69e5f8f` ends a list when a cursor comes back with nothing new. If a server ignored the cursor and answered with the first page again, that would end the list after one page and call it whole. The end actually seen live always passes through an empty page; the rule should require one. |
+| 3 | Minor: a create that returns after the lease has ended discards the new item's ID, so whoever adopts it must find the ID themselves. |
+
+It also noted: `rollout import` writes state without taking the lock (its write is conditional, so it cannot overwrite a save it did not see, but it can make a running apply's next save fail); a run taking over an expired lock judges the expiry by its own clock, with no grace for a difference between two machines' clocks; and the documents do not say that the lease needs those clocks to agree.
+
+Its judgement, in its words where quoted:
+
+- **State in a data store, one job at a time: fit, on three conditions.** "With the built-in definitions I found no serialized-run path that sends an unasked-for or duplicate write, or leaves state wrong." The conditions: every writer for the environment, `rollout import` and the `state` commands included, shares the CI system's one concurrency group; finding 2 is fixed before a paged list is relied on to show that something is absent; and what is unverified live is remembered (the new pager beyond one page of secrets, and what Roblox answers when a secret that exists is created again).
+- **State in a data store, jobs that may overlap: not fit.** Finding 1 and the missing grace are defects in rollout. The rest is the limit of any lease held against a service that offers no fencing: a request already sent can land after another run has planned.
+- **Local state:** as the first, on one machine, one job at a time, with a state directory that persists between jobs. A CI runner that starts fresh loses local state, and the next run would create second copies.
+
+This is the first reading to judge the engine fit for unattended use in any arrangement. Its three findings and its notes are in round 9.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
