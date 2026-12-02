@@ -114,9 +114,11 @@ fn code_of(map: &Map<String, Value>) -> Option<String> {
     None
 }
 
-/// A message from the direct keys of one object, with a code from the same place.
+/// A message from the direct keys of one object, with a code from the same place. `title` is not
+/// one of them: in a problem body (RFC 7807) it is the status's generic name, such as
+/// "Forbidden", and the specific message is in `detail` or in `errors`. See [`title_message`].
 fn direct_message(map: &Map<String, Value>) -> Option<(String, Option<String>)> {
-    for key in ["message", "title", "detail", "errorMessage", "error"] {
+    for key in ["message", "detail", "errorMessage", "error"] {
         match get_ci(map, key) {
             Some(Value::String(s)) => {
                 if let Some(t) = text_of(&Value::String(s.clone())) {
@@ -134,10 +136,17 @@ fn direct_message(map: &Map<String, Value>) -> Option<(String, Option<String>)> 
     None
 }
 
+/// The `title` of one object, the last resort for its message.
+fn title_message(map: &Map<String, Value>) -> Option<(String, Option<String>)> {
+    get_ci(map, "title")
+        .and_then(text_of)
+        .map(|title| (title, code_of(map)))
+}
+
 fn entry_message(entry: &Value) -> Option<(String, Option<String>)> {
     match entry {
         Value::String(_) => text_of(entry).map(|m| (m, None)),
-        Value::Object(map) => direct_message(map),
+        Value::Object(map) => direct_message(map).or_else(|| title_message(map)),
         _ => None,
     }
 }
@@ -146,9 +155,17 @@ fn json_message(value: &Value) -> Option<(String, Option<String>)> {
     match value {
         Value::String(_) => text_of(value).map(|m| (m, None)),
         Value::Object(map) => {
+            // A problem body may carry its code only in its `errors` entries.
+            let first_entry_code = || match get_ci(map, "errors") {
+                Some(Value::Array(entries)) => entries.iter().find_map(|entry| match entry {
+                    Value::Object(inner) => code_of(inner),
+                    _ => None,
+                }),
+                _ => None,
+            };
             let top_code = code_of(map);
             if let Some((m, code)) = direct_message(map) {
-                return Some((m, code.or(top_code)));
+                return Some((m, code.or(top_code).or_else(first_entry_code)));
             }
             if let Some(Value::Array(entries)) = get_ci(map, "errors") {
                 for entry in entries {
@@ -157,7 +174,7 @@ fn json_message(value: &Value) -> Option<(String, Option<String>)> {
                     }
                 }
             }
-            None
+            title_message(map).map(|(m, code)| (m, code.or(top_code)))
         }
         Value::Array(entries) => entries.iter().find_map(entry_message),
         _ => None,
@@ -258,6 +275,28 @@ mod tests {
                 .as_deref(),
             Some("X1")
         );
+    }
+
+    /// A problem body in the shape of RFC 7807, as Roblox's ads API answers: `title` is the
+    /// status's generic name, and `detail` and the entries of `errors` say what is wrong. Seen
+    /// live on 2026-12-01: `{"title":"Forbidden","status":403,"detail":"No ad account is
+    /// associated with this user.","errors":[{"code":"PERMISSION_DENIED","message":"No ad
+    /// account is associated with this user.","reason":"BILLING_ACCOUNT_REQUIRED"}]}` was
+    /// reported as "Forbidden".
+    #[test]
+    fn a_generic_title_gives_way_to_the_detail_and_to_the_errors() {
+        let live = r#"{"title":"Forbidden","status":403,"detail":"No ad account is associated with this user.","errors":[{"code":"PERMISSION_DENIED","message":"No ad account is associated with this user.","reason":"BILLING_ACCOUNT_REQUIRED"}]}"#;
+        let i = info(Some("application/problem+json"), live);
+        assert_eq!(i.message, "No ad account is associated with this user.");
+        assert_eq!(i.code.as_deref(), Some("PERMISSION_DENIED"));
+        // Without a detail, the first entry of `errors` with a message is the message.
+        let i = info(
+            None,
+            r#"{"title":"Bad Request","errors":[{"code":"X","message":"name is too long"}]}"#,
+        );
+        assert_eq!(i.message, "name is too long");
+        // A title alone is still the message.
+        assert_eq!(info(None, r#"{"title":"Forbidden"}"#).message, "Forbidden");
     }
 
     #[test]
