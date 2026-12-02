@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 10, the ninth review's findings: `import` checks under the lock that state has not moved before it writes anything; a late renewal says what was sent; a pending create makes `apply` fail so CI notices. Briefed; starts when the definitions work lands, since both touch the binary's tests | Claude Sonnet | M5 | queued |
+| Round 10, the ninth review's findings: `import` checks under the lock that state has not moved before it writes anything; a late renewal says what was sent; a pending create makes `apply` fail so CI notices. Each test seen to fail first | Claude Sonnet | M5 | 21:24 |
 
 ## Next
 
