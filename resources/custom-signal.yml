@@ -73,6 +73,7 @@ properties:
     read: item:/weight
     read-only: "A signal's weight is set under its scoring configuration, in `customSignalWeights`, by the signal's name: Roblox ignores the weight in the signal's own calls."
   description:
+    verified: verified
     type: string
     read: item:/description
     write: [create:/signalConfiguration/description, main:/signalConfiguration/description]

@@ -771,6 +771,20 @@ With binaries built from `4516833` and then `c007be6`, against the sandbox, one 
 
 The other types' configurations of a signal come back as `null`, and its description as `""`. So a place's configuration round-trips, and a signal's create and delete do; a signal's weight belongs to the configuration, and its update must carry the configuration's ID. Both are being put right (the definitions and one small format extension), and the signal's create, update and weight will be run again. The player attribute and the scoring configuration are still on the sandbox, for that run.
 
+### Custom signals again, on 2026-12-02
+
+With a binary built from `44b7843`, after the weight was given back to the configuration and the signal's update made to carry the configuration's ID. Same project, same sandbox, the player attribute and scoring configuration left by the first run.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| S1 | 13:44 | `customSignals.skill`, a player-numerical signal with no weight: the signal's create | Made and every field confirmed; listed at weight 0. No changes after. |
+| S2 | 13:44 | `customSignalWeights: {skill: 1}` under the configuration: the configuration's update, the whole configuration sent | Written and confirmed: the signal then read weight 1. No changes after. |
+| S3 | 13:44 | `description: Rank` on the signal: the signal's update, with `scoringConfigurationId` in its body and no weight | Written and confirmed; the next plan had no changes, so the signal's update left the weight at 1. |
+| S4 | 13:45 | The signal and its weight taken out of the project: the configuration's update with `customSignalWeights: {}`, then the signal's delete | The update was taken, but the weight it left out stayed 1 (`unconfirmed: written, but the live value did not change`): **Roblox keeps the weight of a signal the map leaves out.** The delete then removed the signal, and with it its entry; no changes after. |
+| S5 | 13:45 | The scoring configuration and the player attribute taken out | Both removed; an import after it found no attribute, configuration or signal, as before the first run. |
+
+So `scoringConfiguration.customSignalWeights` and `customSignal.description` are `verified` too (68 properties in all), and the weights' doubt now says what S4 showed: to take a weight away, set it to 0. Not tried: an entry for a signal that does not exist yet, a change of a signal's type, the other types' fields, and assigning a place a second configuration over a first.
+
 ## Tests
 
 ### Unit tests

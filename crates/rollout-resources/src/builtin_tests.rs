@@ -275,8 +275,11 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 "playerNumerical.comparison",
                 "playerNumerical.maxRelevantDifference",
                 "playerNumerical.constant",
+                "description",
             ],
         ),
+        // The configuration's own write of a custom weight, and its removal, ran live on 2026-12-02.
+        ("scoringConfiguration", vec!["customSignalWeights"]),
     ];
     let expected: BTreeSet<_> = expected
         .into_iter()
@@ -297,7 +300,7 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 .map(move |(name, _)| format!("{}.{name}", definition.kind))
         })
         .collect();
-    assert_eq!(expected.len(), 66);
+    assert_eq!(expected.len(), 68);
     assert_eq!(actual, expected);
 }
 

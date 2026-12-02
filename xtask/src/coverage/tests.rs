@@ -491,7 +491,7 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
     assert!(block.contains(
-        "32 kinds, 263 properties: 173 documented, 24 probed, 66 verified, 19 in doubt."
+        "32 kinds, 263 properties: 171 documented, 24 probed, 68 verified, 19 in doubt."
     ));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
@@ -543,12 +543,13 @@ fn a_signals_weight_is_reported_and_the_configurations_custom_weights_are_writte
     };
     // Seen live on 2026-12-02: Roblox ignores a weight sent to a signal's own calls and takes it from
     // the configuration's update. So the configuration's custom weights are the written, imported
-    // and compared value (not yet written by rollout itself, so `documented`, and in doubt), and the
-    // signal's weight is read and shown, never imported as a setting and never written.
+    // and compared value (written by rollout itself live, so `verified`, and in doubt about an entry for
+    // a signal not made yet), and the signal's weight is read and shown, never imported as a setting
+    // and never written.
     let configurations = table("scoringConfigurations");
     assert!(
         configurations
-            .contains("| `customSignalWeights` | json | ✅ | ✅ | ✅ | documented, in doubt |"),
+            .contains("| `customSignalWeights` | json | ✅ | ✅ | ✅ | verified, in doubt |"),
         "{configurations}"
     );
     let signals = table("customSignals");
@@ -556,7 +557,7 @@ fn a_signals_weight_is_reported_and_the_configurations_custom_weights_are_writte
         "| `scoringConfiguration` | string | ✅ | ✅ | ✅ (at creation) | verified |",
         "| `type` | enum | ✅ | ✅ | ✅ | verified, in doubt |",
         "| `weight` | number | ❌ | ✅ | ❌ | documented |",
-        "| `description` | string | ✅ | ✅ | ✅ | documented |",
+        "| `description` | string | ✅ | ✅ | ✅ | verified |",
         "| `playerNumerical.playerAttribute` | string | ✅ | ✅ | ✅ | verified |",
         "| `playerNumerical.aggregation` | enum | ✅ | ✅ | ✅ | verified |",
         "| `playerNumerical.comparison` | enum | ✅ | ✅ | ✅ | verified |",

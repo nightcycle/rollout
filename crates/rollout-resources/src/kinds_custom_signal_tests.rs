@@ -242,7 +242,7 @@ fn the_properties_are_the_configuration_the_type_the_weight_and_the_configuratio
     // Seen live on 2026-12-02, on a player-numerical signal: its configuration, its type and the
     // five fields of that type's configuration were made and read back as they were written.
     // Nothing else of a signal has been written: its description and the other types' fields.
-    const VERIFIED: [&str; 7] = [
+    const VERIFIED: [&str; 8] = [
         "scoringConfiguration",
         "type",
         "playerNumerical.playerAttribute",
@@ -250,6 +250,7 @@ fn the_properties_are_the_configuration_the_type_the_weight_and_the_configuratio
         "playerNumerical.comparison",
         "playerNumerical.maxRelevantDifference",
         "playerNumerical.constant",
+        "description",
     ];
     for (name, property) in &definition.properties {
         let expected = if VERIFIED.contains(&name.as_str()) {

@@ -846,12 +846,15 @@ fn a_signals_weight_is_the_configurations_to_write_through_its_update() {
     assert_eq!(weights.write_targets(), ["main"]);
     assert_eq!(weights.default, Some(json!({})));
     assert_eq!(weights.each.as_deref(), Some("/weight"));
-    assert_eq!(weights.verified, Verified::Documented);
-    // The write was taken by hand, not by rollout, and three things about it were not tried.
+    // rollout's own write ran live on 2026-12-02 (a weight set, then a map that left the signal out),
+    // and one thing about it was not tried.
+    assert_eq!(weights.verified, Verified::Verified);
     let doubt = weights.doubt.as_deref().unwrap();
     assert!(doubt.contains("2026-12-02"), "{doubt}");
-    assert!(doubt.contains("rollout's own write"), "{doubt}");
-    assert!(doubt.contains("leaves out"), "{doubt}");
+    assert!(
+        doubt.contains("leaves out keeps the weight it had"),
+        "{doubt}"
+    );
     assert!(doubt.contains("does not exist yet"), "{doubt}");
     // The update sends the project's map, as one value, beside the configuration's ID.
     let (calls, left) = plan_update(
