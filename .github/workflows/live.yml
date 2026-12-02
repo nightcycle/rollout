@@ -30,7 +30,11 @@ jobs:
           ROLLOUT_TEST_UNIVERSE_ID: ${{ secrets.ROLLOUT_TEST_UNIVERSE_ID }}
         run: |
           set -euo pipefail
-          if [[ -n "$ROLLOUT_API_KEY" && -n "$ROBLOSECURITY" && -n "$ROLLOUT_TEST_UNIVERSE_ID" ]]; then
+          # The cookie is optional. Without it the kinds and properties that need one are reported
+          # as unavailable, which is not a mismatch. Roblox ties a cookie to the region it was
+          # made in and may end the session when it is used from elsewhere, so a maintainer may
+          # prefer not to give this job one.
+          if [[ -n "$ROLLOUT_API_KEY" && -n "$ROLLOUT_TEST_UNIVERSE_ID" ]]; then
             printf 'enabled=true\n' >> "$GITHUB_OUTPUT"
           else
             printf 'enabled=false\n' >> "$GITHUB_OUTPUT"
@@ -79,6 +83,35 @@ jobs:
               exit 1
             fi
           fi
+
+      # The report names the experience, and Roblox's error messages can carry IDs. An artifact and
+      # an issue on a public repository are public, and neither is covered by the masking of
+      # secrets in logs, so IDs are taken out before anything is published.
+      - name: Take IDs out of the report
+        if: always() && steps.secrets.outputs.enabled == 'true'
+        shell: bash
+        env:
+          ROLLOUT_TEST_UNIVERSE_ID: ${{ secrets.ROLLOUT_TEST_UNIVERSE_ID }}
+        run: |
+          set -euo pipefail
+          uuid='[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+          if [[ -s "$RUNNER_TEMP/live-check.json" ]]; then
+            jq --arg universe "$ROLLOUT_TEST_UNIVERSE_ID" --arg uuid "$uuid" \
+              'def scrub: gsub($universe; "<universe>") | gsub($uuid; "<uuid>") | gsub("[0-9]{6,}"; "<id>"); walk(if type == "string" then scrub elif type == "object" then with_entries(.key |= scrub) else . end)' \
+              "$RUNNER_TEMP/live-check.json" > "$RUNNER_TEMP/live-check.scrubbed.json"
+            mv "$RUNNER_TEMP/live-check.scrubbed.json" "$RUNNER_TEMP/live-check.json"
+          fi
+          if [[ -s "$RUNNER_TEMP/live-check.txt" ]]; then
+            sed -E -i "s/${ROLLOUT_TEST_UNIVERSE_ID}/<universe>/g; s/${uuid}/<uuid>/g; s/[0-9]{6,}/<id>/g" "$RUNNER_TEMP/live-check.txt"
+          fi
+          # Nothing that is about to be published may still name the experience.
+          for file in "$RUNNER_TEMP/live-check.json" "$RUNNER_TEMP/live-check.txt"; do
+            if [[ -e "$file" ]] && grep -q -F "$ROLLOUT_TEST_UNIVERSE_ID" "$file"; then
+              rm -f "$file"
+              echo "::error::the report still named the experience after scrubbing; it was deleted and not published"
+              exit 1
+            fi
+          done
 
       - name: Upload live check report
         if: always() && steps.secrets.outputs.enabled == 'true'
