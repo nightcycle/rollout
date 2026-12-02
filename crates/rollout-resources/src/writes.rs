@@ -213,12 +213,14 @@ const PLAIN: Expressions = Expressions {
     response: false,
     read: false,
     idempotency: false,
+    property: false,
 };
-/// The calls a definition writes with: `$read` too.
+/// The calls a definition writes with: `$read` too, and `$property.<name>` in their `params`.
 const WRITE: Expressions = Expressions {
     response: false,
     read: true,
     idempotency: false,
+    property: true,
 };
 /// The `fixed` fields of a write call: `$read`, and `$idempotency`, which the contract check
 /// allows in a create's alone, so that it can say where one is not allowed.
@@ -226,12 +228,14 @@ const WRITE_FIXED: Expressions = Expressions {
     response: false,
     read: true,
     idempotency: true,
+    property: false,
 };
 /// A follow-up call: `$read` and `$response`.
 const THEN: Expressions = Expressions {
     response: true,
     read: true,
     idempotency: false,
+    property: false,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]

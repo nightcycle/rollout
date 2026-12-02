@@ -174,6 +174,8 @@ pub(super) fn write_targets(property: &PropertyDef) -> Vec<&str> {
                 .iter()
                 .map(|(_, write)| write.target.as_str()),
         )
+        // The create takes the property's value in one of its parameters.
+        .chain(property.in_create_params.then_some("create"))
         .collect()
 }
 

@@ -455,7 +455,9 @@ fn property_write_targets(property: &PropertyDef) -> Vec<&str> {
         .iter()
         .map(|w| w.target.as_str())
         .chain(property.write_when.iter().map(|(_, w)| w.target.as_str()))
-        .chain(property.flag_writes.iter().map(|(_, w)| w.target.as_str()));
+        .chain(property.flag_writes.iter().map(|(_, w)| w.target.as_str()))
+        // The create takes the property's value in one of its parameters.
+        .chain(property.in_create_params.then_some("create"));
     for target in all {
         if !targets.contains(&target) {
             targets.push(target);

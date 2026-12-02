@@ -50,11 +50,17 @@ mod lease_tests;
 #[cfg(test)]
 mod list_failed_tests;
 #[cfg(test)]
+mod list_group_tests;
+#[cfg(test)]
+mod localized_thumbnail_tests;
+#[cfg(test)]
 mod order_tests;
 #[cfg(test)]
 mod outcome_unknown_tests;
 #[cfg(test)]
 mod people_plugin_tests;
+#[cfg(test)]
+mod property_param_tests;
 #[cfg(test)]
 mod report_fields_tests;
 #[cfg(test)]

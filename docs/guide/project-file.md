@@ -125,7 +125,7 @@ Changing the setting does not move existing state. Run `rollout state push --env
 
 ## Sections and properties
 
-Each section holds one kind of resource. There are thirty built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip in the sandbox on 2026-12-01 as `verified`; the rest remain `documented` or `probed`.
+Each section holds one kind of resource. There are thirty-one built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip in the sandbox on 2026-12-01 as `verified`; the rest remain `documented` or `probed`.
 
 There are two shapes of section.
 
@@ -215,6 +215,27 @@ The translation's code must be a language the experience supports. The source la
 A config change overwrites a draft and then publishes it immediately. For an update, set all three writable values: `entries`, `conditionalRules.rules` and `conditionalRules.rulesOrder`. They are written together even when only one changes. If a companion is missing from the project or unreadable, apply skips the change so the overwrite cannot clear an unmanaged value. First publish, an entry change and its removal were seen live in the sandbox on 2026-12-01. Roblox returned null for no conditional rules; rollout treats that as empty rules and order.
 
 **Roblox refused the per-language upload, alt text, order and delete calls for thumbnails live on 2026-12-01,** and the documented upload with no language returned an ID the thumbnail list does not use. So rollout does not offer these writes: thumbnails are read and imported only. A label under `thumbnails` that is not bound is a skip that says `rollout cannot create a thumbnail`, not a create that would fail; setting `image` or `altText` is an error that says rollout cannot write the property; and removing a bound label forgets it and says Roblox still has the thumbnail. Roblox also refused the source-language upload for `experience.icon`, and no other documented call sets it, so the icon is read and imported only too. A project can put a write back with a patch file. Icons under `icons` and thumbnails for other languages were not tried. Whether Roblox's list order is the display order remains untested.
+
+## Thumbnails in other languages
+
+**Nothing in this section has been run against Roblox.** It needs the cookie to read the list of thumbnails, since no API key can; the writes take an API key with `legacy-universe:manage`, or the cookie.
+
+`localizedThumbnails` are the experience's thumbnails in every supported language except its source language, whose thumbnails are the read-only `thumbnails` above. Each has a `language`, an `image` and an `altText`; its moderation state is reported and never written.
+
+```yaml
+localizedThumbnails:
+  hero:
+    language: es
+    image: assets/hero-es.png
+    altText: Un puerto al amanecer
+```
+
+- **The label is your choice.** `rollout import` derives it from the alt text, and names a second thumbnail with the same text `hero2`. It writes each `language` and downloads each `image`. Nothing about the label says which language: read the `language` beside it.
+- **The language is set when a thumbnail is made.** It is in the path of every call about the thumbnail, and Roblox has no call that moves a thumbnail to another language, or changes its image, so changing either replaces the thumbnail: rollout uploads the new one, then deletes the old one from the language it has. Roblox's document does not say whether a deleted thumbnail can be recovered, and the plan says so under a removal. The language must be one the experience already supports (`languages`): the document lists error 53, Language is not supported for the game, and the plan says so too. A language and its thumbnails can be added in one apply, since languages are made first; to take a language away, remove its thumbnails and apply, then remove the language, since one apply would remove the language first and the delete would name a language that is no longer supported.
+- **The source language is refused.** Setting `language` to it is a skip with the reason, and nothing is sent: Roblox's list leaves its thumbnails out, rollout would never find the new one, and every run would create another. `thumbnails` has the source language's, which Roblox refused every write for (seen live on 2026-12-01).
+- **The alt text is a call of its own,** made after an upload for a new thumbnail. The document lists errors 19 (an empty or too long text) and 20 (a moderated one) for it and does not say what an empty text does, so a change is in doubt, as are the image and the language.
+- **The order is not managed.** Roblox orders each language's thumbnails with one call for each language, which a definition cannot say yet: a new thumbnail is shown where Roblox puts it. Order them in Creator Hub.
+- **Removing a label from the file deletes the thumbnail.** The language is read from Roblox for the call, and a thumbnail that is no longer listed is forgotten.
 
 ## Homepage thumbnails
 

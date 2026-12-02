@@ -116,6 +116,11 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     let currency = "Roblox's document says only a base price in USD can be set, and that a free product must still set the currency code to USD.";
     let significand = "Roblox's document says each product type supports only a fixed set of prices, lists them for a plugin alone ($0, then $4.99 to $249.99), and refers to a `productType` attribute that its schema does not have.";
     let exponent = "Roblox's document says the exponent must be -9, but its example of a free product uses an exponent of 0.";
+    // The three of a thumbnail in another language are from the document and from the one upload
+    // that was seen live (with no language); none of its own calls has been tried.
+    let language = "Roblox's document lists error 53, Language is not supported for the game, for each call that names a language, and does not say what makes a language supported, or that a thumbnail's ID is unique across languages, which the list needs to tell which language a thumbnail is in.";
+    let image = "Roblox's document says the upload answers with a mediaAssetId, which is what the list calls a thumbnail's ID, but not that they are the same ID, and the upload with no language was seen live to answer with an ID the list does not have.";
+    let alt = "Roblox's document lists errors 19 (New name is null or whitespaces or new name/description is too long) and 20 (New name or description is moderated) for this call, and does not say what an empty text does or how long the text may be.";
     let expected = [
         ("asset", "file", file),
         ("scoringConfiguration", "customSignalWeights", custom),
@@ -140,6 +145,9 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
             "basePrice.quantity.exponent",
             exponent,
         ),
+        ("localizedThumbnail", "language", language),
+        ("localizedThumbnail", "image", image),
+        ("localizedThumbnail", "altText", alt),
     ];
     for (kind, property, sentence) in expected {
         let definition = builtin_definition(kind).unwrap().unwrap();
@@ -177,7 +185,8 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     // empty, three that the document alone puts in doubt: an asset's creator experience and
     // its publication, and the group that hosts an event, and the five of an ad campaign, and five
     // more that the document alone puts in doubt: the thumbnails of a homepage personalization,
-    // and the publication and base price of a Creator Store product. A secret's domain has a
+    // and the publication and base price of a Creator Store product, and three more of a thumbnail
+    // in another language: its language, its image and its alt text. A secret's domain has a
     // caution instead: it is sent with the value.
     let count: usize = builtin()
         .unwrap()
@@ -185,5 +194,5 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    assert_eq!(count, 15);
+    assert_eq!(count, 18);
 }

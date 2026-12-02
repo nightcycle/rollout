@@ -1121,3 +1121,41 @@ fn a_list_of_text_says_that_a_whole_number_is_written_as_its_digits() {
         "{text}"
     );
 }
+
+#[test]
+fn a_property_the_list_filters_says_that_such_an_item_is_not_created() {
+    let source = LABELLED.replace(
+        "list: { op: GET apis/key, items: /items, id: /id }",
+        "list: { op: GET apis/key, items: /items, id: /id, except: { /count: 7 } }",
+    );
+    let text = section_text(&source);
+    // `count` reads the field the list tests; `name` does not.
+    assert!(text.contains(
+        "| `count` | integer |  | `0` | set at creation only; rollout does not create an item with a value the kind's list leaves out |\n"
+    ), "{text}");
+    assert!(
+        text.contains("| `name` | string |  | `\"\"` |  |\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_property_the_create_takes_in_a_parameter_is_written_and_in_the_example() {
+    // It has no `write`, and the project sets it: the create puts its value in the call's path.
+    let source = LABELLED
+        .replace(
+            "create: { op: GET apis/key, body: json, id: /id }",
+            "create: { op: GET apis/key, params: { code: $property.count }, body: json, id: /id }",
+        )
+        .replace(
+            "count: { type: integer, read: item:/count, write: create:/count, default: 0 }",
+            "count: { type: integer, read: item:/count }",
+        );
+    let text = section_text(&source);
+    assert!(text.contains("    count: 1\n"), "{text}");
+    assert!(
+        text.contains("| `count` | integer |  |  | set at creation only |\n"),
+        "{text}"
+    );
+    assert!(!text.contains("read-only"), "{text}");
+}

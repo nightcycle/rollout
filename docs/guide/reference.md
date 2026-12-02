@@ -1023,6 +1023,33 @@ creatorStoreProducts:
 | `seller.group` | string |  |  | read-only |
 | `restrictions` | json |  |  | read-only; a whole value: lists and maps are compared and written as one piece |
 
+## `localizedThumbnails`
+
+The experience's thumbnails in its other supported languages, each with its image and alt text.
+
+The label is your choice. `rollout import` derives a label from `item` at `/mediaAssetAltText`, in lower camel case.
+
+`rollout import` can discover items of this kind.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`DELETE gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/images/{imageId}`), then drops it from state. Roblox's document does not say whether a deleted thumbnail can be recovered.
+rollout does not manage the order of items.
+It needs the experience's source language.
+
+```yaml
+localizedThumbnails:
+  example:
+    language: "..."
+    image: "assets/example.png"
+    altText: "..."
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `language` | string |  |  | needs a cookie to read; set at creation only; changing it replaces the item; rollout does not create an item with a value the kind's list leaves out; in doubt: Roblox's document lists error 53, Language is not supported for the game, for each call that names a language, and does not say what makes a language supported, or that a thumbnail's ID is unique across languages, which the list needs to tell which language a thumbnail is in. |
+| `image` | file | `png` |  | needs a cookie to read; set at creation only; changing it replaces the item; in doubt: Roblox's document says the upload answers with a mediaAssetId, which is what the list calls a thumbnail's ID, but not that they are the same ID, and the upload with no language was seen live to answer with an ID the list does not have. |
+| `altText` | string |  | `""` | needs a cookie to read; in doubt: Roblox's document lists errors 19 (New name is null or whitespaces or new name/description is too long) and 20 (New name or description is moderated) for this call, and does not say what an empty text does or how long the text may be. |
+| `moderation` | enum | `approved`, `pendingReview`, `unavailable`, `rejected`, `error` |  | read-only; needs a cookie to read |
+
 ## Not in this page
 
 What has been proven live is in the [README coverage table](../../README.md#what-rollout-implements-today).

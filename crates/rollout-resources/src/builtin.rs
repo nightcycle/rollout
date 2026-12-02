@@ -3,7 +3,7 @@
 use crate::definition::{Definition, DefinitionError};
 
 /// Each built-in file as `(kind, text)`, in the order `builtin` returns them.
-const FILES: [(&str, &str); 30] = [
+const FILES: [(&str, &str); 31] = [
     (
         "experience",
         include_str!(concat!(
@@ -214,6 +214,15 @@ const FILES: [(&str, &str); 30] = [
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../resources/creator-store-product.yml"
+        )),
+    ),
+    // After the supported languages: a thumbnail can only be uploaded for a language the
+    // experience already supports.
+    (
+        "localizedThumbnail",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/localized-thumbnail.yml"
         )),
     ),
 ];

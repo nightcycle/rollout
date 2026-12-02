@@ -13,12 +13,14 @@ use rollout_client::{
 use rollout_http::{Clock, Transport};
 use rollout_lenient::{Presence, Reader, Warning, Warnings};
 use rollout_resources::{
-    Definition, Difference, FreshValue, Observed, ParamContext, PropertyKind, ReadRef, RemoveDef,
-    Sources, WaitCall, WriteBody, WriteCall, compare, create_carries_nothing, finish_then,
-    fresh_reads, goes_out_unsaved, listing_uses_context, missing_required, observe_property,
+    ContextValues, Definition, Difference, FreshValue, Observed, ParamContext, PropertyKind,
+    ReadRef, RemoveDef, Sources, WaitCall, WriteBody, WriteCall, compare, create_carries_nothing,
+    create_property_params, filters_the_project_sets, finish_then, fresh_reads, goes_out_unsaved,
+    item_property_params, listing_uses_context, missing_required, observe_property,
     observe_scheduled, plan_create, plan_order, plan_remove, plan_update_target,
-    reading_uses_context, reads_item, reported_failure, resolve_params, sealed_variable, sent_with,
-    sources_needed, then_reads, update_targets, writing_uses_context,
+    property_unavailable, property_value, reading_uses_context, reads_item, reported_failure,
+    resolve_params, sealed_variable, sent_with, sources_needed, then_reads, unlisted_values,
+    update_targets, writing_uses_context,
 };
 use rollout_state::{
     FileBinding, SeenLock, SendLimit, State, StateStore, StoreError, acquire_lock_over,
@@ -33,8 +35,8 @@ use crate::plan::{
     Skipped, name_list, plan_for_apply, scheduled_text,
 };
 use crate::reader::{
-    ContextCache, ContextRead, EngineError, ItemRead, LiveItem, ReadContext, list_items, list_read,
-    read_fresh, read_sources, unread_reason,
+    ContextCache, ContextRead, EngineError, ItemRead, LIST_LACKS_ITEM, LiveItem, ReadContext,
+    list_items, list_read, read_fresh, read_sources, unread_reason,
 };
 use crate::seal::{Sealing, not_set_reason, seal};
 
@@ -2129,18 +2131,63 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
         }
         work.values = desired.clone();
+        // What the create names in its parameters is the project's to set: a call cannot be made
+        // without it.
+        if let Some(missing) = create_property_params(definition)
+            .into_iter()
+            .find(|name| !desired.iter().any(|(n, _)| n == name))
+        {
+            skip(
+                result,
+                work,
+                RESOURCE_CREATE,
+                format!(
+                    "a {} cannot be created without it: Roblox's call takes it in a parameter; set {}.{missing}",
+                    definition.kind, rp.address
+                ),
+            );
+            return Ok(());
+        }
+        // A value the kind's list would leave out is never sent: the plan holds such a create, and
+        // this is the net under it ("A create the list would not show" in `docs/13`).
+        if filters_the_project_sets(definition, &desired) {
+            let held = match unlisted_values(definition, &desired, &ctx.values) {
+                Ok(found) => found
+                    .first()
+                    .map(|unlisted| unlisted.reason(&definition.kind, &rp.address)),
+                Err(reason) => Some(format!(
+                    "could not tell whether the list would show it: {reason}"
+                )),
+            };
+            if let Some(reason) = held {
+                skip(result, work, RESOURCE_CREATE, reason);
+                return Ok(());
+            }
+        }
         // An item named by the project has its ID before it exists: its label.
         let named_id = if definition.id_is_label() {
             rp.id.as_deref()
         } else {
             None
         };
+        // The values the create's parameters take from the project, beside the kind's context.
+        let mut call_context: ContextValues = ctx.values.clone();
+        call_context.extend(
+            create_property_params(definition)
+                .iter()
+                .filter_map(|name| {
+                    desired
+                        .iter()
+                        .find(|(n, _)| n == name)
+                        .map(|(n, value)| property_value(definition, n, value))
+                }),
+        );
         let context = ParamContext {
             id: named_id,
             experience_id: Some(self.input.universe),
             parent_id: parent_id(definition, self.input.universe),
             value: None,
-            context: &ctx.values,
+            context: &call_context,
             fresh: &[],
         };
         // A create with nothing to carry is not made: the item is addressed by its label, and
@@ -2571,12 +2618,35 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 }
             }
         }
+        // What a call names of the item with `$property.<name>`: for an item this run created, the
+        // project's value, which it was created with; for any other, what Roblox has now, read
+        // afresh ("A property's value in a parameter" in `docs/13`).
+        let mut named: Vec<String> = Vec::new();
+        for name in &targets {
+            for property in item_property_params(definition, name) {
+                if !named.contains(&property) {
+                    named.push(property);
+                }
+            }
+        }
+        let mut call_context: ContextValues = ctx.values.clone();
+        if work.created {
+            for name in &named {
+                call_context.push(match known.desired.iter().find(|(n, _)| n == name) {
+                    Some((n, value)) => property_value(definition, n, value),
+                    None => property_unavailable(name, "the project does not set it"),
+                });
+            }
+        } else {
+            let (values, _) = self.item_properties(definition, id, ctx, &named).await;
+            call_context.extend(values);
+        }
         let probe = ParamContext {
             id: Some(id),
             experience_id: Some(self.input.universe),
             parent_id: parent_id(definition, self.input.universe),
             value: None,
-            context: &ctx.values,
+            context: &call_context,
             fresh: &stand_ins,
         };
         // What each call carries, as far as the probe could tell: a call that is held before it is
@@ -2652,7 +2722,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 experience_id: Some(self.input.universe),
                 parent_id: parent_id(definition, self.input.universe),
                 value: None,
-                context: &ctx.values,
+                context: &call_context,
                 fresh: &fresh,
             };
             let to_send = match self.seal_values(definition, values, &context) {
@@ -2807,16 +2877,33 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         ctx: &ContextRead,
         names: &[&str],
     ) -> Sources {
+        self.read_again_showing(definition, id, ctx, names).await.0
+    }
+
+    /// As [`Applier::read_again`], and whether the kind's list, read in full, shows the item gone:
+    /// every row's ID could be read and none is the item's, filtered or not.
+    async fn read_again_showing(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        ctx: &ContextRead,
+        names: &[&str],
+    ) -> (Sources, bool) {
         let needed = sources_needed(definition, Some(names));
         let context = ReadContext {
             experience_id: self.input.universe,
             parent_id: parent_id(definition, self.input.universe),
         };
+        let mut gone = false;
         let item = if reads_item(definition, Some(names)) {
-            let listed = list_read(self.client, definition, &context, ctx, &mut self.warnings)
-                .await
-                .map_err(|e| e.to_string())
-                .map(|read| read.items);
+            let listed =
+                match list_read(self.client, definition, &context, ctx, &mut self.warnings).await {
+                    Ok(read) => {
+                        gone = read.shows_absent(id);
+                        Ok(read.items)
+                    }
+                    Err(error) => Err(error.to_string()),
+                };
             ItemRead::from_list(&listed, id)
         } else {
             ItemRead::NotNeeded
@@ -2837,7 +2924,43 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         )
         .await;
         item.note_failure(&mut sources);
-        sources
+        (sources, gone)
+    }
+
+    /// What a call on the item `id` names of it with `$property.<name>` ("A property's value in a
+    /// parameter" in `docs/13`): each property's value, as a parameter takes it, read from Roblox
+    /// afresh, or the reason there is none. The second value says the kind's list was read in full
+    /// and no row of it is the item.
+    async fn item_properties(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        ctx: &ContextRead,
+        names: &[String],
+    ) -> (ContextValues, bool) {
+        if names.is_empty() {
+            return (Vec::new(), false);
+        }
+        let wanted: Vec<&str> = names.iter().map(String::as_str).collect();
+        let (sources, gone) = self.read_again_showing(definition, id, ctx, &wanted).await;
+        let place = format!("{} {id}", definition.kind);
+        let mut out = Vec::with_capacity(names.len());
+        for name in names {
+            let Some(property) = definition.property(name) else {
+                out.push(property_unavailable(name, "the kind has no such property"));
+                continue;
+            };
+            out.push(
+                match observe_property(name, property, &sources, &place, &mut self.warnings) {
+                    Observed::Known(value) => property_value(definition, name, &value),
+                    Observed::Absent => property_unavailable(name, "Roblox has no value for it"),
+                    Observed::Unknown => {
+                        property_unavailable(name, &unread_reason(property, &sources))
+                    }
+                },
+            );
+        }
+        (out, gone)
     }
 
     /// Read what a call's `$read` values name, afresh, for the item `id`.
@@ -2913,6 +3036,31 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         work: &mut Work,
         still_bound: bool,
     ) {
+        // What the definition says a 404 means, for a kind whose removal is never "gone" (Roblox
+        // does not delete it).
+        let not_gone = match &definition.remove {
+            RemoveDef::Call(target) => target.not_found_is_not_gone.as_deref(),
+            _ => None,
+        };
+        // What the call names of the item with `$property.<name>`, as Roblox has it now.
+        let named = item_property_params(definition, "remove");
+        let (values, gone) = self.item_properties(definition, id, ctx, &named).await;
+        if gone && not_gone.is_none() {
+            // The call is addressed by what the item has, and Roblox's list does not have the item:
+            // it is gone, as a 404 to the call would say. Said aloud, in case the list was wrong.
+            self.deleted
+                .insert((definition.kind.clone(), id.to_owned()));
+            self.changed.insert(definition.kind.clone());
+            self.warnings.push(Warning {
+                context: result.address.clone(),
+                pointer: String::new(),
+                expected: "the resource to be there to remove".to_owned(),
+                found: format!("it was already gone ({LIST_LACKS_ITEM})"),
+            });
+            return;
+        }
+        let mut call_context: ContextValues = ctx.values.clone();
+        call_context.extend(values);
         let reads = fresh_reads(definition, "remove");
         let fresh = self.fresh(definition, id, ctx, &reads).await;
         let context = ParamContext {
@@ -2920,7 +3068,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             experience_id: Some(self.input.universe),
             parent_id: parent_id(definition, self.input.universe),
             value: None,
-            context: &ctx.values,
+            context: &call_context,
             fresh: &fresh,
         };
         let call = match plan_remove(definition, &context) {
@@ -2930,12 +3078,6 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 fail(result, work, message);
                 return;
             }
-        };
-        // What the definition says a 404 means, for a kind whose removal is never "gone" (Roblox
-        // does not delete it).
-        let not_gone = match &definition.remove {
-            RemoveDef::Call(target) => target.not_found_is_not_gone.as_deref(),
-            _ => None,
         };
         match self.send(&call).await {
             Sent::Made(..) => {
@@ -3814,6 +3956,21 @@ fn needs_context(definition: &Definition, rp: &ResourcePlan) -> bool {
             && definition.id_is_label()
             && definition.list.is_some()
             && listing_uses_context(definition))
+        // A call on an existing item that names a property of it reads the item from the list.
+        || (listing_uses_context(definition)
+            && match rp.action {
+                Action::Update => {
+                    !rp.changes.is_empty()
+                        && definition
+                            .update
+                            .iter()
+                            .any(|(name, _)| !item_property_params(definition, name).is_empty())
+                }
+                Action::Remove | Action::Replace => {
+                    !item_property_params(definition, "remove").is_empty()
+                }
+                Action::None | Action::Create => false,
+            })
 }
 
 /// A value as text for a message: a string by itself, anything else as JSON.

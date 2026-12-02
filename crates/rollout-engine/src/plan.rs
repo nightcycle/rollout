@@ -10,9 +10,10 @@ use rollout_http::{Clock, Transport};
 use rollout_lenient::Warnings;
 use rollout_resources::{
     ContextValues, Definition, Difference, Observed, ParamContext, PropertyDef, PropertyKind,
-    Sources, add_only_extra, compare, listing_uses_context, missing_required, normalize_desired,
-    observe_property, observe_scheduled, reading_uses_context, reads_item, sealed_variable,
-    sources_needed,
+    Sources, add_only_extra, compare, create_property_params, filters_the_project_sets,
+    listing_uses_context, missing_required, normalize_desired, observe_property, observe_scheduled,
+    property_value, reading_uses_context, reads_item, sealed_variable, sources_needed,
+    unlisted_values,
 };
 use rollout_state::{ResourceState, State, StateStore, StoreError};
 use serde_json::{Map, Value, json};
@@ -1068,12 +1069,9 @@ async fn plan_existing<T: Transport, C: Clock>(
                 if !unwritable.contains(&change.name) {
                     return true;
                 }
-                let create_only = definition.property(&change.name).is_some_and(|p| {
-                    p.write
-                        .iter()
-                        .chain(p.flag_writes.iter().map(|(_, r)| r))
-                        .any(|r| r.target == "create")
-                });
+                let create_only = definition
+                    .property(&change.name)
+                    .is_some_and(PropertyDef::written_to_create);
                 skipped.push(Skipped {
                     name: change.name.clone(),
                     reason: if create_only {
@@ -1220,9 +1218,9 @@ fn note_missing_credentials<T: Transport, C: Clock>(
     }
     for change in changes.iter_mut() {
         let made_by_create = creating
-            && definition
-                .property(&change.name)
-                .is_some_and(|p| p.write.iter().any(|r| r.target == "create"));
+            && definition.property(&change.name).is_some_and(|p| {
+                p.in_create_params || p.write.iter().any(|r| r.target == "create")
+            });
         if made_by_create {
             continue;
         }
@@ -1260,11 +1258,22 @@ fn missing_for_create<T: Transport, C: Clock>(
     input: &PlanInput<'_>,
     id: Option<&str>,
 ) -> Result<Vec<Skipped>, String> {
-    let stand_ins: Vec<(String, Result<String, String>)> = definition
+    let mut stand_ins: Vec<(String, Result<String, String>)> = definition
         .context
         .iter()
         .map(|(name, _)| (name.clone(), Ok("0".to_owned())))
         .collect();
+    // What the create takes from the project's own values, in its parameters.
+    stand_ins.extend(
+        create_property_params(definition)
+            .iter()
+            .filter_map(|name| {
+                desired
+                    .iter()
+                    .find(|(n, _)| n == name)
+                    .map(|(n, value)| property_value(definition, n, value))
+            }),
+    );
     let context = ParamContext {
         id: Some(id.unwrap_or("0")),
         experience_id: Some(input.universe),
@@ -1376,6 +1385,12 @@ fn plan_create<T: Transport, C: Clock>(
                 reason: cannot_create(definition, address),
             }],
         ));
+    }
+    // What the create names in its parameters (a language, in its path) is the project's to set: a
+    // call cannot be made without it.
+    let unnamed = unset_create_params(definition, address, desired);
+    if !unnamed.is_empty() {
+        return Ok(skipped_resource(definition, address, id, desired, unnamed));
     }
     // A sealed value is what the create carries that cannot be left out: a secret cannot be made
     // without it, and with no value to seal nothing is sent for the item at all.
@@ -1551,6 +1566,85 @@ impl Plan {
             .chain(self.unsettled.iter().map(|entry| entry.address.as_str()))
             .collect()
     }
+}
+
+/// The properties the create names in its parameters that the project does not set, each as a skip
+/// that says what to set ("A property's value in a parameter" in `docs/13`): the call cannot be
+/// made without them.
+fn unset_create_params(definition: &Definition, address: &str, desired: &Desired) -> Vec<Skipped> {
+    create_property_params(definition)
+        .into_iter()
+        .filter(|name| !desired.iter().any(|(n, _)| n == name))
+        .map(|name| Skipped {
+            reason: format!(
+                "a {} cannot be created without it: Roblox's call takes it in a parameter; set {address}.{name}",
+                definition.kind
+            ),
+            name,
+        })
+        .collect()
+}
+
+/// What a plan says of a create, or a replacement, of an item the kind's list would not show ("A
+/// create the list would not show" in `docs/13`): it is not made, and the skip says which value and
+/// which filter. A replacement keeps its old item. The context a filter needs is read only when the
+/// project sets a property that reads a field the list's `where` or `except` tests; one that cannot
+/// be read holds the create, with the reason, and nothing is guessed.
+async fn refuse_unlisted<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    mut plan: ResourcePlan,
+    (cache, input): (&mut ContextCache, &PlanInput<'_>),
+    warnings: &mut Warnings,
+) -> ResourcePlan {
+    // A replacement makes a new item from the project's values, so it needs what a create needs.
+    if plan.action == Action::Replace {
+        let unnamed = unset_create_params(definition, &plan.address, &plan.desired);
+        if !unnamed.is_empty() {
+            plan.action = Action::None;
+            plan.changes.clear();
+            plan.skipped.extend(unnamed);
+            return plan;
+        }
+    }
+    if !matches!(plan.action, Action::Create | Action::Replace)
+        || !filters_the_project_sets(definition, &plan.desired)
+    {
+        return plan;
+    }
+    let values = if listing_uses_context(definition) {
+        let context = ReadContext {
+            experience_id: input.universe,
+            parent_id: parent_id(definition, input),
+        };
+        cache
+            .get(client, definition, None, &context, warnings)
+            .await
+            .values
+            .clone()
+    } else {
+        Vec::new()
+    };
+    let skips: Vec<Skipped> = match unlisted_values(definition, &plan.desired, &values) {
+        Ok(found) => found
+            .iter()
+            .map(|unlisted| Skipped {
+                name: unlisted.property.clone(),
+                reason: unlisted.reason(&definition.kind, &plan.address),
+            })
+            .collect(),
+        Err(reason) => vec![Skipped {
+            name: CREATE_SKIP.to_owned(),
+            reason: format!("could not tell whether the list would show it: {reason}"),
+        }],
+    };
+    if skips.is_empty() {
+        return plan;
+    }
+    plan.action = Action::None;
+    plan.changes.clear();
+    plan.skipped.extend(skips);
+    plan
 }
 
 /// What a plan says of a create or a replacement whose address has a pending create: a previous
@@ -1917,24 +2011,42 @@ pub async fn plan_with<T: Transport, C: Clock>(
                 // A kind that names its items: the label is the ID and Roblox says whether the item
                 // exists, whatever state says (see `plan_named`).
                 _ if definition.id_is_label() => {
+                    let named = plan_named(
+                        client,
+                        definition,
+                        (label, address, desired),
+                        input,
+                        &mut cache,
+                        &mut warnings,
+                        &mut listed,
+                        &seals,
+                    )
+                    .await?;
                     resources.push(
-                        plan_named(
+                        refuse_unlisted(
                             client,
                             definition,
-                            (label, address, desired),
-                            input,
-                            &mut cache,
+                            named,
+                            (&mut cache, input),
                             &mut warnings,
-                            &mut listed,
-                            &seals,
                         )
-                        .await?,
+                        .await,
                     );
                 }
-                None => resources.push(hold_for_pending(
-                    input.state,
-                    plan_create(client, definition, address, desired, input, None, &seals)?,
-                )),
+                None => {
+                    let created =
+                        plan_create(client, definition, address, desired, input, None, &seals)?;
+                    resources.push(
+                        refuse_unlisted(
+                            client,
+                            definition,
+                            hold_for_pending(input.state, created),
+                            (&mut cache, input),
+                            &mut warnings,
+                        )
+                        .await,
+                    );
+                }
                 Some(bound) => {
                     let names: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
                     let item = if reads_item(definition, Some(&names)) {
@@ -1967,7 +2079,16 @@ pub async fn plan_with<T: Transport, C: Clock>(
                     )
                     .await?
                     .plan;
-                    resources.push(hold_for_pending(input.state, existing));
+                    resources.push(
+                        refuse_unlisted(
+                            client,
+                            definition,
+                            hold_for_pending(input.state, existing),
+                            (&mut cache, input),
+                            &mut warnings,
+                        )
+                        .await,
+                    );
                 }
             }
         }

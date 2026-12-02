@@ -101,6 +101,7 @@ fn operations_used_on_builtin_definitions() {
             "badge.icon (import)",
             "experience.icon (import)",
             "icon.image (import)",
+            "localizedThumbnail.image (import)",
             "pass.icon (import)",
             "place.file (import)",
             "product.icon (import)",

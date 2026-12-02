@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{
-    Definition, Money, ParamValue, PropertyKind, ReadRef, context_name, example_label_problem,
-    money_name_problems,
+    Definition, ListDef, Money, ParamValue, PropertyKind, ReadRef, context_name,
+    example_label_problem, money_name_problems,
 };
 use crate::required::{request_schema, unwritten_required};
 use crate::writes::{
@@ -20,8 +20,8 @@ pub struct ContractProblem {
     /// `unknown-operation`, `unknown-parameter`, `unknown-pointer`, `unknown-source`,
     /// `bad-expression`, `duplicate-enum-value`, `flag-not-boolean`, `unknown-target`,
     /// `unknown-write-pointer`, `bad-raw-target`, `bad-write`, `bad-context`,
-    /// `unknown-context`, `bad-label`, `bad-order`, `bad-wait`, `bad-id`, `bad-then`, `bad-read` or
-    /// `missing-required`.
+    /// `unknown-context`, `unknown-property`, `bad-label`, `bad-list`, `bad-order`, `bad-wait`,
+    /// `bad-id`, `bad-then`, `bad-read` or `missing-required`.
     pub kind: String,
     /// Where in the definition, such as `properties.icon.import[1].op`.
     pub location: String,
@@ -40,6 +40,19 @@ struct OpInfo {
     fields: BTreeMap<String, String>,
     /// The same for the request body of the transport that takes an API key, else the first.
     request: BTreeMap<String, String>,
+}
+
+/// The path of an item of the list in the response's field paths: the groups, when the list has
+/// them, then the items.
+fn item_prefix(list: &ListDef) -> String {
+    match &list.groups {
+        Some(groups) => format!(
+            "{}/[]{}/[]",
+            normalize_pointer(groups),
+            normalize_pointer(&list.items)
+        ),
+        None => format!("{}/[]", normalize_pointer(&list.items)),
+    }
 }
 
 fn param_key(name: &str) -> String {
@@ -189,6 +202,43 @@ pub fn validate(definition: &Definition, spec: &Spec) -> Vec<ContractProblem> {
 }
 
 impl Checker<'_> {
+    /// Make what an item keeps of its group a field of the item, in the list operation's response
+    /// fields: each kept name takes the type, and the fields below it, of the group field it keeps,
+    /// so that every pointer into an item is checked as it always was. A kept name the item has
+    /// already hides that field, and is a problem.
+    fn add_kept_members(&mut self, list: &ListDef, group_prefix: &str) {
+        let item = item_prefix(list);
+        let mut clashes = Vec::new();
+        if let Some(Some(info)) = self.infos.get_mut(&list.op) {
+            for (name, pointer) in &list.keep {
+                let to = format!("{item}/{}", name.to_lowercase());
+                if info.fields.contains_key(&to) {
+                    clashes.push(name.clone());
+                    continue;
+                }
+                let from = format!("{group_prefix}{}", normalize_pointer(pointer));
+                let below = format!("{from}/");
+                let copies: Vec<(String, String)> = info
+                    .fields
+                    .iter()
+                    .filter(|(key, _)| **key == from || key.starts_with(&below))
+                    .map(|(key, kind)| (format!("{to}{}", &key[from.len()..]), kind.clone()))
+                    .collect();
+                info.fields.extend(copies);
+            }
+        }
+        for name in clashes {
+            self.problem(
+                "bad-list",
+                &format!("list.keep.{name}"),
+                format!(
+                    "the item already has a field `{name}` in the response of `{}`, and a kept member of that name would hide it",
+                    list.op
+                ),
+            );
+        }
+    }
+
     fn problem(&mut self, kind: &str, location: &str, message: String) {
         self.problems.push(ContractProblem {
             kind: kind.to_owned(),
@@ -207,8 +257,21 @@ impl Checker<'_> {
         if let Some(list) = &definition.list {
             self.check_op(&list.op, "list");
             self.check_params(&list.op, &list.params, "list", false);
-            let prefix = format!("{}/[]", normalize_pointer(&list.items));
-            self.check_pointer(&list.op, "", &list.items, "list.items", false);
+            let prefix = item_prefix(list);
+            match &list.groups {
+                None => self.check_pointer(&list.op, "", &list.items, "list.items", false),
+                Some(groups) => {
+                    // The items are inside a group, and what an item keeps is a field of the group.
+                    let group_prefix = format!("{}/[]", normalize_pointer(groups));
+                    self.check_pointer(&list.op, "", groups, "list.groups", false);
+                    self.check_pointer(&list.op, &group_prefix, &list.items, "list.items", false);
+                    for (name, pointer) in &list.keep {
+                        let here = format!("list.keep.{name}");
+                        self.check_pointer(&list.op, &group_prefix, pointer, &here, false);
+                    }
+                    self.add_kept_members(list, &group_prefix);
+                }
+            }
             self.check_pointer(&list.op, &prefix, &list.id, "list.id", false);
             if let Some(page) = &list.page {
                 self.check_param_name(&list.op, &page.param, "list.page.param");
@@ -662,11 +725,12 @@ impl Checker<'_> {
                 "`recreate` replaces the item by creating a new one, and the definition has no `create`"
                     .to_owned(),
             );
-        } else if !writes_to(property, "create") {
+        } else if !property.written_to_create() {
             self.problem(
                 "bad-write",
                 &loc,
-                "`recreate` needs the property to be written to `create`".to_owned(),
+                "`recreate` needs the property to be written to `create`, or named in a parameter of it with `$property.<name>`"
+                    .to_owned(),
             );
         }
     }
@@ -1594,6 +1658,7 @@ impl Checker<'_> {
             self.check_param_name(op, name, &here);
             match value {
                 ParamValue::Context(name) => self.check_context_name(name, &here),
+                ParamValue::Property(property) => self.check_property_param(property, location, &here),
                 ParamValue::Read(reference) => self.check_read(reference, &here, location),
                 ParamValue::Response(pointer) => {
                     if let Some(response_op) = response_op {
@@ -1616,15 +1681,95 @@ impl Checker<'_> {
         }
     }
 
+    /// `$property.<name>` in a call's parameters ("A property's value in a parameter" in `docs/13`):
+    /// the kind has the property, and its value is text a parameter can take. In a create it is the
+    /// value the project sets, so the property is one the project can set and has no default to
+    /// stand in for it. In a call on an existing item it is the value the item has, so the property
+    /// is read, and no call changes it.
+    fn check_property_param(&mut self, name: &str, location: &str, here: &str) {
+        let definition = self.definition;
+        let Some(property) = definition.property(name) else {
+            self.problem(
+                "unknown-property",
+                here,
+                format!("there is no property `{name}`"),
+            );
+            return;
+        };
+        let is_create = location == "create";
+        if !is_create && location != "remove" && !location.starts_with("update.") {
+            self.problem(
+                "bad-expression",
+                here,
+                "`$property.<name>` is only allowed in the `params` of `create`, an update target and `remove`"
+                    .to_owned(),
+            );
+            return;
+        }
+        let kind = match property.kind {
+            PropertyKind::Json => "json",
+            PropertyKind::File { .. } => "file",
+            PropertyKind::Flags { .. } => "flags",
+            PropertyKind::Sealed { .. } => "sealed",
+            _ => "",
+        };
+        if !kind.is_empty() {
+            self.problem(
+                "bad-expression",
+                here,
+                format!(
+                    "`{name}` is a {kind} property, and a parameter takes text: name a string, a number, a boolean, a time or an enum"
+                ),
+            );
+            return;
+        }
+        if is_create {
+            if property.read_only {
+                self.problem(
+                    "bad-expression",
+                    here,
+                    format!(
+                        "`{name}` is read-only, so the project cannot set it, and a create is given the value the project sets"
+                    ),
+                );
+            } else if property.default.is_some() {
+                self.problem(
+                    "bad-expression",
+                    here,
+                    format!(
+                        "`{name}` has a default, which the create's parameter cannot stand on: the project must set it"
+                    ),
+                );
+            }
+        } else if property.read.is_empty() {
+            self.problem(
+                "bad-expression",
+                here,
+                format!(
+                    "`{name}` has no `read`, so the value the item has is not known for this call"
+                ),
+            );
+        } else if let Some(target) = property
+            .write_targets()
+            .into_iter()
+            .find(|target| *target != "create")
+        {
+            self.problem(
+                "bad-expression",
+                here,
+                format!(
+                    "`{name}` is written by `{target}`, so this call could not tell the value the item has from the one the project asks for: name a property that only `create` writes"
+                ),
+            );
+        }
+    }
+
     /// Where a read reference points: the operation, the path prefix, or a problem.
     fn target(&mut self, reference: &ReadRef, location: &str) -> Option<(String, String)> {
         let definition = self.definition;
         if reference.source == "item" {
             match &definition.list {
-                Some(list) => Some((
-                    list.op.clone(),
-                    format!("{}/[]", normalize_pointer(&list.items)),
-                )),
+                Some(list) => Some((list.op.clone(), item_prefix(list))),
                 None => {
                     self.problem(
                         "unknown-source",
@@ -1774,10 +1919,7 @@ impl Checker<'_> {
     fn target_quiet(&self, reference: &ReadRef) -> Option<(String, String)> {
         if reference.source == "item" {
             let list = self.definition.list.as_ref()?;
-            Some((
-                list.op.clone(),
-                format!("{}/[]", normalize_pointer(&list.items)),
-            ))
+            Some((list.op.clone(), item_prefix(list)))
         } else {
             let source = self.definition.source(&reference.source)?;
             Some((source.op.clone(), String::new()))

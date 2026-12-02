@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-30 kinds, 238 properties: 159 documented, 24 probed, 55 verified, 15 in doubt.
+31 kinds, 242 properties: 163 documented, 24 probed, 55 verified, 18 in doubt.
 
 #### `experience`
 
@@ -493,6 +493,17 @@ Can be updated. rollout cannot list this kind. rollout cannot create one. Removi
 | `seller.group` | string | ❌ | ✅ | ❌ | documented |
 | `restrictions` | json | ❌ | ✅ | ❌ | documented |
 
+#### `localizedThumbnails`
+
+Can be listed, created and updated. Removing one calls Roblox, then drops it from state.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `language` | string | 🍪 | 🍪 | ✅ (at creation) | documented, in doubt |
+| `image` | file | ✅ | 🍪 | ✅ (at creation) | documented, in doubt |
+| `altText` | string | 🍪 | 🍪 | ✅ | documented, in doubt |
+| `moderation` | enum | ❌ | 🍪 | ❌ | documented |
+
 **Write-only.** `secrets.value` is sealed: Roblox never returns the value, so it is never read, compared or imported. It is encrypted with the experience's public key and sent when the item is created, and afterwards only when `--rewrite` names it.
 
 **In doubt.**
@@ -512,6 +523,9 @@ Can be updated. rollout cannot list this kind. rollout cannot create one. Removi
 - `creatorStoreProducts.basePrice.currencyCode`: Roblox's document says only a base price in USD can be set, and that a free product must still set the currency code to USD.
 - `creatorStoreProducts.basePrice.quantity.significand`: Roblox's document says each product type supports only a fixed set of prices, lists them for a plugin alone ($0, then $4.99 to $249.99), and refers to a `productType` attribute that its schema does not have.
 - `creatorStoreProducts.basePrice.quantity.exponent`: Roblox's document says the exponent must be -9, but its example of a free product uses an exponent of 0.
+- `localizedThumbnails.language`: Roblox's document lists error 53, Language is not supported for the game, for each call that names a language, and does not say what makes a language supported, or that a thumbnail's ID is unique across languages, which the list needs to tell which language a thumbnail is in.
+- `localizedThumbnails.image`: Roblox's document says the upload answers with a mediaAssetId, which is what the list calls a thumbnail's ID, but not that they are the same ID, and the upload with no language was seen live to answer with an ID the list does not have.
+- `localizedThumbnails.altText`: Roblox's document lists errors 19 (New name is null or whitespaces or new name/description is too long) and 20 (New name or description is moderated) for this call, and does not say what an empty text does or how long the text may be.
 
 <!-- coverage:end -->
 

@@ -53,6 +53,10 @@ pub fn resolve_params(
                 .cloned()
                 .ok_or_else(|| format!("$value has no value (parameter `{name}`)"))?,
             ParamValue::Context(wanted) => Value::String(context_text(context.context, wanted)?),
+            ParamValue::Property(wanted) => Value::String(
+                property_text(context.context, wanted)
+                    .map_err(|e| format!("{e} (parameter `{name}`)"))?,
+            ),
             ParamValue::Read(reference) => fresh_value(context.fresh, reference)
                 .map_err(|e| format!("{e} (parameter `{name}`)"))?,
             ParamValue::Response(pointer) => {
@@ -105,6 +109,92 @@ pub(crate) fn context_text(
 
 fn unreadable(name: &str, reason: &str) -> String {
     format!("context value `{name}` could not be read: {reason}")
+}
+
+/// The name under which `ParamContext::context` holds the value `$property.<name>` takes. A context
+/// value's name has no dot, so none can be mistaken for it.
+fn property_key(name: &str) -> String {
+    format!("property.{name}")
+}
+
+/// The text `$property.<name>` stands for, or why there is none.
+fn property_text(
+    context: &[(String, Result<String, String>)],
+    name: &str,
+) -> Result<String, String> {
+    match context.iter().find(|(n, _)| *n == property_key(name)) {
+        Some((_, Ok(text))) => Ok(text.clone()),
+        Some((_, Err(reason))) => Err(format!("`$property.{name}` is not available: {reason}")),
+        None => Err(format!("`$property.{name}` has no value")),
+    }
+}
+
+/// The entry of `ParamContext::context` that gives `$property.<name>` the value of the property
+/// `name` of `definition`: `value` as a parameter takes it, as text (an enum's value is the way the
+/// API spells it), or the reason a parameter cannot take it ("A property's value in a parameter" in
+/// `docs/13`). A call on a new item is given the project's value, and a call on an existing one
+/// the value the item has.
+pub fn property_value(
+    definition: &Definition,
+    name: &str,
+    value: &Value,
+) -> (String, Result<String, String>) {
+    let text = match (definition.property(name), value) {
+        (None, _) => Err(format!("the kind has no property `{name}`")),
+        (Some(_), Value::Null) => Err("it has no value".to_owned()),
+        (Some(property), value) => match crate::plan::wire_value(property, value) {
+            Value::String(text) => Ok(text),
+            number @ (Value::Number(_) | Value::Bool(_)) => Ok(crate::plan::scalar_text(&number)),
+            _ => Err("a parameter takes text, a number or a boolean".to_owned()),
+        },
+    };
+    (property_key(name), text)
+}
+
+/// The entry of `ParamContext::context` for `$property.<name>` when the value cannot be had, and why.
+pub fn property_unavailable(name: &str, reason: &str) -> (String, Result<String, String>) {
+    (property_key(name), Err(reason.to_owned()))
+}
+
+/// The properties `$property.<name>` names among these parameters, in order, each once.
+pub fn param_properties(params: &[(String, ParamValue)]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for (_, value) in params {
+        if let ParamValue::Property(name) = value
+            && !out.contains(name)
+        {
+            out.push(name.clone());
+        }
+    }
+    out
+}
+
+/// The properties the create names in its parameters: the project's value of each is in the path (or
+/// the query) of the create, and the project must set them.
+pub fn create_property_params(definition: &Definition) -> Vec<String> {
+    definition
+        .create
+        .as_ref()
+        .map(|create| param_properties(&create.params))
+        .unwrap_or_default()
+}
+
+/// The properties a call on an existing item names in its parameters: the item's value of each is
+/// what the call is addressed by. `target` is an update target's name, or `remove`.
+pub fn item_property_params(definition: &Definition, target: &str) -> Vec<String> {
+    let params = if target == "remove" {
+        match &definition.remove {
+            crate::writes::RemoveDef::Call(call) => Some(&call.params),
+            _ => None,
+        }
+    } else {
+        definition
+            .update
+            .iter()
+            .find(|(name, _)| name == target)
+            .map(|(_, call)| &call.params)
+    };
+    params.map(|p| param_properties(p)).unwrap_or_default()
 }
 
 /// A pointer with every `$context.<name>` in a selection step replaced by that value's text,

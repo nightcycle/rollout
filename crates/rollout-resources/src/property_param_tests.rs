@@ -1,0 +1,564 @@
+//! Tests for "A property's value in a parameter" in `docs/13`: `$property.<name>` in the `params` of
+//! `create`, an update target and `remove`, which takes the value of one of the kind's properties.
+//! The definitions here are written inline over the pinned spec's per-language thumbnail calls;
+//! no built-in kind is used.
+
+use rollout_spec::Spec;
+use serde_json::{Value, json};
+
+use super::*;
+
+const UPLOAD: &str = "POST gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/image";
+const ALT: &str = "POST gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/alt-text";
+const DELETE: &str = "DELETE gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/images/{imageId}";
+
+/// A kind of thumbnails of other languages: the language is in the path of every call.
+fn text(properties: &str) -> String {
+    format!(
+        "kind: media\nsection: medias\nparent: experience\nlabel:\n  from: item:/mediaAssetAltText\nlist:\n  op: GET gameinternationalization/v1/game-thumbnails/games/{{gameId}}/images\n  params: {{ gameId: $experience.id }}\n  groups: /data\n  items: /mediaAssets\n  keep: {{ language: /languageCode }}\n  id: /mediaAssetId\ncreate:\n  op: {UPLOAD}\n  params: {{ gameId: $experience.id, languageCode: $property.language }}\n  body: multipart\n  id: /mediaAssetId\nupdate:\n  alt:\n    op: {ALT}\n    params: {{ gameId: $experience.id, languageCode: $property.language }}\n    body: json\n    fixed: {{ /thumbnailId: {{ value: $id, type: integer }} }}\nremove:\n  op: {DELETE}\n  params: {{ gameId: $experience.id, languageCode: $property.language, imageId: $id }}\n  body: none\nproperties:\n{properties}"
+    )
+}
+
+const PROPERTIES: &str = "  language:\n    type: string\n    read: item:/language\n    recreate: true\n  image:\n    type: file\n    read: item:/mediaAssetId\n    extension: png\n    write: create:/Files\n    recreate: true\n  altText:\n    type: string\n    read: item:/mediaAssetAltText\n    write: alt:/altText\n    default: \"\"\n";
+
+fn media() -> Definition {
+    Definition::from_yaml_str(&text(PROPERTIES)).unwrap()
+}
+
+fn parse_err(text: &str) -> (String, String) {
+    match Definition::from_yaml_str(text) {
+        Err(DefinitionError::Invalid { location, message }) => (location, message),
+        other => panic!("expected an Invalid error, got {other:?}"),
+    }
+}
+
+fn problems(definition: &Definition) -> Vec<(String, String)> {
+    validate(definition, &Spec::embedded().unwrap())
+        .into_iter()
+        .map(|p| (p.kind, p.location))
+        .collect()
+}
+
+fn pair(kind: &str, location: &str) -> (String, String) {
+    (kind.to_owned(), location.to_owned())
+}
+
+/// The values a call is built with: the experience's ID, the item's ID and the properties' values.
+fn context<'a>(
+    definition: &Definition,
+    id: Option<&'a str>,
+    values: &[(&str, Value)],
+    holder: &'a mut ContextValues,
+) -> ParamContext<'a> {
+    *holder = values
+        .iter()
+        .map(|(name, value)| property_value(definition, name, value))
+        .collect();
+    ParamContext {
+        id,
+        experience_id: Some("5"),
+        parent_id: Some("5"),
+        value: None,
+        context: holder,
+        fresh: &[],
+    }
+}
+
+fn desired(image: &str) -> Vec<(String, Value)> {
+    vec![
+        ("language".to_owned(), json!("es")),
+        ("image".to_owned(), json!(image)),
+    ]
+}
+
+// ------------------------------------------------------------------ parsing
+
+#[test]
+fn a_property_in_a_parameter_is_parsed_in_create_an_update_target_and_remove() {
+    let definition = media();
+    let property = ParamValue::Property("language".to_owned());
+    let create = definition.create.as_ref().unwrap();
+    assert!(
+        create
+            .params
+            .contains(&("languageCode".to_owned(), property.clone()))
+    );
+    let alt = &definition.update[0].1;
+    assert!(
+        alt.params
+            .contains(&("languageCode".to_owned(), property.clone()))
+    );
+    let RemoveDef::Call(remove) = &definition.remove else {
+        panic!("expected a removal call");
+    };
+    assert!(
+        remove
+            .params
+            .contains(&("languageCode".to_owned(), property))
+    );
+    assert!(
+        remove
+            .params
+            .contains(&("imageId".to_owned(), ParamValue::Id))
+    );
+}
+
+#[test]
+fn a_property_name_may_hold_dots_as_it_does_in_the_project() {
+    let yaml = text(PROPERTIES).replace("$property.language", "$property.address.language");
+    let definition = Definition::from_yaml_str(&yaml).unwrap();
+    assert_eq!(
+        definition.create.as_ref().unwrap().params[1].1,
+        ParamValue::Property("address.language".to_owned())
+    );
+}
+
+#[test]
+fn it_is_refused_in_a_fixed_field_and_in_a_list() {
+    for (needle, replacement, location) in [
+        (
+            "fixed: { /thumbnailId: { value: $id, type: integer } }",
+            "fixed: { /thumbnailId: { value: $property.language, type: integer } }",
+            "update.alt.fixed./thumbnailId.value",
+        ),
+        (
+            "params: { gameId: $experience.id }\n  groups",
+            "params: { gameId: $property.language }\n  groups",
+            "list.params.gameId",
+        ),
+    ] {
+        let yaml = text(PROPERTIES).replace(needle, replacement);
+        let (found, message) = parse_err(&yaml);
+        assert_eq!(found, location);
+        assert!(
+            message.contains("`$property.<name>` is only allowed in the `params` of"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn it_is_refused_in_a_follow_up_and_in_an_order() {
+    let follow_up = text(PROPERTIES).replace(
+        "    body: json\n    fixed: { /thumbnailId: { value: $id, type: integer } }\n",
+        "    body: json\n    fixed: { /thumbnailId: { value: $id, type: integer } }\n    then:\n      op: POST gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/alt-text\n      params: { gameId: $experience.id, languageCode: $property.language }\n      body: json\n",
+    );
+    let (location, message) = parse_err(&follow_up);
+    assert_eq!(location, "update.alt.then.params.languageCode");
+    assert!(
+        message.contains("is only allowed in the `params` of"),
+        "{message}"
+    );
+    let order = format!(
+        "{}order:\n  op: POST gameinternationalization/v1/game-thumbnails/games/{{gameId}}/language-codes/{{languageCode}}/images/order\n  params: {{ gameId: $experience.id, languageCode: $property.language }}\n  ids: /mediaAssetIds\n  type: integer\n",
+        text(PROPERTIES)
+    );
+    let (location, message) = parse_err(&order);
+    assert_eq!(location, "order.params.languageCode");
+    assert!(
+        message.contains("is only allowed in the `params` of"),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_property_a_create_names_is_written_by_it_and_the_others_are_not() {
+    let definition = media();
+    let language = definition.property("language").unwrap();
+    assert!(language.in_create_params);
+    assert!(language.is_written());
+    assert_eq!(language.write_targets(), ["create"]);
+    // An item is addressed by what it is, in the calls that follow, and that writes nothing.
+    let alt = definition.property("altText").unwrap();
+    assert!(!alt.in_create_params);
+    assert_eq!(alt.write_targets(), ["alt"]);
+    // A property that is only read is not written by being named in the path of the removal.
+    let yaml = text(PROPERTIES).replace(
+        "languageCode: $property.language }\n  body: multipart",
+        "languageCode: es }\n  body: multipart",
+    );
+    let definition = Definition::from_yaml_str(&yaml).unwrap();
+    let language = definition.property("language").unwrap();
+    assert!(!language.in_create_params);
+    assert!(!language.is_written());
+    assert!(language.write_targets().is_empty());
+}
+
+#[test]
+fn a_doubt_and_a_caution_are_about_the_write_a_parameter_makes() {
+    let with = |key: &str| {
+        text(PROPERTIES).replace(
+            "    read: item:/language\n",
+            &format!("    read: item:/language\n    {key}: \"Roblox's document says so.\"\n"),
+        )
+    };
+    for key in ["doubt", "caution"] {
+        let definition = Definition::from_yaml_str(&with(key)).unwrap();
+        let language = definition.property("language").unwrap();
+        assert!(
+            language.doubt.is_some() || language.caution.is_some(),
+            "{key}"
+        );
+    }
+    // Where nothing writes the property, the same sentence is still refused.
+    let yaml = with("doubt").replace(
+        "languageCode: $property.language }\n  body: multipart",
+        "languageCode: es }\n  body: multipart",
+    );
+    let (location, message) = parse_err(&yaml);
+    assert_eq!(location, "properties.language.doubt");
+    assert!(message.contains("about a write"), "{message}");
+}
+
+// ----------------------------------------------------------------- resolving
+
+#[test]
+fn a_property_resolves_to_its_value_as_a_parameter_takes_it() {
+    let definition = media();
+    let params = definition.create.as_ref().unwrap().params.clone();
+    let mut holder = Vec::new();
+    let context = context(&definition, None, &[("language", json!("es"))], &mut holder);
+    let resolved = resolve_params(&params, &context).unwrap();
+    assert_eq!(resolved.get("gameId"), Some(&json!("5")));
+    assert_eq!(resolved.get("languageCode"), Some(&json!("es")));
+}
+
+#[test]
+fn every_kind_of_value_a_path_can_take_is_its_text() {
+    let yaml = |kind: &str, extra: &str| {
+        text(PROPERTIES).replace(
+            "  language:\n    type: string\n",
+            &format!("  language:\n    type: {kind}\n{extra}"),
+        )
+    };
+    let enum_values =
+        "    values:\n      - { name: spanish, wire: es }\n      - { name: french, wire: fr }\n";
+    for (kind, extra, value, expected) in [
+        ("string", "", json!("es"), "es"),
+        ("integer", "", json!(42), "42"),
+        ("number", "", json!(1.5), "1.5"),
+        ("boolean", "", json!(true), "true"),
+        (
+            "time",
+            "",
+            json!("2026-12-20T18:00:00Z"),
+            "2026-12-20T18:00:00Z",
+        ),
+        // An enum is what the API spells it.
+        ("enum", enum_values, json!("spanish"), "es"),
+    ] {
+        let definition = Definition::from_yaml_str(&yaml(kind, extra)).unwrap();
+        let params = definition.create.as_ref().unwrap().params.clone();
+        let mut holder = Vec::new();
+        let context = context(&definition, None, &[("language", value)], &mut holder);
+        let resolved = resolve_params(&params, &context).unwrap();
+        assert_eq!(
+            resolved.get("languageCode"),
+            Some(&json!(expected)),
+            "{kind}"
+        );
+    }
+}
+
+#[test]
+fn a_property_with_no_value_is_an_error_that_names_it_and_the_parameter() {
+    let definition = media();
+    let params = definition.create.as_ref().unwrap().params.clone();
+    let error = resolve_params(&params, &ParamContext::default()).unwrap_err();
+    // `$experience.id` is the first it cannot resolve, so give that one a value.
+    assert!(error.contains("$experience.id"), "{error}");
+    let context = ParamContext {
+        experience_id: Some("5"),
+        ..ParamContext::default()
+    };
+    let error = resolve_params(&params, &context).unwrap_err();
+    assert!(error.contains("`$property.language`"), "{error}");
+    assert!(error.contains("`languageCode`"), "{error}");
+    // A value that could not be had says why.
+    let mut holder = vec![property_unavailable(
+        "language",
+        "Roblox's list no longer has it",
+    )];
+    let context = ParamContext {
+        experience_id: Some("5"),
+        context: &mut holder,
+        ..ParamContext::default()
+    };
+    let error = resolve_params(&params, &context).unwrap_err();
+    assert!(error.contains("Roblox's list no longer has it"), "{error}");
+    assert!(error.contains("`$property.language`"), "{error}");
+}
+
+#[test]
+fn a_value_with_no_text_has_none_to_give() {
+    let definition = media();
+    let (name, value) = property_value(&definition, "language", &Value::Null);
+    assert_eq!(name, "property.language");
+    assert!(value.is_err());
+    let (_, value) = property_value(&definition, "language", &json!({"a": 1}));
+    assert!(value.is_err());
+}
+
+#[test]
+fn what_the_calls_of_a_kind_name_is_found_in_their_parameters() {
+    let definition = media();
+    assert_eq!(create_property_params(&definition), ["language"]);
+    assert_eq!(item_property_params(&definition, "alt"), ["language"]);
+    assert_eq!(item_property_params(&definition, "remove"), ["language"]);
+    assert!(item_property_params(&definition, "nothing").is_empty());
+    assert!(
+        create_property_params(
+            &Definition::from_yaml_str(&text(PROPERTIES).replace(
+                "languageCode: $property.language }\n  body: multipart",
+                "languageCode: es }\n  body: multipart"
+            ))
+            .unwrap()
+        )
+        .is_empty()
+    );
+}
+
+// ------------------------------------------------------------------ calls
+
+#[test]
+fn the_create_puts_the_language_in_its_path_and_the_file_in_its_form() {
+    let definition = media();
+    let mut holder = Vec::new();
+    let context = context(&definition, None, &[("language", json!("es"))], &mut holder);
+    let (call, left) = plan_create(&definition, &desired("art/hero.png"), &context).unwrap();
+    assert_eq!(call.op, UPLOAD);
+    assert_eq!(call.params.get("gameId"), Some(&json!("5")));
+    assert_eq!(call.params.get("languageCode"), Some(&json!("es")));
+    assert_eq!(
+        call.body,
+        WriteBody::Multipart {
+            fields: vec![],
+            files: vec![FilePart {
+                field: "Files".to_owned(),
+                property: "image".to_owned(),
+                path: "art/hero.png".to_owned(),
+            }],
+        }
+    );
+    // The language is carried by the call, in its path: nothing is left to write after it.
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(call.properties, ["language", "image"]);
+    assert_eq!(call.id_pointer.as_deref(), Some("/mediaAssetId"));
+}
+
+#[test]
+fn what_the_create_cannot_carry_is_left_for_the_calls_after_it() {
+    let definition = media();
+    let mut values = desired("art/hero.png");
+    values.push(("altText".to_owned(), json!("Harbor")));
+    let mut holder = Vec::new();
+    let context = context(&definition, None, &[("language", json!("es"))], &mut holder);
+    let (_, left) = plan_create(&definition, &values, &context).unwrap();
+    assert_eq!(left, ["altText"]);
+}
+
+#[test]
+fn a_create_without_the_language_cannot_be_built() {
+    let definition = media();
+    let context = ParamContext {
+        experience_id: Some("5"),
+        ..ParamContext::default()
+    };
+    let error = plan_create(
+        &definition,
+        &[("image".to_owned(), json!("art/hero.png"))],
+        &context,
+    )
+    .unwrap_err();
+    assert!(error.contains("`$property.language`"), "{error}");
+}
+
+#[test]
+fn the_alt_text_call_names_the_language_in_its_path_and_the_thumbnail_as_a_number() {
+    let definition = media();
+    let mut holder = Vec::new();
+    let context = context(
+        &definition,
+        Some("555"),
+        &[("language", json!("es"))],
+        &mut holder,
+    );
+    let changed = vec![("altText".to_owned(), json!("Puerto"))];
+    let (calls, left) = plan_update(&definition, &changed, &context).unwrap();
+    assert!(left.is_empty());
+    assert_eq!(calls.len(), 1);
+    let call = &calls[0];
+    assert_eq!(call.op, ALT);
+    assert_eq!(call.params.get("gameId"), Some(&json!("5")));
+    assert_eq!(call.params.get("languageCode"), Some(&json!("es")));
+    // The list gives the ID as text and the body takes a number: the definition bridges them.
+    assert_eq!(
+        call.body,
+        WriteBody::Json(json!({"thumbnailId": 555, "altText": "Puerto"}))
+    );
+    assert_eq!(call.properties, ["altText"]);
+}
+
+#[test]
+fn the_removal_names_the_language_and_the_thumbnail_in_its_path() {
+    let definition = media();
+    let mut holder = Vec::new();
+    let context = context(
+        &definition,
+        Some("555"),
+        &[("language", json!("es"))],
+        &mut holder,
+    );
+    let call = plan_remove(&definition, &context).unwrap().unwrap();
+    assert_eq!(call.op, DELETE);
+    assert_eq!(call.params.get("languageCode"), Some(&json!("es")));
+    assert_eq!(call.params.get("imageId"), Some(&json!("555")));
+    assert_eq!(call.body, WriteBody::None);
+}
+
+// ----------------------------------------------------------------- contract
+
+#[test]
+fn the_definition_matches_the_pinned_spec_including_its_parameters() {
+    assert_eq!(problems(&media()), []);
+}
+
+#[test]
+fn a_property_the_kind_does_not_have_is_a_problem_wherever_it_is_named() {
+    let yaml = text(PROPERTIES).replace("$property.language", "$property.lang");
+    let definition = Definition::from_yaml_str(&yaml).unwrap();
+    let found = problems(&definition);
+    for location in [
+        "create.params.languageCode",
+        "update.alt.params.languageCode",
+        "remove.params.languageCode",
+    ] {
+        assert!(
+            found.contains(&pair("unknown-property", location)),
+            "{location}: {found:?}"
+        );
+    }
+}
+
+#[test]
+fn what_the_project_sets_for_a_create_is_not_read_only_and_is_a_plain_value() {
+    let read_only = text(PROPERTIES).replace(
+        "    read: item:/language\n    recreate: true\n",
+        "    read: item:/language\n    read-only: true\n",
+    );
+    let definition = Definition::from_yaml_str(&read_only).unwrap();
+    let found = problems(&definition);
+    assert!(
+        found.contains(&pair("bad-expression", "create.params.languageCode")),
+        "{found:?}"
+    );
+    // The call after the create names the item as it is, and a read-only property is that.
+    assert!(
+        !found.iter().any(|(_, at)| at.starts_with("update.")),
+        "{found:?}"
+    );
+    // A file, or a list, is not text.
+    let file = text(PROPERTIES).replace(
+        "  language:\n    type: string\n    read: item:/language\n    recreate: true\n",
+        "  language:\n    type: json\n    read: item:/language\n",
+    );
+    let definition = Definition::from_yaml_str(&file).unwrap();
+    let found = problems(&definition);
+    assert!(
+        found.contains(&pair("bad-expression", "create.params.languageCode")),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&pair("bad-expression", "remove.params.languageCode")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_create_cannot_name_a_property_that_has_a_default() {
+    let yaml = text(PROPERTIES).replace(
+        "    read: item:/language\n    recreate: true\n",
+        "    read: item:/language\n    recreate: true\n    default: en\n",
+    );
+    let definition = Definition::from_yaml_str(&yaml).unwrap();
+    let found = problems(&definition);
+    assert_eq!(
+        found,
+        [pair("bad-expression", "create.params.languageCode")]
+    );
+}
+
+#[test]
+fn a_call_on_an_existing_item_names_a_property_that_is_read_and_not_changed_by_a_call() {
+    // No read: the item's own value is not known.
+    let no_read = text(PROPERTIES).replace(
+        "    read: item:/language\n    recreate: true\n",
+        "    recreate: true\n",
+    );
+    let definition = Definition::from_yaml_str(&no_read).unwrap();
+    let found = problems(&definition);
+    assert!(
+        found.contains(&pair("bad-expression", "update.alt.params.languageCode")),
+        "{found:?}"
+    );
+    assert!(
+        found.contains(&pair("bad-expression", "remove.params.languageCode")),
+        "{found:?}"
+    );
+    // Written by an update target: the call that names the item could not tell old from new.
+    let written = text(PROPERTIES).replace(
+        "    read: item:/language\n    recreate: true\n",
+        "    read: item:/language\n    write: alt:/altText\n",
+    );
+    let definition = Definition::from_yaml_str(&written).unwrap();
+    let found = problems(&definition);
+    assert!(
+        found.contains(&pair("bad-expression", "update.alt.params.languageCode")),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn recreate_accepts_a_property_the_create_carries_in_a_parameter() {
+    // `language` is not written into the body, and the create carries it all the same.
+    assert_eq!(problems(&media()), []);
+    // Without the create naming it, nothing carries it, and replacing the item would not set it.
+    let yaml = text(PROPERTIES).replace(
+        "languageCode: $property.language }\n  body: multipart",
+        "languageCode: es }\n  body: multipart",
+    );
+    let definition = Definition::from_yaml_str(&yaml).unwrap();
+    assert!(
+        problems(&definition).contains(&pair("bad-write", "properties.language.recreate")),
+        "{:?}",
+        problems(&definition)
+    );
+}
+
+#[test]
+fn it_is_refused_in_a_source_a_wait_and_an_import() {
+    let source = format!(
+        "{}read:\n  language:\n    op: GET gameinternationalization/v1/source-language/games/{{gameId}}\n    params: {{ gameId: $property.language }}\n",
+        text(PROPERTIES)
+    );
+    let wait = text(PROPERTIES).replace(
+        "  body: multipart\n  id: /mediaAssetId\n",
+        "  body: multipart\n  id: /mediaAssetId\n  wait:\n    op: GET gameinternationalization/v1/source-language/games/{gameId}\n    params: { gameId: $property.language }\n    operation: /mediaAssetId\n    param: gameId\n    done: /languageCode\n",
+    );
+    let import = text(PROPERTIES).replace(
+        "    extension: png\n    write: create:/Files\n",
+        "    extension: png\n    write: create:/Files\n    import:\n      - op: GET apis/asset-delivery-api/v1/assetId/{assetId}\n        params: { assetId: $property.language }\n        location: /location\n",
+    );
+    for (yaml, location) in [
+        (source, "read.language.params.gameId"),
+        (wait, "create.wait.params.gameId"),
+        (import, "properties.image.import[0].params.assetId"),
+    ] {
+        let (found, message) = parse_err(&yaml);
+        assert_eq!(found, location);
+        assert!(
+            message.contains("`$property.<name>` is only allowed in the `params` of"),
+            "{message}"
+        );
+    }
+}

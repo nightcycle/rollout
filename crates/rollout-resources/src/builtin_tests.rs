@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-fn kinds() -> [&'static str; 30] {
+fn kinds() -> [&'static str; 31] {
     [
         "experience",
         "place",
@@ -37,6 +37,7 @@ fn kinds() -> [&'static str; 30] {
         "homepageThumbnail",
         "homepagePersonalization",
         "creatorStoreProduct",
+        "localizedThumbnail",
     ]
 }
 
@@ -1032,9 +1033,11 @@ fn every_writable_builtin_property_has_a_write() {
     let mut found_exceptions = Vec::new();
     for definition in builtin().unwrap() {
         for (name, property) in &definition.properties {
+            // A property the create takes in a parameter is written by it, though no body holds it.
             let any_write = !property.write.is_empty()
                 || !property.write_when.is_empty()
-                || !property.flag_writes.is_empty();
+                || !property.flag_writes.is_empty()
+                || property.in_create_params;
             if property.read_only {
                 assert!(!any_write, "{}.{name} is read-only", definition.kind);
                 continue;

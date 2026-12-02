@@ -2,6 +2,7 @@
 //!
 //! Everything here is read-only: it only issues `GET`-style operations named by a definition.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -222,6 +223,9 @@ impl ContextCache {
     }
 }
 
+/// Why an item cannot be read when its kind's list was read and does not have it.
+pub const LIST_LACKS_ITEM: &str = "Roblox's list no longer has it";
+
 /// One existing item found by a list call.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveItem {
@@ -246,7 +250,7 @@ impl ItemRead {
         match listed {
             Ok(items) => match items.iter().find(|i| i.id == id) {
                 Some(found) => ItemRead::Found(found.item.clone()),
-                None => ItemRead::Missing("Roblox's list no longer has it".to_owned()),
+                None => ItemRead::Missing(LIST_LACKS_ITEM.to_owned()),
             },
             Err(reason) => ItemRead::Missing(reason.clone()),
         }
@@ -419,16 +423,104 @@ fn row_identity(list: &ListDef, row: &Value, context: &str) -> String {
     let id = Reader::new(row, context.to_owned(), &mut Warnings::new()).id(&list.id);
     match id {
         Lookup::Known(id) => {
-            let at_pointers: Vec<&Value> = list
+            let mut at_pointers: Vec<&Value> = list
                 .filters
                 .iter()
                 .chain(list.except.iter())
                 .map(|(pointer, _)| row.pointer(pointer).unwrap_or(&Value::Null))
                 .collect();
+            // In a list in groups, what an item kept of its group says which group it sat in: one
+            // ID in two groups is two rows, however the list is filtered.
+            at_pointers.extend(
+                list.keep
+                    .iter()
+                    .map(|(name, _)| row.get(name).unwrap_or(&Value::Null)),
+            );
             format!("id:{}", json!([id, at_pointers]))
         }
         _ => format!("row:{row}"),
     }
+}
+
+/// The rows of one page of a list.
+struct PageRows<'v> {
+    rows: Vec<Cow<'v, Value>>,
+    /// The page's list was there, and so was the list of every group: only then does a row missing
+    /// from `rows` say anything. Roblox leaves an empty list out, so a list that is not there is no
+    /// rows and proves nothing of any item.
+    whole: bool,
+}
+
+/// The rows of one page: the items at `list.items`, or, in a list in groups ("A list in groups" in
+/// `docs/13`), the items of each group in order, each with the members it keeps of its group. `Err`
+/// says which list is there and is not a list: a list cannot be partial.
+fn page_rows<'v>(
+    list: &ListDef,
+    (groups_pointer, items_pointer): (Option<&str>, &str),
+    body: &'v Value,
+    context: &str,
+    warnings: &mut Warnings,
+) -> Result<PageRows<'v>, String> {
+    let Some(groups_pointer) = groups_pointer else {
+        return Ok(
+            match Reader::new(body, context.to_owned(), warnings).array(items_pointer) {
+                Lookup::Known(rows) => PageRows {
+                    rows: rows.iter().map(Cow::Borrowed).collect(),
+                    whole: true,
+                },
+                Lookup::Absent => PageRows {
+                    rows: Vec::new(),
+                    whole: false,
+                },
+                Lookup::Unknown => {
+                    return Err(format!("`{}` in the response is not a list", list.items));
+                }
+            },
+        );
+    };
+    let groups = match Reader::new(body, context.to_owned(), warnings).array(groups_pointer) {
+        Lookup::Known(groups) => groups,
+        Lookup::Absent => {
+            return Ok(PageRows {
+                rows: Vec::new(),
+                whole: false,
+            });
+        }
+        Lookup::Unknown => {
+            return Err(format!("`{groups_pointer}` in the response is not a list"));
+        }
+    };
+    let mut rows = Vec::new();
+    let mut whole = true;
+    for (index, group) in groups.iter().enumerate() {
+        let here = format!("{context} group {}", index + 1);
+        let items = match Reader::new(group, here, warnings).array(items_pointer) {
+            Lookup::Known(items) => items,
+            Lookup::Absent => {
+                whole = false;
+                continue;
+            }
+            Lookup::Unknown => {
+                return Err(format!(
+                    "`{}` in group {} of the response is not a list",
+                    list.items,
+                    index + 1
+                ));
+            }
+        };
+        for item in items {
+            let mut row = item.clone();
+            if let Value::Object(members) = &mut row {
+                for (name, pointer) in &list.keep {
+                    if let Some(kept) = group.pointer(pointer) {
+                        members.insert(name.clone(), kept.clone());
+                    }
+                }
+            }
+            rows.push(Cow::Owned(row));
+        }
+    }
+    Ok(PageRows { rows, whole })
 }
 
 /// As [`list_items`], and also what the unfiltered rows were and whether the read was complete.
@@ -465,6 +557,12 @@ pub async fn list_read<T: Transport, C: Clock>(
     };
     let base = resolve_params(&list.params, &param_context).map_err(list_error)?;
     let items_pointer = resolve_pointer(&list.items, &ctx.values).map_err(list_error)?;
+    let groups_pointer = list
+        .groups
+        .as_deref()
+        .map(|groups| resolve_pointer(groups, &ctx.values))
+        .transpose()
+        .map_err(list_error)?;
     // A filter that names a context value that cannot be read cannot be applied, so the list fails:
     // no item is taken to pass or to fail it.
     list_filters_resolve(list, &ctx.values).map_err(list_error)?;
@@ -486,6 +584,8 @@ pub async fn list_read<T: Transport, C: Clock>(
     // What identifies every row so far (see `row_identity`), so that a row returned a second time
     // is not listed twice and a page of rows already listed is known to have brought nothing new.
     let mut seen_rows: BTreeSet<String> = BTreeSet::new();
+    // The ID of every item listed, for a list in groups: an item belongs to one group.
+    let mut listed_ids: BTreeSet<String> = BTreeSet::new();
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_PAGES {
         let mut params: Map<String, Value> = base.clone();
@@ -501,57 +601,62 @@ pub async fn list_read<T: Transport, C: Clock>(
             return Err(list_error("the response was not JSON".to_owned()));
         };
 
-        let array = Reader::new(&body, read_context.clone(), warnings).array(&items_pointer);
+        let page = page_rows(
+            list,
+            (groups_pointer.as_deref(), &items_pointer),
+            &body,
+            &read_context,
+            warnings,
+        )
+        .map_err(list_error)?;
         // Whether this page listed a row that was not already listed.
         let mut page_brought_something = false;
-        page_was_empty.push(!matches!(&array, Lookup::Known(rows) if !rows.is_empty()));
-        match array {
-            Lookup::Known(array) => {
-                for item in array {
-                    if !seen_rows.insert(row_identity(list, item, &read_context)) {
-                        // The same row again: it is the item already listed.
-                        continue;
-                    }
-                    page_brought_something = true;
-                    let passes = list_item_matches(list, item, &ctx.values).map_err(list_error)?;
-                    // A row that is not one of the kind's is read quietly: it matters only for
-                    // knowing whether the list shows an item to be gone.
-                    let mut scratch = Warnings::new();
-                    let sink = if passes { &mut *warnings } else { &mut scratch };
-                    let id = Reader::new(item, read_context.clone(), sink).id(&list.id);
-                    match id {
-                        Lookup::Known(id) => {
-                            row_ids.push(id.clone());
-                            if passes {
-                                items.push(LiveItem {
-                                    id,
-                                    item: item.clone(),
-                                });
-                            }
+        page_was_empty.push(page.rows.is_empty());
+        // A missing list field reads as no items, and proves nothing about any item.
+        complete &= page.whole;
+        for item in &page.rows {
+            let item: &Value = item;
+            if !seen_rows.insert(row_identity(list, item, &read_context)) {
+                // The same row again: it is the item already listed.
+                continue;
+            }
+            page_brought_something = true;
+            let passes = list_item_matches(list, item, &ctx.values).map_err(list_error)?;
+            // A row that is not one of the kind's is read quietly: it matters only for
+            // knowing whether the list shows an item to be gone.
+            let mut scratch = Warnings::new();
+            let sink = if passes { &mut *warnings } else { &mut scratch };
+            let id = Reader::new(item, read_context.clone(), sink).id(&list.id);
+            match id {
+                Lookup::Known(id) => {
+                    row_ids.push(id.clone());
+                    if passes {
+                        // One ID in two groups: rollout could not tell which an item is in, and
+                        // what it sends names the group.
+                        if list.groups.is_some() && !listed_ids.insert(id.clone()) {
+                            return Err(list_error(format!(
+                                "the ID `{id}` is listed in two groups of the response, and an item's ID must belong to one group: rollout cannot tell which one this item is in"
+                            )));
                         }
-                        _ => {
-                            // Whether the row is the item asked about is not known.
-                            complete = false;
-                            if passes {
-                                items_whole = false;
-                                warnings.push(Warning {
-                                    context: read_context.clone(),
-                                    pointer: list.id.clone(),
-                                    expected: "an item ID".to_owned(),
-                                    found: "no usable ID; the item was skipped".to_owned(),
-                                });
-                            }
-                        }
+                        items.push(LiveItem {
+                            id,
+                            item: item.clone(),
+                        });
                     }
                 }
-            }
-            // A missing list field reads as no items, and proves nothing about any item.
-            Lookup::Absent => complete = false,
-            Lookup::Unknown => {
-                return Err(list_error(format!(
-                    "`{}` in the response is not a list",
-                    list.items
-                )));
+                _ => {
+                    // Whether the row is the item asked about is not known.
+                    complete = false;
+                    if passes {
+                        items_whole = false;
+                        warnings.push(Warning {
+                            context: read_context.clone(),
+                            pointer: list.id.clone(),
+                            expected: "an item ID".to_owned(),
+                            found: "no usable ID; the item was skipped".to_owned(),
+                        });
+                    }
+                }
             }
         }
 

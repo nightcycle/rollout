@@ -7,7 +7,7 @@ use rollout_engine::{
     project::{leaves_for, set_path},
 };
 use rollout_resources::{
-    Definition, Money, PropertyDef, PropertyKind, RemoveDef, written_together,
+    Definition, Money, PropertyDef, PropertyKind, RemoveDef, filtered_by_list, written_together,
 };
 use rollout_spec::Spec;
 use serde_json::{Map, Value, json};
@@ -343,6 +343,12 @@ fn notes(
     }
     if property.recreate {
         notes.push("changing it replaces the item".to_owned());
+    }
+    // The list leaves out items with some values of it, and an item made with one is never created.
+    if filtered_by_list(definition, name) {
+        notes.push(
+            "rollout does not create an item with a value the kind's list leaves out".to_owned(),
+        );
     }
     let companions = written_together(definition, name);
     if !companions.is_empty() {

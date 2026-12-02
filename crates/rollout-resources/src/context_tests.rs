@@ -964,12 +964,19 @@ fn only_the_experience_thumbnails_languages_and_secrets_use_context_among_the_bu
             .iter()
             .map(|(name, _)| name.as_str())
             .collect();
-        if ["experience", "thumbnail", "language", "translation", "icon"]
-            .contains(&definition.kind.as_str())
+        if [
+            "experience",
+            "thumbnail",
+            "language",
+            "translation",
+            "icon",
+            "localizedThumbnail",
+        ]
+        .contains(&definition.kind.as_str())
         {
             // Icons and thumbnails are stored per language, so the source language is read first;
-            // the supported languages, the translations and the icons of other languages leave
-            // the source language out of their lists.
+            // the supported languages, the translations, and the icons and thumbnails of other
+            // languages leave the source language out of their lists.
             assert_eq!(names, ["language"], "{}", definition.kind);
             assert_eq!(context_sources(&definition), ["language"]);
         } else if definition.kind == "secret" {

@@ -90,7 +90,13 @@ pub struct ListDef {
     pub op: String,
     pub params: Vec<(String, ParamValue)>,
     pub anonymous: bool,
+    /// Pointer to the array of groups, when the response holds its items inside groups ("A list in
+    /// groups" in `docs/13`). With it, `items` is a pointer inside one group.
+    pub groups: Option<String>,
     pub items: String,
+    /// What an item keeps of the group it sits in, in file order: the name the kept member has in
+    /// the item, and where in the group its value is. Only with `groups`.
+    pub keep: Vec<(String, String)>,
     pub id: String,
     pub page: Option<PageDef>,
     /// Pointer within an item to the value it must have, in file order (`where`). Only items that
@@ -130,6 +136,11 @@ pub enum ParamValue {
     Read(ReadRef),
     /// `$idempotency`, in a create's `fixed`: a UUID the engine makes from the request.
     Idempotency,
+    /// `$property.<name>`, in the `params` of `create`, an update target or `remove`: the value of
+    /// one of the kind's properties ("A property's value in a parameter" in `docs/13`). For a
+    /// create it is the value the project sets; for a call on an existing item it is the value
+    /// the item has. The engine gives it in `ParamContext::context` under `property.<name>`.
+    Property(String),
 }
 
 /// Which of the expressions that are not allowed everywhere a place accepts.
@@ -140,6 +151,9 @@ pub(crate) struct Expressions {
     /// `$idempotency`: only in the `fixed` of a write call, where the contract check says that only
     /// a create's is allowed.
     pub(crate) idempotency: bool,
+    /// `$property.<name>`: only in the `params` of a write call (`create`, an update target and
+    /// `remove`).
+    pub(crate) property: bool,
 }
 
 /// `main:/name`. `source` is `item` or a name under `read`.
@@ -180,6 +194,9 @@ pub struct PropertyDef {
     pub flag_writes: Vec<(String, WriteRef)>,
     /// Roblox cannot change this property of an existing item, so a change replaces the item.
     pub recreate: bool,
+    /// The create call takes this property's value in one of its parameters (`$property.<name>`):
+    /// the create carries the project's value in its path, or its query, and not in its body.
+    pub in_create_params: bool,
     /// One sentence saying why the write may be refused. Shown, and changes nothing else.
     pub doubt: Option<String>,
     /// One sentence from Roblox's document on what else a change to this property does. Shown,
@@ -319,9 +336,24 @@ impl PropertyDef {
         }
     }
 
-    /// Whether anything writes this property: a `write`, a `write-when` or a flag member's write.
+    /// Whether anything writes this property: a `write`, a `write-when` or a flag member's write,
+    /// or the create takes its value in a parameter.
     pub fn is_written(&self) -> bool {
-        !self.write.is_empty() || !self.write_when.is_empty() || !self.flag_writes.is_empty()
+        !self.write.is_empty()
+            || !self.write_when.is_empty()
+            || !self.flag_writes.is_empty()
+            || self.in_create_params
+    }
+
+    /// Whether the create carries this property: it writes to `create`, in the body or a form, or
+    /// the create takes its value in a parameter.
+    pub fn written_to_create(&self) -> bool {
+        self.in_create_params
+            || self
+                .write
+                .iter()
+                .chain(self.flag_writes.iter().map(|(_, r)| r))
+                .any(|r| r.target == "create")
     }
 
     /// Whether a change of this property to `to` (the project's value, as `normalize_desired` makes
@@ -353,7 +385,8 @@ impl PropertyDef {
         }
     }
 
-    /// The names of the write targets this property writes to, a `write-when` choice included.
+    /// The names of the write targets this property writes to, a `write-when` choice included, and
+    /// `create` when the create takes the property's value in a parameter.
     pub fn write_targets(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         let names = self
@@ -361,7 +394,8 @@ impl PropertyDef {
             .iter()
             .chain(self.flag_writes.iter().map(|(_, r)| r))
             .chain(self.write_when.iter().map(|(_, r)| r))
-            .map(|r| r.target.as_str());
+            .map(|r| r.target.as_str())
+            .chain(self.in_create_params.then_some("create"));
         for name in names {
             if !out.contains(&name) {
                 out.push(name);
@@ -774,6 +808,20 @@ pub(crate) fn parse_param_value_with(
                         );
                     }
                     ParamValue::Idempotency
+                } else if let Some(name) = other.strip_prefix("$property.") {
+                    if !allow.property {
+                        return invalid(
+                            loc,
+                            "`$property.<name>` is only allowed in the `params` of `create`, an update target and `remove`",
+                        );
+                    }
+                    if name.is_empty() {
+                        return invalid(
+                            loc,
+                            "`$property.` must name a property of the kind, such as $property.language",
+                        );
+                    }
+                    ParamValue::Property(name.to_owned())
                 } else {
                     return invalid(
                         loc,
@@ -1068,16 +1116,30 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
     let op = o.required_string("op")?;
     let params = parse_params(o.raw("params"), &o.at("params"))?;
     let anonymous = o.boolean("anonymous")?.unwrap_or(false);
+    let groups_loc = o.at("groups");
+    let groups = o.pointer_selecting("groups")?;
     let items_loc = o.at("items");
     let items = match o.pointer_selecting("items")? {
         Some(p) => p,
         None => return invalid(items_loc, "required key is missing"),
     };
-    forbid_id_selection(
-        &items,
-        &items_loc,
-        "the item has no ID yet when the list is read",
-    )?;
+    for (pointer, loc) in [
+        (groups.as_deref(), &groups_loc),
+        (Some(&items[..]), &items_loc),
+    ] {
+        if let Some(pointer) = pointer {
+            forbid_id_selection(pointer, loc, "the item has no ID yet when the list is read")?;
+        }
+    }
+    // With groups, the items are inside a group: an empty pointer would make the group the item.
+    if groups.is_some() && items.is_empty() {
+        return invalid(
+            items_loc,
+            "with `groups`, `items` is a pointer inside one group and must name a field of the group",
+        );
+    }
+    let keep_loc = o.at("keep");
+    let keep_value = o.raw("keep");
     let id = o.required_pointer("id")?;
     let page_value = o.raw("page");
     let where_loc = o.at("where");
@@ -1103,16 +1165,70 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
             Some(PageDef { param, next })
         }
     };
+    let keep = match keep_value {
+        None => Vec::new(),
+        Some(value) => parse_keep(value, &keep_loc, groups.is_some())?,
+    };
     Ok(ListDef {
         op,
         params,
         anonymous,
+        groups,
         items,
+        keep,
         id,
         page,
         filters,
         except,
     })
+}
+
+/// `list.keep`: what an item keeps of the group it sits in, as a mapping from the name the kept
+/// member has in the item to the pointer, within the group, of its value ("A list in groups" in
+/// `docs/13`).
+fn parse_keep(value: &Value, loc: &str, in_groups: bool) -> Parsed<Vec<(String, String)>> {
+    if !in_groups {
+        return invalid(
+            loc,
+            "`keep` needs `groups`: it keeps fields of the group an item sits in",
+        );
+    }
+    let Value::Object(map) = value else {
+        return invalid(
+            loc,
+            format!("expected a mapping, found {}", describe(value)),
+        );
+    };
+    if map.is_empty() {
+        return invalid(loc, "needs at least one entry");
+    }
+    let mut out = Vec::new();
+    for (name, pointer) in map {
+        let here = join(loc, name);
+        if !valid_context_name(name) {
+            return invalid(
+                here,
+                "a kept name has letters, digits, `_` and `-`, and starts with a letter",
+            );
+        }
+        let Value::String(pointer) = pointer else {
+            return invalid(
+                here,
+                format!(
+                    "expected a JSON pointer such as /languageCode, found {}",
+                    describe(pointer)
+                ),
+            );
+        };
+        if pointer.is_empty() {
+            return invalid(here, "a pointer here must name a field of the group");
+        }
+        if let Some(message) = pointer_problem(pointer, false) {
+            return invalid(here, message);
+        }
+        out.push((name.clone(), pointer.clone()));
+    }
+    Ok(out)
 }
 
 /// `list.where` and `list.except`: a mapping from a pointer to a scalar or to `$context.<name>`.
@@ -1224,6 +1340,138 @@ pub fn list_item_matches(
         belongs &= !equal(pointer, wanted)?;
     }
     Ok(belongs)
+}
+
+/// A value the project sets for a new item that the kind's list would leave out ("A create the
+/// list would not show" in `docs/13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unlisted {
+    /// The property the project sets.
+    pub property: String,
+    /// What the project sets it to, as text, spelled as the list spells it (an enum by its wire
+    /// value).
+    pub value: String,
+    /// The pointer, within an item, that the list's filter tests.
+    pub pointer: String,
+    /// The filter is `where`, which keeps only the items whose field equals the value, and not
+    /// `except`, which leaves out the items whose field does.
+    pub only: bool,
+    /// The value the filter compares the field with, as text.
+    pub wanted: String,
+    /// The context value that value is, when it is one.
+    pub context: Option<String>,
+}
+
+impl Unlisted {
+    /// Why a create (or a replacement) of `address`, an item of `kind`, is not made.
+    pub fn reason(&self, kind: &str, address: &str) -> String {
+        let (filter, verdict) = if self.only {
+            ("where", "does not keep")
+        } else {
+            ("except", "leaves out")
+        };
+        let wanted = match &self.context {
+            Some(name) => format!("the context value `{name}`, {}", self.wanted),
+            None => self.wanted.clone(),
+        };
+        format!(
+            "{property} is {value}, which the list of this kind {verdict} ({filter} {pointer}: {wanted}), so the {kind} would never be listed and every run would create it again: set {address}.{property} to another value",
+            property = self.property,
+            value = self.value,
+            pointer = self.pointer,
+        )
+    }
+}
+
+/// Each entry of the list's `where` and `except`: whether it is a `where`, its pointer and its
+/// value.
+fn list_filter_entries(list: &ListDef) -> impl Iterator<Item = (bool, &String, &Value)> {
+    list.filters
+        .iter()
+        .map(|(pointer, wanted)| (true, pointer, wanted))
+        .chain(
+            list.except
+                .iter()
+                .map(|(pointer, wanted)| (false, pointer, wanted)),
+        )
+}
+
+/// Whether the property reads the field of an item at `pointer` from the list.
+fn reads_item_pointer(property: &PropertyDef, pointer: &str) -> bool {
+    property
+        .read
+        .iter()
+        .any(|reference| reference.source == "item" && reference.pointer == pointer)
+}
+
+/// Whether the kind's list tests, with `where` or `except`, a field the property `name` reads from the
+/// item: an item the project makes with some value of it is not one the list would show ("A create
+/// the list would not show" in `docs/13`).
+pub fn filtered_by_list(definition: &Definition, name: &str) -> bool {
+    let (Some(list), Some(property)) = (&definition.list, definition.property(name)) else {
+        return false;
+    };
+    list_filter_entries(list).any(|(_, pointer, _)| reads_item_pointer(property, pointer))
+}
+
+/// Whether the project sets a property that reads a field the list's `where` or `except` tests.
+/// When it does not, nothing the project sets can be one the list leaves out, and there is nothing
+/// to read to find out.
+pub fn filters_the_project_sets(definition: &Definition, desired: &[(String, Value)]) -> bool {
+    let Some(list) = &definition.list else {
+        return false;
+    };
+    list_filter_entries(list).any(|(_, pointer, _)| {
+        definition.properties.iter().any(|(name, property)| {
+            reads_item_pointer(property, pointer) && desired.iter().any(|(n, _)| n == name)
+        })
+    })
+}
+
+/// The values the project sets for a new item that the kind's list would leave out ("A create the
+/// list would not show" in `docs/13`). A property whose `read` is a field of the item that the
+/// list's `where` or `except` tests is held to it: an item made with such a value would not be an
+/// item of the kind, rollout would never find it again, and every run would create it. A property
+/// the project does not set, and one that reads another field, is not judged. `context` gives the
+/// text of a `$context.<name>` value; `Err` when one a filter needs has none: nothing is guessed.
+pub fn unlisted_values(
+    definition: &Definition,
+    desired: &[(String, Value)],
+    context: &[(String, Result<String, String>)],
+) -> Result<Vec<Unlisted>, String> {
+    let Some(list) = &definition.list else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for (only, pointer, wanted) in list_filter_entries(list) {
+        for (name, property) in &definition.properties {
+            if !reads_item_pointer(property, pointer) {
+                continue;
+            }
+            let Some((_, value)) = desired.iter().find(|(n, _)| n == name) else {
+                continue;
+            };
+            // The value is resolved first, so that one that cannot be is an error however the
+            // project sets the property.
+            let wanted_text = wanted_text(wanted, context)?;
+            let Some(found) = filter_text(&crate::plan::wire_value(property, value)) else {
+                continue;
+            };
+            let equal = Some(&found) == wanted_text.as_ref();
+            // `where` keeps the items that are equal, and `except` leaves them out.
+            if equal != only {
+                out.push(Unlisted {
+                    property: name.clone(),
+                    value: found,
+                    pointer: pointer.clone(),
+                    only,
+                    wanted: wanted_text.unwrap_or_default(),
+                    context: wanted.as_str().and_then(context_name).map(str::to_owned),
+                });
+            }
+        }
+    }
+    Ok(out)
 }
 
 fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {
@@ -1514,6 +1762,13 @@ fn parse_property(
         Some(v) => parse_write_when(v, &write_when_loc, targets)?,
         None => Vec::new(),
     };
+    // The create takes the project's value of this property in a parameter: it carries it too.
+    let in_create_params = targets.create.is_some_and(|create| {
+        create
+            .params
+            .iter()
+            .any(|(_, value)| matches!(value, ParamValue::Property(named) if named == name))
+    });
     if read_only && recreate {
         return invalid(
             recreate_loc,
@@ -1537,20 +1792,25 @@ fn parse_property(
         }
     }
 
-    if doubt.is_some() && write.is_empty() && write_when.is_empty() {
+    if doubt.is_some() && write.is_empty() && write_when.is_empty() && !in_create_params {
         return invalid(
             doubt_loc,
             "a doubt is about a write, and this property has none",
         );
     }
 
-    if caution.is_some() && write.is_empty() && write_when.is_empty() {
+    if caution.is_some() && write.is_empty() && write_when.is_empty() && !in_create_params {
         return invalid(
             caution_loc,
             "a caution is about a write, and this property has none",
         );
     }
-    if money.is_marked() && write.is_empty() && write_when.is_empty() && flag_writes.is_empty() {
+    if money.is_marked()
+        && write.is_empty()
+        && write_when.is_empty()
+        && flag_writes.is_empty()
+        && !in_create_params
+    {
         return invalid(
             money_loc,
             "`money` is about a write, and this property has none",
@@ -1640,7 +1900,7 @@ fn parse_property(
         None => Vec::new(),
         Some(v) => parse_sent_with(v, &sent_with_loc)?,
     };
-    if !sent_with.is_empty() && write.is_empty() && write_when.is_empty() {
+    if !sent_with.is_empty() && write.is_empty() && write_when.is_empty() && !in_create_params {
         return invalid(
             sent_with_loc,
             "`sent-with` is about a write, and this property has none",
@@ -1694,6 +1954,7 @@ fn parse_property(
         write_when,
         flag_writes,
         recreate,
+        in_create_params,
         doubt,
         caution,
         sent_with,

@@ -486,7 +486,7 @@ impl Shape {
     }
 }
 
-fn scalar_text(value: &Value) -> String {
+pub(crate) fn scalar_text(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         Value::Number(n) => {
@@ -1285,13 +1285,22 @@ pub fn plan_create(
     check_names(definition, desired)?;
     let entries = entries_for(definition, desired, "create");
     let writers = writer_paths(definition, "create");
-    let call = build_call("create", create, (&entries, &writers), context)?;
+    let mut call = build_call("create", create, (&entries, &writers), context)?;
+    // What the create carries in a parameter is carried by it, though no body field holds it.
+    call.properties = definition
+        .properties
+        .iter()
+        .filter(|(name, property)| {
+            call.properties.contains(name)
+                || (property.in_create_params && desired.iter().any(|(n, _)| n == name))
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
     let left = definition
         .properties
         .iter()
         .filter(|(name, property)| {
-            desired.iter().any(|(n, _)| n == name)
-                && target_refs(property, "create").next().is_none()
+            desired.iter().any(|(n, _)| n == name) && !property.written_to_create()
         })
         .map(|(name, _)| name.clone())
         .collect();

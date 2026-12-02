@@ -469,7 +469,9 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 #[test]
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
-    assert!(block.contains("159 documented, 24 probed, 55 verified, 15 in doubt."));
+    assert!(block.contains(
+        "31 kinds, 242 properties: 163 documented, 24 probed, 55 verified, 18 in doubt."
+    ));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
         .lines()
@@ -493,10 +495,43 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
             "creatorStoreProducts.published",
             "creatorStoreProducts.basePrice.currencyCode",
             "creatorStoreProducts.basePrice.quantity.significand",
-            "creatorStoreProducts.basePrice.quantity.exponent"
+            "creatorStoreProducts.basePrice.quantity.exponent",
+            "localizedThumbnails.language",
+            "localizedThumbnails.image",
+            "localizedThumbnails.altText"
         ]
     );
-    assert_eq!(block.matches(", in doubt |").count(), 15);
+    assert_eq!(block.matches(", in doubt |").count(), 18);
+}
+
+#[test]
+fn the_thumbnails_of_other_languages_are_read_with_the_cookie_and_written_with_a_key() {
+    let block = builtin_block().unwrap();
+    let after = block.split("#### `localizedThumbnails`").nth(1).unwrap();
+    let table: String = after
+        .split("\n#### ")
+        .next()
+        .unwrap()
+        .split("\n**")
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(
+        table.contains("Can be listed, created and updated. Removing one calls Roblox, then drops it from state."),
+        "{table}"
+    );
+    // No API key can read the list (Roblox's document asks for a scope it does not offer a key),
+    // so every property is read with the cookie; the writes accept a key, and the language and the
+    // image are set when a thumbnail is created. The language is in the create's path and is not a
+    // field of its body, and it is a write all the same.
+    for line in [
+        "| `language` | string | 🍪 | 🍪 | ✅ (at creation) | documented, in doubt |",
+        "| `image` | file | ✅ | 🍪 | ✅ (at creation) | documented, in doubt |",
+        "| `altText` | string | 🍪 | 🍪 | ✅ | documented, in doubt |",
+        "| `moderation` | enum | ❌ | 🍪 | ❌ | documented |",
+    ] {
+        assert!(table.contains(line), "{line}: {table}");
+    }
 }
 
 #[test]
@@ -579,4 +614,49 @@ properties:
     let block = render(&[spending], &spec());
     assert!(block.contains("Can be listed and created."));
     assert!(block.contains("Creating one spends money and needs `--allow-spending`."));
+}
+
+#[test]
+fn the_effective_spec_gives_the_thumbnails_of_other_languages_the_credentials_the_readme_shows() {
+    // With the built-in patch files applied, as rollout reads the spec: no API key can read the
+    // list or the source language (the scope Roblox's document asks for is not one it offers a
+    // key), and each write takes a key and the cookie.
+    let (definitions, spec) = builtin_inputs("coverage").unwrap();
+    let kind: Vec<Definition> = definitions
+        .into_iter()
+        .filter(|definition| definition.kind == "localizedThumbnail")
+        .collect();
+    let uses = rollout_engine::doctor::operations_used(&kind, &spec);
+    let auth = |suffix: &str| {
+        uses.iter()
+            .find(|used| used.operation.ends_with(suffix))
+            .unwrap_or_else(|| panic!("no operation ends with {suffix}"))
+            .auth
+    };
+    assert_eq!(
+        auth("/game-thumbnails/games/{gameId}/images"),
+        AuthNeed::Cookie
+    );
+    assert_eq!(auth("/source-language/games/{gameId}"), AuthNeed::Cookie);
+    // The download of the thumbnail's file is asset delivery, which takes a key.
+    assert_eq!(auth("/assetId/{assetId}"), AuthNeed::Key);
+    // The upload and the alt text are the calls `doctor` lists as writes; the delete is a removal,
+    // which it does not list, so it is read from the spec by its own ID.
+    let writes = rollout_engine::doctor::write_operations_used(&kind, &spec);
+    assert_eq!(writes.len(), 2);
+    for used in &writes {
+        assert_eq!(used.auth, AuthNeed::Key, "{}", used.operation);
+        assert_eq!(
+            used.scopes,
+            ["legacy-universe:manage"],
+            "{}",
+            used.operation
+        );
+    }
+    let delete = spec
+        .operation("DELETE gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/images/{imageId}")
+        .unwrap();
+    let key = delete.transports.iter().find(|t| t.auth.api_key).unwrap();
+    assert_eq!(key.scopes, ["legacy-universe:manage"]);
+    assert!(delete.transports.iter().any(|t| t.auth.cookie));
 }
