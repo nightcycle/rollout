@@ -695,6 +695,10 @@ At 23:44, with a binary built from `8ab7e04`. The test account has no ad account
 
 At 01:49, with a binary built from `58b9070`, an import into a throwaway project with local state (nothing written to Roblox). Both lists answered for the API key, so the key may read them: `homepageThumbnails: none` and `homepagePersonalizations: none`. The sandbox has no homepage thumbnail and no active personalization configuration, and rollout can make neither (no upload, no create), so their writes cannot be tried there, and no field was seen to mark. `creatorStoreProducts` printed `none in state`, as a kind with no list does; a product is not part of the sandbox (decision 32). A plan of the scratch project, which names none of the three, found no changes.
 
+### The nightly check on GitHub, on 2026-12-02
+
+The nightly workflow ran from `main` for the first time at 02:55 (scheduled for 02:47), with the API key and no cookie, since the owner removed that secret. Every step passed. Its report, uploaded as the workflow's artifact `live-check`, was downloaded and searched for the sandbox's IDs, the key and the cookie: none is in it, and the universe reads `<universe>`. The report calls the sandbox healthy, with nothing that disagrees with a definition: passes and products read in full, ten kinds with no items, and fifteen unavailable, each with its reason. Most need the cookie (the legacy experience and place settings, the localization lists, and every kind that takes the source language from a cookie-only read); assets, configs and plugins need rollout's state, which the check does not have; analytics alerts and ad campaigns were refused (403). So no `live-desync` issue was opened. It checked the code on `main` (27 kinds), which has not yet had the homepage and Creator Store kinds merged.
+
 ## Tests
 
 ### Unit tests
