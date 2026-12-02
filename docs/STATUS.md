@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 00:48
+Last updated: 2026-12-02 00:51
 
 ## Progress
 
@@ -52,11 +52,12 @@ The live results are in `docs/09-verification.md`.
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
 | The eleventh reading of the engine, by a Claude Opus agent new to the code: whether round 11 fixed the tenth reading's four findings, and the ad campaigns' guard on spending (`8ab7e04`), which no reviewer has read: can a run without `--allow-spending` make a campaign spend more or sooner, and can any run create one twice | Claude Opus | M5 | 00:47 |
+| The next three rows of `docs/14`'s order, as far as the format allows them: homepage thumbnails and personalization configurations (without uploads), Creator Store products adopted by ID (offline only: not part of the sandbox), and the asset upload quota if a definition can get the user's ID | Claude Sonnet | M8 | 00:51 |
 
 ## Next
 
 1. The eleventh reading's findings, in round 12, with the advice that still names `rollout state bind <address> <id>` without `--force` for a replacement that was started (the `Pending` error in `crates/rollout-state/src/mv.rs`, `rollout state show`, and `renewed_late_after` and the late create's ID note in `crates/rollout-engine/src/apply.rs`).
-2. The rest of `docs/14`'s order: the asset quota report, updates to an existing homepage personalization, the Creator Store listing. Live checks stay on the sandbox (decision 32), so a Creator Store listing, which is not part of the sandbox, is built and tested offline only.
+2. The rest of `docs/14`'s order after the three rows now being built: place scoring assignments, thumbnails for other languages, localization table entries. Live checks stay on the sandbox (decision 32).
 3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 4. The draft pull request from `dev` to `main` marked ready once the eleventh reading's findings are fixed.
 
