@@ -194,7 +194,19 @@ struct Fixture {
 }
 
 fn resolved(reference: &ReadRef, sources: &Sources) -> Vec<Step> {
-    steps(&sources.resolve(&reference.pointer).expect("seeded context"))
+    let resolve = |pointer: &str| steps(&sources.resolve(pointer).expect("seeded context"));
+    // A `$id` segment names the member whose key is the item's ID, even when the ID is digits,
+    // which every other step of a pointer would take for a position in a list.
+    match crate::member::split_id_segment(&reference.pointer) {
+        Some((before, after)) => {
+            let id = sources.item_id().expect("a fixture item has an ID");
+            let mut path = resolve(before);
+            path.push(Step::Key(id.to_owned()));
+            path.extend(resolve(after));
+            path
+        }
+        None => resolve(&reference.pointer),
+    }
 }
 
 fn seed(sources: &mut Sources, reference: &ReadRef, value: Value) {
@@ -242,14 +254,17 @@ fn fixture(definition: &Definition) -> Fixture {
         }
     }
     if let Some(list) = &definition.list {
-        seed(
-            &mut sources,
-            &ReadRef {
-                source: "item".into(),
-                pointer: list.id.clone(),
-            },
-            json!("4242"),
-        );
+        // The ID of a member of a map is its key, which is no field of the item to seed.
+        if !list.id_is_key() {
+            seed(
+                &mut sources,
+                &ReadRef {
+                    source: "item".into(),
+                    pointer: list.id.clone(),
+                },
+                json!("4242"),
+            );
+        }
         for (path, value) in &list.filters {
             seed(
                 &mut sources,
@@ -780,6 +795,11 @@ fn pointer_form_says_unset(property: &PropertyDef, reference: &ReadRef, sources:
     let (Some(at), Some(root)) = (&property.omitted_at, sources.get(&reference.source)) else {
         return false;
     };
+    // A `$id` segment is the member named by the item's ID, as the read itself takes it.
+    let at = match sources.item_id() {
+        Some(id) => at.replace("/$id", &format!("/{id}")),
+        None => at.clone(),
+    };
     let Some((parent, field)) = at.rsplit_once('/') else {
         return false;
     };
@@ -1069,11 +1089,13 @@ fn experience_icon_wrong_selection_container_must_be_unknown_with_warning() {
 fn every_builtin_survives_forgiveness_sweep_with_definition_derived_counts() {
     let mut definitions = builtin().expect("built-in definitions parse");
     // The sweep puts a sample list in every `json` property, which an `each` pointer cannot read
-    // entry by entry; what `each` does is tested in `each_tests`, and the sweep treats the read
-    // as the whole value it would be without it.
+    // entry by entry, and which holds a map and a number that a list of text cannot read; what
+    // `each` does is tested in `each_tests` and what `text-elements` does in `text_elements_tests`,
+    // and the sweep treats the read as the whole value it would be without either.
     for definition in &mut definitions {
         for (_, property) in &mut definition.properties {
             property.each = None;
+            property.text_elements = false;
         }
     }
     let mut total = 0;

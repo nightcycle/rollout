@@ -82,6 +82,11 @@ plugins: none in state (Roblox cannot list these; adopt one with rollout state b
 dashboards: none
 icons: none
 groupEvents: none
+adCreatives: none
+adCampaigns: none
+homepageThumbnails: none
+homepagePersonalizations: none
+creatorStoreProducts: none in state (Roblox cannot list these; adopt one with rollout state bind)
 
 Files: 2 downloaded
   places.start.file -> assets/places/start/file.rbxl
@@ -92,9 +97,11 @@ Wrote rollout.yml (14 values added) and state for production.
 
 Each line is a kind of resource and what was found. `skipped` in place of `none` means rollout could not list that kind, usually because the key lacks a scope; a `Skipped:` block after the files says why. The rest of the import still goes ahead.
 
-`none in state` means Roblox has no list for that kind and rollout has no bindings to read: import reads the assets and plugins already bound in state, and cannot discover others. A config repository is known by its name, so writing that name under `configs` in `rollout.yml` is enough: the next import reads it. One that has nothing published yet is left as you wrote it.
+`none in state` means Roblox has no list for that kind and rollout has no bindings to read: import reads the assets, plugins and Creator Store products already bound in state, and cannot discover others. A config repository is known by its name, so writing that name under `configs` in `rollout.yml` is enough: the next import reads it. One that has nothing published yet is left as you wrote it.
 
 On standard error, rollout also prints a line such as `` state: data store `rollout` in universe 5678901234 ``. That is where state is kept: in a data store in your experience, so the import needs the key to be able to write there. If the key cannot, the error says to grant it read and write on the experience's data stores, or to add `state: local` to keep state in the project folder.
+
+Import downloads files into a folder of its own, checks that state has not moved, then moves the files into the project, writes `rollout.yml` and saves state. If it stops after it has moved the files, it puts them back (and puts back a file it replaced, with `--overwrite-files`) and says `Nothing was written`, or names what it could not put back; if the save of state fails and nobody can tell whether it was made (no answer at all, a server error, or a refusal that came after an attempt that may have been carried out), it leaves what it wrote and says what to check, and which files to remove before it is run again. A save that Roblox carried out and answered with a failure, whose retry was then refused because the first attempt had moved the version, is found out to have been made, and import says so in a note. It writes `rollout.yml` only if the file is still what it read at the start, so two imports into one folder do not lose each other's labels: the second says so, and is run again. And it does not settle a create that an earlier run started and never recorded: while a section has one, import binds no new item in that section, under any label, and lists them once among the skips, until you settle the record as `rollout plan` says (see [State](state.md#rollout-state-bind-and-rollout-state-unbind)). Import is run by a person, not by a job: after one that was stopped or killed, run it again before any apply (see [State](state.md#if-state-is-lost)).
 
 Import leaves three things behind:
 
@@ -235,9 +242,9 @@ A create is also skipped when it would lack a field Roblox requires. The reason 
 
 Warnings print on standard error after the plan, one per line, starting `warning: `. They name the resource, the field and what was found. When there are warnings, the plan ends with a hint to run `rollout patch new`.
 
-Useful flags: `--env <name>` chooses the environment, `--json` prints the plan as JSON on standard output, and `--detailed-exitcode` makes the exit code 2 when the plan has changes, or when it holds back a create that an earlier run started and never recorded (see [State](state.md#rollout-state-bind-and-rollout-state-unbind); the default is 0). `--project <dir>` points at a project folder other than the current one.
+Useful flags: `--env <name>` chooses the environment, `--json` prints the plan as JSON on standard output, and `--detailed-exitcode` makes the exit code 2 when the plan has changes, when it holds back a create that an earlier run started and never recorded (see [State](state.md#rollout-state-bind-and-rollout-state-unbind)), or when a change that commits money could not be judged because its live value could not be read (the default is 0). `--project <dir>` points at a project folder other than the current one.
 
-Exit 2 means only that `plan --detailed-exitcode` found changes, or a create an earlier run started that is still to be settled. A command used wrongly, such as an unknown flag or a missing argument, exits 64. A command that runs and fails exits 1.
+Exit 2 means only that `plan --detailed-exitcode` found changes, a create an earlier run started that is still to be settled, or a change that commits money and could not be judged. A command used wrongly, such as an unknown flag or a missing argument, exits 64. A command that runs and fails exits 1.
 
 A mistake in your file, such as a misspelled property, stops the plan before it reads the managed resources. State is kept in a data store by default, so it may already have been read from Roblox:
 
@@ -286,7 +293,7 @@ Each resource that changed gets a line with its outcome: `created` or `replaced`
 - `skipped:` marks something rollout chose not to do, with the reason.
 - `error:` gives the reason for a failure.
 
-An order write gets its own line, such as `thumbnails: order written` or `thumbnails: order failed`; the source-language thumbnail order write was refused live on 2026-12-01. The completed apply exits 1 if any resource or order write failed, or if the plan held back a create that an earlier run started and never recorded (a lost lock or a killed run leaves one; see [State](state.md#rollout-state-bind-and-rollout-state-unbind)), and 0 otherwise. In that second case the report ends with the line `N create(s) started by an earlier run need settling: see above.`, where `N` is how many addresses wait, and a plan with nothing else in it prints that line and exits 1 as well. Other skips and unconfirmed items do not make it 1.
+An order write gets its own line, such as `thumbnails: order written` or `thumbnails: order failed`; the source-language thumbnail order write was refused live on 2026-12-01. The completed apply exits 1 if any resource or order write failed, or if state still holds a create that an earlier run started and never recorded (a lost lock or a killed run leaves one; the plan holds the create back, or, when its label has left `rollout.yml`, names the record under its own heading; see [State](state.md#rollout-state-bind-and-rollout-state-unbind)), and 0 otherwise. In that second case the report ends with the line `N create(s) started by an earlier run need settling: see above.`, where `N` is how many addresses wait, and a plan with nothing else in it prints that line and exits 1 as well. With `--json`, `apply.succeeded` is false in both cases: it is true only when the run exits 0, and for a plan with nothing else in it that exits 1 (for a create that waits, or a change that commits money that could not be judged), `apply` is a report with nothing in it and `succeeded` false (it is `null` only when nothing was applied and the run exits 0, or when the run stopped on an error before it had a report). Other skips and unconfirmed items do not make it 1.
 
 Before sending each write, apply checks the built body for required fields, including fields inside a JSON value. A call that lacks one is not sent and the resource fails, for example `not sent: Roblox requires filter/1/values`. A response with HTTP 200 can also be a failed write: when the definition names a failure field, rollout checks it. Translations use `failedOperations` for this.
 
@@ -297,8 +304,8 @@ Before sending each write, apply checks the built body for required fields, incl
 | `--yes` | Skip the question. Needed in scripts and CI, where there is no terminal to ask. |
 | `--publish` | Include changed place files. Without it, a changed place file is skipped with `file - needs --publish`. A published place file becomes the live version of that place. |
 | `--allow-purchases` | Allow creates marked as potentially costing Robux: badges and assets. Both built-in definitions request a cost of zero; the flag does not enable a paid upload. Without it, the create is skipped with `creating this can cost Robux; pass --allow-purchases`. |
-| `--allow-spending` | Allow writes that commit real money: creating an ad campaign, and changing its budget or its automatic reload of credit. Without it, each is skipped with `this spends money; pass --allow-spending`, and the plan lists every amount under `spends money:`. Independent of `--allow-purchases`. |
-| `--json` | Print one JSON object on standard output, and the readable report on standard error. Needs `--yes`. |
+| `--allow-spending` | Allow writes that commit real money: creating an ad campaign, resuming one, and changing its budget, its automatic reload of credit, its schedule or its creatives. Without it, each is skipped with `this spends money; pass --allow-spending`, and the plan lists every amount under `spends money:`. Independent of `--allow-purchases`. |
+| `--json` | Print one JSON object on standard output, and the readable report on standard error. Needs `--yes`. `apply.succeeded` is true only when the run exits 0, and when nothing was applied and the run exits 1 all the same (a create waits to be settled, or a change that commits money could not be judged), `apply` is a report with nothing in it and `succeeded` false, not `null`. |
 | `--universe <id>` | Stop with an error if the chosen environment's universe is not this one. A guard against applying to the wrong experience. |
 | `--env`, `--project` | As for `plan`. |
 

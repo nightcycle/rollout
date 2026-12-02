@@ -240,7 +240,7 @@ fn a_patch_can_add_and_remove_a_caution_on_a_property_and_a_remove_call() {
 }
 
 #[test]
-fn the_fourteen_built_in_cautions_carry_their_sentences() {
+fn the_sixteen_built_in_cautions_carry_their_sentences() {
     let price = "Roblox's document says changing the price cancels all private server subscriptions, and unsetting it disables all active private servers.";
     let avatar = "Roblox's document lists, among this change's errors, a failure to shut down all instances of the game after changing the avatar type, which suggests the change shuts its servers down.";
     let language = "Roblox's document lists, among this change's errors, a failure to disable automatic translation status for languages, which suggests the change turns automatic translation off.";
@@ -254,6 +254,10 @@ fn the_fourteen_built_in_cautions_carry_their_sentences() {
     let resume = "Roblox's document says setting the status to ACTIVE runs or resumes the campaign, which raises its spend, and that only the campaign's owner may do so on another user's campaign.";
     let cancel = "Roblox's document says cancelling a campaign is permanent: any other edit to a cancelled campaign is refused, so it cannot be undone.";
     let archive = "Roblox's document says archiving a creative returns 409 if an enabled ad uses the asset; pause or archive that ad first.";
+    // The document says nothing about getting a deleted thumbnail back, and the caution says so.
+    let thumbnail = "Roblox's document does not say whether a deleted thumbnail can be recovered.";
+    // Nor about getting a deleted custom signal back.
+    let signal = "Roblox's document does not say whether a deleted custom signal can be recovered.";
     let expected = [
         ("adCampaign", "budget.amountMicros", budget),
         ("adCampaign", "autoReloadAdCreditEnabled", reload),
@@ -283,13 +287,18 @@ fn the_fourteen_built_in_cautions_carry_their_sentences() {
         panic!("expected a remove call");
     };
     assert_eq!(target.caution.as_deref(), Some(secret));
-    for (kind_name, sentence) in [("adCampaign", cancel), ("adCreative", archive)] {
+    for (kind_name, sentence) in [
+        ("adCampaign", cancel),
+        ("adCreative", archive),
+        ("localizedThumbnail", thumbnail),
+        ("customSignal", signal),
+    ] {
         let RemoveDef::Call(target) = &kind(kind_name).remove else {
             panic!("expected a remove call");
         };
         assert_eq!(target.caution.as_deref(), Some(sentence), "{kind_name}");
     }
-    // Only these fourteen.
+    // Only these sixteen.
     let count: usize = builtin()
         .unwrap()
         .iter()
@@ -301,7 +310,7 @@ fn the_fourteen_built_in_cautions_carry_their_sentences() {
                 + usize::from(matches!(&d.remove, RemoveDef::Call(t) if t.caution.is_some()))
         })
         .sum();
-    assert_eq!(count, 14);
+    assert_eq!(count, 16);
 }
 
 // ------------------------------------------------------------------------------- part 2

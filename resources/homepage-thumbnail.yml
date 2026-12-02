@@ -1,0 +1,52 @@
+# A homepage thumbnail of the experience: an image Roblox can show on its homepage, listed and reported.
+# The format is documented in docs/13-resource-definitions.md.
+#
+# No upload: repeated file parts, and results found by file name and then operation ID, are beyond the format.
+kind: homepageThumbnail
+section: homepageThumbnails
+parent: experience
+id: label
+example-label: "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+# The label is the thumbnail's ID, as Roblox gives it. No operation reads one thumbnail, so every
+# property reads from `item`.
+list:
+  op: GET apis/thumbnail-personalization-api/v1/universes/{universeId}/thumbnails
+  params: { universeId: $experience.id }
+  items: /homepageThumbnails
+  id: /homepageThumbnailId
+  page: { param: nextCursor, next: /nextCursor }
+
+# The spec does not say a deletion can be undone, and rollout cannot upload one again: removal only forgets the label.
+remove: none
+
+properties:
+  assetId:
+    type: integer
+    read: item:/assetId
+    read-only: true
+  moderation:
+    type: enum
+    read: item:/moderationStatus
+    read-only: true
+    values:
+      - { name: reviewing, wire: Reviewing }
+      - { name: rejected, wire: Rejected }
+      - { name: approved, wire: Approved }
+      - { name: unspecified, wire: Unspecified }
+  # The thumbnail's availability.
+  status:
+    type: enum
+    read: item:/homepageThumbnailStatus
+    read-only: true
+    values:
+      - { name: active, wire: Active }
+      - { name: spammy, wire: Spammy }
+  # Whether the thumbnail belongs to an active personalization configuration.
+  personalizationStatus:
+    type: enum
+    read: item:/personalizedConfigStatus
+    read-only: true
+    values:
+      - { name: active, wire: Active }
+      - { name: inactive, wire: Inactive }

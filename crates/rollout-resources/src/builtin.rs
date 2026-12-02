@@ -3,7 +3,7 @@
 use crate::definition::{Definition, DefinitionError};
 
 /// Each built-in file as `(kind, text)`, in the order `builtin` returns them.
-const FILES: [(&str, &str); 27] = [
+const FILES: [(&str, &str); 32] = [
     (
         "experience",
         include_str!(concat!(
@@ -79,6 +79,14 @@ const FILES: [(&str, &str); 27] = [
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../resources/scoring-configuration.yml"
+        )),
+    ),
+    // After the scoring configuration it belongs to: a signal needs its configuration.
+    (
+        "customSignal",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/custom-signal.yml"
         )),
     ),
     (
@@ -193,6 +201,36 @@ const FILES: [(&str, &str); 27] = [
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../resources/ad-campaign.yml"
+        )),
+    ),
+    (
+        "homepageThumbnail",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/homepage-thumbnail.yml"
+        )),
+    ),
+    (
+        "homepagePersonalization",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/homepage-personalization.yml"
+        )),
+    ),
+    (
+        "creatorStoreProduct",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/creator-store-product.yml"
+        )),
+    ),
+    // After the supported languages: a thumbnail can only be uploaded for a language the
+    // experience already supports.
+    (
+        "localizedThumbnail",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/localized-thumbnail.yml"
         )),
     ),
 ];

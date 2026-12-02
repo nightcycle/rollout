@@ -17,6 +17,18 @@ pub enum BodyKind {
     None,
 }
 
+impl BodyKind {
+    /// The word a definition writes for it: `json`, `multipart`, `raw` or `none`.
+    pub fn name(self) -> &'static str {
+        match self {
+            BodyKind::Json => "json",
+            BodyKind::Multipart => "multipart",
+            BodyKind::Raw => "raw",
+            BodyKind::None => "none",
+        }
+    }
+}
+
 /// One write call: `create`, or one entry of `update`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TargetDef {
@@ -44,12 +56,29 @@ pub struct TargetDef {
     /// The call replaces everything this target can write, so every property written to it is
     /// sent each time. Only update targets have it.
     pub whole: bool,
+    /// Set on an update target only ("A call that goes last" in `docs/13`): the call goes after
+    /// every other call the resource makes in the run, wherever the target is written under
+    /// `update`, and is made only if each of them was made. The text says what going before them
+    /// would do; a call that is held says it. `None`: the call goes where its target is written.
+    pub after_all: Option<String>,
+    /// Set on an update target only ("A call that is sent when the ID of a new item could not be
+    /// saved" in `docs/13`): when a run created the item, has its ID and still holds the lock, and
+    /// the save of that ID failed, the call is still sent to the new item, and then the run stops.
+    /// Roblox cannot create a campaign paused, so a campaign's pause is such a call: stopped before
+    /// it, the campaign would run, and the entry that holds the address would keep every later run
+    /// from pausing it. A call that commits money, or that waits for the others (`after-all`), is
+    /// not one.
+    pub even_if_unsaved: bool,
     /// Pointer, in the response (after `wait`, if there is one), to a failure the call reports
     /// inside a success ("A failure inside a success" in `docs/13`).
     pub failed: Option<String>,
     /// One sentence from Roblox's document on what else this call does. Only a `remove` call has
     /// one. Shown, and changes nothing else.
     pub caution: Option<String>,
+    /// Set on a `remove` call only ("`remove`" in `docs/13`): a 404 answer to it does not mean the
+    /// item is gone, so the removal fails and the item stays in state. The sentence says what the
+    /// 404 does mean here. `None`: a 404 is taken as the item already gone.
+    pub not_found_is_not_gone: Option<String>,
 }
 
 /// The call made straight after a write. No property writes into it.
@@ -119,8 +148,9 @@ pub enum RemoveDef {
     None,
     /// Write these property values first, through the update targets, then drop it from state.
     Set(Vec<(String, Value)>),
-    /// Call this operation, then drop the resource from state.
-    Call(TargetDef),
+    /// Call this operation, then drop the resource from state. Boxed: a call is a good deal larger
+    /// than the other two.
+    Call(Box<TargetDef>),
 }
 
 /// The write targets of a definition, as far as the parser of a property needs them.
@@ -139,6 +169,11 @@ impl Targets<'_> {
                 .find(|(n, _)| n == name)
                 .map(|(_, t)| t.body)
         }
+    }
+
+    /// The update target of this name, when the definition has one.
+    pub(crate) fn update_target(&self, name: &str) -> Option<&TargetDef> {
+        self.update.iter().find(|(n, _)| n == name).map(|(_, t)| t)
     }
 }
 
@@ -178,12 +213,14 @@ const PLAIN: Expressions = Expressions {
     response: false,
     read: false,
     idempotency: false,
+    property: false,
 };
-/// The calls a definition writes with: `$read` too.
+/// The calls a definition writes with: `$read` too, and `$property.<name>` in their `params`.
 const WRITE: Expressions = Expressions {
     response: false,
     read: true,
     idempotency: false,
+    property: true,
 };
 /// The `fixed` fields of a write call: `$read`, and `$idempotency`, which the contract check
 /// allows in a create's alone, so that it can say where one is not allowed.
@@ -191,12 +228,21 @@ const WRITE_FIXED: Expressions = Expressions {
     response: false,
     read: true,
     idempotency: true,
+    property: false,
+};
+/// The `fixed` fields of an update target: the same, and `$property.<name>`, the value the item has.
+/// A create is given the value the project sets, and `write` already carries that, so neither a
+/// create nor a `remove` takes it here ("A property's value in a parameter" in `docs/13`).
+const WRITE_FIXED_UPDATE: Expressions = Expressions {
+    property: true,
+    ..WRITE_FIXED
 };
 /// A follow-up call: `$read` and `$response`.
 const THEN: Expressions = Expressions {
     response: true,
     read: true,
     idempotency: false,
+    property: false,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -360,6 +406,14 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     if caution.is_some() && role != TargetRole::Remove {
         return invalid(caution_loc, "`caution` is only allowed on `remove`");
     }
+    let not_found_loc = o.at("not-found-is-not-gone");
+    let not_found_is_not_gone = o.string("not-found-is-not-gone")?;
+    if not_found_is_not_gone.is_some() && role != TargetRole::Remove {
+        return invalid(
+            not_found_loc,
+            "`not-found-is-not-gone` is only allowed on `remove`",
+        );
+    }
     let mask_loc = o.at("mask");
     let mask = o.string("mask")?;
     if mask.is_some() && !matches!(body, BodyKind::Json | BodyKind::Multipart) {
@@ -391,6 +445,28 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
             "`whole` and `mask` cannot be used together: a mask says the call is partial",
         );
     }
+    let after_all_loc = o.at("after-all");
+    let after_all = o.string("after-all")?;
+    if after_all.is_some() && role != TargetRole::Update {
+        return invalid(
+            after_all_loc,
+            "`after-all` is only allowed on an update target",
+        );
+    }
+    let unsaved_loc = o.at("even-if-unsaved");
+    let even_if_unsaved = o.boolean("even-if-unsaved")?.unwrap_or(false);
+    if even_if_unsaved && role != TargetRole::Update {
+        return invalid(
+            unsaved_loc,
+            "`even-if-unsaved` is only allowed on an update target",
+        );
+    }
+    if even_if_unsaved && after_all.is_some() {
+        return invalid(
+            unsaved_loc,
+            "`even-if-unsaved` and `after-all` cannot be used together: a call that waits for every other call to have been made is not one to send when the rest cannot be",
+        );
+    }
     let fixed_loc = o.at("fixed");
     let fixed_value = o.raw("fixed");
     let failed = parse_failed(&mut o)?;
@@ -399,7 +475,12 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     let then_loc = o.at("then");
     let then_value = o.raw("then");
     o.finish()?;
-    let fixed = parse_fixed(fixed_value, &fixed_loc, body, WRITE_FIXED)?;
+    let fixed_allows = if role == TargetRole::Update {
+        WRITE_FIXED_UPDATE
+    } else {
+        WRITE_FIXED
+    };
+    let fixed = parse_fixed(fixed_value, &fixed_loc, body, fixed_allows)?;
     let wait = wait_value
         .map(|v| parse_wait(v, &wait_loc).map(Box::new))
         .transpose()?;
@@ -419,8 +500,11 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         wait,
         then,
         whole,
+        after_all,
+        even_if_unsaved,
         failed,
         caution,
+        not_found_is_not_gone,
     })
 }
 
@@ -534,11 +618,11 @@ pub(crate) fn parse_remove(
         if map.contains_key("set") {
             return invalid("remove.set", "`set` and `op` cannot be used together");
         }
-        return Ok(RemoveDef::Call(parse_target(
+        return Ok(RemoveDef::Call(Box::new(parse_target(
             value,
             "remove",
             TargetRole::Remove,
-        )?));
+        )?)));
     }
     let mut o = Obj::new(value, "remove")?;
     let set_loc = o.at("set");
@@ -633,7 +717,52 @@ fn when_key(text: &str) -> Value {
     Value::String(text.to_owned())
 }
 
-pub(crate) fn parse_write_when(value: &Value, loc: &str) -> Parsed<Vec<(Value, String)>> {
+/// What is wrong with writing a property's value at `pointer` of the body of `target` when the
+/// value chooses the call (`write-when: { value: target:/pointer }`, "A property's `write`" in
+/// `docs/13`), or `None`. The call is one whose body is built field by field, and whatever else the
+/// definition says of such a call must not need to know which properties a call carries: a `mask`
+/// and a `whole` target bring the properties that share a field along, which only a `write`, which
+/// does not depend on the value, can say.
+pub(crate) fn when_pointer_problem(target: &TargetDef, pointer: &str) -> Option<String> {
+    if target.body != BodyKind::Json {
+        return Some(format!(
+            "`write-when` writes a value into a field of a `json` body, and this target has `body: {}`",
+            target.body.name()
+        ));
+    }
+    if target.mask.is_some() {
+        return Some(
+            "`write-when` cannot write into a target with a `mask`: what shares a field is written together, and only `write` says what that is"
+                .to_owned(),
+        );
+    }
+    if target.whole {
+        return Some(
+            "`write-when` cannot write into a `whole` target, which carries every property written to it on every call"
+                .to_owned(),
+        );
+    }
+    if pointer == WHOLE_BODY {
+        return Some("`write-when` writes a value at a field, not as the whole body".to_owned());
+    }
+    if segments(pointer).iter().any(|segment| is_position(segment)) {
+        return Some(
+            "`write-when` writes a value at a field of an object, not at a position in a list"
+                .to_owned(),
+        );
+    }
+    None
+}
+
+/// The `write-when` key of a property: a map from a value to the call it chooses. An entry is a
+/// target's name, for a target with `body: none` (the call itself is the write), or `target:/pointer`,
+/// for a `json` body, where the property's value is written at the pointer, as `write` writes it,
+/// but only when the value is the entry's. The entry's `pointer` is empty in the first form.
+pub(crate) fn parse_write_when(
+    value: &Value,
+    loc: &str,
+    targets: &Targets<'_>,
+) -> Parsed<Vec<(Value, WriteRef)>> {
     let Value::Object(map) = value else {
         return invalid(
             loc,
@@ -650,8 +779,30 @@ pub(crate) fn parse_write_when(value: &Value, loc: &str) -> Parsed<Vec<(Value, S
             Value::String(name) if name == "remove" => {
                 return invalid(here, "`remove` is reserved and cannot be selected");
             }
+            // `target:/pointer`: a target's name has no colon, so this is the form with a field.
+            Value::String(text) if text.contains(':') => {
+                let reference = parse_write_ref(target, &here, targets)?;
+                if reference.pointer.is_empty() {
+                    return invalid(
+                        here,
+                        "expected a target name, or `target:/pointer` with a field after the colon",
+                    );
+                }
+                if let Some(call) = targets.update_target(&reference.target)
+                    && let Some(problem) = when_pointer_problem(call, &reference.pointer)
+                {
+                    return invalid(here, problem);
+                }
+                out.push((when_key(key), reference));
+            }
             Value::String(name) if !name.is_empty() => {
-                out.push((when_key(key), name.clone()));
+                out.push((
+                    when_key(key),
+                    WriteRef {
+                        target: name.clone(),
+                        pointer: String::new(),
+                    },
+                ));
             }
             other => {
                 return invalid(
@@ -765,6 +916,48 @@ fn check_one_body(loc: &str, body: BodyKind, pointers: &[&str]) -> Parsed<()> {
     Ok(())
 }
 
+/// Why the update target `name`, which is marked `even-if-unsaved`, is not one to send when the ID
+/// of a new item could not be saved: a property marked `money` is written to it, or its value
+/// chooses it and the value is one that `money` names. A call that is sent without its item's ID
+/// saved commits nothing: what spends waits for the save. `None` when the target is fine.
+///
+/// The contract check says it. Loading does not: a patch file may name `paused` in a campaign's
+/// `money`, and the definition then loads and means what it says, so apply is what does not send
+/// such a call without the ID saved ("A call that is sent when the ID of a new item could not be
+/// saved" in `docs/13`).
+pub(crate) fn unsaved_call_commits_money(
+    name: &str,
+    properties: &[(String, PropertyDef)],
+) -> Option<String> {
+    for (property_name, property) in properties {
+        if !property.money.is_marked() {
+            continue;
+        }
+        let writes = property
+            .write
+            .iter()
+            .chain(property.flag_writes.iter().map(|(_, r)| r))
+            .any(|r| r.target == name);
+        if writes {
+            return Some(format!(
+                "`even-if-unsaved` is for a call that commits no money, and `{property_name}`, which is marked `money`, is written to `{name}`"
+            ));
+        }
+        for (value, chosen) in &property.write_when {
+            if chosen.target == name && property.commits_money(value) {
+                let shown = match value {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                return Some(format!(
+                    "`even-if-unsaved` is for a call that commits no money, and `{property_name}` is marked `money` for `{shown}`, a value that chooses `{name}`"
+                ));
+            }
+        }
+    }
+    None
+}
+
 /// The pointer that writes a property's value as the whole body.
 pub(crate) const WHOLE_BODY: &str = "/";
 
@@ -850,6 +1043,15 @@ pub(crate) fn check_bodies(
                     .iter()
                     .chain(property.flag_writes.iter().map(|(_, r)| r))
                     .filter(|r| r.target == target)
+                    .map(|r| r.pointer.as_str()),
+            );
+            // A `write-when` entry that names a field writes there when its value is chosen.
+            out.extend(
+                property
+                    .write_when
+                    .iter()
+                    .map(|(_, r)| r)
+                    .filter(|r| r.target == target && !r.pointer.is_empty())
                     .map(|r| r.pointer.as_str()),
             );
         }

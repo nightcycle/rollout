@@ -436,13 +436,18 @@ async fn write_update_404_reports_conflict_with_found_none() {
 }
 
 #[tokio::test]
-async fn write_update_500_maps_to_io_error() {
+async fn write_update_500_is_a_save_whose_outcome_is_not_known() {
+    // Round 15: a server that failed may have written before it did. It used to be an I/O error
+    // like any other, which the binary told from a refusal by the text of the status.
     let (backend, transport) = default_backend();
     let state = sample_state(2);
     transport.push_json(500, json!({ "message": "server blew up" }));
 
     let err = backend.write(&state, Some("etag-1")).await.unwrap_err();
-    assert!(matches!(err, StoreError::Io(_)), "expected Io, got {err:?}");
+    assert!(
+        matches!(&err, StoreError::SaveUnknown { reason, another_state_stored: false } if reason.contains("HTTP 500")),
+        "expected SaveUnknown, got {err:?}"
+    );
 }
 
 #[tokio::test]

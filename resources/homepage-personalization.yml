@@ -1,0 +1,53 @@
+# A thumbnail personalization configuration of the experience: the homepage thumbnails it serves, up to five.
+# The format is documented in docs/13-resource-definitions.md.
+kind: homepagePersonalization
+section: homepagePersonalizations
+parent: experience
+id: label
+example-label: "7c9e6679-7425-40de-944b-e07fc1f90ae7"
+
+# The label is the configuration's ID, as Roblox gives it. A configuration has no name, and no
+# operation reads one, so every property reads from `item`.
+# Only the active configuration is listed: Roblox's list takes one status at a time, and its
+# document describes the update for the active configuration. One that stops being active is no
+# longer an item.
+list:
+  op: GET apis/thumbnail-personalization-api/v1/universes/{universeId}/personalization
+  params: { universeId: $experience.id, status: Active }
+  items: /personalizedConfigs
+  id: /id
+  page: { param: cursor, next: /nextCursor }
+
+# No create: Roblox assigns the ID, which here is the label, and a create deactivates the active configuration.
+update:
+  main:
+    op: POST apis/thumbnail-personalization-api/v1/universes/{universeId}/personalization/update
+    params: { universeId: $experience.id }
+    body: json
+    fixed:
+      /id: $id
+
+# The spec has no call that deletes a configuration.
+remove: none
+
+properties:
+  status:
+    type: enum
+    read: item:/personalizedConfigStatus
+    read-only: true
+    values:
+      - { name: active, wire: Active }
+      - { name: inactive, wire: Inactive }
+  # The IDs of the thumbnails it shows, which are `homepageThumbnails` labels. Roblox reads each as
+  # an object and writes only its ID.
+  thumbnails:
+    type: json
+    read: item:/thumbnails
+    each: /homepageThumbnailId
+    write: main:/homepageThumbnailIds
+    default: []
+    doubt: "Roblox's document says the update replaces the thumbnails of an active configuration, that up to five are supported, and lists a 404 for it without a reason, and it gives each thumbnail of a configuration a status of its own, Active or Inactive; it does not say whether the thumbnails must be approved, whether an empty list is accepted, whether their order is kept, or whether a thumbnail the update takes out stays listed as Inactive."
+  created:
+    type: time
+    read: item:/createdUtc
+    read-only: true

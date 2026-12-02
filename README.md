@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-27 kinds, 222 properties: 143 documented, 24 probed, 55 verified, 10 in doubt.
+32 kinds, 263 properties: 171 documented, 24 probed, 68 verified, 19 in doubt.
 
 #### `experience`
 
@@ -110,6 +110,7 @@ Can be listed and updated. rollout cannot create one. Removing one only drops it
 | `reservedSlots` | integer | 🍪 | 🍪 | 🍪 | verified |
 | `allowCopying` | boolean | 🍪 | 🍪 | 🍪 | probed |
 | `file` | file | ✅ | ✅ | ✅ | verified |
+| `scoringConfiguration` | string | ✅ | ✅ | ✅ | verified, in doubt |
 
 #### `passes`
 
@@ -238,8 +239,35 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 | `weights.deviceType` | number | ✅ | ✅ | ✅ | documented |
 | `weights.playHistory` | number | ✅ | ✅ | ✅ | documented |
 | `weights.textChat` | number | ✅ | ✅ | ✅ | documented |
-| `customSignalWeights` | json | ✅ | ✅ | ✅ | documented, in doubt |
+| `customSignalWeights` | json | ✅ | ✅ | ✅ | verified, in doubt |
 | `template` | enum | ❌ | ❌ | ✅ (at creation) | documented |
+
+#### `customSignals`
+
+Can be listed, created and updated. Removing one calls Roblox, then drops it from state.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `scoringConfiguration` | string | ✅ | ✅ | ✅ (at creation) | verified |
+| `type` | enum | ✅ | ✅ | ✅ | verified, in doubt |
+| `weight` | number | ❌ | ✅ | ❌ | documented |
+| `description` | string | ✅ | ✅ | ✅ | verified |
+| `playerCategorical.playerAttribute` | string | ✅ | ✅ | ✅ | documented |
+| `playerCategorical.curve` | enum | ✅ | ✅ | ✅ | documented |
+| `serverCategorical.serverAttribute` | string | ✅ | ✅ | ✅ | documented |
+| `serverCategorical.playerAttribute` | string | ✅ | ✅ | ✅ | documented |
+| `serverCategorical.comparison` | enum | ✅ | ✅ | ✅ | documented |
+| `serverCategorical.constant` | string | ✅ | ✅ | ✅ | documented |
+| `serverNumerical.serverAttribute` | string | ✅ | ✅ | ✅ | documented |
+| `serverNumerical.playerAttribute` | string | ✅ | ✅ | ✅ | documented |
+| `serverNumerical.comparison` | enum | ✅ | ✅ | ✅ | documented |
+| `serverNumerical.maxRelevantDifference` | number | ✅ | ✅ | ✅ | documented |
+| `serverNumerical.constant` | number | ✅ | ✅ | ✅ | documented |
+| `playerNumerical.playerAttribute` | string | ✅ | ✅ | ✅ | verified |
+| `playerNumerical.aggregation` | enum | ✅ | ✅ | ✅ | verified |
+| `playerNumerical.comparison` | enum | ✅ | ✅ | ✅ | verified |
+| `playerNumerical.maxRelevantDifference` | number | ✅ | ✅ | ✅ | verified |
+| `playerNumerical.constant` | number | ✅ | ✅ | ✅ | verified |
 
 #### `analyticsAlerts`
 
@@ -456,11 +484,61 @@ Can be listed, created and updated. Creating one spends money and needs `--allow
 | `video.source` | enum | ✅ | ✅ | ✅ | documented, in doubt |
 | `deliveryStatus` | enum | ❌ | ✅ | ❌ | documented |
 
+#### `homepageThumbnails`
+
+Can be listed. rollout cannot create one. rollout cannot update one. Removing one only drops it from state.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `assetId` | integer | ❌ | ✅ | ❌ | documented |
+| `moderation` | enum | ❌ | ✅ | ❌ | documented |
+| `status` | enum | ❌ | ✅ | ❌ | documented |
+| `personalizationStatus` | enum | ❌ | ✅ | ❌ | documented |
+
+#### `homepagePersonalizations`
+
+Can be listed and updated. rollout cannot create one. Removing one only drops it from state.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `status` | enum | ❌ | ✅ | ❌ | documented |
+| `thumbnails` | json | ✅ | ✅ | ✅ | documented, in doubt |
+| `created` | time | ❌ | ✅ | ❌ | documented |
+
+#### `creatorStoreProducts`
+
+Can be updated. rollout cannot list this kind. rollout cannot create one. Removing one sets `published` to `false`.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `published` | boolean | ✅ | ✅ | ✅ | documented, in doubt |
+| `basePrice.currencyCode` | string | ✅ | ✅ | ✅ | documented, in doubt |
+| `basePrice.quantity.significand` | integer | ✅ | ✅ | ✅ | documented, in doubt |
+| `basePrice.quantity.exponent` | integer | ✅ | ✅ | ✅ | documented, in doubt |
+| `assetId` | string | ❌ | ✅ | ❌ | documented |
+| `purchasable` | boolean | ❌ | ✅ | ❌ | documented |
+| `seller.user` | string | ❌ | ✅ | ❌ | documented |
+| `seller.group` | string | ❌ | ✅ | ❌ | documented |
+| `restrictions` | json | ❌ | ✅ | ❌ | documented |
+
+#### `localizedThumbnails`
+
+Can be listed, created and updated. Removing one calls Roblox, then drops it from state.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `language` | string | 🍪 | 🍪 | ✅ (at creation) | verified, in doubt |
+| `image` | file | ✅ | 🍪 | ✅ (at creation) | verified |
+| `altText` | string | 🍪 | 🍪 | ✅ | verified, in doubt |
+| `moderation` | enum | ❌ | 🍪 | ❌ | documented |
+
 **Write-only.** `secrets.value` is sealed: Roblox never returns the value, so it is never read, compared or imported. It is encrypted with the experience's public key and sent when the item is created, and afterwards only when `--rewrite` names it.
 
 **In doubt.**
 
-- `scoringConfigurations.customSignalWeights`: Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried.
+- `places.scoringConfiguration`: Roblox's document gives the assign call a summary and no list of errors, marks the configuration's ID nullable without saying what null does, and does not say whether it replaces a configuration the place already has; rollout takes a configuration away with the unassign call, and never sends null.
+- `scoringConfigurations.customSignalWeights`: Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had, so leaving a signal out does not take its weight away (set it to 0 instead); not tried: an entry for a signal that does not exist yet.
+- `customSignals.type`: Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; seen live on 2026-12-02 only for a player-numerical signal, whose update took the whole signal, so a change of type and the fields of the other types have not been written, and neither has an update that leaves out a weight the scoring configuration set (rollout never sends the weight).
 - `assets.creator.experience`: Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience.
 - `assets.file`: Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.
 - `assets.published`: Roblox's document describes `published` as whether to publish the version a request creates, and says to set it to true when a Place's content is updated; it does not say that a request which changes no content publishes the current revision, or that false withdraws it.
@@ -470,6 +548,13 @@ Can be listed, created and updated. Creating one spends money and needs `--allow
 - `adCampaigns.status`: The spec does not say a campaign can be created paused, so a status set for a new campaign is an update straight after the create, and Roblox's document says any other edit to a cancelled campaign is refused.
 - `adCampaigns.targeting`: Roblox's update schema lists targeting, but its prose says targeting is fixed after creation and a request that includes it returns 400, so rollout writes it only when the campaign is created.
 - `adCampaigns.video.source`: Roblox's document says a request with video returns 400 when the campaign's billing account does not allow it.
+- `homepagePersonalizations.thumbnails`: Roblox's document says the update replaces the thumbnails of an active configuration, that up to five are supported, and lists a 404 for it without a reason, and it gives each thumbnail of a configuration a status of its own, Active or Inactive; it does not say whether the thumbnails must be approved, whether an empty list is accepted, whether their order is kept, or whether a thumbnail the update takes out stays listed as Inactive.
+- `creatorStoreProducts.published`: Roblox's document lists a rate limit on distributing an asset on the Creator Store, and does not say whether publishing a product counts against it or what the update answers when it is used up.
+- `creatorStoreProducts.basePrice.currencyCode`: Roblox's document says only a base price in USD can be set, and that a free product must still set the currency code to USD.
+- `creatorStoreProducts.basePrice.quantity.significand`: Roblox's document says each product type supports only a fixed set of prices, lists them for a plugin alone ($0, then $4.99 to $249.99), and refers to a `productType` attribute that its schema does not have.
+- `creatorStoreProducts.basePrice.quantity.exponent`: Roblox's document says the exponent must be -9, but its example of a free product uses an exponent of 0.
+- `localizedThumbnails.language`: Roblox's document lists error 53, Language is not supported for the game, for each call that names a language, and does not say what makes a language supported, or that a thumbnail's ID is unique across languages, which the list needs to tell which language a thumbnail is in.
+- `localizedThumbnails.altText`: Roblox's document lists errors 19 (New name is null or whitespaces or new name/description is too long) and 20 (New name or description is moderated) for this call, and does not say what an empty text does or how long the text may be.
 
 <!-- coverage:end -->
 
@@ -546,9 +631,9 @@ Icon reads and writes use `legacy-game-internationalization/v1/game-icon/...`; t
 | Property | API field | Import | Read | Write | Notes |
 |---|---|---|---|---|---|
 | Icon | `Files` (write), `imageId`, `imageUrl` (read) | 🍪 | 🍪 | ❌ (source language) | ID-only read per language; rendered import defaults to 512×512. Icon listing uses `legacy-universe:manage`, but finding the source language needs the cookie. Roblox refused the source-language upload live on 2026-12-01; no other documented upload sets it. rollout reads and imports it but cannot write it. Other languages were not tried. |
-| Thumbnail images | `Files` (write), `mediaAssetId`, `mediaAssetUrl` (read) | 🍪 | 🍪 | ❌ (source language) | ID-only read per language; rendered import defaults to 768×432. On 2026-12-01 Roblox refused the source-language upload and delete through the per-language calls. The upload with no language was accepted, but its `targetId` differs from the list's `mediaAssetId`. rollout reads and imports source-language images under `thumbnails` but cannot write them. Other languages were not tried. |
-| Thumbnail order | `mediaAssetIds` (write) | 🍪 | 🍪 | ❌ (source language) | Read with the cookie as the order in which the thumbnail list returns the images. Whether this is the display order, or what an order write does with IDs it leaves out, remains untested; rollout sends every ID. Roblox refused the source-language order write live on 2026-12-01. Other languages were not tried. |
-| Thumbnail alt text | `mediaAssetAltText` (localized read), `altText` (write and public media read) | 🍪 | 🍪 | ❌ (source language) | Localized reads need the cookie; writes use `thumbnailId` and language. Roblox refused the source-language write live on 2026-12-01. Other languages were not tried. The document does not say which language the public media list represents; it did not list the uploaded thumbnail a minute later. |
+| Thumbnail images | `Files` (write), `mediaAssetId`, `mediaAssetUrl` (read) | 🍪 | 🍪 | ✅ other languages, ❌ source language | ID-only read per language; rendered import defaults to 768×432. On 2026-12-01 Roblox refused the source-language upload and delete through the per-language calls. The upload with no language was accepted, but its `targetId` differs from the list's `mediaAssetId`. rollout reads and imports source-language images under `thumbnails` but cannot write them. Other languages are `localizedThumbnails`: an upload, a replacement and a delete passed live on 2026-12-02, and the upload answers with the ID the list gives. |
+| Thumbnail order | `mediaAssetIds` (write) | 🍪 | 🍪 | ❌ (source language) | Read with the cookie as the order in which the thumbnail list returns the images. Whether this is the display order, or what an order write does with IDs it leaves out, remains untested; rollout sends every ID. Roblox refused the source-language order write live on 2026-12-01. Not built for other languages: it needs an order made once per language. |
+| Thumbnail alt text | `mediaAssetAltText` (localized read), `altText` (write and public media read) | 🍪 | 🍪 | ✅ other languages, ❌ source language | Localized reads need the cookie; writes use `thumbnailId` and language. Roblox refused the source-language write live on 2026-12-01. For other languages (`localizedThumbnails`) a write passed live on 2026-12-02. The document does not say which language the public media list represents; it did not list the uploaded thumbnail a minute later. |
 | Video thumbnails | `videoHash`, `videoTitle`, `videoId` | ✅ | ✅ | ❌ | Metadata only from `games/v2/games/{id}/media`; no video attachment, update or removal operation. The document does not say how to download the video. Asked for in Mantle #217. |
 | Homepage thumbnails | `files` (write), `assetId` (read) | ✅ | ✅ | ✅ | `thumbnail-personalization-api/v1` (EXPERIMENTAL). ID-only read; upload needs polling. Import uses asset delivery and is untested for these images. Personalization selects up to five thumbnails. |
 
@@ -578,7 +663,7 @@ Legacy: `GET` and `PATCH develop/v2/places/{placeId}` (EXPERIMENTAL, cookie).
 | Place file contents | `.rbxl` or `.rbxlx` file, read back as a version number | ✅ | ✅ | ✅ | Read is ID only. Import uses asset delivery, which returned a valid binary place file on 2026-12-01. Whether the bytes match what was last published is untested. |
 | Version history | `version`, `isPublished`, `createdBy`, `createdTime` | ✅ | ✅ | ❌ | `place-version-history-api/v1` (EXPERIMENTAL). |
 | Instances in the data model | `engineInstance` | ✅ | ✅ | ✅ | `.../instances/{id}` (BETA), through asynchronous operations. The update schema covers Folder, Script, LocalScript and ModuleScript details; no instance create/delete operation. |
-| Matchmaking scoring configuration | `placeScoringConfigurations[placeId].id` (read), `scoringConfigurationId` (write) | ✅ | ✅ | ✅ | `matchmaking-api/v1` (BETA). Read from the experience's assignment map; assign or remove by place ID. |
+| Matchmaking scoring configuration | `placeScoringConfigurations[placeId].id` (read), `scoringConfigurationId` (write) | ✅ | ✅ | ✅ | `matchmaking-api/v1` (BETA). Read from the experience's assignment map; assign or remove by place ID. `places.<label>.scoringConfiguration`: assigned and taken away live on 2026-12-02; a place with none is left out of the map. |
 | Direct-join permission per place | none | ❌ | ❌ | ❌ | Asked for in Mantle #225. |
 | Place template | `templatePlace` | ❌ | ❌ | ❌ | Asked for in Mantle #164. The field only applies when a place is created, and creation is not published. |
 
@@ -704,7 +789,7 @@ These are not yet broken down by field. Each resource stays in one row; exceptio
 | Memory store items | ✅ (maps) | ✅ (maps) | ✅ (partial) | Sorted/hash maps have CRUD; hash lists return keys only. Queues support add/read/discard, not item updates. Queue reads use an invisibility window; sorted-map/queue TTL is write-only, expiry is readable. |
 | Non-mutating queue inventory | ❌ | ❌ | ❌ | No queue inventory or individual-item GET. Queue read uses dequeue scope and an invisibility window. |
 | User restrictions (bans) | ✅ | ✅ | ✅ (ban/unban) | `/cloud/v2/.../user-restrictions` (BETA). PATCH sets `active`; no create/delete. Start time and inheritance are read-only; lists include past bans. |
-| Matchmaking attributes and scoring configurations | ✅ (attributes: list only) | ✅ (attributes: list only) | ✅ (partial) | `matchmaking-api/v1` (BETA). Attribute names/types are create-only; scoring template is write-only at creation. Configurations also have a single-resource GET; custom signals have separate writes. A player attribute and scoring configuration were created and removed live on 2026-12-01. Their updates replace the whole item; a scoring weight left out was deleted. rollout's update is being reworked and has not been tried with that change. |
+| Matchmaking attributes and scoring configurations | ✅ (attributes: list only) | ✅ (attributes: list only) | ✅ (partial) | `matchmaking-api/v1` (BETA). Attribute names/types are create-only; scoring template is write-only at creation. Configurations also have a single-resource GET; custom signals have separate writes (`customSignals`, a kind of its own since 2026-12-02). A player attribute and scoring configuration were created and removed live on 2026-12-01; their updates replace the whole item, and rollout sends the whole item. A custom signal's weight is set through its configuration's `customSignalWeights`: seen live on 2026-12-02, Roblox ignores the weight in the signal's own create and update, and refuses the signal's update without the configuration's ID in its body. |
 | Game events | ✅ | ✅ | ✅ (partial) | `virtual-events/v3` (EXPERIMENTAL). Group host is create-only; display text is read-only. PATCH null/omitted fields stay unchanged; default listing excludes ended events. Deletion is permanent. |
 | Analytics alerts and custom dashboards | ✅ (alerts: list only) | ✅ (alerts: list only) | ✅ (partial) | Alerts (EXPERIMENTAL) need PerformanceMonitoringV2 enrolment (403 live); firing status is read-only. Dashboards (BETA) have a single-resource GET; metadata/publish/delete use the live `headEtag`. A dashboard create with a hand-written document was refused on 2026-12-01: `Dashboard validation failed`. It is not verified; a document made in Creator Hub and imported is needed to continue. |
 | Log attribute rules | ✅ (list only) | ✅ (list only) | ✅ (partial) | `log-attribute-http-service/v1` (EXPERIMENTAL). List requires one `status`, confirmed live; no single-rule GET. Create returns only `order`; ignore has no documented inverse. |

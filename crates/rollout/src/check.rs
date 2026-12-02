@@ -15,7 +15,7 @@ use rollout_engine::{
 use rollout_http::{
     Clock, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
 };
-use rollout_lenient::{Presence, Reader, Warnings};
+use rollout_lenient::{Presence, Warnings};
 use rollout_resources::{
     ContextValues, Definition, Observed, PropertyDef, PropertyKind, ReadRef, Sources,
     context_sources, labelling_uses_context, listing_uses_context, observe_property,
@@ -194,7 +194,7 @@ fn classify_reference(
         pointer: format!("{}:{}", reference.source, reference.pointer),
         reason: None,
     };
-    let Some(root) = sources.get(&reference.source) else {
+    if sources.get(&reference.source).is_none() {
         result.reason = Some(
             sources
                 .failure(&reference.source)
@@ -202,14 +202,11 @@ fn classify_reference(
                 .unwrap_or_else(|| format!("source `{}` was not read", reference.source)),
         );
         return result;
-    };
-    let pointer = match sources.resolve(&reference.pointer) {
-        Ok(pointer) => pointer,
-        Err(reason) => {
-            result.reason = Some(reason);
-            return result;
-        }
-    };
+    }
+    if let Err(reason) = sources.resolve(&reference.pointer) {
+        result.reason = Some(reason);
+        return result;
+    }
     let mut single = property.clone();
     single.read = vec![reference.clone()];
     single.default = None;
@@ -218,12 +215,12 @@ fn classify_reference(
     }
     let mut warnings = Warnings::new();
     let observed = observe_property(name, &single, sources, "check", &mut warnings);
-    let mut scratch = Warnings::new();
-    let presence = Reader::new(root, "check", &mut scratch).presence(&pointer);
+    // What is at the pointer, by the rules a read follows (a `$id` segment included).
+    let presence = sources.presence(&reference.source, &reference.pointer);
     result.class = match observed {
         Observed::Known(_) => Class::Ok,
         Observed::Absent => Class::Unset,
-        Observed::Unknown if presence == Presence::Missing => Class::Missing,
+        Observed::Unknown if presence == Some(Presence::Missing) => Class::Missing,
         Observed::Unknown => Class::Unreadable,
     };
     result.reason = match result.class {
@@ -623,6 +620,10 @@ async fn read_state<T: Transport, C: Clock>(
             // already have value-free messages; local file errors describe paths/access.
             let reason = match error {
                 StoreError::Io(reason) => reason,
+                // The failure of a save, which reading state never makes: nothing of Roblox's is shown.
+                StoreError::SaveUnknown { .. } => {
+                    "a save of state that may have been made failed".to_owned()
+                }
                 StoreError::State(StateError::NewerFormat { .. }) => {
                     "the state format is newer than this version of rollout".to_owned()
                 }

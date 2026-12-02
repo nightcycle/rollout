@@ -3,8 +3,8 @@
 use serde_json::json;
 
 use crate::{
-    BindError, MemoryStore, RollbackOptions, State, StateError, StateStore, bind_binding, rollback,
-    unbind_binding,
+    BindError, MemoryStore, RollbackOptions, State, StateError, StateStore, bind_binding,
+    rebind_binding, rollback, unbind_binding,
 };
 
 fn options() -> RollbackOptions<'static> {
@@ -171,14 +171,60 @@ async fn bind_still_refuses_a_bound_address_that_is_not_pending() {
 }
 
 #[tokio::test]
-async fn bind_rebinds_an_address_that_is_bound_and_pending() {
-    // A replacement started creating the new item while the old one was bound.
+async fn bind_refuses_an_address_that_is_bound_and_pending_to_another_id() {
+    // A replacement started creating the new item while the old one (10) was bound. Binding the
+    // address to the new ID replaces the binding to the old item, which then stays on Roblox with
+    // nothing to remember it by. It used to be done without a word (round 11, fix 2).
+    let (store, before) = stored_with_pending(true).await;
+    let version = store.read().await.unwrap().unwrap().version;
+    let error = bind_binding(&store, "passes.vip", "11", &options())
+        .await
+        .unwrap_err();
+    assert_eq!(
+        error,
+        BindError::AlreadyBound {
+            address: "passes.vip".to_owned(),
+            id: "10".to_owned()
+        }
+    );
+    // It says what the address is bound to, that the old item stays, and how to go on.
+    let text = error.to_string();
+    assert!(text.contains("already bound to 10"), "{text}");
+    assert!(text.contains("10 stays on Roblox, unmanaged"), "{text}");
+    assert!(text.contains("--force"), "{text}");
+    // Nothing was written: the state, its version and the pending entry are as they were.
+    let current = store.read().await.unwrap().unwrap();
+    assert_eq!(current.version, version);
+    assert_eq!(current.value, before);
+    assert!(current.value.is_pending("passes.vip"));
+    assert_eq!(store.read_lock().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn rebind_adopts_the_new_item_of_a_started_replacement_and_names_the_old_one() {
     let (store, _) = stored_with_pending(true).await;
-    let bound = bind_binding(&store, "passes.vip", "11", &options())
+    let bound = rebind_binding(&store, "passes.vip", "11", &options())
         .await
         .unwrap();
     assert!(bound.cleared_pending);
+    assert_eq!(bound.previous_id.as_deref(), Some("10"));
     assert_eq!(bound.state.resource("passes.vip").unwrap().id, "11");
+    assert!(bound.state.pending.is_empty());
+    let current = store.read().await.unwrap().unwrap();
+    assert_eq!(current.value, bound.state);
+    assert_eq!(store.read_lock().await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn bind_to_the_id_a_started_replacement_is_bound_to_settles_it_and_replaces_nothing() {
+    // The new item does not exist (or is not wanted): the person binds the old one again.
+    let (store, _) = stored_with_pending(true).await;
+    let bound = bind_binding(&store, "passes.vip", "10", &options())
+        .await
+        .unwrap();
+    assert!(bound.cleared_pending);
+    assert_eq!(bound.previous_id, None);
+    assert_eq!(bound.state.resource("passes.vip").unwrap().id, "10");
     assert!(bound.state.pending.is_empty());
 }
 

@@ -16,7 +16,8 @@ use std::time::Duration;
 
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, utf8_percent_encode};
 use rollout_http::{
-    Body, Clock, HttpRequest, HttpResponse, SendError, SendOptions, Sender, Transport, redact,
+    Answer, Body, Clock, HttpRequest, HttpResponse, SendError, SendOptions, Sender, Transport,
+    redact,
 };
 use rollout_lenient::{BodyProblem, Warning, Warnings, decode_error_body, parse_json_body};
 use rollout_spec::{Operation, ParamLocation, Period, Spec};
@@ -224,6 +225,11 @@ pub enum ClientError {
         message: String,
         code: Option<String>,
         excerpt: String,
+        /// An attempt of the request before the one that was answered may have been carried out
+        /// (a transport error or a 5xx, after which the sender sent it again). The answer is then
+        /// not the answer to the request as it was first sent: a 412 may be the refusal of a retry
+        /// by the version the first attempt made. See [`ClientError::may_have_been_carried_out`].
+        earlier_attempt_may_have_been_carried_out: bool,
     },
     #[error("{operation}: {source}")]
     Transport {
@@ -251,6 +257,36 @@ impl ClientError {
                 ..
             } => Some(*outcome_unknown),
             _ => None,
+        }
+    }
+
+    /// Whether the request may have been carried out by Roblox although the call failed, so that
+    /// a caller that has to say whether a write was made does not take the failure for a refusal.
+    ///
+    /// Only an answer that is a refusal (a 4xx other than 408) to a request that nothing before it
+    /// could have carried out says "not done". Everything else leaves it open: a transport
+    /// error, a request that timed out (408), a server that failed or any other status that is
+    /// not a refusal, and the answer of a retry whose earlier attempt ended so (the
+    /// `earlier_attempt_may_have_been_carried_out` field of [`ClientError::Http`]), such as the 412
+    /// that meets the version the first attempt made. A request that was never sent (no operation,
+    /// no parameter, no credential, no body) was not carried out.
+    pub fn may_have_been_carried_out(&self) -> bool {
+        match self {
+            Self::Http {
+                status,
+                earlier_attempt_may_have_been_carried_out,
+                ..
+            } => {
+                *earlier_attempt_may_have_been_carried_out
+                    || !(400..500).contains(status)
+                    || *status == 408
+            }
+            Self::Transport { source, .. } => source.may_have_been_carried_out(),
+            Self::UnknownOperation { .. }
+            | Self::MissingParameter { .. }
+            | Self::NeedsCredential { .. }
+            | Self::Body { .. }
+            | Self::Download { .. } => false,
         }
     }
 }
@@ -682,9 +718,12 @@ impl<T: Transport, C: Clock> Client<T, C> {
         }
 
         let is_write = plan.request.method != rollout_http::Method::Get;
-        let response = self
+        let Answer {
+            response,
+            earlier_attempt_may_have_been_carried_out,
+        } = self
             .sender
-            .send(
+            .send_answer(
                 plan.request,
                 SendOptions {
                     csrf: plan.csrf,
@@ -715,6 +754,7 @@ impl<T: Transport, C: Clock> Client<T, C> {
                 message: clean(&info.message),
                 code: info.code.as_deref().map(&clean),
                 excerpt: clean(&info.excerpt),
+                earlier_attempt_may_have_been_carried_out,
             });
         }
 

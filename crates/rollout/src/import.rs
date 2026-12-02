@@ -6,12 +6,11 @@ use std::path::{Path, PathBuf};
 
 use clap::Args;
 use rollout_client::Credentials;
-use rollout_engine::import::{
-    AdditionalImport, import_additional, import_overrides, is_additional_import,
-};
+use rollout_engine::import::{AdditionalImport, import_overrides, is_additional_import};
 use rollout_engine::{
     AuthMode, Environment, ImportInput, ImportOptions, ImportResult, ImportedFile, LockSeen,
-    Project, apply_to_state, leaves_for, merge_into_sections_for, see_lock,
+    Placed, Project, Staging, apply_to_state, import_staged, leaves_for, merge_into_sections_for,
+    remove_stale_staging, see_lock,
 };
 use rollout_http::{Clock, Transport};
 use rollout_resources::Definition;
@@ -19,7 +18,8 @@ use rollout_state::{SeenLock, StateStore, StoreError, acquire_lock_over, release
 use serde_json::Map;
 
 use crate::api::print_warnings;
-use crate::context::{build_context, read_project};
+use crate::context::{build_context, parse_project, read_project_bytes};
+use crate::state_store::SaveFailure;
 
 #[derive(Debug, Args)]
 pub struct ImportArgs {
@@ -81,7 +81,12 @@ async fn run_inner<T: Transport, C: Clock>(
             "--universe must be a string of digits, got `{universe}`"
         ));
     }
-    let (mut project, environment, project_is_new, environment_is_new) = resolve_project(&args)?;
+    // What `rollout.yml` holds as import reads it, byte for byte. Before import writes the file it
+    // checks that this is still what is there, so that an import of another environment, or an edit,
+    // made while this one reads Roblox is not written over.
+    let yml_before = read_project_bytes(&args.project)?;
+    let (mut project, environment, project_is_new, environment_is_new) =
+        resolve_project(&args, yml_before.as_deref())?;
 
     let mut context = build_context(
         &args.project,
@@ -127,18 +132,30 @@ async fn run_inner<T: Transport, C: Clock>(
             overwrite_files: args.overwrite_files,
         },
     };
+    // Files import downloads go to a folder of this run's own, and are moved into the project only
+    // once the state has been checked under the lock, just before `rollout.yml` is written: an
+    // import that stops before then leaves nothing on disk, as it says. The folder is removed when
+    // `staging` is dropped, which is when this function ends, however it ends. One that a killed
+    // import left more than a day ago is removed now; a younger one may belong to an import that is
+    // running, and is left alone ("Import checks that state has not moved" in `docs/06`).
+    let started = now();
+    remove_stale_staging(&context.dir, started);
+    let owner = rollout_state::new_lock_owner(started);
+    let staging = Staging::new(&context.dir, started, &owner);
     // An environment added to a project that already describes another is imported into its own
     // overrides; the shared sections are left alone.
     let additional = !project_is_new && is_additional_import(&project, &context.environment.name);
     let (result, added) = if additional {
         let resolved = project.resolved_sections(&context.environment);
-        let result = import_additional(
+        let result = import_staged(
             &context.client,
             &input,
-            &AdditionalImport {
+            Some(&resolved),
+            Some(&AdditionalImport {
                 environment: &context.environment.name,
                 sections: &resolved,
-            },
+            }),
+            &staging,
         )
         .await
         .map_err(|error| error.to_string())?;
@@ -160,10 +177,10 @@ async fn run_inner<T: Transport, C: Clock>(
     } else {
         // An existing project names items Roblox cannot list; import reads those too.
         let result = if project_is_new {
-            rollout_engine::import(&context.client, &input).await
+            import_staged(&context.client, &input, None, None, &staging).await
         } else {
             let resolved = project.resolved_sections(&context.environment);
-            rollout_engine::import_in_project(&context.client, &input, &resolved).await
+            import_staged(&context.client, &input, Some(&resolved), None, &staging).await
         }
         .map_err(|error| error.to_string())?;
         let added = merge_into_sections_for(
@@ -178,7 +195,6 @@ async fn run_inner<T: Transport, C: Clock>(
     // The lock is taken for the writes, and for nothing before them: Roblox is read without it. If
     // the lock was seen expired, it is taken over only as the record that was seen. Nothing has been
     // written yet, so a lock that is not to be had stops the import with nothing changed.
-    let owner = rollout_state::new_lock_owner(now());
     let over = match &seen {
         LockSeen::Expired { owner, expires_at } => Some(SeenLock {
             owner,
@@ -211,19 +227,22 @@ async fn run_inner<T: Transport, C: Clock>(
 
     // The state is looked at again, under the lock and before anything is written: what import
     // read of Roblox, and the labels it chose, were made from the state as it was read at the
-    // start, and another job's apply may have saved it since. Then both writes are made, and the
+    // start, and another job's apply may have saved it since. Then the writes are made, and the
     // lock is released whichever way it all ends.
     let written = match check_state_unmoved(&context, &name).await {
+        // The check has passed: the files come out of the staging folder into the project, then
+        // `rollout.yml` and the state are written. A stop after the first file is moved puts the
+        // project back where that is safe, and says what it could not.
         Ok(()) => {
-            write_under_the_lock(
-                &mut context,
-                &project,
-                &args.project,
-                &result,
+            let writes = Writes {
+                project: &project,
+                project_dir: &args.project,
+                result: &result,
                 write_yml,
-                &name,
-            )
-            .await
+                overwrite_files: args.overwrite_files,
+                yml_before: yml_before.as_deref(),
+            };
+            write_under_the_lock(&mut context, &staging, &writes, &name).await
         }
         Err(message) => Err(message),
     };
@@ -243,6 +262,12 @@ async fn run_inner<T: Transport, C: Clock>(
         }
     }
     written?;
+
+    // What the store found out about its own save that the person should hear: a save that looked as
+    // if it had failed was found to have been made.
+    for note in context.store.take_notes() {
+        let _ = writeln!(err, "note: {note}");
+    }
 
     print_report_for(
         &Report {
@@ -265,25 +290,6 @@ fn state_moved_message(name: &str) -> String {
     format!(
         "state for {name} changed while this import was reading Roblox (someone else saved it). Nothing was written; run rollout import again."
     )
-}
-
-/// What import says when its save of the state is refused as stale although the check under the lock
-/// found the state as it was read: another writer got in between the two. `rollout.yml` may have
-/// been written by then, and then it holds labels that state does not bind. Import's labels were
-/// chosen from the state as it was read, so one of them can be for an item that the other writer's
-/// state binds under another label, and the next plan would create that item a second time. Saying
-/// "run import again" and no more would leave that to be found out.
-fn saved_since_message(name: &str, yml_written: bool) -> String {
-    let cause = format!(
-        "another run saved the state for {name} after this import checked it, so state was not written."
-    );
-    if yml_written {
-        format!(
-            "{cause} rollout.yml was written. Before running rollout import again, compare the labels import added to rollout.yml with the bindings in state (rollout state show --env {name}), and remove a label for an item that state binds under another label: the next plan would create that item again."
-        )
-    } else {
-        format!("{cause} rollout.yml was not changed. Run rollout import again.")
-    }
 }
 
 /// Checks, under the lock and before anything is written, that the stored state is still the
@@ -309,58 +315,304 @@ async fn check_state_unmoved<T: Transport, C: Clock>(
     }
 }
 
-/// Write `rollout.yml` when it changes, and save the state, under the lock the caller holds, after
-/// it has checked that the state has not moved ([`check_state_unmoved`]). The save is conditional
-/// on the version of the state that was read, so a save that was made since is not overwritten.
+/// What import writes once the check under the lock has found the state where it read it.
+struct Writes<'a> {
+    project: &'a Project,
+    project_dir: &'a Path,
+    result: &'a ImportResult,
+    /// Whether `rollout.yml` changes.
+    write_yml: bool,
+    overwrite_files: bool,
+    /// What `rollout.yml` held when import read it, byte for byte; `None` when there was no file.
+    yml_before: Option<&'a [u8]>,
+}
+
+/// What import says when it stops with the project as it was: the reason, then that nothing was
+/// written. `then` follows (what to do next), when there is something to say.
+fn nothing_written(reason: &str, then: &str) -> String {
+    format!("{reason}. Nothing was written{then}")
+}
+
+/// What import says when it stops and could not put everything back: each thing that was left, with
+/// its path, and that it is as import left it. A person looks at them before running import again,
+/// which would skip a file that is there.
+fn left_in_place(reason: &str, left: &[String]) -> String {
+    format!(
+        "{reason}. These could not be put back, and are as import left them: {}. Check them before running rollout import again.",
+        left.join("; ")
+    )
+}
+
+/// What import says when the state was not saved, and the project was put back (or was never
+/// changed): a refusal is the store saying it did not save.
+fn refused_save_message(error: &StoreError, name: &str) -> String {
+    let cause = match error {
+        // The check under the lock found the state as it was read, and it has been saved since.
+        StoreError::Conflict { .. } => format!(
+            "another run saved the state for {name} after this import checked it, so state was not written"
+        ),
+        other => format!("cannot write state: {other}"),
+    };
+    let then = ": rollout.yml and the downloaded files are as they were.";
+    match error {
+        StoreError::Conflict { .. } => {
+            nothing_written(&cause, &format!("{then} Run rollout import again."))
+        }
+        _ => nothing_written(&cause, then),
+    }
+}
+
+/// What an import that does not know whether its save was made has left in the project.
+struct LeftInPlace<'a> {
+    /// `rollout.yml` was written.
+    yml_written: bool,
+    /// The files import put in the project, each as its path from the project folder. Files it
+    /// skipped because they were there are not among them.
+    files: &'a [String],
+}
+
+/// What import says when the save of state failed and nobody can tell whether the state was saved:
+/// the request may have reached Roblox before it failed. The files and `rollout.yml` stay, since a
+/// state that was saved binds the labels they have, and putting them back would leave a state that
+/// binds labels `rollout.yml` no longer has: the next plan would create the items again.
+///
+/// When the save was not made, import is run again, and it skips a file that is there. So the
+/// message names each file this import put in place, and says to remove those first. It does not say
+/// to pass `--overwrite-files`, which writes over every file import downloads, a person's own edits
+/// of other files included.
+fn unknown_save_message(
+    error: &StoreError,
+    name: &str,
+    left: &LeftInPlace<'_>,
+    serials: (Option<u64>, u64),
+) -> String {
+    let (before, after) = serials;
+    let what = match (left.yml_written, !left.files.is_empty()) {
+        (true, true) => {
+            "rollout.yml was written and the files import downloaded are in the project; they were left there, because putting them back could leave state binding labels that rollout.yml no longer has."
+        }
+        (true, false) => {
+            "rollout.yml was written; it was left as it is, because putting it back could leave state binding labels that rollout.yml no longer has."
+        }
+        (false, true) => {
+            "The files import downloaded are in the project; they were left there, because putting them back could leave state binding labels that rollout.yml no longer has."
+        }
+        (false, false) => "rollout.yml was not changed.",
+    };
+    let then = match left.files {
+        [] => format!("run rollout import --env {name} again"),
+        [only] => format!(
+            "remove the file this import put in place ({only}), which import would skip, then run rollout import --env {name} again, which downloads and records it"
+        ),
+        several => format!(
+            "remove the files this import put in place ({}), which import would skip, then run rollout import --env {name} again, which downloads and records them",
+            several.join(", ")
+        ),
+    };
+    // The serial says whether the save was made only while nobody else has saved the state since: when
+    // the entry holds a state that is not the one this import sent, it does not, and what the state
+    // binds is the thing to look at.
+    let check = if matches!(
+        error,
+        StoreError::SaveUnknown {
+            another_state_stored: true,
+            ..
+        }
+    ) {
+        format!(
+            "the state stored now is not the one this import sent, so its serial does not say whether this save was made. If it binds the items this import found, the save was made and nothing more is needed. If it does not, it was not made: {then}."
+        )
+    } else {
+        let not_saved = match before {
+            Some(serial) => format!("If it still shows serial {serial}"),
+            None => "If it says there is no state yet".to_owned(),
+        };
+        format!(
+            "if it shows serial {after} or later, the save was made and nothing more is needed. {not_saved}, it was not made: {then}."
+        )
+    };
+    format!(
+        "cannot write state: {error}. Whether state for {name} was saved is not known: the request may have reached Roblox before it failed. {what} Check rollout state show --env {name}: {check}"
+    )
+}
+
+/// Put back what [`Staging::place`] moved. When something cannot be put back, the staging folder
+/// holds the only copy of what was there, so it is kept.
+fn put_back(staging: &Staging, placed: Placed) -> Vec<String> {
+    let left = placed.undo();
+    if !left.is_empty() {
+        staging.keep();
+    }
+    left
+}
+
+/// Write `bytes` to `path` by way of a temporary file in the same directory, then a rename.
+fn write_bytes_atomically(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    let mut temporary = path.as_os_str().to_owned();
+    temporary.push(".tmp");
+    let temporary = PathBuf::from(temporary);
+    if let Some(parent) = path.parent() {
+        std::fs::create_dir_all(parent)?;
+    }
+    std::fs::write(&temporary, bytes)?;
+    std::fs::rename(&temporary, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&temporary);
+    })
+}
+
+/// Put `rollout.yml` back as import read it: its bytes, or no file when there was none.
+fn restore_yml(path: &Path, before: Option<&[u8]>) -> std::io::Result<()> {
+    match before {
+        Some(bytes) => write_bytes_atomically(path, bytes),
+        None => match std::fs::remove_file(path) {
+            Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error),
+            _ => Ok(()),
+        },
+    }
+}
+
+/// Move the downloaded files into the project, write `rollout.yml` when it changes, and save the
+/// state, under the lock the caller holds, after it has checked that the state has not moved
+/// ([`check_state_unmoved`]). The save is conditional on the version of the state that was read, so
+/// a save that was made since is not overwritten.
+///
+/// A stop after the first file was moved puts the project back, so that "Nothing was written" is
+/// true: the files that were moved in are removed, a file that was moved over is put back from the
+/// copy kept before, and `rollout.yml` gets its earlier bytes. That is done for a failure to write
+/// `rollout.yml`, for a `rollout.yml` that is not what import read, and for a save of state that was
+/// refused (the store said it did not save). It is not done for a save whose outcome is not known
+/// (a transport error, a timeout): the state may have been saved, and it binds the labels that
+/// `rollout.yml` and the files have. Anything that cannot be put back is named, with its path.
 async fn write_under_the_lock<T: Transport, C: Clock>(
     context: &mut crate::context::Context<T, C>,
-    project: &Project,
-    project_dir: &Path,
-    result: &ImportResult,
-    write_yml: bool,
+    staging: &Staging,
+    writes: &Writes<'_>,
     name: &str,
 ) -> Result<(), String> {
-    if write_yml {
-        let text = project.to_yaml_string().map_err(|e| e.to_string())?;
-        write_atomically(&project_dir.join("rollout.yml"), &text)
-            .map_err(|e| format!("cannot write rollout.yml: {e}"))?;
+    let yml_path = writes.project_dir.join("rollout.yml");
+    // The text is made before anything is moved, so that a project that cannot be written stops
+    // before it has changed a thing.
+    let text = if writes.write_yml {
+        Some(writes.project.to_yaml_string().map_err(|e| e.to_string())?)
+    } else {
+        None
+    };
+    let placed = match staging.place(
+        writes.project_dir,
+        &writes.result.files,
+        writes.overwrite_files,
+    ) {
+        Ok(placed) => placed,
+        Err(error) if error.left.is_empty() => {
+            return Err(nothing_written(&error.message, "."));
+        }
+        Err(error) => return Err(left_in_place(&error.message, &error.left)),
+    };
+    // The files this import put in the project, for a message that has to name them.
+    let placed_files: Vec<String> = writes
+        .result
+        .files
+        .iter()
+        .filter(|file| file.staged)
+        .map(|file| file.path.clone())
+        .collect();
+
+    if let Some(text) = &text {
+        // `rollout.yml` must be what import read: another import of another environment, or an
+        // edit, made while this one read Roblox would otherwise be written over.
+        let found = match std::fs::read(&yml_path) {
+            Ok(bytes) => Ok(Some(bytes)),
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(error) => Err(error),
+        };
+        let stopped = match found {
+            Ok(found) if found.as_deref() == writes.yml_before => None,
+            Ok(_) => Some(
+                "rollout.yml changed while this import ran (another import, or an edit)".to_owned(),
+            ),
+            Err(error) => Some(format!(
+                "cannot read rollout.yml to check it before writing: {error}"
+            )),
+        };
+        if let Some(reason) = stopped {
+            let left = put_back(staging, placed);
+            return Err(if left.is_empty() {
+                nothing_written(&reason, "; run rollout import again.")
+            } else {
+                left_in_place(&reason, &left)
+            });
+        }
+        if let Err(error) = write_bytes_atomically(&yml_path, text.as_bytes()) {
+            let left = put_back(staging, placed);
+            let reason = format!("cannot write rollout.yml: {error}");
+            return Err(if left.is_empty() {
+                nothing_written(&reason, ".")
+            } else {
+                left_in_place(&reason, &left)
+            });
+        }
     }
 
-    apply_to_state(&mut context.state, result);
+    let before = context.state_version.as_ref().map(|_| context.state.serial);
+    apply_to_state(&mut context.state, writes.result);
     context.state.stamp(
         &format!("rollout {}", env!("CARGO_PKG_VERSION")),
         &now_rfc3339(),
     );
-    let written = context
+    let saved = context
         .store
         .write(&context.state, context.state_version.as_deref())
         .await;
-    if let Err(error) = written {
-        let cause = match error {
-            // The check under the lock found the state as it was read, and it has been saved since.
-            StoreError::Conflict { .. } => return Err(saved_since_message(name, write_yml)),
-            other => format!("cannot write state: {other}"),
-        };
-        let yml = if write_yml {
-            "rollout.yml was written"
-        } else {
-            "rollout.yml was not changed"
-        };
-        return Err(format!("{cause} ({yml}; state for {name} was not written)"));
+    let Err(error) = saved else {
+        return Ok(());
+    };
+    match context.store.save_failure(&error) {
+        // The store said it did not save: the project goes back to what it was.
+        SaveFailure::NotSaved => {
+            let mut left = put_back(staging, placed);
+            if text.is_some()
+                && let Err(restore) = restore_yml(&yml_path, writes.yml_before)
+            {
+                left.push(format!(
+                    "{} could not be put back ({restore}); import wrote it, and what it held before is not kept",
+                    yml_path.display()
+                ));
+            }
+            Err(if left.is_empty() {
+                refused_save_message(&error, name)
+            } else {
+                left_in_place(&format!("cannot write state: {error}"), &left)
+            })
+        }
+        // Nobody can say whether the state was saved: nothing is taken back.
+        SaveFailure::Unknown => Err(unknown_save_message(
+            &error,
+            name,
+            &LeftInPlace {
+                yml_written: text.is_some(),
+                files: &placed_files,
+            },
+            (before, context.state.serial),
+        )),
     }
-    Ok(())
 }
 
 /// The project to extend and the environment to import into, with whether the
-/// project file and the environment are new.
-fn resolve_project(args: &ImportArgs) -> Result<(Project, Environment, bool, bool), String> {
+/// project file and the environment are new. `yml` is what `rollout.yml` holds, when there is one.
+fn resolve_project(
+    args: &ImportArgs,
+    yml: Option<&[u8]>,
+) -> Result<(Project, Environment, bool, bool), String> {
     let new_environment = |universe: &str| Environment {
         name: args.env.clone(),
         universe: universe.to_owned(),
         branches: Vec::new(),
         overrides: None,
     };
-    let Some(mut project) = read_project(&args.project)? else {
+    let Some(mut project) = yml
+        .map(|bytes| parse_project(&args.project, bytes))
+        .transpose()?
+    else {
         let Some(universe) = &args.universe else {
             return Err(format!(
                 "no rollout.yml in {}; pass --universe <id> to start a new project",
@@ -397,20 +649,6 @@ fn resolve_project(args: &ImportArgs) -> Result<(Project, Environment, bool, boo
     let environment = new_environment(universe);
     project.environments.push(environment.clone());
     Ok((project, environment, false, true))
-}
-
-/// Writes to a temporary file in the same directory, then renames it into place.
-fn write_atomically(path: &Path, text: &str) -> std::io::Result<()> {
-    let mut temporary = path.as_os_str().to_owned();
-    temporary.push(".tmp");
-    let temporary = PathBuf::from(temporary);
-    if let Some(parent) = path.parent() {
-        std::fs::create_dir_all(parent)?;
-    }
-    std::fs::write(&temporary, text)?;
-    std::fs::rename(&temporary, path).inspect_err(|_| {
-        let _ = std::fs::remove_file(&temporary);
-    })
 }
 
 struct Report<'a> {
@@ -541,6 +779,15 @@ fn print_report_for(report: &Report<'_>, additional: bool, out: &mut dyn Write) 
                     let _ = writeln!(out, "  {}: {}", skipped.address, skipped.reason);
                 }
             }
+        }
+        let _ = writeln!(out);
+    }
+    // What import wrote that is not what Roblox reports now. Each property is brought in, so these
+    // are no skips: a value Roblox has queued is written instead of the one it has.
+    if !result.notes.is_empty() {
+        let _ = writeln!(out, "Notes: {}", result.notes.len());
+        for note in &result.notes {
+            let _ = writeln!(out, "  {}.{}: {}", note.address, note.property, note.text);
         }
         let _ = writeln!(out);
     }

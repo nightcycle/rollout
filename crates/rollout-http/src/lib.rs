@@ -13,6 +13,6 @@ mod types;
 pub use clock::{Clock, SystemClock};
 pub use rate_limit::{RateLimit, RateLimiter};
 pub use secret::{Secret, redact};
-pub use sender::{RetryPolicy, SendError, SendOptions, Sender};
+pub use sender::{Answer, RetryPolicy, SendError, SendOptions, Sender};
 pub use transport::{Redirects, ReqwestTransport, Transport};
 pub use types::{Body, HttpRequest, HttpResponse, Method, ParseMethodError, TransportError};

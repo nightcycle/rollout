@@ -267,19 +267,17 @@ properties:
       b: main:/b
 "#;
     let def = Definition::from_yaml_str(text).unwrap();
+    // An entry that names no field is the call itself: its pointer is empty.
     assert_eq!(
         def.property("active").unwrap().write_when,
-        vec![
-            (json!(true), "on".to_owned()),
-            (json!(false), "off".to_owned())
-        ]
+        vec![(json!(true), wr("on", "")), (json!(false), wr("off", ""))]
     );
     assert_eq!(
         def.property("level").unwrap().write_when,
         vec![
-            (json!(1), "on".to_owned()),
-            (json!(2.5), "off".to_owned()),
-            (json!("high"), "on".to_owned())
+            (json!(1), wr("on", "")),
+            (json!(2.5), wr("off", "")),
+            (json!("high"), wr("on", ""))
         ]
     );
     let flags = def.property("flags").unwrap();

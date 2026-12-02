@@ -405,6 +405,63 @@ fn a_started_create_is_a_change_for_detailed_exitcode_and_nothing_else_does() {
 }
 
 #[test]
+fn a_started_create_whose_label_left_the_project_is_a_change_for_detailed_exitcode_too() {
+    // Round 11, fix 1. The same entry, with the label taken out of rollout.yml: no resource of the
+    // plan is the entry's any more, and it used to be counted nowhere (the tenth review).
+    let project = Project::with_yml(&project_text(""));
+    let mut state = State::new();
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime()
+        .block_on(FileStore::new(project.state_dir("production")).write(&state, None))
+        .unwrap();
+    let plain = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(plain.code, 0, "{}", plain.err);
+    // Named, one line under a heading, before the plan's own last line.
+    assert!(
+        plain.out.contains(
+            "\nCreates an earlier run started and never recorded:\n  passes.vip: a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it. If Roblox has the item and rollout.yml names it under another label now: rollout state bind passes.<that label> <id>, then rollout state unbind passes.vip, in that order. If Roblox has it and the project should not: rollout state bind passes.vip <id>, and the next apply removes it as it removes anything taken out of rollout.yml. If Roblox does not have it: rollout state unbind passes.vip.\n\nPlan: no changes.\n"
+        ),
+        "{}",
+        plain.out
+    );
+    let detailed = project.plan(
+        &["--env", "production", "--detailed-exitcode"],
+        FakeTransport::new(),
+    );
+    assert_eq!(detailed.code, 2, "{}\n{}", detailed.out, detailed.err);
+    assert_eq!(detailed.out, plain.out);
+    // The same in the JSON form, which keeps the entry apart from the resources.
+    let json = project.plan(
+        &["--env", "production", "--json", "--detailed-exitcode"],
+        FakeTransport::new(),
+    );
+    assert_eq!(json.code, 2, "{}\n{}", json.out, json.err);
+    let value: Value = serde_json::from_str(&json.out).unwrap();
+    assert_eq!(
+        value["unsettledCreates"],
+        json!([{
+            "address": "passes.vip",
+            "reason": "a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it. If Roblox has the item and rollout.yml names it under another label now: rollout state bind passes.<that label> <id>, then rollout state unbind passes.vip, in that order. If Roblox has it and the project should not: rollout state bind passes.vip <id>, and the next apply removes it as it removes anything taken out of rollout.yml. If Roblox does not have it: rollout state unbind passes.vip."
+        }])
+    );
+}
+
+#[test]
+fn a_plan_with_no_entry_to_settle_lists_none_and_exits_clean() {
+    let project = Project::with_yml(&project_text(""));
+    let detailed = project.plan(
+        &["--env", "production", "--json", "--detailed-exitcode"],
+        FakeTransport::new(),
+    );
+    assert_eq!(detailed.code, 0, "{}\n{}", detailed.out, detailed.err);
+    let value: Value = serde_json::from_str(&detailed.out).unwrap();
+    assert_eq!(value["unsettledCreates"], json!([]));
+    let text = project.plan(&["--env", "production"], FakeTransport::new());
+    assert!(!text.out.contains("never recorded"), "{}", text.out);
+}
+
+#[test]
 fn full_plan_text_and_exit_codes() {
     let project = full_project();
     let result = project.plan(&["--env", "production"], full_transport());
@@ -1397,7 +1454,8 @@ fn the_plan_of_a_campaign_create_says_every_money_property_and_ends_with_the_cou
     ] {
         assert!(out.contains(line), "{line:?} not in {out}");
     }
-    // One line for each money property the create carries, with its value, and no other.
+    // One line for each money property the create carries, with its value, and no other. The
+    // schedule and the creatives are among them since round 12, fix 1.
     let spends: Vec<&str> = out
         .lines()
         .filter(|line| line.contains("spends money:"))
@@ -1406,7 +1464,10 @@ fn the_plan_of_a_campaign_create_says_every_money_property_and_ends_with_the_cou
         spends,
         [
             "    spends money: budget.amountMicros \"5000000\"",
-            "    spends money: autoReloadAdCreditEnabled true"
+            "    spends money: schedule.startTime \"2027-01-01T00:00:00Z\"",
+            "    spends money: schedule.durationInDays 7",
+            "    spends money: autoReloadAdCreditEnabled true",
+            "    spends money: creativeAssetIds [\"111\"]"
         ]
     );
     // What Roblox's document says of the budget is under it, and the plan ends with the count.
@@ -1501,4 +1562,100 @@ fn a_creative_taken_out_of_the_project_is_planned_as_an_archive_with_its_caution
         result.out,
         "rollout plan: production (universe 100)\n\n- adCreatives.1234567890 (remove)\n    caution: Roblox's document says archiving a creative returns 409 if an enabled ad uses the asset; pause or archive that ad first.\n\nPlan: 1 to remove.\n"
     );
+}
+
+#[test]
+fn a_change_that_commits_money_and_could_not_be_judged_is_a_change_for_detailed_exitcode() {
+    // Round 14, follow-up. The project says the campaign is paused, and Roblox's answer has no
+    // `status`: nothing can be sent for it, and `rollout apply` fails the resource and exits 1. A
+    // plan job that asks for a detailed exit code must not read it as clean, as it does not read a
+    // create an earlier run started and never recorded. Without the flag the plan completes as it
+    // always did.
+    let project = Project::with_yml(&project_text(
+        "adCampaigns:\n  summer:\n    name: Summer Sale\n    status: paused\n",
+    ));
+    project.write_state("production", &[("adCampaigns.summer", "555")]);
+    let without_status = || {
+        let transport = FakeTransport::new();
+        transport.push_json(
+            200,
+            json!({"id": "555", "name": "Summer Sale", "state": "ACTIVE"}),
+        );
+        transport
+    };
+    let plain = project.plan(&["--env", "production"], without_status());
+    assert_eq!(plain.code, 0, "{}\n{}", plain.out, plain.err);
+    assert_eq!(
+        plain.out,
+        "rollout plan: production (universe 100)\n\n~ adCampaigns.summer\n    ? status: skipped (the live value could not be read)\n    ! status commits money and could not be judged: nothing is sent for it, and rollout apply fails this resource\n\nPlan: no changes. 1 property skipped.\n"
+    );
+    let detailed = project.plan(
+        &["--env", "production", "--detailed-exitcode"],
+        without_status(),
+    );
+    assert_eq!(detailed.code, 2, "{}\n{}", detailed.out, detailed.err);
+    assert_eq!(detailed.out, plain.out);
+    // The same in the JSON form, which names it under the resource.
+    let json = project.plan(
+        &["--env", "production", "--json", "--detailed-exitcode"],
+        without_status(),
+    );
+    assert_eq!(json.code, 2, "{}\n{}", json.out, json.err);
+    let value: Value = serde_json::from_str(&json.out).unwrap();
+    let campaign = value["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(
+        campaign["unjudged"],
+        json!([{"name": "status", "reason": "the live value could not be read"}])
+    );
+}
+
+#[test]
+fn what_can_be_judged_or_commits_no_money_is_as_clean_for_detailed_exitcode_as_it_was() {
+    let project = Project::with_yml(&project_text(
+        "adCampaigns:\n  summer:\n    name: Summer Sale\n    status: paused\n",
+    ));
+    project.write_state("production", &[("adCampaigns.summer", "555")]);
+    let answered = |body: Value| {
+        let transport = FakeTransport::new();
+        transport.push_json(200, body);
+        transport
+    };
+    // A name that cannot be read is skipped, as ever, and commits no money: exit 0.
+    let no_name = project.plan(
+        &["--env", "production", "--detailed-exitcode"],
+        answered(json!({"id": "555", "status": "PAUSED"})),
+    );
+    assert_eq!(no_name.code, 0, "{}\n{}", no_name.out, no_name.err);
+    assert!(
+        no_name.out.contains("    ? name: skipped ("),
+        "{}",
+        no_name.out
+    );
+    assert!(
+        !no_name.out.contains("could not be judged"),
+        "{}",
+        no_name.out
+    );
+    // A campaign that can be read, and has nothing to change: exit 0.
+    let same = project.plan(
+        &["--env", "production", "--detailed-exitcode"],
+        answered(json!({"id": "555", "name": "Summer Sale", "status": "PAUSED"})),
+    );
+    assert_eq!(same.code, 0, "{}\n{}", same.out, same.err);
+    assert_eq!(
+        same.out,
+        "rollout plan: production (universe 100)\n\nPlan: no changes.\n"
+    );
+    // A pause that can be judged is a change: exit 2, as it was.
+    let pause = project.plan(
+        &["--env", "production", "--detailed-exitcode"],
+        answered(json!({"id": "555", "name": "Summer Sale", "status": "ACTIVE"})),
+    );
+    assert_eq!(pause.code, 2, "{}\n{}", pause.out, pause.err);
+    assert!(!pause.out.contains("could not be judged"), "{}", pause.out);
 }

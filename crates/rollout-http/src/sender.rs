@@ -87,6 +87,46 @@ pub enum SendError {
     },
 }
 
+impl SendError {
+    /// Whether the request may have been carried out although it failed: its last attempt ended in
+    /// a transport error (it may have reached Roblox before the connection failed), or the time
+    /// allowed ran out after an attempt that may have been carried out. `false` for a request that
+    /// was never sent, or whose attempts were only ever refused.
+    pub fn may_have_been_carried_out(&self) -> bool {
+        match self {
+            Self::Transport { .. } => true,
+            Self::TooLate {
+                outcome_unknown, ..
+            } => *outcome_unknown,
+        }
+    }
+}
+
+/// The answer to a request, and what the sender knows of the attempts that came before it.
+///
+/// A request that is safe to repeat is sent again after a transport error or a 500, 502, 503 or
+/// 504, and the attempt that failed may have been carried out all the same: Roblox may write and
+/// then fail to answer. The next attempt then meets what the first one did, and its answer (a 412
+/// for an update on a version that is stale now, a 404 for an item that is gone) is not the
+/// answer to the request as it was first sent. The caller that reads the status needs to know.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Answer {
+    pub response: HttpResponse,
+    /// An attempt of this request before the one that was answered may have been carried out: it
+    /// ended in a transport error or in a 500, 502, 503 or 504, and the request was sent again.
+    /// The answer itself is not counted: a 5xx says by its status what it leaves open. A 429 is
+    /// not counted either, since Roblox says by it that it did not do the request, and neither is
+    /// a 403 that only asks for a CSRF token.
+    pub earlier_attempt_may_have_been_carried_out: bool,
+}
+
+fn answered(response: HttpResponse, earlier: bool) -> Answer {
+    Answer {
+        response,
+        earlier_attempt_may_have_been_carried_out: earlier,
+    }
+}
+
 #[derive(Debug)]
 struct SenderInner<T: Transport, C: Clock> {
     transport: T,
@@ -156,6 +196,20 @@ impl<T: Transport, C: Clock> Sender<T, C> {
         request: HttpRequest,
         options: SendOptions,
     ) -> Result<HttpResponse, SendError> {
+        self.send_answer(request, options)
+            .await
+            .map(|answer| answer.response)
+    }
+
+    /// As [`Sender::send`], with what the sender knows of the attempts before the answer (see
+    /// [`Answer`]). A caller that reads the status as proof of what became of the request, such as
+    /// a store that takes a 412 for "the version was not the one expected", uses this one. An
+    /// error says the same through [`SendError::may_have_been_carried_out`].
+    pub async fn send_answer(
+        &self,
+        request: HttpRequest,
+        options: SendOptions,
+    ) -> Result<Answer, SendError> {
         let max_attempts = self.inner.policy.max_attempts.max(1);
         let repeatable = request.is_repeatable();
         let mut attempt: u32 = 1;
@@ -208,6 +262,9 @@ impl<T: Transport, C: Clock> Sender<T, C> {
                 return Err(too_late(dispatched, unsure));
             }
             dispatched += 1;
+            // What the attempts before this one may have been, which is what an answer says of them:
+            // this attempt is not among them (a 5xx says by its status what it leaves open).
+            let earlier = unsure;
             match self.inner.transport.send(&outgoing).await {
                 Err(source) => {
                     unsure = true;
@@ -237,7 +294,7 @@ impl<T: Transport, C: Clock> Sender<T, C> {
                             self.inner.rate_limiter.clock().sleep(delay).await;
                             attempt += 1;
                         } else {
-                            return Ok(response);
+                            return Ok(answered(response, earlier));
                         }
                     }
                     403 if options.csrf => {
@@ -258,7 +315,7 @@ impl<T: Transport, C: Clock> Sender<T, C> {
                                 continue;
                             }
                         }
-                        return Ok(response);
+                        return Ok(answered(response, earlier));
                     }
                     500 | 502 | 503 | 504 => {
                         unsure = true;
@@ -270,10 +327,10 @@ impl<T: Transport, C: Clock> Sender<T, C> {
                             self.inner.rate_limiter.clock().sleep(delay).await;
                             attempt += 1;
                         } else {
-                            return Ok(response);
+                            return Ok(answered(response, earlier));
                         }
                     }
-                    _ => return Ok(response),
+                    _ => return Ok(answered(response, earlier)),
                 },
             }
         }

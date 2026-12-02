@@ -841,6 +841,74 @@ async fn a_failed_removal_is_failed_with_the_old_id_in_the_message_and_the_new_i
     assert_eq!(json_body(&order), &json!({"mediaAssetIds": [501, 10]}));
 }
 
+/// Round 12, fix 2, for the old item of a replacement: a 404 to its removal is the item gone for a
+/// kind that says nothing of it, and a failed removal for one whose definition says a 404 is not
+/// gone, with no advice about the binding, since the label stands for the new item.
+#[tokio::test]
+async fn a_replacements_old_item_answered_404_is_gone_unless_the_definition_says_it_is_not() {
+    for says_so in [false, true] {
+        let env = Env::new(if says_so {
+            "apply-replace-remove-404-kept"
+        } else {
+            "apply-replace-remove-404-gone"
+        });
+        env.write_routes();
+        env.transport
+            .route_json(Method::Post, CREATE, 200, json!({"mediaAssetId": "501"}));
+        env.transport.route_json(Method::Post, ALT, 200, json!({}));
+        env.transport.route_json(
+            Method::Delete,
+            DELETE,
+            404,
+            json!({"errors": [{"code": 0, "message": "no such image"}]}),
+        );
+        env.list_times(vec![image(10, "Hero")], 1);
+        env.list(vec![image(501, "Hero")]);
+        let definition = if says_so {
+            thumbnails_with(
+                "  body: none\norder:",
+                "  body: none\n  not-found-is-not-gone: \"A 404 is a caller that cannot manage it.\"\norder:",
+            )
+        } else {
+            thumbnails()
+        };
+        let applied = run_apply(&env, definition, hero_only(), replacing_hero(&env)).await;
+        let hero = result(&applied, "thumbnails.hero");
+        // Either way the new item is made and bound.
+        assert_eq!(hero.id.as_deref(), Some("501"), "{hero:?}");
+        assert_eq!(applied.state.resource("thumbnails.hero").unwrap().id, "501");
+        if says_so {
+            assert_eq!(hero.outcome, Outcome::Failed, "{hero:?}");
+            let error = hero.error.as_deref().unwrap();
+            assert!(
+                error.contains("old item 10 could not be removed"),
+                "{error}"
+            );
+            assert!(error.contains("HTTP 404"), "{error}");
+            assert!(
+                error.contains("A 404 is a caller that cannot manage it."),
+                "{error}"
+            );
+            // The label stands for the new item, so there is nothing to unbind for the old one.
+            assert!(!error.contains("still bound"), "{error}");
+            assert!(!error.contains("state unbind"), "{error}");
+            assert!(!applied.report.succeeded());
+        } else {
+            assert_eq!(hero.outcome, Outcome::Replaced, "{hero:?}");
+            assert!(
+                applied
+                    .report
+                    .warnings
+                    .iter()
+                    .any(|w| w.to_string().contains("already gone")),
+                "{:?}",
+                applied.report.warnings
+            );
+            assert!(applied.report.succeeded());
+        }
+    }
+}
+
 #[tokio::test]
 async fn a_replacement_obeys_the_purchase_guard_like_a_creation() {
     let env = Env::new("apply-replace-guard");

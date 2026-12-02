@@ -459,6 +459,27 @@ fn a_write_in_doubt_reads_its_level_then_in_doubt_and_is_counted_and_listed() {
 }
 
 #[test]
+fn the_call_that_takes_a_value_away_is_one_of_the_properties_write_targets() {
+    let definition = Definition::from_yaml_str(
+        r#"
+kind: sample
+singleton: true
+read: { main: { op: GET apis/key } }
+update:
+  set: { op: GET apis/key, body: json }
+  take: { op: GET apis/key, body: none }
+properties:
+  setting: { type: string, read: main:/setting, write: set:/setting, unset: take }
+  plain: { type: string, read: main:/plain, write: set:/plain }
+"#,
+    )
+    .unwrap();
+    let targets = |name: &str| write_targets(definition.property(name).unwrap());
+    assert_eq!(targets("setting"), ["set", "take"]);
+    assert_eq!(targets("plain"), ["set"]);
+}
+
+#[test]
 fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
     let block = render(&definitions(), &spec());
     assert!(!block.contains("in doubt."));
@@ -469,7 +490,9 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 #[test]
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
-    assert!(block.contains("143 documented, 24 probed, 55 verified, 10 in doubt."));
+    assert!(block.contains(
+        "32 kinds, 263 properties: 171 documented, 24 probed, 68 verified, 19 in doubt."
+    ));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
         .lines()
@@ -479,7 +502,9 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     assert_eq!(
         names,
         [
+            "places.scoringConfiguration",
             "scoringConfigurations.customSignalWeights",
+            "customSignals.type",
             "assets.creator.experience",
             "assets.file",
             "assets.published",
@@ -488,10 +513,140 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
             "adCampaigns.schedule.durationInDays",
             "adCampaigns.status",
             "adCampaigns.targeting",
-            "adCampaigns.video.source"
+            "adCampaigns.video.source",
+            "homepagePersonalizations.thumbnails",
+            "creatorStoreProducts.published",
+            "creatorStoreProducts.basePrice.currencyCode",
+            "creatorStoreProducts.basePrice.quantity.significand",
+            "creatorStoreProducts.basePrice.quantity.exponent",
+            "localizedThumbnails.language",
+            "localizedThumbnails.altText"
         ]
     );
-    assert_eq!(block.matches(", in doubt |").count(), 10);
+    assert_eq!(block.matches(", in doubt |").count(), 19);
+}
+
+#[test]
+fn a_signals_weight_is_reported_and_the_configurations_custom_weights_are_written() {
+    let block = builtin_block().unwrap();
+    let table = |section: &str| -> String {
+        let after = block
+            .split(&format!("#### `{section}`"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("no table for {section}"));
+        let end = ["\n#### ", "\n**"]
+            .iter()
+            .filter_map(|marker| after.find(marker))
+            .min()
+            .unwrap_or(after.len());
+        after[..end].to_owned()
+    };
+    // Seen live on 2026-12-02: Roblox ignores a weight sent to a signal's own calls and takes it from
+    // the configuration's update. So the configuration's custom weights are the written, imported
+    // and compared value (written by rollout itself live, so `verified`, and in doubt about an entry for
+    // a signal not made yet), and the signal's weight is read and shown, never imported as a setting
+    // and never written.
+    let configurations = table("scoringConfigurations");
+    assert!(
+        configurations
+            .contains("| `customSignalWeights` | json | ✅ | ✅ | ✅ | verified, in doubt |"),
+        "{configurations}"
+    );
+    let signals = table("customSignals");
+    for line in [
+        "| `scoringConfiguration` | string | ✅ | ✅ | ✅ (at creation) | verified |",
+        "| `type` | enum | ✅ | ✅ | ✅ | verified, in doubt |",
+        "| `weight` | number | ❌ | ✅ | ❌ | documented |",
+        "| `description` | string | ✅ | ✅ | ✅ | verified |",
+        "| `playerNumerical.playerAttribute` | string | ✅ | ✅ | ✅ | verified |",
+        "| `playerNumerical.aggregation` | enum | ✅ | ✅ | ✅ | verified |",
+        "| `playerNumerical.comparison` | enum | ✅ | ✅ | ✅ | verified |",
+        "| `playerNumerical.maxRelevantDifference` | number | ✅ | ✅ | ✅ | verified |",
+        "| `playerNumerical.constant` | number | ✅ | ✅ | ✅ | verified |",
+        "| `serverNumerical.constant` | number | ✅ | ✅ | ✅ | documented |",
+    ] {
+        assert!(signals.contains(line), "{line}: {signals}");
+    }
+    // The place's configuration is verified, and still in doubt about assigning over another.
+    let places = table("places");
+    assert!(
+        places.contains("| `scoringConfiguration` | string | ✅ | ✅ | ✅ | verified, in doubt |"),
+        "{places}"
+    );
+}
+
+#[test]
+fn the_thumbnails_of_other_languages_are_read_with_the_cookie_and_written_with_a_key() {
+    let block = builtin_block().unwrap();
+    let after = block.split("#### `localizedThumbnails`").nth(1).unwrap();
+    let table: String = after
+        .split("\n#### ")
+        .next()
+        .unwrap()
+        .split("\n**")
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(
+        table.contains("Can be listed, created and updated. Removing one calls Roblox, then drops it from state."),
+        "{table}"
+    );
+    // No API key can read the list (Roblox's document asks for a scope it does not offer a key),
+    // so every property is read with the cookie; the writes accept a key, and the language and the
+    // image are set when a thumbnail is created. The language is in the create's path and is not a
+    // field of its body, and it is a write all the same.
+    for line in [
+        "| `language` | string | 🍪 | 🍪 | ✅ (at creation) | verified, in doubt |",
+        "| `image` | file | ✅ | 🍪 | ✅ (at creation) | verified |",
+        "| `altText` | string | 🍪 | 🍪 | ✅ | verified, in doubt |",
+        "| `moderation` | enum | ❌ | 🍪 | ❌ | documented |",
+    ] {
+        assert!(table.contains(line), "{line}: {table}");
+    }
+}
+
+#[test]
+fn the_homepage_and_creator_store_kinds_say_what_they_can_do_and_show_no_cookie_mark() {
+    let block = builtin_block().unwrap();
+    let table = |section: &str| -> String {
+        let after = block
+            .split(&format!("#### `{section}`"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("no table for {section}"));
+        let end = ["\n#### ", "\n**"]
+            .iter()
+            .filter_map(|marker| after.find(marker))
+            .min()
+            .unwrap_or(after.len());
+        after[..end].to_owned()
+    };
+    for (section, lifecycle, rows) in [
+        (
+            "homepageThumbnails",
+            "Can be listed. rollout cannot create one. rollout cannot update one. Removing one only drops it from state.",
+            4,
+        ),
+        (
+            "homepagePersonalizations",
+            "Can be listed and updated. rollout cannot create one. Removing one only drops it from state.",
+            3,
+        ),
+        (
+            "creatorStoreProducts",
+            "Can be updated. rollout cannot list this kind. rollout cannot create one. Removing one sets `published` to `false`.",
+            9,
+        ),
+    ] {
+        let text = table(section);
+        assert!(text.contains(lifecycle), "{section}: {text}");
+        // Every operation of these kinds accepts a key, so no mark is a cookie.
+        assert!(!text.contains('🍪'), "{section}: {text}");
+        assert_eq!(
+            text.lines().filter(|line| line.starts_with("| `")).count(),
+            rows,
+            "{section}"
+        );
+    }
 }
 
 #[test]
@@ -530,4 +685,49 @@ properties:
     let block = render(&[spending], &spec());
     assert!(block.contains("Can be listed and created."));
     assert!(block.contains("Creating one spends money and needs `--allow-spending`."));
+}
+
+#[test]
+fn the_effective_spec_gives_the_thumbnails_of_other_languages_the_credentials_the_readme_shows() {
+    // With the built-in patch files applied, as rollout reads the spec: no API key can read the
+    // list or the source language (the scope Roblox's document asks for is not one it offers a
+    // key), and each write takes a key and the cookie.
+    let (definitions, spec) = builtin_inputs("coverage").unwrap();
+    let kind: Vec<Definition> = definitions
+        .into_iter()
+        .filter(|definition| definition.kind == "localizedThumbnail")
+        .collect();
+    let uses = rollout_engine::doctor::operations_used(&kind, &spec);
+    let auth = |suffix: &str| {
+        uses.iter()
+            .find(|used| used.operation.ends_with(suffix))
+            .unwrap_or_else(|| panic!("no operation ends with {suffix}"))
+            .auth
+    };
+    assert_eq!(
+        auth("/game-thumbnails/games/{gameId}/images"),
+        AuthNeed::Cookie
+    );
+    assert_eq!(auth("/source-language/games/{gameId}"), AuthNeed::Cookie);
+    // The download of the thumbnail's file is asset delivery, which takes a key.
+    assert_eq!(auth("/assetId/{assetId}"), AuthNeed::Key);
+    // The upload and the alt text are the calls `doctor` lists as writes; the delete is a removal,
+    // which it does not list, so it is read from the spec by its own ID.
+    let writes = rollout_engine::doctor::write_operations_used(&kind, &spec);
+    assert_eq!(writes.len(), 2);
+    for used in &writes {
+        assert_eq!(used.auth, AuthNeed::Key, "{}", used.operation);
+        assert_eq!(
+            used.scopes,
+            ["legacy-universe:manage"],
+            "{}",
+            used.operation
+        );
+    }
+    let delete = spec
+        .operation("DELETE gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/images/{imageId}")
+        .unwrap();
+    let key = delete.transports.iter().find(|t| t.auth.api_key).unwrap();
+    assert_eq!(key.scopes, ["legacy-universe:manage"]);
+    assert!(delete.transports.iter().any(|t| t.auth.cookie));
 }

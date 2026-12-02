@@ -29,6 +29,8 @@ struct RouterState {
     routes: Vec<Route>,
     requests: Vec<HttpRequest>,
     first_request: Option<Box<dyn FnOnce() + Send>>,
+    /// Actions to run when a request whose URL contains the needle arrives, each once.
+    on_url: Vec<(String, Box<dyn FnOnce() + Send>)>,
     /// A GET that carries the API key and whose URL contains one of these is answered 403, the
     /// way Roblox answers a key without the scope.
     refuse_key: Vec<String>,
@@ -80,6 +82,15 @@ impl Router {
         self.0.lock().unwrap().first_request = Some(Box::new(action));
     }
 
+    /// Run `action` once, when the first request whose URL contains `needle` arrives.
+    fn on_request_to(&self, needle: &str, action: impl FnOnce() + Send + 'static) {
+        self.0
+            .lock()
+            .unwrap()
+            .on_url
+            .push((needle.to_owned(), Box::new(action)));
+    }
+
     fn requests(&self) -> Vec<HttpRequest> {
         self.0.lock().unwrap().requests.clone()
     }
@@ -94,6 +105,14 @@ impl Transport for Router {
         let mut state = self.0.lock().unwrap();
         state.requests.push(request.clone());
         if let Some(action) = state.first_request.take() {
+            action();
+        }
+        if let Some(at) = state
+            .on_url
+            .iter()
+            .position(|(needle, _)| request.url.contains(needle.as_str()))
+        {
+            let (_, action) = state.on_url.remove(at);
             action();
         }
         let has_header = |name: &str| {
@@ -614,7 +633,9 @@ fn a_thumbnail_copy_is_marked() {
             body: b"{}".to_vec(),
         },
     );
-    router.json(
+    // First in line: the empty list of the homepage thumbnails is routed by `/thumbnails`, which is
+    // also in the host `thumbnails.roblox.com`.
+    router.json_first(
         "thumbnails.roblox.com/v1/game-passes",
         json!({"data": [{"imageUrl": CDN}]}),
     );
@@ -804,12 +825,10 @@ fn a_list_that_answers_with_the_first_page_again_is_reported_as_one_that_could_n
 }
 
 /// What import says when its save of state is refused as stale after the check under the lock
-/// passed (a save that races past it), and `rollout.yml` was written: what was written, and what to
-/// check before running import again (round 10, fix 1).
-const SAVED_SINCE_YML_WRITTEN: &str = "another run saved the state for production after this import checked it, so state was not written. rollout.yml was written. Before running rollout import again, compare the labels import added to rollout.yml with the bindings in state (rollout state show --env production), and remove a label for an item that state binds under another label: the next plan would create that item again.";
-
-/// As above, when `rollout.yml` was not changed: there is nothing to check.
-const SAVED_SINCE_YML_UNTOUCHED: &str = "another run saved the state for production after this import checked it, so state was not written. rollout.yml was not changed. Run rollout import again.";
+/// passed (a save that races past it): what was written is put back, and it says so. Round 13
+/// (the eleventh review's finding 10): this used to say that `rollout.yml` was written, and to check
+/// the labels it added before running import again.
+const SAVED_SINCE_NOTHING_WRITTEN: &str = "another run saved the state for production after this import checked it, so state was not written. Nothing was written: rollout.yml and the downloaded files are as they were. Run rollout import again.";
 
 /// A context for production in `dir`, as `import` builds it, with the version of the state it is
 /// taken to have read replaced by `read_at`.
@@ -842,23 +861,40 @@ fn an_empty_result() -> rollout_engine::ImportResult {
         bindings: Vec::new(),
         files: Vec::new(),
         skipped: Vec::new(),
+        notes: Vec::new(),
         warnings: Default::default(),
     }
 }
 
+/// What the write phase of an import is given, for a test that runs it by itself: the project as it
+/// would be written, what import found, and what `rollout.yml` held when import read it.
+fn writes_of<'a>(
+    dir: &'a Dir,
+    project: &'a rollout_engine::Project,
+    result: &'a rollout_engine::ImportResult,
+    write_yml: bool,
+    yml_before: Option<&'a [u8]>,
+) -> super::Writes<'a> {
+    super::Writes {
+        project,
+        project_dir: &dir.0,
+        result,
+        write_yml,
+        overwrite_files: false,
+        yml_before,
+    }
+}
+
 #[test]
-fn a_state_conflict_is_reported_and_says_what_was_written() {
+fn a_state_conflict_is_reported_and_everything_written_is_put_back() {
     // A save that races past the check under the lock: the stored state moved after import read
-    // it, and again after the check. Nothing but the file can have been written, and the message
-    // says what was and what to look at, instead of only to run import again.
-    for (write_yml, expected) in [
-        (true, SAVED_SINCE_YML_WRITTEN),
-        (false, SAVED_SINCE_YML_UNTOUCHED),
-    ] {
+    // it, and again after the check. Import had written `rollout.yml` by then, and puts it back, so
+    // the message says nothing was written, which is true. (It used to say what was written, and
+    // to check the labels it added before running import again.)
+    for write_yml in [true, false] {
         // A comment, which writing the project back drops: it says whether the file was written.
-        let dir = Dir::with_yml(
-            "# dropped when the file is written again\nenvironments:\n  production:\n    universe: 100\nstate: local\n",
-        );
+        let before = "# dropped when the file is written again\nenvironments:\n  production:\n    universe: 100\nstate: local\n";
+        let dir = Dir::with_yml(before);
         let router = scenario("100", "VIP");
         // The stored state is at serial 2. Import is taken to have read it at serial 1.
         let mut stored = State::new();
@@ -870,28 +906,269 @@ fn a_state_conflict_is_reported_and_says_what_was_written() {
             .unwrap();
         let mut context = context_reading(&dir, &router, Some("0000000001"));
         let project = project_of(&dir);
+        let result = an_empty_result();
+        let yml_before = std::fs::read(dir.path("rollout.yml")).unwrap();
+        let staging = rollout_engine::Staging::new(&dir.0, NOW, "conflict");
+        let writes = writes_of(&dir, &project, &result, write_yml, Some(&yml_before));
         let written = runtime().block_on(super::write_under_the_lock(
             &mut context,
-            &project,
-            &dir.0,
-            &an_empty_result(),
-            write_yml,
+            &staging,
+            &writes,
             "production",
         ));
-        assert_eq!(written.unwrap_err(), expected, "write_yml: {write_yml}");
-        // The file is written when it was to be, and left alone when it was not.
-        let yml_after = dir.yml().unwrap();
         assert_eq!(
-            yml_after.contains("# dropped when the file is written again"),
-            !write_yml,
-            "{yml_after}"
+            written.unwrap_err(),
+            SAVED_SINCE_NOTHING_WRITTEN,
+            "write_yml: {write_yml}"
         );
-        assert!(project_of(&dir).environment("production").is_some());
+        // The file is as it was, whether it was to be written or not.
+        assert_eq!(dir.yml().unwrap(), before, "write_yml: {write_yml}");
+        assert!(!dir.path("rollout.yml.tmp").exists());
         // The other run's state is intact.
         let state = dir.state("production").unwrap();
         assert_eq!(state.written_by, "another run");
         assert_eq!(state.serial, 2);
     }
+}
+
+#[test]
+fn a_refused_save_takes_away_a_rollout_yml_that_import_made() {
+    // The project had no `rollout.yml` when import read it, so what it wrote is taken away, not put
+    // back to anything.
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let mut stored = State::new();
+    stored.stamp("another run", "2026-12-01T09:00:00Z");
+    stored.stamp("another run", "2026-12-01T09:30:00Z");
+    runtime()
+        .block_on(dir.store().write(&stored, None))
+        .unwrap();
+    let mut context = context_reading(&dir, &router, Some("0000000001"));
+    let project = project_of(&dir);
+    std::fs::remove_file(dir.path("rollout.yml")).unwrap();
+    let result = an_empty_result();
+    let staging = rollout_engine::Staging::new(&dir.0, NOW, "made");
+    let writes = writes_of(&dir, &project, &result, true, None);
+    let written = runtime().block_on(super::write_under_the_lock(
+        &mut context,
+        &staging,
+        &writes,
+        "production",
+    ));
+    assert_eq!(written.unwrap_err(), SAVED_SINCE_NOTHING_WRITTEN);
+    assert!(!dir.path("rollout.yml").exists(), "{:?}", dir.yml());
+    assert!(!dir.path("rollout.yml.tmp").exists());
+}
+
+#[test]
+fn a_rollout_yml_that_appeared_while_import_ran_is_not_written_over() {
+    // There was no file when import read the project. One is there when it comes to write it.
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let mut context = context_reading(&dir, &router, None);
+    let project = project_of(&dir);
+    let theirs = "# made meanwhile
+environments:
+  production:
+    universe: 100
+state: local
+";
+    std::fs::write(dir.path("rollout.yml"), theirs).unwrap();
+    let result = an_empty_result();
+    let staging = rollout_engine::Staging::new(&dir.0, NOW, "appeared");
+    let writes = writes_of(&dir, &project, &result, true, None);
+    let written = runtime().block_on(super::write_under_the_lock(
+        &mut context,
+        &staging,
+        &writes,
+        "production",
+    ));
+    assert_eq!(
+        written.unwrap_err(),
+        "rollout.yml changed while this import ran (another import, or an edit). Nothing was written; run rollout import again."
+    );
+    assert_eq!(dir.yml().unwrap(), theirs);
+    assert!(dir.state("production").is_none());
+}
+
+/// A transport that answers the data store's entries: no state, and a save that fails as the test
+/// says. Everything else is a 404, which no data store test of the write phase reaches.
+fn a_data_store_whose_save_fails(status: u16) -> Router {
+    let router = Router::default();
+    // The create of the state entry is `entries?id=state`; a read of it is `entries/state`.
+    router.route("entries?id=state", status, br#"{"message": "no"}"#.to_vec());
+    router.route("entries/state", 404, br#"{"message": "missing"}"#.to_vec());
+    router
+}
+
+const DATA_STORE: &str =
+    "environments:\n  production:\n    universe: 100\nstate: datastore\nauth: key-only\n";
+
+/// What import found for one pass, whose icon was downloaded into the staging folder.
+fn a_pass_with_an_icon_staged(
+    dir: &Dir,
+    staging: &rollout_engine::Staging,
+) -> (rollout_engine::Project, rollout_engine::ImportResult) {
+    // Where import puts a download: the folder of its run, in the layout of the project.
+    let staged = staging.dir().join("assets/passes/vip");
+    std::fs::create_dir_all(&staged).unwrap();
+    std::fs::write(staged.join("icon.png"), PNG).unwrap();
+    let mut result = an_empty_result();
+    result.sections =
+        json!({"passes": {"vip": {"name": "VIP", "icon": "assets/passes/vip/icon.png"}}})
+            .as_object()
+            .unwrap()
+            .clone();
+    result.bindings = vec![rollout_engine::Binding {
+        address: "passes.vip".to_owned(),
+        id: "555".to_owned(),
+    }];
+    result.files = vec![rollout_engine::ImportedFile {
+        address: "passes.vip".to_owned(),
+        property: "icon".to_owned(),
+        path: "assets/passes/vip/icon.png".to_owned(),
+        sha256: "abc".to_owned(),
+        remote_id: "123".to_owned(),
+        lossy: false,
+        bytes: PNG.len() as u64,
+        staged: true,
+    }];
+    let mut project = project_of(dir);
+    rollout_engine::merge_into_sections_for(
+        &rollout_resources::builtin().unwrap(),
+        &mut project.sections,
+        &result.sections,
+    );
+    (project, result)
+}
+
+#[test]
+fn a_save_whose_outcome_is_not_known_leaves_the_files_and_rollout_yml_and_says_what_to_check() {
+    // The request to save the state failed after it was sent: Roblox answered 500, and the state
+    // may or may not be saved. Putting the files and `rollout.yml` back could leave a state that
+    // binds labels the project no longer has, so they stay, and the message says so, what to check
+    // and what to do in each case.
+    let dir = Dir::with_yml(DATA_STORE);
+    let router = a_data_store_whose_save_fails(500);
+    let mut context = context_reading(&dir, &router, None);
+    let staging = rollout_engine::Staging::new(&dir.0, NOW, "unknown");
+    let (project, result) = a_pass_with_an_icon_staged(&dir, &staging);
+    let yml_before = std::fs::read(dir.path("rollout.yml")).unwrap();
+    let writes = writes_of(&dir, &project, &result, true, Some(&yml_before));
+    let message = runtime()
+        .block_on(super::write_under_the_lock(
+            &mut context,
+            &staging,
+            &writes,
+            "production",
+        ))
+        .unwrap_err();
+    // The files and the project file are where import put them.
+    assert_eq!(
+        std::fs::read(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        PNG
+    );
+    let yml = dir.yml().unwrap();
+    assert!(yml.contains("icon: assets/passes/vip/icon.png"), "{yml}");
+    assert!(message.starts_with("cannot write state: "), "{message}");
+    assert!(message.contains("HTTP 500"), "{message}");
+    assert!(
+        message.contains("Whether state for production was saved is not known: the request may have reached Roblox before it failed."),
+        "{message}"
+    );
+    assert!(
+        message.contains("rollout.yml was written and the files import downloaded are in the project; they were left there, because putting them back could leave state binding labels that rollout.yml no longer has."),
+        "{message}"
+    );
+    assert!(
+        message.contains("Check rollout state show --env production: if it shows serial 1 or later, the save was made and nothing more is needed. If it says there is no state yet, it was not made: remove the file this import put in place (assets/passes/vip/icon.png), which import would skip, then run rollout import --env production again, which downloads and records it."),
+        "{message}"
+    );
+    // Round 15: `--overwrite-files` writes over every file import downloads, a person's own edits
+    // included. The advice names the files this import put in place instead.
+    assert!(!message.contains("--overwrite-files"), "{message}");
+    assert!(!message.contains("Nothing was written"), "{message}");
+}
+
+#[test]
+fn a_refusal_from_the_data_store_is_not_an_unknown_outcome() {
+    // Roblox answered 403: it did not save. Everything is put back, as for a conflict.
+    let dir = Dir::with_yml(DATA_STORE);
+    let router = a_data_store_whose_save_fails(403);
+    let mut context = context_reading(&dir, &router, None);
+    let staging = rollout_engine::Staging::new(&dir.0, NOW, "refused");
+    let (project, result) = a_pass_with_an_icon_staged(&dir, &staging);
+    let yml_before = std::fs::read(dir.path("rollout.yml")).unwrap();
+    let writes = writes_of(&dir, &project, &result, true, Some(&yml_before));
+    let message = runtime()
+        .block_on(super::write_under_the_lock(
+            &mut context,
+            &staging,
+            &writes,
+            "production",
+        ))
+        .unwrap_err();
+    assert!(message.starts_with("cannot write state: "), "{message}");
+    assert!(
+        message.ends_with(
+            ". Nothing was written: rollout.yml and the downloaded files are as they were."
+        ),
+        "{message}"
+    );
+    assert!(!dir.path("assets").exists());
+    assert_eq!(std::fs::read(dir.path("rollout.yml")).unwrap(), yml_before);
+}
+
+#[test]
+fn a_file_that_cannot_be_put_back_is_named_with_its_path_and_the_copy_is_kept() {
+    // The save is refused, and something has taken the place of the icon import moved in, so it
+    // cannot be removed: the message names it, does not say nothing was written, and the staging
+    // folder, which holds what was there before, stays.
+    let dir = Dir::with_yml(DATA_STORE);
+    std::fs::create_dir_all(dir.path("assets/passes/vip")).unwrap();
+    std::fs::write(dir.path("assets/passes/vip/icon.png"), "mine").unwrap();
+    let router = a_data_store_whose_save_fails(403);
+    let mut context = context_reading(&dir, &router, None);
+    let staging = rollout_engine::Staging::new(&dir.0, NOW, "left");
+    let (project, result) = a_pass_with_an_icon_staged(&dir, &staging);
+    let yml_before = std::fs::read(dir.path("rollout.yml")).unwrap();
+    // The icon is moved over one that is there, and the save is refused. A request to the data
+    // store that comes just before the save makes the icon something that cannot be put back.
+    let icon = dir.path("assets/passes/vip/icon.png");
+    router.on_request_to("entries?id=state", move || {
+        std::fs::remove_file(&icon).unwrap();
+        std::fs::create_dir_all(icon.join("inside")).unwrap();
+    });
+    let mut writes = writes_of(&dir, &project, &result, true, Some(&yml_before));
+    writes.overwrite_files = true;
+    let message = runtime()
+        .block_on(super::write_under_the_lock(
+            &mut context,
+            &staging,
+            &writes,
+            "production",
+        ))
+        .unwrap_err();
+    assert!(message.starts_with("cannot write state: "), "{message}");
+    assert!(
+        message.contains("These could not be put back, and are as import left them: assets/passes/vip/icon.png could not be put back"),
+        "{message}"
+    );
+    assert!(message.contains(".backup"), "the copy is named: {message}");
+    assert!(!message.contains("Nothing was written"), "{message}");
+    // The copy is where the message says, and the folder is not removed with the value.
+    let folder = staging.dir().to_path_buf();
+    let copy = folder
+        .join(".backup")
+        .join("assets")
+        .join("passes")
+        .join("vip")
+        .join("icon.png");
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "mine");
+    drop(staging);
+    assert_eq!(std::fs::read_to_string(&copy).unwrap(), "mine");
+    // rollout.yml itself was put back.
+    assert_eq!(std::fs::read(dir.path("rollout.yml")).unwrap(), yml_before);
 }
 
 // ---------------------------------------------------------- the lock
@@ -1222,6 +1499,797 @@ fn an_import_that_cannot_read_the_state_to_check_it_writes_nothing() {
     assert!(message.ends_with(" Nothing was written."), "{message}");
     assert_eq!(dir.yml(), before);
     assert_eq!(dir.lock(), None, "the lock was left held");
+}
+
+// ------------- files import downloaded are not left behind (round 11, fix 3: the tenth review)
+
+/// The names of the staging folders in the project's `.rollout/`, where import downloads to.
+fn staging_folders(dir: &Dir) -> Vec<String> {
+    let Ok(entries) = std::fs::read_dir(dir.path(".rollout")) else {
+        return Vec::new();
+    };
+    let mut names: Vec<String> = entries
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|name| name.starts_with("import-"))
+        .collect();
+    names.sort();
+    names
+}
+
+/// A folder where a killed import would have left what it downloaded: `.rollout/import-<time>-...`
+/// with the icon of the pass `vip` in it, as the project would have it.
+fn leave_a_staging_folder(dir: &Dir, started: u64) -> PathBuf {
+    let folder = dir.path(&format!(
+        ".rollout/import-{started}-rollout-4242-{started}-0f0f"
+    ));
+    std::fs::create_dir_all(folder.join("assets/passes/vip")).unwrap();
+    std::fs::write(
+        folder.join("assets/passes/vip/icon.png"),
+        "left by a killed run",
+    )
+    .unwrap();
+    // The marker import writes when it makes the folder: only such a folder is removed as stale.
+    std::fs::write(
+        folder.join(".rollout-staging"),
+        "rollout import made this folder",
+    )
+    .unwrap();
+    folder
+}
+
+/// A first import of a pass with an icon, overlapped by another job's save of the state (serial 1
+/// to 2) while import reads Roblox: the tenth review's repro. It stops, saying nothing was written.
+fn an_import_with_a_download_overlapped_by_a_save() -> (Dir, Router, Outcome, String) {
+    let dir = Dir::local();
+    let mut earlier = State::new();
+    earlier.bind("experience", "100");
+    earlier.stamp("an earlier run", "2026-12-01T08:00:00Z");
+    runtime()
+        .block_on(dir.store().write(&earlier, None))
+        .unwrap();
+    let mut later = earlier.clone();
+    later.stamp("the other job's apply", "2026-12-01T09:00:00Z");
+    let router = scenario("100", "VIP");
+    let state_dir = dir.state_dir("production");
+    router.on_first_request(move || {
+        std::fs::write(state_dir.join("state.json"), later.to_json_string()).unwrap();
+    });
+    let yml_before = dir.yml().unwrap();
+    let first = dir.import_at(&["--env", "production"], &router, NOW);
+    (dir, router, first, yml_before)
+}
+
+#[test]
+fn an_import_stopped_for_moved_state_leaves_no_downloaded_file_on_disk() {
+    let (dir, router, first, yml_before) = an_import_with_a_download_overlapped_by_a_save();
+    assert_eq!(first.code, 1, "{}", first.out);
+    assert_eq!(first.err.lines().last().unwrap(), STATE_MOVED);
+    assert!(first.err.contains("Nothing was written"));
+    // It did download the icon while it read Roblox, and then put it nowhere: "Nothing was written"
+    // is true.
+    assert!(
+        router.urls().iter().any(|url| url.contains("rbxcdn.com")),
+        "the scenario did not reach the download: {:?}",
+        router.urls()
+    );
+    assert!(
+        !dir.path("assets").exists(),
+        "a downloaded file is on disk: {:?}",
+        std::fs::read_dir(dir.path("assets")).map(|e| e.count())
+    );
+    assert_eq!(dir.yml().unwrap(), yml_before);
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+    assert_eq!(dir.lock(), None);
+}
+
+#[test]
+fn the_import_run_again_after_a_stop_writes_the_icon_its_property_and_its_binding() {
+    // The error says to run import again. The files of the first run are not in its way: the second
+    // writes the icon, the property that names it and the binding that records it.
+    let (dir, router, _first, _) = an_import_with_a_download_overlapped_by_a_save();
+    let second = dir.import_at(&["--env", "production"], &router, NOW);
+    assert_eq!(second.code, 0, "{}\n{}", second.out, second.err);
+    assert!(
+        !second.out.contains("a file already exists"),
+        "{}",
+        second.out
+    );
+    assert_eq!(
+        std::fs::read(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        PNG
+    );
+    assert!(
+        dir.yml()
+            .unwrap()
+            .contains("icon: assets/passes/vip/icon.png"),
+        "{}",
+        dir.yml().unwrap()
+    );
+    let state = dir.state("production").unwrap();
+    let icon = &state.resource("passes.vip").unwrap().files["icon"];
+    assert_eq!(icon.remote_id, "123");
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+}
+
+#[test]
+fn an_import_that_cannot_read_the_state_to_check_it_leaves_no_downloaded_file_either() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let state_dir = dir.state_dir("production");
+    router.on_first_request(move || {
+        std::fs::create_dir_all(&state_dir).unwrap();
+        std::fs::write(state_dir.join("state.json"), "this is not a state file").unwrap();
+    });
+    let result = dir.import_at(&["--env", "production"], &router, NOW);
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert!(
+        result.err.contains("Nothing was written."),
+        "{}",
+        result.err
+    );
+    assert!(!dir.path("assets").exists());
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+}
+
+#[test]
+fn an_ordinary_import_puts_each_file_in_place_and_leaves_no_staging_folder() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(result.out.contains("Files: 1 downloaded"), "{}", result.out);
+    assert!(
+        result
+            .out
+            .contains("passes.vip.icon -> assets/passes/vip/icon.png"),
+        "{}",
+        result.out
+    );
+    assert_eq!(
+        std::fs::read(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        PNG
+    );
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+}
+
+#[test]
+fn an_import_does_not_replace_a_file_that_appeared_while_it_ran_without_overwrite_files() {
+    // The check that skips a file already at the path is made when the file is moved into place as
+    // well as when it is read: a file that came after that is not written over, and nothing at all
+    // is written.
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let appeared = dir.path("assets/passes/vip/icon.png");
+    // The file comes when the icon is downloaded: after the check that would have skipped it.
+    router.on_request_to("rbxcdn.com", move || {
+        std::fs::create_dir_all(appeared.parent().unwrap()).unwrap();
+        std::fs::write(&appeared, "put there by someone else").unwrap();
+    });
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert!(
+        result
+            .err
+            .contains("a file appeared at assets/passes/vip/icon.png after import began"),
+        "{}",
+        result.err
+    );
+    assert!(result.err.contains("Nothing was written"), "{}", result.err);
+    // The file is theirs, as it was, and no state or project file was written.
+    assert_eq!(
+        std::fs::read_to_string(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        "put there by someone else"
+    );
+    assert!(dir.yml().unwrap().starts_with("environments:"));
+    assert!(
+        !dir.yml().unwrap().contains("passes:"),
+        "{}",
+        dir.yml().unwrap()
+    );
+    assert!(dir.state("production").is_none());
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+    assert_eq!(dir.lock(), None);
+}
+
+#[test]
+fn a_staging_folder_a_killed_import_left_more_than_a_day_ago_is_removed_by_the_next_import() {
+    // A run that was killed after it downloaded leaves its folder. An import is over in minutes, so
+    // a folder that old is nobody's, and the next import clears it. It does not break the import.
+    let dir = Dir::local();
+    let left = leave_a_staging_folder(&dir, NOW - 2 * 24 * 60 * 60);
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(!left.exists(), "the old staging folder is still there");
+    // The icon is the one Roblox gave, not what the killed run left in its folder.
+    assert_eq!(
+        std::fs::read(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        PNG
+    );
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+}
+
+#[test]
+fn a_recent_staging_folder_is_left_alone_because_another_import_may_be_using_it() {
+    // A folder that began a minute ago may belong to an import that is running now. It is not
+    // touched, and this import is not troubled by it: each run has a folder of its own.
+    let dir = Dir::local();
+    let left = leave_a_staging_folder(&dir, NOW - 60);
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert_eq!(
+        std::fs::read_to_string(left.join("assets/passes/vip/icon.png")).unwrap(),
+        "left by a killed run"
+    );
+    assert_eq!(
+        std::fs::read(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        PNG
+    );
+    // Only the other run's folder is there.
+    assert_eq!(
+        staging_folders(&dir).len(),
+        1,
+        "{:?}",
+        staging_folders(&dir)
+    );
+}
+
+#[test]
+fn a_folder_in_rollout_that_is_not_a_staging_folder_is_never_touched() {
+    let dir = Dir::local();
+    std::fs::create_dir_all(dir.path(".rollout/import-notes")).unwrap();
+    std::fs::write(dir.path(".rollout/import-notes/keep.txt"), "mine").unwrap();
+    std::fs::create_dir_all(dir.path(".rollout/rollback")).unwrap();
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert_eq!(
+        std::fs::read_to_string(dir.path(".rollout/import-notes/keep.txt")).unwrap(),
+        "mine"
+    );
+    assert!(dir.path(".rollout/rollback").exists());
+}
+
+// ---- an import that stops after it has moved its files puts the project back (round 13, fix 3)
+
+/// A project file with a comment, which writing it again drops: whether it was written, and put
+/// back, shows in its bytes.
+const COMMENTED: &str = "# kept\nenvironments:\n  production:\n    universe: 100\nstate: local\n";
+
+/// Make the first save of the production state fail with a refusal: the file for its history is a
+/// folder, so the state folder cannot put a file there. A folder answers an error when it did not
+/// save, which `import` takes for a save that was refused.
+fn make_the_first_save_fail(dir: &Dir) -> PathBuf {
+    let obstacle = dir.state_dir("production").join("history/0000000001.json");
+    std::fs::create_dir_all(&obstacle).unwrap();
+    obstacle
+}
+
+#[test]
+fn a_failed_write_of_rollout_yml_leaves_no_downloaded_file_and_the_next_import_writes_it_all() {
+    // The eleventh review's finding 10. The files are moved into the project before `rollout.yml` is
+    // written, and when that write failed they stayed: the message did not mention them, and the
+    // import run after it skipped them as files that exist, so the icon, its property in the project
+    // and its binding in state were all dropped.
+    let dir = Dir::with_yml(COMMENTED);
+    let router = scenario("100", "VIP");
+    // The file is written by way of `rollout.yml.tmp`: a folder in its place cannot be written to.
+    std::fs::create_dir_all(dir.path("rollout.yml.tmp")).unwrap();
+    let first = dir.import_at(&["--env", "production"], &router, NOW);
+    assert_eq!(first.code, 1, "{}\n{}", first.out, first.err);
+    let said = first.err.lines().last().unwrap();
+    assert!(
+        said.starts_with("error: cannot write rollout.yml: "),
+        "{said}"
+    );
+    assert!(said.ends_with(". Nothing was written."), "{said}");
+    // Nothing is left: no icon, no folder for it, no file written, no state, no lock.
+    assert!(!dir.path("assets").exists(), "an icon was left behind");
+    assert_eq!(dir.yml().unwrap(), COMMENTED);
+    assert!(dir.state("production").is_none());
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+    assert_eq!(dir.lock(), None, "the lock was left held");
+    // The import it advises writes the icon, the property that names it and its binding.
+    std::fs::remove_dir_all(dir.path("rollout.yml.tmp")).unwrap();
+    let second = dir.import_at(&["--env", "production"], &router, NOW);
+    assert_eq!(second.code, 0, "{}\n{}", second.out, second.err);
+    assert!(
+        !second.out.contains("a file already exists"),
+        "{}",
+        second.out
+    );
+    assert_eq!(
+        std::fs::read(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        PNG
+    );
+    assert!(
+        dir.yml()
+            .unwrap()
+            .contains("icon: assets/passes/vip/icon.png"),
+        "{}",
+        dir.yml().unwrap()
+    );
+    let state = dir.state("production").unwrap();
+    assert_eq!(
+        state.resource("passes.vip").unwrap().files["icon"].remote_id,
+        "123"
+    );
+}
+
+#[test]
+fn a_refused_save_puts_rollout_yml_and_the_files_back_and_says_nothing_was_written() {
+    // The save of state is refused after `rollout.yml` was written and the files were moved in. A
+    // refusal is the store saying it did not save, so the project is put back, byte for byte, and
+    // "Nothing was written" is true.
+    let dir = Dir::with_yml(COMMENTED);
+    let router = scenario("100", "VIP");
+    let obstacle = make_the_first_save_fail(&dir);
+    let first = dir.import_at(&["--env", "production"], &router, NOW);
+    assert_eq!(first.code, 1, "{}\n{}", first.out, first.err);
+    let said = first.err.lines().last().unwrap();
+    assert!(said.starts_with("error: cannot write state: "), "{said}");
+    assert!(
+        said.ends_with(
+            ". Nothing was written: rollout.yml and the downloaded files are as they were."
+        ),
+        "{said}"
+    );
+    assert_eq!(dir.yml().unwrap(), COMMENTED);
+    assert!(!dir.path("assets").exists(), "an icon was left behind");
+    assert!(!dir.path("rollout.yml.tmp").exists());
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+    assert_eq!(dir.lock(), None, "the lock was left held");
+    // With the obstacle gone, the import it advises writes it all.
+    std::fs::remove_dir_all(obstacle).unwrap();
+    let second = dir.import_at(&["--env", "production"], &router, NOW);
+    assert_eq!(second.code, 0, "{}\n{}", second.out, second.err);
+    assert!(
+        !second.out.contains("a file already exists"),
+        "{}",
+        second.out
+    );
+    assert_eq!(
+        std::fs::read(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        PNG
+    );
+    assert!(
+        dir.yml()
+            .unwrap()
+            .contains("icon: assets/passes/vip/icon.png")
+    );
+    assert!(
+        dir.state("production")
+            .unwrap()
+            .resource("passes.vip")
+            .is_some()
+    );
+}
+
+#[test]
+fn with_overwrite_files_a_refused_save_puts_the_file_it_replaced_back() {
+    // The eleventh review's minor point: `--overwrite-files` moves a downloaded file over one that is
+    // there, and a stop afterwards did not put the old one back.
+    let dir = Dir::with_yml(COMMENTED);
+    std::fs::create_dir_all(dir.path("assets/passes/vip")).unwrap();
+    std::fs::write(dir.path("assets/passes/vip/icon.png"), "mine, not Roblox's").unwrap();
+    make_the_first_save_fail(&dir);
+    let router = scenario("100", "VIP");
+    let first = dir.import_at(&["--env", "production", "--overwrite-files"], &router, NOW);
+    assert_eq!(first.code, 1, "{}\n{}", first.out, first.err);
+    assert!(
+        first.err.contains(
+            "Nothing was written: rollout.yml and the downloaded files are as they were."
+        ),
+        "{}",
+        first.err
+    );
+    assert_eq!(
+        std::fs::read_to_string(dir.path("assets/passes/vip/icon.png")).unwrap(),
+        "mine, not Roblox's"
+    );
+    assert_eq!(dir.yml().unwrap(), COMMENTED);
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+}
+
+#[test]
+fn rollout_yml_that_changed_while_the_import_ran_is_not_written_over_and_the_files_go_back() {
+    // The eleventh review's minor point: two imports of two environments in one working copy. The
+    // second writes `rollout.yml` from what it read at the start, and the first one's labels were
+    // lost. The file is compared with what import read before it is written.
+    let dir = Dir::with_yml(COMMENTED);
+    let router = scenario("100", "VIP");
+    let theirs = format!("{COMMENTED}passes:\n  other:\n    name: Added meanwhile\n");
+    let path = dir.path("rollout.yml");
+    let text = theirs.clone();
+    router.on_first_request(move || std::fs::write(path, text).unwrap());
+    let result = dir.import_at(&["--env", "production"], &router, NOW);
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    assert_eq!(
+        result.err.lines().last().unwrap(),
+        "error: rollout.yml changed while this import ran (another import, or an edit). Nothing was written; run rollout import again."
+    );
+    // Their file is as they left it, and the icon import had moved in is gone, with no state.
+    assert_eq!(dir.yml().unwrap(), theirs);
+    assert!(!dir.path("assets").exists(), "an icon was left behind");
+    assert!(dir.state("production").is_none());
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+    assert_eq!(dir.lock(), None, "the lock was left held");
+    // Run again, it reads their file and adds to it.
+    let again = dir.import_at(&["--env", "production"], &router, NOW);
+    assert_eq!(again.code, 0, "{}\n{}", again.out, again.err);
+    let project = project_of(&dir);
+    assert!(project.sections["passes"].get("other").is_some());
+    assert!(project.sections["passes"].get("vip").is_some());
+}
+
+#[test]
+fn a_file_that_import_does_not_write_is_not_checked_against_what_it_read() {
+    // Nothing to add to the project: `rollout.yml` is not written, so a change to it is not in the
+    // way, and the import goes on to save state.
+    let dir = Dir::with_yml(COMMENTED);
+    let router = scenario("100", "VIP");
+    ok(&dir.import_at(&["--env", "production"], &router, NOW));
+    let after_first = dir.yml().unwrap();
+    let path = dir.path("rollout.yml");
+    let text = format!("{after_first}# a note\n");
+    let again_text = text.clone();
+    router.on_first_request(move || std::fs::write(path, again_text).unwrap());
+    let again = dir.import_at(&["--env", "production", "--overwrite-files"], &router, NOW);
+    assert_eq!(again.code, 0, "{}\n{}", again.out, again.err);
+    assert!(
+        again.out.contains("rollout.yml was left untouched"),
+        "{}",
+        again.out
+    );
+    assert_eq!(dir.yml().unwrap(), text);
+}
+
+#[test]
+fn a_folder_named_like_a_staging_folder_that_is_not_one_is_never_removed() {
+    // The eleventh review's minor point: `.rollout/import-2024-notes` is `import-` and a number, which
+    // the rule for a killed import's folder took for one a day old. Only a folder that has the
+    // marker rollout writes when it makes one is removed.
+    let dir = Dir::local();
+    std::fs::create_dir_all(dir.path(".rollout/import-2024-notes")).unwrap();
+    std::fs::write(dir.path(".rollout/import-2024-notes/keep.txt"), "mine").unwrap();
+    let left = leave_a_staging_folder(&dir, NOW - 2 * 24 * 60 * 60);
+    let lookalike = dir.path(&format!(
+        ".rollout/import-{}-notes-of-mine",
+        NOW - 2 * 24 * 60 * 60
+    ));
+    std::fs::create_dir_all(&lookalike).unwrap();
+    std::fs::write(lookalike.join("keep.txt"), "mine too").unwrap();
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production", "--universe", "100"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert_eq!(
+        std::fs::read_to_string(dir.path(".rollout/import-2024-notes/keep.txt")).unwrap(),
+        "mine"
+    );
+    assert_eq!(
+        std::fs::read_to_string(lookalike.join("keep.txt")).unwrap(),
+        "mine too"
+    );
+    // The killed run's own folder, which has the marker, is removed.
+    assert!(!left.exists(), "the killed import's folder is still there");
+}
+
+// ----------- a create an earlier run started is not settled by import (round 13, fix 2)
+
+/// A project that renamed the pass `vip` to `vipPass`, and a state in which a create of `passes.vip`
+/// was started and never recorded. Roblox has the pass: 555, "VIP".
+fn a_renamed_label_with_a_started_create() -> Dir {
+    let dir = Dir::with_yml(
+        "environments:\n  production:\n    universe: 100\nstate: local\npasses:\n  vipPass:\n    name: VIP\n",
+    );
+    let mut state = State::new();
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime().block_on(dir.store().write(&state, None)).unwrap();
+    dir
+}
+
+#[test]
+fn an_import_does_not_settle_a_started_create_and_the_next_plan_still_creates_nothing() {
+    // The eleventh review's finding 9. Import labelled the pass `vip`, bound the address (which
+    // ended the entry) and added `vip` beside `vipPass`: the hold was gone, and the next plan
+    // created `vipPass`, a second pass.
+    let dir = a_renamed_label_with_a_started_create();
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production", "--no-files"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    // It says so, in the line of the skips that every other thing import left alone gets. Since
+    // round 15 the line is for the section (it names the entry and the items left out), not for
+    // the one address the item would have taken.
+    assert!(
+        result.out.contains(
+            "Skipped: 1\n  passes: no new item imported while passes.vip, a create an earlier run started, is unsettled: the item it made may be among the items left out: 555 (\"VIP\"). Settle it as rollout plan says, then import again.\n"
+        ),
+        "{}",
+        result.out
+    );
+    // The entry is still there, and nothing is bound under `vip`.
+    let state = dir.state("production").unwrap();
+    assert!(state.is_pending("passes.vip"), "{:?}", state.pending);
+    assert!(state.resource("passes.vip").is_none());
+    // The project has no label `vip`: its passes are what they were.
+    let project = project_of(&dir);
+    let passes: Vec<&String> = project.sections["passes"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(passes, ["vipPass"], "{}", dir.yml().unwrap());
+    // The plan that follows holds the create of `vipPass` and counts the entry: nothing is created.
+    let plan = dir.run(
+        "plan",
+        &["--env", "production", "--detailed-exitcode"],
+        &router,
+    );
+    assert_eq!(plan.code, 2, "{}\n{}", plan.out, plan.err);
+    assert!(!plan.out.contains("+ passes.vipPass"), "{}", plan.out);
+    assert!(
+        plan.out.contains(
+            "not created while passes.vip, a create an earlier run started, is unsettled"
+        ),
+        "{}",
+        plan.out
+    );
+    assert!(
+        plan.out.contains("passes.vip: a create was started"),
+        "{}",
+        plan.out
+    );
+}
+
+#[test]
+fn an_import_that_leaves_an_address_alone_leaves_its_files_alone_too() {
+    // Nothing of the item is imported: its icon is not downloaded, so no file is put in the project
+    // for a label that is not in it.
+    let dir = a_renamed_label_with_a_started_create();
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(!dir.path("assets").exists(), "{}", result.out);
+    assert!(
+        router.urls().iter().all(|url| !url.contains("rbxcdn.com")),
+        "{:?}",
+        router.urls()
+    );
+    assert!(dir.state("production").unwrap().is_pending("passes.vip"));
+    assert!(
+        staging_folders(&dir).is_empty(),
+        "{:?}",
+        staging_folders(&dir)
+    );
+}
+
+#[test]
+fn once_the_entry_is_settled_the_next_import_binds_the_label() {
+    // The plan says how to settle it. The person finds pass 555 and the project names it `vipPass`:
+    // they bind it under that label and clear the old one. Import then finds the pass bound under
+    // `vipPass` and keeps that label.
+    let dir = a_renamed_label_with_a_started_create();
+    let router = scenario("100", "VIP");
+    runtime().block_on(async {
+        let options = rollout_state::RollbackOptions {
+            lock_owner: "person",
+            now: NOW,
+            lock_seconds: 600,
+            written_by: "person",
+            written_at: "2026-12-02T00:00:00Z",
+        };
+        rollout_state::bind_binding(&dir.store(), "passes.vipPass", "555", &options)
+            .await
+            .unwrap();
+        rollout_state::unbind_binding(&dir.store(), "passes.vip", &options)
+            .await
+            .unwrap();
+    });
+    let result = dir.import_at(&["--env", "production", "--no-files"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        !result.out.contains("is unsettled"),
+        "nothing is left alone: {}",
+        result.out
+    );
+    let project = project_of(&dir);
+    let passes: Vec<&String> = project.sections["passes"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(passes, ["vipPass"], "{}", dir.yml().unwrap());
+    let state = dir.state("production").unwrap();
+    assert_eq!(state.resource("passes.vipPass").unwrap().id, "555");
+    assert!(state.pending.is_empty());
+}
+
+// The twelfth review's `c2` (round 15, fix 2). The entry's label is still in the project.
+
+/// A project whose pass is `vipPass`, and a state in which a create of `passes.vipPass` was started
+/// and never recorded. Roblox has the pass: 555, "VIP". Import would label it `vip`.
+fn a_label_still_in_the_project_with_a_started_create() -> Dir {
+    let dir = Dir::with_yml(
+        "environments:\n  production:\n    universe: 100\nstate: local\npasses:\n  vipPass:\n    name: VIP\n",
+    );
+    let mut state = State::new();
+    state.add_pending("passes.vipPass", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime().block_on(dir.store().write(&state, None)).unwrap();
+    dir
+}
+
+const HELD: &str = "  passes: no new item imported while passes.vipPass, a create an earlier run started, is unsettled: the item it made may be among the items left out: 555 (\"VIP\"). Settle it as rollout plan says, then import again.\n";
+
+#[test]
+fn c2_import_does_not_bind_a_started_creates_pass_under_a_label_of_its_own() {
+    // Round 13 left the address alone, but the pass would be labelled `vip`, which is not the
+    // address: import bound `passes.vip` to 555, added `vip` to rollout.yml, and said nothing. Two
+    // labels stood for one pass once the person settled `vipPass` as the plan says.
+    let dir = a_label_still_in_the_project_with_a_started_create();
+    let router = scenario("100", "VIP");
+    let before = dir.yml().unwrap();
+    let result = dir.import_at(&["--env", "production", "--no-files"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    // It says so once, in the skips, for the section.
+    assert!(
+        result.out.contains(&format!("Skipped: 1\n{HELD}")),
+        "{}",
+        result.out
+    );
+    assert_eq!(result.out.matches("no new item imported").count(), 1);
+    assert!(!result.err.contains("vip"), "{}", result.err);
+    // Nothing is bound, the entry is still there, and rollout.yml is what it was.
+    let state = dir.state("production").unwrap();
+    assert!(state.resource("passes.vip").is_none());
+    assert!(state.resource("passes.vipPass").is_none());
+    assert!(state.is_pending("passes.vipPass"), "{:?}", state.pending);
+    assert!(
+        state
+            .resources
+            .keys()
+            .all(|address| !address.starts_with("passes.")),
+        "{:?}",
+        state.resources
+    );
+    let project = project_of(&dir);
+    let passes: Vec<&String> = project.sections["passes"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(passes, ["vipPass"], "{}", dir.yml().unwrap());
+    assert!(
+        !dir.yml().unwrap().contains("vip:"),
+        "{}",
+        dir.yml().unwrap()
+    );
+    // The experience was imported: only the section with the entry waits. rollout.yml gains
+    // what the experience gave it, and the pass's own lines are untouched.
+    assert!(
+        dir.yml().unwrap().contains("vipPass:\n    name: VIP"),
+        "{}",
+        dir.yml().unwrap()
+    );
+    assert_ne!(before, "", "the project had a file");
+    // The plan that follows holds the create of `vipPass` and counts the entry: nothing is created.
+    let plan = dir.run(
+        "plan",
+        &["--env", "production", "--detailed-exitcode"],
+        &router,
+    );
+    assert_eq!(plan.code, 2, "{}\n{}", plan.out, plan.err);
+    assert!(!plan.out.contains("+ passes."), "{}", plan.out);
+    assert!(
+        plan.out.contains(
+            "a previous run started creating passes.vipPass and did not record the outcome. If it exists on Roblox, adopt it with rollout state bind passes.vipPass <id>"
+        ),
+        "{}",
+        plan.out
+    );
+}
+
+#[test]
+fn c2_once_the_entry_is_settled_the_next_import_binds_as_before() {
+    // The person follows the plan: Roblox has the pass, 555, and the project names it `vipPass`.
+    // Binding it clears the entry; the next import keeps that label and imports nothing under another.
+    let dir = a_label_still_in_the_project_with_a_started_create();
+    let router = scenario("100", "VIP");
+    runtime().block_on(async {
+        let options = rollout_state::RollbackOptions {
+            lock_owner: "person",
+            now: NOW,
+            lock_seconds: 600,
+            written_by: "person",
+            written_at: "2026-12-02T00:00:00Z",
+        };
+        rollout_state::bind_binding(&dir.store(), "passes.vipPass", "555", &options)
+            .await
+            .unwrap();
+    });
+    let result = dir.import_at(&["--env", "production", "--no-files"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        !result.out.contains("no new item imported"),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("is unsettled"), "{}", result.out);
+    let state = dir.state("production").unwrap();
+    assert_eq!(state.resource("passes.vipPass").unwrap().id, "555");
+    assert!(state.resource("passes.vip").is_none());
+    assert!(state.pending.is_empty());
+    let project = project_of(&dir);
+    let passes: Vec<&String> = project.sections["passes"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .collect();
+    assert_eq!(passes, ["vipPass"], "{}", dir.yml().unwrap());
+}
+
+#[test]
+fn c2_a_new_pass_beside_a_settled_entry_is_imported_under_a_label_of_its_own() {
+    // With nothing waiting, a pass that is not bound is new, and is bound as it always was.
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let result = dir.import_at(&["--env", "production", "--no-files"], &router, NOW);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert_eq!(
+        dir.state("production")
+            .unwrap()
+            .resource("passes.vip")
+            .unwrap()
+            .id,
+        "555"
+    );
+    assert!(
+        !result.out.contains("no new item imported"),
+        "{}",
+        result.out
+    );
 }
 
 // ---------------------------------------------------------- existing projects
@@ -1610,6 +2678,7 @@ properties: {}
             bindings,
             files: Vec::new(),
             skipped: vec![skip.clone()],
+            notes: Vec::new(),
             warnings: Default::default(),
         };
         let mut out = Vec::new();
@@ -1648,6 +2717,94 @@ properties: {}
     );
     // With items in state there is nothing more to say about listing, and still no skip.
     assert!(!text.contains("Skipped"), "{text}");
+}
+
+#[test]
+fn the_report_lists_what_import_left_out_and_the_queued_values_it_wrote() {
+    // Round 12, fixes 5 and 7: a value a project cannot set is left out, and the report says so for
+    // each; a value Roblox has queued is written instead of the one it has now, and the report
+    // says that too, as a note, since the property is brought in.
+    use rollout_engine::{Binding, Environment, ImportNote, ImportResult, SkippedImport};
+
+    let definitions: Vec<_> = rollout_resources::builtin()
+        .unwrap()
+        .into_iter()
+        .filter(|definition| definition.kind == "adCampaign")
+        .collect();
+    let environment = Environment {
+        name: "production".to_owned(),
+        universe: "5".to_owned(),
+        branches: Vec::new(),
+        overrides: None,
+    };
+    let result = ImportResult {
+        sections: serde_json::Map::new(),
+        bindings: vec![
+            Binding {
+                address: "adCampaigns.summerSale".to_owned(),
+                id: "555".to_owned(),
+            },
+            Binding {
+                address: "adCampaigns.oldSale".to_owned(),
+                id: "556".to_owned(),
+            },
+        ],
+        files: Vec::new(),
+        skipped: vec![
+            SkippedImport {
+                address: "adCampaigns.summerSale".to_owned(),
+                property: Some("objective".to_owned()),
+                reason: "awareness is set by Roblox and cannot be written; left out of rollout.yml"
+                    .to_owned(),
+            },
+            SkippedImport {
+                address: "adCampaigns.oldSale".to_owned(),
+                property: Some("status".to_owned()),
+                reason: "cancelled is set by Roblox and cannot be written; left out of rollout.yml"
+                    .to_owned(),
+            },
+        ],
+        notes: vec![ImportNote {
+            address: "adCampaigns.summerSale".to_owned(),
+            property: "budget.amountMicros".to_owned(),
+            text: "Roblox has \"5000000\" now and \"3000000\" queued (from 2026-12-03T05:00:00Z); rollout.yml gets the queued value".to_owned(),
+        }],
+        warnings: Default::default(),
+    };
+    let mut out = Vec::new();
+    super::print_report(
+        &super::Report {
+            environment: &environment,
+            definitions: &definitions,
+            result: &result,
+            added: 0,
+            yml_written: false,
+        },
+        &mut out,
+    );
+    let text = String::from_utf8(out).unwrap();
+    assert!(
+        text.contains(
+            "Skipped: 2\n  adCampaigns.summerSale.objective: awareness is set by Roblox and cannot be written; left out of rollout.yml\n  adCampaigns.oldSale.status: cancelled is set by Roblox and cannot be written; left out of rollout.yml\n\nNotes: 1\n  adCampaigns.summerSale.budget.amountMicros: Roblox has \"5000000\" now and \"3000000\" queued (from 2026-12-03T05:00:00Z); rollout.yml gets the queued value\n\n"
+        ),
+        "{text}"
+    );
+    // A run that has nothing to note prints no heading for it.
+    let mut plain = result.clone();
+    plain.notes.clear();
+    let mut out = Vec::new();
+    super::print_report(
+        &super::Report {
+            environment: &environment,
+            definitions: &definitions,
+            result: &plain,
+            added: 0,
+            yml_written: false,
+        },
+        &mut out,
+    );
+    let text = String::from_utf8(out).unwrap();
+    assert!(!text.contains("Notes"), "{text}");
 }
 
 // ------------------------------------------- a second environment (additional import)
@@ -2318,3 +3475,8 @@ fn with_key_only_localization_import_skips_cookie_reads_without_sending_them() {
             .all(|(k, _)| !k.eq_ignore_ascii_case("cookie"))
     }));
 }
+
+// ---------------------------------------------------------- saves that are sent again (round 15)
+
+#[path = "import_retry_tests.rs"]
+mod retried_saves;
