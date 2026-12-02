@@ -230,6 +230,13 @@ const WRITE_FIXED: Expressions = Expressions {
     idempotency: true,
     property: false,
 };
+/// The `fixed` fields of an update target: the same, and `$property.<name>`, the value the item has.
+/// A create is given the value the project sets, and `write` already carries that, so neither a
+/// create nor a `remove` takes it here ("A property's value in a parameter" in `docs/13`).
+const WRITE_FIXED_UPDATE: Expressions = Expressions {
+    property: true,
+    ..WRITE_FIXED
+};
 /// A follow-up call: `$read` and `$response`.
 const THEN: Expressions = Expressions {
     response: true,
@@ -468,7 +475,12 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     let then_loc = o.at("then");
     let then_value = o.raw("then");
     o.finish()?;
-    let fixed = parse_fixed(fixed_value, &fixed_loc, body, WRITE_FIXED)?;
+    let fixed_allows = if role == TargetRole::Update {
+        WRITE_FIXED_UPDATE
+    } else {
+        WRITE_FIXED
+    };
+    let fixed = parse_fixed(fixed_value, &fixed_loc, body, fixed_allows)?;
     let wait = wait_value
         .map(|v| parse_wait(v, &wait_loc).map(Box::new))
         .transpose()?;

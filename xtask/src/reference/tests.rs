@@ -607,6 +607,36 @@ properties:
 }
 
 #[test]
+fn a_read_only_value_with_a_sentence_says_where_it_is_set_instead() {
+    let source = "# A setting that is set somewhere else.
+kind: settings
+singleton: true
+read: { main: { op: GET apis/key } }
+update:
+  main: { op: GET apis/key, body: json }
+properties:
+  reported: { type: string, read: main:/reported, read-only: 'It is set under `other`.' }
+  plain: { type: string, read: main:/plain, read-only: true }
+  written: { type: string, read: main:/written, write: main:/written }
+";
+    let section = section_text(source);
+    let rows = section
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    assert_eq!(
+        rows,
+        "| `reported` | string |  |  | read-only: It is set under `other`. |
+| `plain` | string |  |  | read-only |
+| `written` | string |  |  |  |"
+    );
+}
+
+#[test]
 fn cookie_only_list_reads_and_anonymous_lists_follow_coverage() {
     let cookie = LABELLED.replace("list: { op: GET apis/key", "list: { op: GET apis/cookie");
     assert!(

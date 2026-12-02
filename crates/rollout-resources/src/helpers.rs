@@ -180,12 +180,14 @@ pub fn create_property_params(definition: &Definition) -> Vec<String> {
         .unwrap_or_default()
 }
 
-/// The properties a call on an existing item names in its parameters: the item's value of each is
-/// what the call is addressed by. `target` is an update target's name, or `remove`.
+/// The properties a call on an existing item names: in its parameters, where the item's value of
+/// each is what the call is addressed by, and in the `fixed` of an update target, where it is a field
+/// of the body ("A property's value in a parameter" in `docs/13`). `target` is an update target's
+/// name, or `remove`.
 pub fn item_property_params(definition: &Definition, target: &str) -> Vec<String> {
-    let params = if target == "remove" {
+    let call = if target == "remove" {
         match &definition.remove {
-            crate::writes::RemoveDef::Call(call) => Some(&call.params),
+            crate::writes::RemoveDef::Call(call) => Some(&**call),
             _ => None,
         }
     } else {
@@ -193,9 +195,20 @@ pub fn item_property_params(definition: &Definition, target: &str) -> Vec<String
             .update
             .iter()
             .find(|(name, _)| name == target)
-            .map(|(_, call)| &call.params)
+            .map(|(_, call)| call)
     };
-    params.map(|p| param_properties(p)).unwrap_or_default()
+    let Some(call) = call else {
+        return Vec::new();
+    };
+    let mut out = param_properties(&call.params);
+    for (_, fixed) in &call.fixed {
+        if let ParamValue::Property(name) = &fixed.value
+            && !out.contains(name)
+        {
+            out.push(name.clone());
+        }
+    }
+    out
 }
 
 /// Why a pointer that names the item's ID (a selection step by `$id`, or a `$id` segment) cannot be

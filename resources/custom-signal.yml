@@ -1,4 +1,4 @@
-# A custom signal of a matchmaking scoring configuration: how one attribute of the players and the servers is compared, and its weight.
+# A custom signal of a matchmaking scoring configuration: how one attribute of the players and the servers is compared. Its weight is the configuration's to set (`customSignalWeights`), and is only reported here.
 # The format is documented in docs/13-resource-definitions.md.
 kind: customSignal
 section: customSignals
@@ -30,7 +30,10 @@ update:
     body: json
     # The document does not say what an update does to a field it leaves out, and the other matchmaking updates replace the whole item.
     whole: true
-    fixed: { /signalConfiguration/name: $id }
+    # Seen live on 2026-12-02: an update with no `scoringConfigurationId` in its body was refused (`Value cannot be
+    # null`), and the same body with it was accepted. It is the configuration the signal is in, which the item has
+    # and a signal cannot change, so it is the item's value and never the project's.
+    fixed: { /scoringConfigurationId: $property.scoringConfiguration, /signalConfiguration/name: $id }
 
 remove:
   op: DELETE apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}/signals/{signalName}
@@ -39,29 +42,36 @@ remove:
   caution: "Roblox's document does not say whether a deleted custom signal can be recovered."
 
 properties:
-  # The ID of the scoring configuration the signal is in. It is in the path of every call and cannot change.
+  # The ID of the scoring configuration the signal is in. It is in the path of every call, in the body of the create
+  # (the project's value) and in the body of the update (the item's own: see `update.main.fixed`), and it cannot change.
+  # Seen live on 2026-12-02: made with the create, and read back from the list.
   scoringConfiguration:
+    verified: verified
     type: string
     read: item:/scoringConfiguration
     write: create:/scoringConfigurationId
-    doubt: "Roblox's document repeats the configuration's ID in the body of the create and of the update, and does not say whether the path alone is enough; rollout sends it in the path of every call, and in the body of the create only."
+  # Seen live on 2026-12-02, for a player-numerical signal: made, and its type read back. A change of type, and the
+  # fields of the other types, were not tried.
   type:
+    verified: verified
     type: enum
     read: item:/customSignalType
     write: [create:/signalConfiguration/customSignalType, main:/signalConfiguration/customSignalType]
-    doubt: "Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; rollout sends the whole signal each time."
+    doubt: "Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; seen live on 2026-12-02 only for a player-numerical signal, whose update took the whole signal, so a change of type and the fields of the other types have not been written, and neither has an update that leaves out a weight the scoring configuration set (rollout never sends the weight)."
     values:
       - { name: Invalid }
       - { name: PlayerCategorical }
       - { name: ServerCategorical }
       - { name: ServerNumerical }
       - { name: PlayerNumerical }
-  # The signal's own weight: the scoring configuration's `customSignalWeights` is read-only and carries it.
+  # Roblox ignores a signal's weight in the signal's own calls. Seen live on 2026-12-02: a signal made with weight 1 was
+  # listed at 0.0, and an accepted update that sent weight 1 left it at 0.0. The scoring configuration's update sets it,
+  # as `customSignalWeights` (the signal was then listed at 1.0), so it is reported here and written there, and neither
+  # call of the signal sends it.
   weight:
     type: number
     read: item:/weight
-    write: [create:/signalConfiguration/weight, main:/signalConfiguration/weight]
-    doubt: "Roblox's document takes a signal's weight in these calls and, as customSignalWeights, in the scoring configuration's update, and does not say whether the two are one value or which one a later call changes."
+    read-only: "A signal's weight is set under its scoring configuration, in `customSignalWeights`, by the signal's name: Roblox ignores the weight in the signal's own calls."
   description:
     type: string
     read: item:/description
@@ -123,10 +133,12 @@ properties:
     read: item:/serverNumericalSignalConfiguration/constantValue
     write: [create:/signalConfiguration/serverNumericalSignalConfiguration/constantValue, main:/signalConfiguration/serverNumericalSignalConfiguration/constantValue]
   playerNumerical.playerAttribute:
+    verified: verified
     type: string
     read: item:/playerNumericalSignalConfiguration/playerAttribute/id
     write: [create:/signalConfiguration/playerNumericalSignalConfiguration/playerAttribute/id, main:/signalConfiguration/playerNumericalSignalConfiguration/playerAttribute/id]
   playerNumerical.aggregation:
+    verified: verified
     type: enum
     read: item:/playerNumericalSignalConfiguration/aggregation/aggregationFunction
     write: [create:/signalConfiguration/playerNumericalSignalConfiguration/aggregation/aggregationFunction, main:/signalConfiguration/playerNumericalSignalConfiguration/aggregation/aggregationFunction]
@@ -136,6 +148,7 @@ properties:
       - { name: Median }
       - { name: Sum }
   playerNumerical.comparison:
+    verified: verified
     type: enum
     read: item:/playerNumericalSignalConfiguration/comparisonType
     write: [create:/signalConfiguration/playerNumericalSignalConfiguration/comparisonType, main:/signalConfiguration/playerNumericalSignalConfiguration/comparisonType]
@@ -144,10 +157,12 @@ properties:
       - { name: AbsoluteDifferentToPlayer }
       - { name: AbsoluteDifferentToConstant }
   playerNumerical.maxRelevantDifference:
+    verified: verified
     type: number
     read: item:/playerNumericalSignalConfiguration/maxRelevantDifference
     write: [create:/signalConfiguration/playerNumericalSignalConfiguration/maxRelevantDifference, main:/signalConfiguration/playerNumericalSignalConfiguration/maxRelevantDifference]
   playerNumerical.constant:
+    verified: verified
     type: number
     read: item:/playerNumericalSignalConfiguration/constantValue
     write: [create:/signalConfiguration/playerNumericalSignalConfiguration/constantValue, main:/signalConfiguration/playerNumericalSignalConfiguration/constantValue]

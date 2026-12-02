@@ -148,8 +148,10 @@ fn the_property_is_read_from_the_places_own_member_and_taken_away_by_the_unassig
     assert_eq!(property.unset.as_deref(), Some("unassign"));
     assert_eq!(property.write_targets(), ["assign", "unassign"]);
     // Roblox leaves out the member of a place that has no configuration (seen live on 2026-12-02:
-    // the map was empty while no place had one), so a missing member is no configuration.
-    assert_eq!(property.verified, Verified::Documented);
+    // the map was empty while no place had one), so a missing member is no configuration. The assign
+    // call and the unassign call both round-tripped live that day, so the property is verified; what
+    // the assign call does to a configuration the place already has was not tried, which the doubt says.
+    assert_eq!(property.verified, Verified::Verified);
     assert!(!property.omitted_when_unset);
     assert_eq!(
         property.omitted_at.as_deref(),
@@ -161,6 +163,12 @@ fn the_property_is_read_from_the_places_own_member_and_taken_away_by_the_unassig
     assert!(doubt.contains("no list of errors"), "{doubt}");
     assert!(doubt.contains("nullable"), "{doubt}");
     assert!(doubt.contains("never sends null"), "{doubt}");
+    // What is left in doubt after the live run: assigning over a configuration the place has was not
+    // tried.
+    assert!(
+        doubt.contains("replaces a configuration the place already has"),
+        "{doubt}"
+    );
 }
 
 #[test]

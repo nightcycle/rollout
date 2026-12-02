@@ -163,10 +163,14 @@ pub(crate) struct Expressions {
     /// `$idempotency`: only in the `fixed` of a write call, where the contract check says that only
     /// a create's is allowed.
     pub(crate) idempotency: bool,
-    /// `$property.<name>`: only in the `params` of a write call (`create`, an update target and
-    /// `remove`).
+    /// `$property.<name>`: in the `params` of a write call (`create`, an update target and
+    /// `remove`), and in the `fixed` of an update target ("A property's value in a parameter" in
+    /// `docs/13`).
     pub(crate) property: bool,
 }
+
+/// What a refusal of `$property.<name>` says of where it is allowed.
+pub(crate) const PROPERTY_PLACES: &str = "`$property.<name>` is only allowed in the `params` of `create`, an update target and `remove`, and in the `fixed` of an update target";
 
 /// `main:/name`. `source` is `item` or a name under `read`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -182,6 +186,10 @@ pub struct PropertyDef {
     pub read: Vec<ReadRef>,
     pub default: Option<Value>,
     pub read_only: bool,
+    /// What a project that sets this read-only value is told besides that it cannot: one sentence on
+    /// where the value is set instead (`read-only: <sentence>`, "Properties" in `docs/13`). It changes
+    /// nothing else, and is only ever set when `read_only` is.
+    pub read_only_note: Option<String>,
     pub undocumented: bool,
     /// Roblox leaves the field out of the response while it is not set, so a missing field
     /// reads as "not set" and not as unknown.
@@ -861,10 +869,7 @@ pub(crate) fn parse_param_value_with(
                     ParamValue::Idempotency
                 } else if let Some(name) = other.strip_prefix("$property.") {
                     if !allow.property {
-                        return invalid(
-                            loc,
-                            "`$property.<name>` is only allowed in the `params` of `create`, an update target and `remove`",
-                        );
+                        return invalid(loc, PROPERTY_PLACES);
                     }
                     if name.is_empty() {
                         return invalid(
@@ -1603,7 +1608,23 @@ fn parse_property(
     let read_value = o.raw("read");
     let default_key_loc = o.at("default");
     let default = o.raw("default").cloned();
-    let read_only = o.boolean("read-only")?.unwrap_or(false);
+    let read_only_loc = o.at("read-only");
+    // `true`, or a sentence that says where the value is set instead, which also makes it read-only.
+    let (read_only, read_only_note) = match o.raw("read-only") {
+        None => (false, None),
+        Some(Value::Bool(b)) => (*b, None),
+        Some(Value::String(s)) if !s.is_empty() => (true, Some(s.clone())),
+        Some(Value::String(_)) => return invalid(read_only_loc, "must not be empty"),
+        Some(other) => {
+            return invalid(
+                read_only_loc,
+                format!(
+                    "expected true, false or a sentence saying where the value is set instead, found {}",
+                    describe(other)
+                ),
+            );
+        }
+    };
     let undocumented = o.boolean("undocumented")?.unwrap_or(false);
     let omitted_loc = o.at("omitted-when-unset");
     let (omitted_when_unset, omitted_at) = match o.raw("omitted-when-unset") {
@@ -2029,6 +2050,7 @@ fn parse_property(
         read,
         default: None,
         read_only,
+        read_only_note,
         undocumented,
         omitted_when_unset,
         omitted_at,

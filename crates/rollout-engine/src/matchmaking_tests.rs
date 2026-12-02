@@ -1,8 +1,9 @@
 //! Tests for the rest of matchmaking, through the engine, over the built-in definitions: the scoring
 //! configuration a place uses (`places.<label>.scoringConfiguration`, assigned, changed and taken
 //! away), a scoring configuration's custom signals (`customSignals`, created, changed and deleted),
-//! the one owner of a signal's weight, the credentials the doctor finds the place's two calls need,
-//! and an import of a configuration with its signals and the places it is assigned to.
+//! where a signal's weight is set (under its configuration, as `customSignalWeights`: the signal's
+//! own `weight` is read-only), the credentials the doctor finds the place's two calls need, and an
+//! import of a configuration with its signals and the places it is assigned to.
 //!
 //! Every client is over a `RoutedTransport` with a `FakeClock` and every store is a memory store:
 //! nothing here can open a connection. Every test that applies checks each request that is not a
@@ -521,7 +522,12 @@ fn signal(name: &str, weight: f64, kind: &str, configuration: (&str, Value)) -> 
     signal
 }
 
+/// The signal `skill` as Roblox lists it: its weight is the configuration's to set, and is only read here.
 fn skill(weight: f64) -> Value {
+    skill_described(weight, "How far apart")
+}
+
+fn skill_described(weight: f64, description: &str) -> Value {
     let mut skill = signal(
         "skill",
         weight,
@@ -537,7 +543,7 @@ fn skill(weight: f64) -> Value {
             }),
         ),
     );
-    skill["description"] = json!("How far apart");
+    skill["description"] = json!(description);
     skill
 }
 
@@ -575,11 +581,12 @@ fn listed(configurations: Vec<Value>) -> Value {
     json!({ "scoringConfigurations": configurations })
 }
 
-fn skill_project(weight: f64) -> Value {
+/// A project that names the signal `skill` in the configuration `cfg-1`. It sets no weight: a project
+/// sets a signal's weight under the configuration, as `customSignalWeights`.
+fn skill_project() -> Value {
     json!({"customSignals": {"skill": {
         "scoringConfiguration": "cfg-1",
         "type": "ServerNumerical",
-        "weight": weight,
         "description": "How far apart",
         "serverNumerical": {
             "serverAttribute": "attr-s",
@@ -602,7 +609,7 @@ async fn a_plan_and_an_apply_create_a_custom_signal_in_its_configuration() {
     let found = run_plan(
         &planning,
         &[definition("customSignal")],
-        skill_project(8.0),
+        skill_project(),
         &State::new(),
     )
     .await
@@ -623,24 +630,26 @@ async fn a_plan_and_an_apply_create_a_custom_signal_in_its_configuration() {
             "serverNumerical.playerAttribute",
             "serverNumerical.serverAttribute",
             "type",
-            "weight",
         ]
     );
+    // The weight is not among them: it is read-only, and set under the configuration.
+    assert!(planned.changes.iter().all(|c| c.name != "weight"));
     assert!(planned.skipped.is_empty(), "{:?}", planned.skipped);
     assert!(planning.writes().is_empty());
     let env = Env::new();
     env.then(
         CONFIGURATIONS,
         listed(vec![configuration("cfg-1", "Casual", json!({}))]),
+        // Roblox lists the new signal at weight 0.0, as it did live on 2026-12-02: the create takes none.
         listed(vec![configuration(
             "cfg-1",
             "Casual",
-            json!({"skill": skill(8.0)}),
+            json!({"skill": skill(0.0)}),
         )]),
     );
     env.route(Method::Post, SIGNALS, listed(vec![]));
     let definitions = [definition("customSignal")];
-    let applied = run_apply(&env, &definitions, skill_project(8.0), State::new()).await;
+    let applied = run_apply(&env, &definitions, skill_project(), State::new()).await;
     let created = result(&applied, "customSignals.skill");
     assert_eq!(created.outcome, Outcome::Created);
     assert_eq!(created.id.as_deref(), Some("skill"));
@@ -654,7 +663,6 @@ async fn a_plan_and_an_apply_create_a_custom_signal_in_its_configuration() {
             "signalConfiguration": {
                 "name": "skill",
                 "customSignalType": "ServerNumerical",
-                "weight": 8,
                 "description": "How far apart",
                 "serverNumericalSignalConfiguration": {
                     "serverAttribute": {"id": "attr-s"},
@@ -684,7 +692,7 @@ async fn a_signal_the_project_does_not_name_a_configuration_for_is_not_created()
         listed(vec![configuration("cfg-1", "Casual", json!({}))]),
     );
     let definitions = [definition("customSignal")];
-    let project = json!({"customSignals": {"skill": {"weight": 8}}});
+    let project = json!({"customSignals": {"skill": {"description": "How far apart"}}});
     let found = run_plan(&env, &definitions, project, &State::new())
         .await
         .unwrap();
@@ -699,35 +707,42 @@ async fn a_signal_the_project_does_not_name_a_configuration_for_is_not_created()
     assert!(env.writes().is_empty());
 }
 
-#[tokio::test]
-async fn a_signals_weight_is_changed_by_an_update_that_carries_the_rest_of_the_signal() {
+/// Roblox with the configuration `cfg-1` and its two signals, the description of `skill` being
+/// `before` until a call is made and `after` from then on, its weight 8 throughout.
+fn two_signals(before: &str, after: &str) -> Env {
     let env = Env::new();
     env.then(
         CONFIGURATIONS,
         listed(vec![configuration(
             "cfg-1",
             "Casual",
-            json!({"skill": skill(8.0), "rank": rank()}),
+            json!({"skill": skill_described(8.0, before), "rank": rank()}),
         )]),
         listed(vec![configuration(
             "cfg-1",
             "Casual",
-            json!({"skill": skill(9.0), "rank": rank()}),
+            json!({"skill": skill_described(8.0, after), "rank": rank()}),
         )]),
     );
     env.route(Method::Patch, SIGNAL, listed(vec![]));
+    env
+}
+
+#[tokio::test]
+async fn a_signal_is_changed_by_an_update_that_carries_its_configuration_and_the_rest_of_it() {
+    let env = two_signals("How far apart", "How near");
     let definitions = [definition("customSignal")];
-    // Only the weight is written, and only the weight changes.
-    let project = json!({"customSignals": {"skill": {"weight": 9}}});
+    // Only the description is written, and only the description changes.
+    let project = json!({"customSignals": {"skill": {"description": "How near"}}});
     let found = run_plan(&env, &definitions, project.clone(), &State::new())
         .await
         .unwrap();
     let skill_plan = resource(&found, "customSignals.skill");
     assert_eq!(skill_plan.action, Action::Update);
     assert_eq!(skill_plan.changes.len(), 1);
-    assert_eq!(skill_plan.changes[0].name, "weight");
-    assert_eq!(skill_plan.changes[0].from, Some(json!(8)));
-    assert_eq!(skill_plan.changes[0].to, json!(9));
+    assert_eq!(skill_plan.changes[0].name, "description");
+    assert_eq!(skill_plan.changes[0].from, Some(json!("How far apart")));
+    assert_eq!(skill_plan.changes[0].to, json!("How near"));
     // What the update sends with it comes from Roblox, and the plan says so.
     let shown = found.to_json();
     let along: Vec<String> = shown["resources"][0]["changes"][0]["sentWith"]
@@ -739,39 +754,26 @@ async fn a_signals_weight_is_changed_by_an_update_that_carries_the_rest_of_the_s
             entry["name"].as_str().unwrap().to_owned()
         })
         .collect();
-    for name in ["type", "description", "serverNumerical.serverAttribute"] {
+    for name in ["type", "serverNumerical.serverAttribute"] {
         assert!(along.iter().any(|n| n == name), "{name} not in {along:?}");
     }
     assert!(
         !along.iter().any(|n| n.starts_with("playerNumerical.")),
         "{along:?}"
     );
+    // The weight is not sent: it is read-only, and the update ignores it.
+    assert!(!along.iter().any(|n| n == "weight"), "{along:?}");
     env.assert_matched();
-    let env = Env::new();
-    env.then(
-        CONFIGURATIONS,
-        listed(vec![configuration(
-            "cfg-1",
-            "Casual",
-            json!({"skill": skill(8.0), "rank": rank()}),
-        )]),
-        listed(vec![configuration(
-            "cfg-1",
-            "Casual",
-            json!({"skill": skill(9.0), "rank": rank()}),
-        )]),
-    );
-    env.route(Method::Patch, SIGNAL, listed(vec![]));
+    let env = two_signals("How far apart", "How near");
     let applied = run_apply(&env, &definitions, project, State::new()).await;
     let updated = result(&applied, "customSignals.skill");
     assert_eq!(updated.outcome, Outcome::Updated);
     // The call replaces the signal whole, so everything it sent counts as written, and each of those
-    // was read back: the weight changed, and the rest is what it was.
+    // was read back: the description changed, and the rest is what it was.
     assert_eq!(
         updated.written,
         [
             "type",
-            "weight",
             "description",
             "serverNumerical.serverAttribute",
             "serverNumerical.playerAttribute",
@@ -781,14 +783,16 @@ async fn a_signals_weight_is_changed_by_an_update_that_carries_the_rest_of_the_s
     );
     assert!(updated.unconfirmed.is_empty(), "{:?}", updated.unconfirmed);
     env.assert_writes(&[(Method::Patch, SIGNAL)]);
+    // The configuration the signal is in is in the body, as Roblox lists it for the signal: the
+    // update is refused without it (seen live on 2026-12-02). The weight is nowhere in the body.
     assert_eq!(
         body(&env.writes()[0]),
         Some(&json!({
+            "scoringConfigurationId": "cfg-1",
             "signalConfiguration": {
                 "name": "skill",
                 "customSignalType": "ServerNumerical",
-                "weight": 9,
-                "description": "How far apart",
+                "description": "How near",
                 "serverNumericalSignalConfiguration": {
                     "serverAttribute": {"id": "attr-s"},
                     "playerAttribute": {"id": "attr-p"},
@@ -797,6 +801,42 @@ async fn a_signals_weight_is_changed_by_an_update_that_carries_the_rest_of_the_s
                 }
             }
         }))
+    );
+}
+
+#[tokio::test]
+async fn an_updates_body_names_the_configuration_roblox_says_the_signal_is_in_not_the_projects() {
+    // Two configurations, and the project names the first for a signal that is in the second: the
+    // plan skips the change of configuration, and the update that changes the description is
+    // addressed, in its path and in its body, to the configuration the signal is in.
+    let env = Env::new();
+    env.route(
+        Method::Get,
+        CONFIGURATIONS,
+        listed(vec![
+            configuration("cfg-0", "Other", json!({})),
+            configuration("cfg-1", "Casual", json!({"skill": skill(8.0)})),
+        ]),
+    );
+    env.route(Method::Patch, SIGNAL, listed(vec![]));
+    let project = json!({"customSignals": {"skill": {
+        "scoringConfiguration": "cfg-0",
+        "description": "How near"
+    }}});
+    let applied = run_apply(&env, &[definition("customSignal")], project, State::new()).await;
+    let updated = result(&applied, "customSignals.skill");
+    assert_eq!(updated.skipped.len(), 1, "{:?}", updated.skipped);
+    assert_eq!(updated.skipped[0].name, "scoringConfiguration");
+    env.assert_writes(&[(Method::Patch, SIGNAL)]);
+    let writes = env.writes();
+    assert!(
+        writes[0].url.contains("scoring-configuration/cfg-1/"),
+        "{}",
+        writes[0].url
+    );
+    assert_eq!(
+        body(&writes[0]).unwrap()["scoringConfigurationId"],
+        json!("cfg-1")
     );
 }
 
@@ -825,14 +865,14 @@ async fn a_signal_whose_unused_configurations_are_left_out_of_the_response_is_no
         )]),
     );
     let definitions = [definition("customSignal")];
-    let project = json!({"customSignals": {"skill": {"weight": 9}}});
+    let project = json!({"customSignals": {"skill": {"description": "How near"}}});
     let found = run_plan(&env, &definitions, project, &State::new())
         .await
         .unwrap();
     let skill_plan = resource(&found, "customSignals.skill");
     assert_eq!(skill_plan.action, Action::None);
     assert_eq!(skill_plan.skipped.len(), 1);
-    assert_eq!(skill_plan.skipped[0].name, "weight");
+    assert_eq!(skill_plan.skipped[0].name, "description");
     assert!(
         skill_plan.skipped[0].reason.contains("could not be read"),
         "{}",
@@ -843,8 +883,9 @@ async fn a_signal_whose_unused_configurations_are_left_out_of_the_response_is_no
 
 #[tokio::test]
 async fn a_signal_is_not_moved_to_another_configuration_by_an_update() {
-    // The configuration is in the path of every call and in the body of the create only, so naming
-    // another one for a signal that exists is a skip that says so, and nothing is sent.
+    // The configuration is in the path of every call, in the body of the create (where the project's
+    // value is written) and in the body of the update (where it is the item's own), so naming another
+    // one for a signal that exists is a skip that says so, and nothing is sent.
     let env = Env::new();
     env.route(
         Method::Get,
@@ -931,7 +972,7 @@ async fn a_name_two_configurations_both_hold_fails_the_signals_and_nothing_is_se
         ]),
     );
     let definitions = [definition("customSignal")];
-    let found = run_plan(&env, &definitions, skill_project(9.0), &State::new())
+    let found = run_plan(&env, &definitions, skill_project(), &State::new())
         .await
         .unwrap();
     let skill_plan = resource(&found, "customSignals.skill");
@@ -947,22 +988,24 @@ async fn a_name_two_configurations_both_hold_fails_the_signals_and_nothing_is_se
     assert!(env.writes().is_empty());
 }
 
-// ------------------------------------------------------------------ the weight has one owner
+// ------------------------------------------------------------------ a signal's weight is the configuration's
 
-/// The configuration `cfg-1` as the read of one returns it, with the signal `skill` at weight 8.
-fn cfg_one(name: &str, weight: f64) -> Value {
-    json!({"scoringConfiguration": configuration(
-        "cfg-1",
-        name,
-        json!({"skill": skill(weight)}),
-    )})
+/// The configuration `cfg-1` as the read of one returns it, with this custom signal.
+fn cfg_one(name: &str, skill: Value) -> Value {
+    json!({"scoringConfiguration": configuration("cfg-1", name, json!({"skill": skill}))})
 }
 
-/// Roblox with the configuration `cfg-1` called `Old` and its signal `skill` at weight 8; once the
-/// calls are made, the configuration is called `Main` and the signal is at weight 9.
-fn old_configuration() -> Env {
+/// Roblox with the configuration `cfg-1` and its signal `skill`. Until a call is made the
+/// configuration is called `Old`, and the signal is at weight 8 with the description `How far apart`;
+/// from then on the configuration is called `Main`, and the signal is at weight `after` with the
+/// description `described`.
+fn old_configuration(after: f64, described: &str) -> Env {
     let env = Env::new();
-    env.then(ONE, cfg_one("Old", 8.0), cfg_one("Main", 9.0));
+    env.then(
+        ONE,
+        cfg_one("Old", skill(8.0)),
+        cfg_one("Main", skill_described(after, described)),
+    );
     env.then(
         CONFIGURATIONS,
         listed(vec![configuration(
@@ -973,7 +1016,7 @@ fn old_configuration() -> Env {
         listed(vec![configuration(
             "cfg-1",
             "Main",
-            json!({"skill": skill(9.0)}),
+            json!({"skill": skill_described(after, described)}),
         )]),
     );
     env.route(Method::Patch, ONE, json!({}));
@@ -981,53 +1024,77 @@ fn old_configuration() -> Env {
     env
 }
 
-fn both_kinds() -> (Vec<Definition>, Value, State) {
+fn both_kinds(project: Value) -> (Vec<Definition>, Value, State) {
     let definitions = vec![
         definition("scoringConfiguration"),
         definition("customSignal"),
     ];
-    let project = json!({
-        "scoringConfigurations": {"main": {"name": "Main"}},
-        "customSignals": {"skill": {"weight": 9}}
-    });
     let state = state_with(&[("scoringConfigurations.main", "cfg-1")]);
     (definitions, project, state)
 }
 
-#[tokio::test]
-async fn a_plan_of_both_kinds_sends_each_weight_once() {
-    let env = old_configuration();
-    let (definitions, project, state) = both_kinds();
-    let found = run_plan(&env, &definitions, project, &state).await.unwrap();
-    let main = resource(&found, "scoringConfigurations.main");
-    assert_eq!(main.action, Action::Update);
-    assert_eq!(main.changes.len(), 1);
-    assert_eq!(main.changes[0].name, "name");
-    // The weights the configuration sends along are the ones Roblox has, and the plan says so.
-    let shown = found.to_json();
-    let along = shown["resources"][0]["changes"][0]["sentWith"]
-        .as_array()
-        .unwrap();
-    let carried = along
-        .iter()
-        .find(|entry| entry["name"] == "customSignalWeights")
-        .unwrap_or_else(|| panic!("customSignalWeights is not sent along: {along:?}"));
-    assert_eq!(carried["from"], "roblox");
-    assert_eq!(carried["value"], json!({"skill": 8}));
-    // The signal's change is the weight, and it is the only place the new weight is.
-    let skill = resource(&found, "customSignals.skill");
-    assert_eq!(skill.action, Action::Update);
-    assert_eq!(skill.changes.len(), 1);
-    assert_eq!(skill.changes[0].name, "weight");
-    assert_eq!(skill.changes[0].from, Some(json!(8)));
-    assert_eq!(skill.changes[0].to, json!(9));
-    assert!(env.writes().is_empty());
+/// What a project says to set a signal's weight: under its configuration, by the signal's name.
+fn weight_project(weight: f64) -> Value {
+    json!({"scoringConfigurations": {"main": {
+        "name": "Main",
+        "customSignalWeights": {"skill": weight}
+    }}})
 }
 
 #[tokio::test]
-async fn an_apply_of_both_kinds_sends_each_weight_once() {
-    let env = old_configuration();
-    let (definitions, project, state) = both_kinds();
+async fn a_signals_weight_is_set_by_the_configurations_update_and_by_no_call_of_the_signal() {
+    let definitions = [
+        definition("scoringConfiguration"),
+        definition("customSignal"),
+    ];
+    let state = state_with(&[("scoringConfigurations.main", "cfg-1")]);
+    // The plan changes the configuration's map of weights, as one value. (Roblox still calls the
+    // configuration `Old`, so the project's name is a change too; the weights are what matters here.)
+    let planning = old_configuration(9.0, "How far apart");
+    let found = run_plan(&planning, &definitions, weight_project(9.0), &state)
+        .await
+        .unwrap();
+    let main = resource(&found, "scoringConfigurations.main");
+    assert_eq!(main.action, Action::Update);
+    let weights = main
+        .changes
+        .iter()
+        .find(|change| change.name == "customSignalWeights")
+        .unwrap_or_else(|| panic!("no change to the weights: {:?}", main.changes));
+    assert_eq!(weights.from, Some(json!({"skill": 8})));
+    assert_eq!(weights.to, json!({"skill": 9}));
+    assert!(planning.writes().is_empty());
+    let env = old_configuration(9.0, "How far apart");
+    let applied = run_apply(&env, &definitions, weight_project(9.0), state).await;
+    let main = result(&applied, "scoringConfigurations.main");
+    assert_eq!(main.outcome, Outcome::Updated);
+    assert!(main.written.contains(&"customSignalWeights".to_owned()));
+    // Seen live on 2026-12-02: this call sets the weight, and the signal is read at it afterwards.
+    assert!(main.unconfirmed.is_empty(), "{:?}", main.unconfirmed);
+    // One call, to the configuration, and none to the signal: its own calls would ignore a weight.
+    env.assert_writes(&[(Method::Patch, ONE)]);
+    assert_eq!(
+        body(&env.writes()[0]),
+        Some(&json!({
+            "scoringConfigurationId": "cfg-1",
+            "name": "Main",
+            "matchmakingSignalWeights": {"Occupancy": 1},
+            "customSignalWeights": {"skill": 9}
+        }))
+    );
+}
+
+#[tokio::test]
+async fn an_apply_of_both_kinds_sends_the_weight_through_the_configuration_only() {
+    let env = old_configuration(9.0, "How near");
+    let project = json!({
+        "scoringConfigurations": {"main": {
+            "name": "Main",
+            "customSignalWeights": {"skill": 9}
+        }},
+        "customSignals": {"skill": {"description": "How near"}}
+    });
+    let (definitions, project, state) = both_kinds(project);
     let applied = run_apply(&env, &definitions, project, state).await;
     assert_eq!(
         result(&applied, "scoringConfigurations.main").outcome,
@@ -1037,8 +1104,8 @@ async fn an_apply_of_both_kinds_sends_each_weight_once() {
         result(&applied, "customSignals.skill").outcome,
         Outcome::Updated
     );
-    // The configuration's update goes first, and carries the weight Roblox has, not the new one: the
-    // configuration does not set it. The signal's update carries the weight the project sets.
+    // The configuration's update goes first, and carries the weight the project sets under it. The
+    // signal's update carries its configuration's ID and its own description, and no weight.
     env.assert_writes(&[(Method::Patch, ONE), (Method::Patch, SIGNAL)]);
     let writes = env.writes();
     assert_eq!(
@@ -1047,32 +1114,61 @@ async fn an_apply_of_both_kinds_sends_each_weight_once() {
             "scoringConfigurationId": "cfg-1",
             "name": "Main",
             "matchmakingSignalWeights": {"Occupancy": 1},
-            "customSignalWeights": {"skill": 8}
+            "customSignalWeights": {"skill": 9}
         }))
     );
     assert_eq!(
-        body(&writes[1]).unwrap()["signalConfiguration"]["weight"],
-        json!(9)
+        body(&writes[1]),
+        Some(&json!({
+            "scoringConfigurationId": "cfg-1",
+            "signalConfiguration": {
+                "name": "skill",
+                "customSignalType": "ServerNumerical",
+                "description": "How near",
+                "serverNumericalSignalConfiguration": {
+                    "serverAttribute": {"id": "attr-s"},
+                    "playerAttribute": {"id": "attr-p"},
+                    "comparisonType": "AbsoluteDifferentToPlayer",
+                    "maxRelevantDifference": 10
+                }
+            }
+        }))
     );
-    // Each value is sent once: the new weight is in the signal's body and not the configuration's.
-    let nines: Vec<usize> = writes
-        .iter()
-        .enumerate()
-        .filter(|(_, w)| body(w).unwrap().to_string().contains("\"weight\":9"))
-        .map(|(at, _)| at)
-        .collect();
-    assert_eq!(nines, [1]);
-    let first = body(&writes[0]).unwrap().to_string();
-    assert!(!first.contains('9'), "{first}");
+    // The new weight is sent once, and not by the signal.
+    assert!(!body(&writes[1]).unwrap().to_string().contains("weight"));
 }
 
 #[tokio::test]
-async fn a_project_that_sets_the_custom_weights_of_a_configuration_is_refused() {
+async fn a_configuration_that_does_not_set_the_weights_sends_the_ones_roblox_has() {
+    // Roblox refuses an update without the map (seen live on 2026-12-01), and a project need not
+    // set it: the call carries what Roblox lists, from each signal's weight.
+    let env = old_configuration(8.0, "How far apart");
+    let project = json!({"scoringConfigurations": {"main": {"name": "Main"}}});
+    let (definitions, project, state) = both_kinds(project);
+    let applied = run_apply(&env, &definitions, project, state).await;
+    assert_eq!(
+        result(&applied, "scoringConfigurations.main").outcome,
+        Outcome::Updated
+    );
+    env.assert_writes(&[(Method::Patch, ONE)]);
+    assert_eq!(
+        body(&env.writes()[0]),
+        Some(&json!({
+            "scoringConfigurationId": "cfg-1",
+            "name": "Main",
+            "matchmakingSignalWeights": {"Occupancy": 1},
+            "customSignalWeights": {"skill": 8}
+        }))
+    );
+}
+
+#[tokio::test]
+async fn a_project_that_sets_a_signals_own_weight_is_refused_and_told_where_to_set_it() {
     let env = Env::new();
-    let definitions = [definition("scoringConfiguration")];
-    let project = json!({"scoringConfigurations": {"main": {
-        "name": "Main",
-        "customSignalWeights": {"skill": 8}
+    let definitions = [definition("customSignal")];
+    let project = json!({"customSignals": {"skill": {
+        "scoringConfiguration": "cfg-1",
+        "weight": 9
     }}});
     let error = run_plan(&env, &definitions, project, &State::new())
         .await
@@ -1080,10 +1176,161 @@ async fn a_project_that_sets_the_custom_weights_of_a_configuration_is_refused() 
     let EngineError::Invalid { location, message } = error else {
         panic!("expected an invalid project");
     };
-    assert_eq!(location, "scoringConfigurations.main.customSignalWeights");
+    assert_eq!(location, "customSignals.skill.weight");
     assert!(message.contains("read-only"), "{message}");
+    // It says where the weight is set, in the definition's own words.
+    let note = definitions[0]
+        .property("weight")
+        .and_then(|weight| weight.read_only_note.clone())
+        .unwrap();
+    assert!(message.ends_with(&note), "{message}");
+    assert!(message.contains("scoring configuration"), "{message}");
+    assert!(message.contains("customSignalWeights"), "{message}");
     // Nothing was read, and nothing sent.
     assert!(env.transport.requests().is_empty());
+}
+
+#[tokio::test]
+async fn a_map_of_custom_weights_equal_to_what_roblox_lists_is_no_change() {
+    // Setting the map is no error: it is where a signal's weight is set. It is compared as one value.
+    let env = old_configuration(9.0, "How far apart");
+    let definitions = [definition("scoringConfiguration")];
+    let state = state_with(&[("scoringConfigurations.main", "cfg-1")]);
+    let found = run_plan(&env, &definitions, weight_project(8.0), &state)
+        .await
+        .unwrap();
+    let main = resource(&found, "scoringConfigurations.main");
+    assert!(
+        main.changes.iter().all(|c| c.name != "customSignalWeights"),
+        "{:?}",
+        main.changes
+    );
+    assert!(main.skipped.is_empty(), "{:?}", main.skipped);
+}
+
+/// Roblox with the configuration `cfg-1` and no signal, as before the first apply.
+fn no_signals_yet() -> Env {
+    let env = Env::new();
+    // Whatever Roblox does with an entry for a signal that does not exist yet was not tried: the
+    // configuration reads as it did, and the test says nothing of what the report holds.
+    env.route(
+        Method::Get,
+        ONE,
+        json!({"scoringConfiguration": configuration("cfg-1", "Main", json!({}))}),
+    );
+    env.then(
+        CONFIGURATIONS,
+        listed(vec![configuration("cfg-1", "Main", json!({}))]),
+        // Roblox lists the signal at weight 0.0 once it is made, whatever weight its create was sent.
+        listed(vec![configuration(
+            "cfg-1",
+            "Main",
+            json!({"skill": rank_named("skill", 0.0)}),
+        )]),
+    );
+    env.route(Method::Patch, ONE, json!({}));
+    env.route(Method::Post, SIGNALS, listed(vec![]));
+    env
+}
+
+/// A signal of type `PlayerNumerical`, called `name`, at this weight.
+fn rank_named(name: &str, weight: f64) -> Value {
+    let mut rank = rank();
+    rank["name"] = json!(name);
+    rank["weight"] = json!(weight);
+    rank
+}
+
+fn new_signal_with_a_weight() -> Value {
+    json!({
+        "scoringConfigurations": {"main": {
+            "name": "Main",
+            "customSignalWeights": {"skill": 1}
+        }},
+        "customSignals": {"skill": {
+            "scoringConfiguration": "cfg-1",
+            "type": "PlayerNumerical",
+            "playerNumerical": {
+                "playerAttribute": "attr-r",
+                "aggregation": "Average",
+                "comparison": "AbsoluteDifferentToConstant",
+                "maxRelevantDifference": 5,
+                "constant": 1500
+            }
+        }}
+    })
+}
+
+#[tokio::test]
+async fn the_first_run_makes_the_signal_and_a_weight_for_it_waits_for_the_next() {
+    // Kinds run in order, a configuration before its signals, so in the apply that makes a signal the
+    // configuration's update goes first, when the signal is not there to be given a weight, and the
+    // signal is then made with the weight Roblox gives a new one (0.0): "Kinds run in order" in
+    // `docs/guide/project-file.md`.
+    let planning = no_signals_yet();
+    let (definitions, project, state) = both_kinds(new_signal_with_a_weight());
+    let found = run_plan(&planning, &definitions, project.clone(), &state)
+        .await
+        .unwrap();
+    let main = resource(&found, "scoringConfigurations.main");
+    assert_eq!(main.action, Action::Update);
+    let weights = main
+        .changes
+        .iter()
+        .find(|change| change.name == "customSignalWeights")
+        .unwrap_or_else(|| panic!("no change to the weights: {:?}", main.changes));
+    assert_eq!(weights.from, Some(json!({})));
+    assert_eq!(weights.to, json!({"skill": 1}));
+    let skill = resource(&found, "customSignals.skill");
+    assert_eq!(skill.action, Action::Create);
+    // The signal's create carries no weight: it has none to carry.
+    assert!(skill.changes.iter().all(|c| c.name != "weight"));
+    assert!(planning.writes().is_empty());
+    let env = no_signals_yet();
+    let applied = run_apply(&env, &definitions, project, state).await;
+    assert_eq!(
+        result(&applied, "customSignals.skill").outcome,
+        Outcome::Created
+    );
+    env.assert_writes(&[(Method::Patch, ONE), (Method::Post, SIGNALS)]);
+    let writes = env.writes();
+    assert_eq!(
+        body(&writes[0]).unwrap()["customSignalWeights"],
+        json!({"skill": 1})
+    );
+    assert!(!body(&writes[1]).unwrap().to_string().contains("weight"));
+}
+
+#[tokio::test]
+async fn the_second_run_plans_the_weight_of_the_signal_the_first_run_made() {
+    // The signal exists now, at the weight 0.0 that Roblox gave it. The project still says 1 under
+    // the configuration, and the plan shows the change, and none for the signal.
+    let env = Env::new();
+    let made = json!({"skill": rank_named("skill", 0.0)});
+    env.route(
+        Method::Get,
+        ONE,
+        json!({"scoringConfiguration": configuration("cfg-1", "Main", made.clone())}),
+    );
+    env.route(
+        Method::Get,
+        CONFIGURATIONS,
+        listed(vec![configuration("cfg-1", "Main", made)]),
+    );
+    let (definitions, project, state) = both_kinds(new_signal_with_a_weight());
+    let found = run_plan(&env, &definitions, project, &state).await.unwrap();
+    let main = resource(&found, "scoringConfigurations.main");
+    assert_eq!(main.action, Action::Update);
+    assert_eq!(main.changes.len(), 1, "{:?}", main.changes);
+    assert_eq!(main.changes[0].name, "customSignalWeights");
+    assert_eq!(main.changes[0].from, Some(json!({"skill": 0})));
+    assert_eq!(main.changes[0].to, json!({"skill": 1}));
+    // The signal is as the project says, and its weight is not the signal's to set.
+    let skill = resource(&found, "customSignals.skill");
+    assert_eq!(skill.action, Action::None);
+    assert!(skill.changes.is_empty(), "{:?}", skill.changes);
+    assert!(skill.skipped.is_empty(), "{:?}", skill.skipped);
+    assert!(env.writes().is_empty());
 }
 
 // ------------------------------------------------------------------ credentials
@@ -1250,18 +1497,18 @@ async fn an_import_of_a_configuration_with_two_signals_and_two_assigned_places()
         places.contains_key("start") && places.contains_key("arena"),
         "{places:?}"
     );
-    // The configuration, without the weights that are the signals': a read-only value is not imported.
+    // The configuration, with the weights of its signals: that is where a signal's weight is set.
     let configurations = result.sections["scoringConfigurations"]
         .as_object()
         .unwrap();
     assert_eq!(configurations.len(), 1);
     assert_eq!(configurations["casual"]["name"], "Casual");
-    assert!(
-        configurations["casual"]
-            .get("customSignalWeights")
-            .is_none()
+    assert_eq!(
+        configurations["casual"]["customSignalWeights"],
+        json!({"skill": 8, "rank": 2})
     );
-    // Each signal by its name, with the configuration it is in and the configuration of its type.
+    // Each signal by its name, with the configuration it is in and the configuration of its type, and
+    // without its weight, which is read-only and is the configuration's to set.
     let signals = result.sections["customSignals"].as_object().unwrap();
     assert_eq!(signals.len(), 2);
     assert_eq!(
@@ -1269,7 +1516,6 @@ async fn an_import_of_a_configuration_with_two_signals_and_two_assigned_places()
         json!({
             "scoringConfiguration": "cfg-1",
             "type": "ServerNumerical",
-            "weight": 8,
             "description": "How far apart",
             "serverNumerical": {
                 "serverAttribute": "attr-s",
@@ -1284,7 +1530,6 @@ async fn an_import_of_a_configuration_with_two_signals_and_two_assigned_places()
         json!({
             "scoringConfiguration": "cfg-1",
             "type": "PlayerNumerical",
-            "weight": 2,
             "playerNumerical": {
                 "playerAttribute": "attr-r",
                 "aggregation": "Average",

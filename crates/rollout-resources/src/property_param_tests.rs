@@ -114,12 +114,15 @@ fn a_property_name_may_hold_dots_as_it_does_in_the_project() {
 }
 
 #[test]
-fn it_is_refused_in_a_fixed_field_and_in_a_list() {
+fn it_is_refused_in_a_creates_fixed_field_and_in_a_list() {
+    // Until 2026-12-02 an update target's `fixed` refused it too, and this was the update's case: it
+    // is allowed there now ("In the `fixed` of an update target" below), so the create's takes its
+    // place. A create is given the value the project sets, and `write` carries that already.
     for (needle, replacement, location) in [
         (
-            "fixed: { /thumbnailId: { value: $id, type: integer } }",
-            "fixed: { /thumbnailId: { value: $property.language, type: integer } }",
-            "update.alt.fixed./thumbnailId.value",
+            "  body: multipart\n  id: /mediaAssetId\nupdate:",
+            "  body: multipart\n  id: /mediaAssetId\n  fixed: { /note: { value: $property.language, type: integer } }\nupdate:",
+            "create.fixed./note.value",
         ),
         (
             "params: { gameId: $experience.id }\n  groups",
@@ -132,6 +135,10 @@ fn it_is_refused_in_a_fixed_field_and_in_a_list() {
         assert_eq!(found, location);
         assert!(
             message.contains("`$property.<name>` is only allowed in the `params` of"),
+            "{message}"
+        );
+        assert!(
+            message.contains("and in the `fixed` of an update target"),
             "{message}"
         );
     }
@@ -561,4 +568,399 @@ fn it_is_refused_in_a_source_a_wait_and_an_import() {
             "{message}"
         );
     }
+}
+
+// ------------------------------------------------- in the fixed of an update target
+
+const SIGNAL_CREATE: &str = "POST apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}/signals";
+const SIGNAL_UPDATE: &str = "PATCH apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}/signals/{signalName}";
+const SIGNAL_REMOVE: &str = "DELETE apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}/signals/{signalName}";
+
+/// A kind of custom signals, over the pinned spec's calls: the configuration a signal is in is in the
+/// path of every call, in the body of the create (where `write` puts the project's value), and, as
+/// the item's own value, in the body of the update (seen live on 2026-12-02: Roblox refuses an update
+/// without it).
+fn signal_text(update_params: &str, update_fixed: &str) -> String {
+    format!(
+        "kind: signal
+section: signals
+parent: experience
+id: label
+list:
+  op: GET apis/matchmaking-api/v1/matchmaking/scoring-configurations/{{universeId}}
+  params: {{ universeId: $experience.id }}
+  groups: /scoringConfigurations
+  items: /customSignals
+  keep: {{ scoringConfiguration: /id }}
+  id: $key
+create:
+  op: {SIGNAL_CREATE}
+  params: {{ scoringConfigurationId: $property.scoringConfiguration }}
+  body: json
+  fixed: {{ /signalConfiguration/name: $id }}
+update:
+  main:
+    op: {SIGNAL_UPDATE}
+    params: {update_params}
+    body: json
+    whole: true
+    fixed: {update_fixed}
+remove:
+  op: {SIGNAL_REMOVE}
+  params: {{ scoringConfigurationId: $property.scoringConfiguration, signalName: $id }}
+  body: none
+properties:
+  scoringConfiguration:
+    type: string
+    read: item:/scoringConfiguration
+    write: create:/scoringConfigurationId
+  description:
+    type: string
+    read: item:/description
+    write: [create:/signalConfiguration/description, main:/signalConfiguration/description]
+"
+    )
+}
+
+const SIGNAL_PARAMS: &str =
+    "{ scoringConfigurationId: $property.scoringConfiguration, signalName: $id }";
+const SIGNAL_FIXED: &str =
+    "{ /scoringConfigurationId: $property.scoringConfiguration, /signalConfiguration/name: $id }";
+
+fn signal() -> Definition {
+    Definition::from_yaml_str(&signal_text(SIGNAL_PARAMS, SIGNAL_FIXED)).unwrap()
+}
+
+/// The same, with the update's path naming the configuration as a constant, so that the body is the
+/// only place the update names the property.
+fn signal_named_only_in_the_body() -> Definition {
+    let params = "{ scoringConfigurationId: cfg-1, signalName: $id }";
+    Definition::from_yaml_str(&signal_text(params, SIGNAL_FIXED)).unwrap()
+}
+
+fn fixed_property(name: &str) -> FixedValue {
+    FixedValue {
+        value: ParamValue::Property(name.to_owned()),
+        integer: false,
+    }
+}
+
+#[test]
+fn a_property_in_the_fixed_of_an_update_target_is_parsed_beside_the_other_fixed_fields() {
+    let definition = signal();
+    let (name, update) = &definition.update[0];
+    assert_eq!(name, "main");
+    assert_eq!(
+        update.fixed,
+        [
+            (
+                "/scoringConfigurationId".to_owned(),
+                fixed_property("scoringConfiguration")
+            ),
+            (
+                "/signalConfiguration/name".to_owned(),
+                FixedValue {
+                    value: ParamValue::Id,
+                    integer: false
+                }
+            ),
+        ]
+    );
+    // The create still names the property in its path only, and the property is still the one the
+    // create carries: a name in an update's body writes nothing.
+    let create = definition.create.as_ref().unwrap();
+    assert_eq!(create.fixed.len(), 1);
+    let property = definition.property("scoringConfiguration").unwrap();
+    assert!(property.in_create_params);
+    assert_eq!(property.write_targets(), ["create"]);
+}
+
+#[test]
+fn it_is_refused_in_the_fixed_of_create_and_remove() {
+    let create = signal_text(SIGNAL_PARAMS, SIGNAL_FIXED).replace(
+        "  body: json\n  fixed: { /signalConfiguration/name: $id }\nupdate:",
+        "  body: json\n  fixed: { /signalConfiguration/name: $id, /scoringConfigurationId: $property.scoringConfiguration }\nupdate:",
+    );
+    let remove = signal_text(SIGNAL_PARAMS, SIGNAL_FIXED).replace(
+        "  body: none\nproperties:",
+        "  body: json\n  fixed: { /scoringConfigurationId: $property.scoringConfiguration }\nproperties:",
+    );
+    for (yaml, location) in [
+        (create, "create.fixed./scoringConfigurationId"),
+        (remove, "remove.fixed./scoringConfigurationId"),
+    ] {
+        let (found, message) = parse_err(&yaml);
+        assert_eq!(found, location);
+        assert!(
+            message.contains("`$property.<name>` is only allowed in the `params` of"),
+            "{message}"
+        );
+        assert!(
+            message.contains("and in the `fixed` of an update target"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn it_is_still_refused_in_the_fixed_of_a_follow_up_call_and_of_an_order() {
+    let follow_up = signal_text(SIGNAL_PARAMS, SIGNAL_FIXED).replace(
+        "    whole: true\n",
+        "    whole: true\n    then:\n      op: PATCH apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}/signals/{signalName}\n      params: { scoringConfigurationId: cfg-1, signalName: x }\n      body: json\n      fixed: { /scoringConfigurationId: $property.scoringConfiguration }\n",
+    );
+    let order = format!(
+        "{}order:\n  op: POST gameinternationalization/v1/game-thumbnails/games/{{gameId}}/language-codes/{{languageCode}}/images/order\n  params: {{ gameId: $experience.id, languageCode: es }}\n  fixed: {{ /note: $property.scoringConfiguration }}\n  ids: /mediaAssetIds\n  type: integer\n",
+        signal_text(SIGNAL_PARAMS, SIGNAL_FIXED)
+    );
+    for (yaml, location) in [
+        (follow_up, "update.main.then.fixed./scoringConfigurationId"),
+        (order, "order.fixed./note"),
+    ] {
+        let (found, message) = parse_err(&yaml);
+        assert_eq!(found, location);
+        assert!(
+            message.contains("`$property.<name>` is only allowed in the `params` of"),
+            "{message}"
+        );
+    }
+}
+
+#[test]
+fn the_update_carries_the_items_value_in_its_body_beside_the_other_fixed_fields() {
+    let definition = signal();
+    let mut holder = Vec::new();
+    let context = context(
+        &definition,
+        Some("skill"),
+        &[("scoringConfiguration", json!("cfg-1"))],
+        &mut holder,
+    );
+    let changed = vec![("description".to_owned(), json!("How far apart"))];
+    let (calls, left) = plan_update(&definition, &changed, &context).unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].op, SIGNAL_UPDATE);
+    // In the path, as ever, and now in the body too.
+    assert_eq!(
+        calls[0].params.get("scoringConfigurationId"),
+        Some(&json!("cfg-1"))
+    );
+    assert_eq!(calls[0].params.get("signalName"), Some(&json!("skill")));
+    assert_eq!(
+        calls[0].body,
+        WriteBody::Json(json!({
+            "scoringConfigurationId": "cfg-1",
+            "signalConfiguration": {"name": "skill", "description": "How far apart"}
+        }))
+    );
+    // It is a field of the body and no property's change: only the property that changed is written.
+    assert_eq!(calls[0].properties, ["description"]);
+}
+
+#[test]
+fn a_fixed_value_that_names_a_property_may_be_sent_as_a_number() {
+    let fixed = "{ /scoringConfigurationId: { value: $property.scoringConfiguration, type: integer }, /signalConfiguration/name: $id }";
+    let definition = Definition::from_yaml_str(&signal_text(SIGNAL_PARAMS, fixed)).unwrap();
+    assert_eq!(
+        definition.update[0].1.fixed[0].1,
+        FixedValue {
+            value: ParamValue::Property("scoringConfiguration".to_owned()),
+            integer: true
+        }
+    );
+    let mut holder = Vec::new();
+    let context = context(
+        &definition,
+        Some("skill"),
+        &[("scoringConfiguration", json!("77"))],
+        &mut holder,
+    );
+    let changed = vec![("description".to_owned(), json!("x"))];
+    let (calls, _) = plan_update(&definition, &changed, &context).unwrap();
+    assert_eq!(
+        calls[0].body,
+        WriteBody::Json(json!({
+            "scoringConfigurationId": 77,
+            "signalConfiguration": {"name": "skill", "description": "x"}
+        }))
+    );
+}
+
+#[test]
+fn an_update_with_no_value_for_a_property_its_body_names_cannot_be_built() {
+    // The path names a constant, so the body is the call's only use of the property.
+    let definition = signal_named_only_in_the_body();
+    let context = ParamContext {
+        id: Some("skill"),
+        experience_id: Some("5"),
+        ..ParamContext::default()
+    };
+    let changed = vec![("description".to_owned(), json!("x"))];
+    let error = plan_update(&definition, &changed, &context).unwrap_err();
+    assert!(
+        error.contains("`$property.scoringConfiguration`"),
+        "{error}"
+    );
+    assert!(error.contains("/scoringConfigurationId"), "{error}");
+    // A value that could not be had says why, there as in a parameter.
+    let mut holder = vec![property_unavailable(
+        "scoringConfiguration",
+        "Roblox's list no longer has it",
+    )];
+    let context = ParamContext {
+        id: Some("skill"),
+        experience_id: Some("5"),
+        context: &mut holder,
+        ..ParamContext::default()
+    };
+    let error = plan_update(&definition, &changed, &context).unwrap_err();
+    assert!(error.contains("Roblox's list no longer has it"), "{error}");
+}
+
+#[test]
+fn what_an_update_names_is_found_in_its_parameters_and_in_its_fixed_fields() {
+    // Named in both, it is named once.
+    let definition = signal();
+    assert_eq!(
+        item_property_params(&definition, "main"),
+        ["scoringConfiguration"]
+    );
+    assert_eq!(
+        item_property_params(&definition, "remove"),
+        ["scoringConfiguration"]
+    );
+    // Named in the body alone, it is still named: the call is made with the item's value of it.
+    let definition = signal_named_only_in_the_body();
+    assert_eq!(
+        item_property_params(&definition, "main"),
+        ["scoringConfiguration"]
+    );
+    // What only the create names in a parameter is the create's, and an update's body adds none.
+    assert_eq!(
+        create_property_params(&definition),
+        ["scoringConfiguration"]
+    );
+    assert!(item_property_params(&definition, "nothing").is_empty());
+}
+
+#[test]
+fn the_definition_matches_the_pinned_spec_with_the_property_in_the_body() {
+    assert_eq!(problems(&signal()), []);
+    assert_eq!(problems(&signal_named_only_in_the_body()), []);
+}
+
+#[test]
+fn a_property_the_kind_does_not_have_is_a_problem_in_an_updates_body_too() {
+    let fixed = SIGNAL_FIXED.replace("$property.scoringConfiguration", "$property.configuration");
+    let definition = Definition::from_yaml_str(&signal_text(SIGNAL_PARAMS, &fixed)).unwrap();
+    assert_eq!(
+        problems(&definition),
+        [pair(
+            "unknown-property",
+            "update.main.fixed./scoringConfigurationId"
+        )]
+    );
+}
+
+#[test]
+fn an_updates_body_names_a_property_that_is_read_and_not_changed_by_a_call() {
+    // No read: the item's own value is not known.
+    let no_read = signal_text(SIGNAL_PARAMS, SIGNAL_FIXED)
+        .replace("    read: item:/scoringConfiguration\n", "");
+    let found = problems(&Definition::from_yaml_str(&no_read).unwrap());
+    assert!(
+        found.contains(&pair(
+            "bad-expression",
+            "update.main.fixed./scoringConfigurationId"
+        )),
+        "{found:?}"
+    );
+    // Written by an update target: the call could not tell the item's value from the project's.
+    let written = signal_text(SIGNAL_PARAMS, SIGNAL_FIXED).replace(
+        "    write: create:/scoringConfigurationId\n",
+        "    write: [create:/scoringConfigurationId, main:/note]\n",
+    );
+    let found = problems(&Definition::from_yaml_str(&written).unwrap());
+    assert!(
+        found.contains(&pair(
+            "bad-expression",
+            "update.main.fixed./scoringConfigurationId"
+        )),
+        "{found:?}"
+    );
+    // A list is not text a field can take from a property.
+    let json = signal_text(SIGNAL_PARAMS, SIGNAL_FIXED).replace(
+        "  scoringConfiguration:\n    type: string\n",
+        "  scoringConfiguration:\n    type: json\n",
+    );
+    let found = problems(&Definition::from_yaml_str(&json).unwrap());
+    assert!(
+        found.contains(&pair(
+            "bad-expression",
+            "update.main.fixed./scoringConfigurationId"
+        )),
+        "{found:?}"
+    );
+}
+
+#[test]
+fn a_definition_built_another_way_cannot_name_a_property_in_the_body_of_any_other_call() {
+    let at = |change: &dyn Fn(&mut Definition)| {
+        let mut definition = signal();
+        change(&mut definition);
+        problems(&definition)
+    };
+    let named = || ("/note".to_owned(), fixed_property("scoringConfiguration"));
+    // A create is given the value the project sets, and `write` carries it.
+    let found = at(&|d| {
+        if let Some(create) = d.create.as_mut() {
+            create.fixed.push(named());
+        }
+    });
+    assert!(
+        found.contains(&pair("bad-expression", "create.fixed./note")),
+        "{found:?}"
+    );
+    let found = at(&|d| {
+        if let RemoveDef::Call(call) = &mut d.remove {
+            call.fixed.push(named());
+        }
+    });
+    assert!(
+        found.contains(&pair("bad-expression", "remove.fixed./note")),
+        "{found:?}"
+    );
+    let found = at(&|d| {
+        d.update[0].1.then = Some(Box::new(ThenDef {
+            op: SIGNAL_UPDATE.to_owned(),
+            params: vec![
+                (
+                    "scoringConfigurationId".to_owned(),
+                    ParamValue::Literal(json!("cfg-1")),
+                ),
+                ("signalName".to_owned(), ParamValue::Literal(json!("x"))),
+            ],
+            body: BodyKind::Json,
+            fixed: vec![named()],
+            failed: None,
+        }));
+    });
+    assert!(
+        found.contains(&pair("bad-expression", "update.main.then.fixed./note")),
+        "{found:?}"
+    );
+    let found = at(&|d| {
+        d.order = Some(OrderDef {
+            op: SIGNAL_UPDATE.to_owned(),
+            params: Vec::new(),
+            fixed: vec![named()],
+            ids: "/ids".to_owned(),
+            integer: false,
+            failed: None,
+        });
+    });
+    assert!(
+        found.contains(&pair("bad-expression", "order.fixed./note")),
+        "{found:?}"
+    );
 }

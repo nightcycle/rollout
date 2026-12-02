@@ -5,7 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{
-    Definition, ListDef, Money, ParamValue, PropertyKind, ReadRef, context_name,
+    Definition, ListDef, Money, PROPERTY_PLACES, ParamValue, PropertyKind, ReadRef, context_name,
     example_label_problem, money_name_problems,
 };
 use crate::map_fields::{MEMBER, member_fields};
@@ -818,6 +818,9 @@ impl Checker<'_> {
             if let ParamValue::Context(name) = &fixed.value {
                 self.check_context_name(name, &here);
             }
+            if let ParamValue::Property(_) = &fixed.value {
+                self.problem("bad-expression", &here, PROPERTY_PLACES.to_owned());
+            }
             self.check_request_pointer(&order.op, BodyKind::Json, pointer, &here, false);
             self.check_fixed_type(&order.op, pointer, fixed, &here);
         }
@@ -1023,6 +1026,16 @@ impl Checker<'_> {
                 if let ParamValue::Read(reference) = &fixed.value {
                     self.check_read(reference, &here, &loc);
                 }
+                // In the body of an update target, as in its path, it is the value the item has.
+                // A create is given the value the project sets, and `write` carries that; loading
+                // refuses it there and in a `remove`, so only a definition built another way has it.
+                if let ParamValue::Property(property) = &fixed.value {
+                    if is_update {
+                        self.check_property_param(property, &loc, &here);
+                    } else {
+                        self.problem("bad-expression", &here, PROPERTY_PLACES.to_owned());
+                    }
+                }
                 if fixed.value == ParamValue::Idempotency {
                     if loc != "create" {
                         self.problem(
@@ -1146,6 +1159,11 @@ impl Checker<'_> {
                     self.check_pointer(&response_op, "", found, &at, false);
                 }
                 ParamValue::Read(reference) => self.check_read(reference, &at, &here),
+                // Not the call it follows: loading refuses it, so only a definition built another way
+                // has one ("A property's value in a parameter" in `docs/13`).
+                ParamValue::Property(_) => {
+                    self.problem("bad-expression", &at, PROPERTY_PLACES.to_owned());
+                }
                 _ => {}
             }
             if then.body == BodyKind::Json {
@@ -1835,11 +1853,13 @@ impl Checker<'_> {
         }
     }
 
-    /// `$property.<name>` in a call's parameters ("A property's value in a parameter" in `docs/13`):
-    /// the kind has the property, and its value is text a parameter can take. In a create it is the
-    /// value the project sets, so the property is one the project can set and has no default to
-    /// stand in for it. In a call on an existing item it is the value the item has, so the property
-    /// is read, and no call changes it.
+    /// `$property.<name>` in a call's parameters, or in the `fixed` of an update target ("A property's
+    /// value in a parameter" in `docs/13`): the kind has the property, and its value is text a
+    /// parameter can take. In a create it is the value the project sets, so the property is one the
+    /// project can set and has no default to stand in for it. In a call on an existing item, in its
+    /// path or its body, it is the value the item has, so the property is read, and no call changes
+    /// it. The body of a create, a `remove`, a follow-up call or an `order` is not a place for it:
+    /// the caller says so there, and does not come here.
     fn check_property_param(&mut self, name: &str, location: &str, here: &str) {
         let definition = self.definition;
         let Some(property) = definition.property(name) else {
@@ -1852,12 +1872,7 @@ impl Checker<'_> {
         };
         let is_create = location == "create";
         if !is_create && location != "remove" && !location.starts_with("update.") {
-            self.problem(
-                "bad-expression",
-                here,
-                "`$property.<name>` is only allowed in the `params` of `create`, an update target and `remove`"
-                    .to_owned(),
-            );
+            self.problem("bad-expression", here, PROPERTY_PLACES.to_owned());
             return;
         }
         let kind = match property.kind {

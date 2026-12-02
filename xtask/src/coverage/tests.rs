@@ -491,7 +491,7 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
     assert!(block.contains(
-        "32 kinds, 263 properties: 181 documented, 24 probed, 58 verified, 21 in doubt."
+        "32 kinds, 263 properties: 173 documented, 24 probed, 66 verified, 19 in doubt."
     ));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
@@ -504,9 +504,7 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
         [
             "places.scoringConfiguration",
             "scoringConfigurations.customSignalWeights",
-            "customSignals.scoringConfiguration",
             "customSignals.type",
-            "customSignals.weight",
             "assets.creator.experience",
             "assets.file",
             "assets.published",
@@ -525,7 +523,55 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
             "localizedThumbnails.altText"
         ]
     );
-    assert_eq!(block.matches(", in doubt |").count(), 21);
+    assert_eq!(block.matches(", in doubt |").count(), 19);
+}
+
+#[test]
+fn a_signals_weight_is_reported_and_the_configurations_custom_weights_are_written() {
+    let block = builtin_block().unwrap();
+    let table = |section: &str| -> String {
+        let after = block
+            .split(&format!("#### `{section}`"))
+            .nth(1)
+            .unwrap_or_else(|| panic!("no table for {section}"));
+        let end = ["\n#### ", "\n**"]
+            .iter()
+            .filter_map(|marker| after.find(marker))
+            .min()
+            .unwrap_or(after.len());
+        after[..end].to_owned()
+    };
+    // Seen live on 2026-12-02: Roblox ignores a weight sent to a signal's own calls and takes it from
+    // the configuration's update. So the configuration's custom weights are the written, imported
+    // and compared value (not yet written by rollout itself, so `documented`, and in doubt), and the
+    // signal's weight is read and shown, never imported as a setting and never written.
+    let configurations = table("scoringConfigurations");
+    assert!(
+        configurations
+            .contains("| `customSignalWeights` | json | ✅ | ✅ | ✅ | documented, in doubt |"),
+        "{configurations}"
+    );
+    let signals = table("customSignals");
+    for line in [
+        "| `scoringConfiguration` | string | ✅ | ✅ | ✅ (at creation) | verified |",
+        "| `type` | enum | ✅ | ✅ | ✅ | verified, in doubt |",
+        "| `weight` | number | ❌ | ✅ | ❌ | documented |",
+        "| `description` | string | ✅ | ✅ | ✅ | documented |",
+        "| `playerNumerical.playerAttribute` | string | ✅ | ✅ | ✅ | verified |",
+        "| `playerNumerical.aggregation` | enum | ✅ | ✅ | ✅ | verified |",
+        "| `playerNumerical.comparison` | enum | ✅ | ✅ | ✅ | verified |",
+        "| `playerNumerical.maxRelevantDifference` | number | ✅ | ✅ | ✅ | verified |",
+        "| `playerNumerical.constant` | number | ✅ | ✅ | ✅ | verified |",
+        "| `serverNumerical.constant` | number | ✅ | ✅ | ✅ | documented |",
+    ] {
+        assert!(signals.contains(line), "{line}: {signals}");
+    }
+    // The place's configuration is verified, and still in doubt about assigning over another.
+    let places = table("places");
+    assert!(
+        places.contains("| `scoringConfiguration` | string | ✅ | ✅ | ✅ | verified, in doubt |"),
+        "{places}"
+    );
 }
 
 #[test]

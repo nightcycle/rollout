@@ -590,9 +590,16 @@ fn parse_desired(
             });
         };
         if property.read_only {
+            let mut message = "rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from rollout.yml".to_owned();
+            // A property that is set somewhere else says where, in the definition's own words
+            // ("Properties" in `docs/13`).
+            if let Some(note) = &property.read_only_note {
+                message.push_str(". ");
+                message.push_str(note);
+            }
             return Err(EngineError::Invalid {
                 location: here,
-                message: "rollout cannot write this property: it is read-only (Roblox only reports it, or is known to refuse a write to it); remove it from rollout.yml".to_owned(),
+                message,
             });
         }
         let normalized =

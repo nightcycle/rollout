@@ -154,8 +154,16 @@ fn the_calls_name_the_configuration_in_the_path_and_the_signal_by_its_name() {
             ("signalName".to_owned(), ParamValue::Id),
         ]
     );
-    assert_eq!(update.fixed.len(), 1);
-    assert_eq!(update.fixed[0].0, "/signalConfiguration/name");
+    // Seen live on 2026-12-02: an update with no `scoringConfigurationId` in its body is refused
+    // (`Value cannot be null`), and the same body with it is taken. It is the configuration the
+    // signal is in, which the item has and a signal cannot change: the item's value, in the body as
+    // in the path.
+    assert_eq!(update.fixed.len(), 2);
+    assert_eq!(update.fixed[0].0, "/scoringConfigurationId");
+    assert_eq!(update.fixed[0].1.value, parent);
+    assert!(!update.fixed[0].1.integer);
+    assert_eq!(update.fixed[1].0, "/signalConfiguration/name");
+    assert_eq!(update.fixed[1].1.value, ParamValue::Id);
     let RemoveDef::Call(remove) = &definition.remove else {
         panic!("expected a removal call, got {:?}", definition.remove);
     };
@@ -231,14 +239,32 @@ fn the_properties_are_the_configuration_the_type_the_weight_and_the_configuratio
             "playerNumerical.constant",
         ]
     );
+    // Seen live on 2026-12-02, on a player-numerical signal: its configuration, its type and the
+    // five fields of that type's configuration were made and read back as they were written.
+    // Nothing else of a signal has been written: its description and the other types' fields.
+    const VERIFIED: [&str; 7] = [
+        "scoringConfiguration",
+        "type",
+        "playerNumerical.playerAttribute",
+        "playerNumerical.aggregation",
+        "playerNumerical.comparison",
+        "playerNumerical.maxRelevantDifference",
+        "playerNumerical.constant",
+    ];
     for (name, property) in &definition.properties {
-        // Nothing here has been run against Roblox, and nothing is known to be left out of a
-        // response while unset.
-        assert_eq!(property.verified, Verified::Documented, "{name}");
+        let expected = if VERIFIED.contains(&name.as_str()) {
+            Verified::Verified
+        } else {
+            Verified::Documented
+        };
+        assert_eq!(property.verified, expected, "{name}");
+        // Roblox lists the fields of the types a signal does not use as null, which is not set, and
+        // nothing is known to be left out of a response while unset.
         assert!(!property.omitted_when_unset, "{name}");
         assert_eq!(property.omitted_at, None, "{name}");
         assert!(!property.undocumented, "{name}");
-        assert!(!property.read_only, "{name}");
+        // The weight alone is reported and never written: Roblox ignores it in a signal's calls.
+        assert_eq!(property.read_only, name == "weight", "{name}");
         assert!(!property.recreate, "{name}");
         assert_eq!(property.default, None, "{name}");
         assert!(
@@ -387,7 +413,6 @@ fn each_property_reads_one_field_of_the_signal_and_writes_it_to_the_create_and_t
     }
     for (name, read, kind) in [
         ("type", "/customSignalType", "enum"),
-        ("weight", "/weight", "number"),
         ("description", "/description", "string"),
     ] {
         let property = definition.property(name).unwrap();
@@ -405,6 +430,61 @@ fn each_property_reads_one_field_of_the_signal_and_writes_it_to_the_create_and_t
             other => panic!("{name}: {other:?}"),
         };
         assert_eq!(found, kind, "{name}");
+    }
+}
+
+#[test]
+fn the_weight_is_reported_and_no_call_of_the_signal_writes_it() {
+    // Seen live on 2026-12-02: a signal made with weight 1 was listed at 0.0, and an accepted update
+    // with weight 1 left it at 0.0. The scoring configuration's update sets it, as
+    // `customSignalWeights`, so the signal reports the weight and the project sets it there.
+    let definition = signals();
+    let weight = definition.property("weight").unwrap();
+    assert_eq!(weight.kind, PropertyKind::Number);
+    assert_eq!(
+        weight.read,
+        [ReadRef {
+            source: "item".to_owned(),
+            pointer: "/weight".to_owned()
+        }]
+    );
+    assert!(weight.read_only);
+    assert!(weight.write.is_empty() && weight.write_when.is_empty());
+    assert!(weight.flag_writes.is_empty() && weight.unset.is_none());
+    assert!(!weight.is_written() && weight.write_targets().is_empty());
+    assert_eq!(weight.default, None);
+    // With nothing to write there is nothing in doubt about a write.
+    assert!(weight.doubt.is_none() && weight.caution.is_none());
+    assert_eq!(weight.money, Money::No);
+    // It says where the value is set, which a project that sets it is told.
+    let note = weight.read_only_note.as_deref().unwrap();
+    assert!(note.contains("scoring configuration"), "{note}");
+    assert!(note.contains("customSignalWeights"), "{note}");
+    // Nothing else is written together with it, and no call carries a field for it.
+    for (name, _) in &definition.properties {
+        assert!(
+            !written_together(&definition, name).contains(&"weight".to_owned()),
+            "{name}"
+        );
+    }
+    let create = definition.create.as_ref().unwrap();
+    assert!(
+        create
+            .fixed
+            .iter()
+            .all(|(pointer, _)| !pointer.contains("weight"))
+    );
+    let (_, update) = &definition.update[0];
+    assert!(
+        update
+            .fixed
+            .iter()
+            .all(|(pointer, _)| !pointer.contains("weight"))
+    );
+    for (name, property) in &definition.properties {
+        for reference in &property.write {
+            assert!(!reference.pointer.contains("weight"), "{name}");
+        }
     }
 }
 
@@ -499,12 +579,13 @@ fn the_enums_hold_every_value_the_spec_lists_and_in_its_spelling() {
 fn each_write_says_what_the_document_leaves_unclear() {
     let definition = signals();
     let doubt = |name: &str| definition.property(name).unwrap().doubt.clone();
-    let parent = doubt("scoringConfiguration").unwrap();
-    assert!(
-        parent.contains("repeats the configuration's ID"),
-        "{parent}"
-    );
-    assert!(parent.contains("the path alone"), "{parent}");
+    // Seen live on 2026-12-02: the update needs the configuration's ID in its body (refused without
+    // it, taken with it), and the create takes it there. Nothing is left in doubt about it.
+    assert_eq!(doubt("scoringConfiguration"), None);
+    // The weight has no write, so there is no write to doubt: Roblox ignores it in the signal's own
+    // calls (seen live), and the scoring configuration's update is what sets it.
+    assert_eq!(doubt("weight"), None);
+    // The type is the one question left: the live run made and updated a signal of one type only.
     let kind = doubt("type").unwrap();
     for said in [
         "no description",
@@ -513,20 +594,16 @@ fn each_write_says_what_the_document_leaves_unclear() {
         "a field it leaves out",
         "a type can be changed",
         "another type",
+        "seen live on 2026-12-02",
+        "a weight the scoring configuration set",
     ] {
         assert!(kind.contains(said), "{said}: {kind}");
     }
-    let weight = doubt("weight").unwrap();
-    assert!(weight.contains("customSignalWeights"), "{weight}");
-    assert!(weight.contains("one value"), "{weight}");
-    // No other property of the kind has one: those three are the questions the document leaves.
+    // No other property of the kind has one.
     let others = definition
         .properties
         .iter()
-        .filter(|(name, p)| {
-            p.doubt.is_some()
-                && !["scoringConfiguration", "type", "weight"].contains(&name.as_str())
-        })
+        .filter(|(name, p)| p.doubt.is_some() && name.as_str() != "type")
         .count();
     assert_eq!(others, 0);
 }
@@ -670,11 +747,12 @@ fn a_field_the_response_leaves_out_is_unknown_and_not_unset() {
 
 // ------------------------------------------------------------------ the calls
 
+/// What the project sets for a signal: its weight is not among them, since a project sets it under the
+/// scoring configuration.
 fn skill() -> Vec<(String, Value)> {
     vec![
         ("scoringConfiguration".to_owned(), json!("cfg-1")),
         ("type".to_owned(), json!("ServerNumerical")),
-        ("weight".to_owned(), json!(8)),
         ("description".to_owned(), json!("How far apart")),
         (
             "serverNumerical.serverAttribute".to_owned(),
@@ -715,7 +793,6 @@ fn create_sends_the_signal_to_its_configuration_with_the_exact_body() {
             "signalConfiguration": {
                 "name": "skill",
                 "customSignalType": "ServerNumerical",
-                "weight": 8,
                 "description": "How far apart",
                 "serverNumericalSignalConfiguration": {
                     "serverAttribute": {"id": "attr-s"},
@@ -727,7 +804,8 @@ fn create_sends_the_signal_to_its_configuration_with_the_exact_body() {
         }))
     );
     assert!(left.is_empty(), "{left:?}");
-    assert_eq!(call.properties.len(), 8);
+    // No weight: Roblox ignores it in a create, and a project sets it under the configuration.
+    assert_eq!(call.properties.len(), 7);
     assert_eq!(call.properties[0], "scoringConfiguration");
     // Its ID is its label: the call names no ID pointer, and spends nothing.
     assert!(call.id_pointer.is_none() && call.identity_pointer.is_none());
@@ -741,14 +819,14 @@ fn a_create_sends_only_what_the_project_sets() {
     let parent = configuration(&definition, "cfg-1");
     let desired = vec![
         ("scoringConfiguration".to_owned(), json!("cfg-1")),
-        ("weight".to_owned(), json!(1)),
+        ("description".to_owned(), json!("Rank")),
     ];
     let (call, _) = plan_create(&definition, &desired, &context(Some("rank"), &parent)).unwrap();
     assert_eq!(
         call.body,
         WriteBody::Json(json!({
             "scoringConfigurationId": "cfg-1",
-            "signalConfiguration": {"name": "rank", "weight": 1}
+            "signalConfiguration": {"name": "rank", "description": "Rank"}
         }))
     );
 }
@@ -757,20 +835,22 @@ fn a_create_sends_only_what_the_project_sets() {
 fn an_update_carries_the_whole_signal_to_the_signal_by_name() {
     let definition = signals();
     let parent = configuration(&definition, "cfg-1");
-    // What a plan sends for a weight that changes: the weight, and every other value of the signal,
-    // the project's or Roblox's.
+    // What a plan sends for a description that changes: the description, and every other value of the
+    // signal, the project's or Roblox's.
     let mut values: Vec<(String, Value)> = skill()
         .into_iter()
         .filter(|(name, _)| name != "scoringConfiguration")
         .collect();
     for (name, value) in &mut values {
-        if name == "weight" {
-            *value = json!(9);
+        if name == "description" {
+            *value = json!("How near");
         }
     }
-    let companions = written_together(&definition, "weight");
-    assert_eq!(companions.len(), 18);
+    // Every property written to the update but the one that changes: the weight is not written.
+    let companions = written_together(&definition, "description");
+    assert_eq!(companions.len(), 17);
     assert!(!companions.contains(&"scoringConfiguration".to_owned()));
+    assert!(!companions.contains(&"weight".to_owned()));
     let (calls, left) =
         plan_update(&definition, &values, &context(Some("skill"), &parent)).unwrap();
     assert!(left.is_empty(), "{left:?}");
@@ -784,14 +864,16 @@ fn an_update_carries_the_whole_signal_to_the_signal_by_name() {
         Some(&json!("cfg-1"))
     );
     assert_eq!(call.params.get("signalName"), Some(&json!("skill")));
+    // The configuration the signal is in is in the body as well as in the path: Roblox refuses an
+    // update without it (seen live on 2026-12-02). The weight is in neither: the update ignores it.
     assert_eq!(
         call.body,
         WriteBody::Json(json!({
+            "scoringConfigurationId": "cfg-1",
             "signalConfiguration": {
                 "name": "skill",
                 "customSignalType": "ServerNumerical",
-                "weight": 9,
-                "description": "How far apart",
+                "description": "How near",
                 "serverNumericalSignalConfiguration": {
                     "serverAttribute": {"id": "attr-s"},
                     "playerAttribute": {"id": "attr-p"},
@@ -802,11 +884,38 @@ fn an_update_carries_the_whole_signal_to_the_signal_by_name() {
         }))
     );
     assert_eq!(missing_required(call, &Spec::embedded().unwrap()), []);
-    // The configuration is not in the body of an update: it is in the path.
     let WriteBody::Json(body) = &call.body else {
         panic!("a JSON body");
     };
-    assert!(body.get("scoringConfigurationId").is_none());
+    assert_eq!(body["scoringConfigurationId"], json!("cfg-1"));
+    assert!(body["signalConfiguration"].get("weight").is_none());
+    // The properties the call writes are the six above: the ID is a field of the body and no property.
+    assert_eq!(call.properties.len(), 6);
+    assert!(!call.properties.contains(&"scoringConfiguration".to_owned()));
+}
+
+#[test]
+fn the_configuration_in_the_body_of_an_update_is_the_items_and_never_the_projects() {
+    // A signal cannot move: a project that names another configuration for a signal that exists is
+    // refused by the plan, and even a value that reached the call would not be the one sent. The
+    // call is made with what the item has, which is what the context holds.
+    let definition = signals();
+    let items = configuration(&definition, "cfg-1");
+    let values = vec![
+        ("scoringConfiguration".to_owned(), json!("cfg-2")),
+        ("description".to_owned(), json!("Moved")),
+    ];
+    let (calls, left) = plan_update(&definition, &values, &context(Some("skill"), &items)).unwrap();
+    assert_eq!(left, ["scoringConfiguration"]);
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        calls[0].params.get("scoringConfigurationId"),
+        Some(&json!("cfg-1"))
+    );
+    let WriteBody::Json(body) = &calls[0].body else {
+        panic!("a JSON body");
+    };
+    assert_eq!(body["scoringConfigurationId"], json!("cfg-1"));
 }
 
 #[test]
@@ -840,7 +949,7 @@ fn a_call_without_the_configuration_cannot_be_built() {
     );
     let error = plan_update(
         &definition,
-        &[("weight".to_owned(), json!(1))],
+        &[("description".to_owned(), json!("x"))],
         &context(Some("skill"), &none),
     )
     .unwrap_err();

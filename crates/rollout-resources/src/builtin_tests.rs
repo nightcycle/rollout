@@ -190,7 +190,16 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 "socialLinks.twitch.uri",
             ],
         ),
-        ("place", vec!["maxPlayers", "reservedSlots", "file"]),
+        // A place's scoring configuration: assigned and taken away live on the sandbox on 2026-12-02.
+        (
+            "place",
+            vec![
+                "maxPlayers",
+                "reservedSlots",
+                "file",
+                "scoringConfiguration",
+            ],
+        ),
         (
             "pass",
             vec!["name", "description", "forSale", "price", "icon"],
@@ -253,6 +262,21 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
         // A thumbnail in another language: uploaded, its alt text written, replaced and removed
         // live on the sandbox on 2026-12-02.
         ("localizedThumbnail", vec!["language", "image", "altText"]),
+        // A player-numerical custom signal: made, and read back with its configuration, its type and
+        // the five fields of its type's configuration, live on the sandbox on 2026-12-02. Its weight is
+        // not one: Roblox ignores it in a signal's own calls.
+        (
+            "customSignal",
+            vec![
+                "scoringConfiguration",
+                "type",
+                "playerNumerical.playerAttribute",
+                "playerNumerical.aggregation",
+                "playerNumerical.comparison",
+                "playerNumerical.maxRelevantDifference",
+                "playerNumerical.constant",
+            ],
+        ),
     ];
     let expected: BTreeSet<_> = expected
         .into_iter()
@@ -273,7 +297,7 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 .map(move |(name, _)| format!("{}.{name}", definition.kind))
         })
         .collect();
-    assert_eq!(expected.len(), 58);
+    assert_eq!(expected.len(), 66);
     assert_eq!(actual, expected);
 }
 
@@ -1051,27 +1075,17 @@ fn every_writable_builtin_property_has_a_write() {
                 || !property.flag_writes.is_empty()
                 || property.in_create_params;
             if property.read_only {
-                // The project never sets it. The one write it may have is to a `whole` update
-                // target, which carries the value Roblox has ("A read-only value a whole call
-                // carries" in `docs/13`).
+                // The project never sets it, and no built-in definition writes it: a read-only value
+                // that a call replacing the item whole carries, with the value Roblox has ("A
+                // read-only value a whole call carries" in `docs/13`), was the scoring
+                // configuration's custom signal weights until the live check of 2026-12-02 showed
+                // they are set through that configuration's update. The format feature stays, with
+                // its own tests (`carried_tests.rs`); a built-in that uses it again changes this.
                 assert!(
-                    property.write_when.is_empty()
-                        && property.flag_writes.is_empty()
-                        && !property.in_create_params,
-                    "{}.{name} is read-only",
+                    !any_write,
+                    "{}.{name} is read-only and has a write: no built-in carries a read-only value in a call",
                     definition.kind
                 );
-                for reference in &property.write {
-                    assert!(
-                        definition
-                            .update
-                            .iter()
-                            .any(|(target, call)| *target == reference.target && call.whole),
-                        "{}.{name} is read-only and written to {}, which is not a whole update target",
-                        definition.kind,
-                        reference.target
-                    );
-                }
                 continue;
             }
             if let Some((kind, name, reason)) = unwritable

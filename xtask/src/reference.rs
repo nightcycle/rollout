@@ -326,7 +326,11 @@ fn notes(
     let mut notes = Vec::new();
     let targets = coverage::write_targets(property);
     if !writable(property) {
-        notes.push("read-only".to_owned());
+        // A value that is set somewhere else says where.
+        match &property.read_only_note {
+            Some(note) => notes.push(format!("read-only: {note}")),
+            None => notes.push("read-only".to_owned()),
+        }
     }
     // A value Roblox wants in a call that replaces the item whole, and the project does not manage.
     if property.read_only && !targets.is_empty() {

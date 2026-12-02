@@ -98,7 +98,9 @@ fn a_patch_can_add_a_doubt_and_a_null_removes_it() {
 #[test]
 fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     let file = "Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.";
-    let custom = "Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried.";
+    // The custom weights were sent by hand on 2026-12-02 and taken: what is left is rollout's own write and
+    // two things the live call did not show.
+    let custom = "Seen live on 2026-12-02, sent by hand with the whole configuration: the update took `customSignalWeights: {\"skill\": 1}` and the signal's weight then read 1; not tried: rollout's own write of an entry, what the update does to a signal the map leaves out, and an entry for a signal that does not exist yet.";
     // The three after those are from Roblox's document alone, not from a live write.
     let experience = "Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience.";
     let published = "Roblox's document describes `published` as whether to publish the version a request creates, and says to set it to true when a Place's content is updated; it does not say that a request which changes no content publishes the current revision, or that false withdraws it.";
@@ -120,12 +122,11 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     // that was seen live (with no language); none of its own calls has been tried.
     let language = "Roblox's document lists error 53, Language is not supported for the game, for each call that names a language, and does not say what makes a language supported, or that a thumbnail's ID is unique across languages, which the list needs to tell which language a thumbnail is in.";
     let alt = "Roblox's document lists errors 19 (New name is null or whitespaces or new name/description is too long) and 20 (New name or description is moderated) for this call, and does not say what an empty text does or how long the text may be.";
-    // The four of a place's scoring configuration and a custom signal are from the document too:
-    // its summaries are all it has for these calls, and none has been tried.
+    // The two that are left of a place's scoring configuration and a custom signal: the live check of
+    // 2026-12-02 settled the rest (the assign call, the signal's configuration in the body of its update,
+    // the weight), and tried neither assigning over a configuration the place has nor a change of type.
     let assign = "Roblox's document gives the assign call a summary and no list of errors, marks the configuration's ID nullable without saying what null does, and does not say whether it replaces a configuration the place already has; rollout takes a configuration away with the unassign call, and never sends null.";
-    let parent = "Roblox's document repeats the configuration's ID in the body of the create and of the update, and does not say whether the path alone is enough; rollout sends it in the path of every call, and in the body of the create only.";
-    let signal_type = "Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; rollout sends the whole signal each time.";
-    let weight = "Roblox's document takes a signal's weight in these calls and, as customSignalWeights, in the scoring configuration's update, and does not say whether the two are one value or which one a later call changes.";
+    let signal_type = "Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; seen live on 2026-12-02 only for a player-numerical signal, whose update took the whole signal, so a change of type and the fields of the other types have not been written, and neither has an update that leaves out a weight the scoring configuration set (rollout never sends the weight).";
     let expected = [
         ("asset", "file", file),
         ("scoringConfiguration", "customSignalWeights", custom),
@@ -153,9 +154,7 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
         ("localizedThumbnail", "language", language),
         ("localizedThumbnail", "altText", alt),
         ("place", "scoringConfiguration", assign),
-        ("customSignal", "scoringConfiguration", parent),
         ("customSignal", "type", signal_type),
-        ("customSignal", "weight", weight),
     ];
     for (kind, property, sentence) in expected {
         let definition = builtin_definition(kind).unwrap().unwrap();
@@ -189,20 +188,21 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
             assert_eq!(property.doubt, None, "{kind}.{name}");
         }
     }
-    // What is left: the asset's file, and the scoring configuration's custom weights, seen only
-    // empty, three that the document alone puts in doubt: an asset's creator experience and
-    // its publication, and the group that hosts an event, and the five of an ad campaign, and five
-    // more that the document alone puts in doubt: the thumbnails of a homepage personalization,
-    // and the publication and base price of a Creator Store product, and two more of a thumbnail
-    // in another language: its language and its alt text (the live upload on 2026-12-02 settled
-    // its image's), and four more that the document alone puts in doubt: a place's scoring
-    // configuration, and a custom signal's configuration, type and weight. A secret's domain has a
-    // caution instead: it is sent with the value.
+    // What is left: the asset's file, and the scoring configuration's custom weights, which were sent
+    // by hand on 2026-12-02 and not yet by rollout, three that the document alone puts in doubt: an
+    // asset's creator experience and its publication, and the group that hosts an event, and the five of
+    // an ad campaign, and five more that the document alone puts in doubt: the thumbnails of a
+    // homepage personalization, and the publication and base price of a Creator Store product, and
+    // two more of a thumbnail in another language: its language and its alt text (the live upload on
+    // 2026-12-02 settled its image's), and two that the live check of that day left: a place's scoring
+    // configuration (assigning over one it has was not tried) and a custom signal's type (a change of
+    // type was not tried). A custom signal's configuration and weight have none: the first was settled,
+    // and the second has no write. A secret's domain has a caution instead: it is sent with the value.
     let count: usize = builtin()
         .unwrap()
         .iter()
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    assert_eq!(count, 21);
+    assert_eq!(count, 19);
 }

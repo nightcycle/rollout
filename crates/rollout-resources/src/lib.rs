@@ -97,6 +97,8 @@ mod order_tests;
 #[cfg(test)]
 mod property_param_tests;
 #[cfg(test)]
+mod read_only_note_tests;
+#[cfg(test)]
 mod remove_404_tests;
 #[cfg(test)]
 mod required_tests;

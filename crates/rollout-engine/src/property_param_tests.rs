@@ -266,10 +266,18 @@ struct Applied {
 }
 
 async fn run_apply(env: &Env, project: Value, state: State) -> Applied {
-    let definitions = media();
+    run_apply_of(env, &media(), project, state).await
+}
+
+async fn run_apply_of(
+    env: &Env,
+    definitions: &[Definition],
+    project: Value,
+    state: State,
+) -> Applied {
     let sections = sections(project);
     let input = ApplyInput {
-        definitions: &definitions,
+        definitions,
         sections: &sections,
         universe: "100",
         project_dir: &env.dir,
@@ -536,6 +544,47 @@ async fn an_apply_changes_the_alt_text_in_the_language_the_item_has() {
     assert_eq!(
         json_body(&env.writes()[0]),
         &json!({"thumbnailId": 555, "altText": "Puerto 2"})
+    );
+    let hero = result(&applied, "medias.hero");
+    assert_eq!(hero.outcome, Outcome::Updated, "{hero:?}");
+    assert_eq!(hero.written, ["altText"]);
+    assert!(hero.unconfirmed.is_empty(), "{:?}", hero.unconfirmed);
+}
+
+#[tokio::test]
+async fn an_update_reads_the_item_for_a_property_only_its_body_names() {
+    // "In the `fixed` of an update target" in `docs/13`: the call is addressed by a constant, and the
+    // item's language is a field of its body. The project does not set the language, so the value is
+    // the item's own, which only a read of Roblox's list can give.
+    let text = MEDIA.replace(
+        "    params: { gameId: $experience.id, languageCode: $property.language }\n    body: json\n    fixed: { /thumbnailId: { value: $id, type: integer } }",
+        "    params: { gameId: $experience.id, languageCode: es }\n    body: json\n    fixed: { /thumbnailId: { value: $id, type: integer }, /note: $property.language }",
+    );
+    assert_ne!(text, MEDIA);
+    let definitions = [Definition::from_yaml_str(&text).unwrap()];
+    let env = Env::new("apply-alt-body");
+    env.source("en");
+    env.file("assets/hero.png", b"PNG");
+    let state = bound(&env, "assets/hero.png");
+    env.list_then(
+        english_and_spanish(),
+        listed(vec![
+            ("en", vec![asset("100", "Harbor")]),
+            ("es", vec![asset("555", "Puerto 2")]),
+        ]),
+    );
+    env.route(Method::Post, ALT_ES, 200, json!("ok"));
+    let applied = run_apply_of(
+        &env,
+        &definitions,
+        json!({"medias": {"hero": {"altText": "Puerto 2"}}}),
+        state,
+    )
+    .await;
+    env.assert_writes(&[(Method::Post, ALT_ES)]);
+    assert_eq!(
+        json_body(&env.writes()[0]),
+        &json!({"thumbnailId": 555, "altText": "Puerto 2", "note": "es"})
     );
     let hero = result(&applied, "medias.hero");
     assert_eq!(hero.outcome, Outcome::Updated, "{hero:?}");

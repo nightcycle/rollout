@@ -111,8 +111,10 @@ properties:
         params: { assetId: $id }
         location: /location
   # A place that uses no configuration is left out of the map (seen live on 2026-12-02: the map was
-  # empty while no place had one), so a place with no member has none.
+  # empty while no place had one), so a place with no member has none. The assign call and the unassign call
+  # both round-tripped live that day.
   scoringConfiguration:
+    verified: verified
     type: string
     read: assignments:/placeScoringConfigurations/$id/id
     omitted-when-unset: /placeScoringConfigurations/$id
