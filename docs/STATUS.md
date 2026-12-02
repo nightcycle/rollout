@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 18:07
+Last updated: 2026-12-01 18:19
 
 ## Progress
 
@@ -55,7 +55,7 @@ The live results are in `docs/09-verification.md`.
 
 ## Next
 
-1. Round 8, then an eighth reading by Codex.
+1. Round 8, then an eighth reading. **Codex reached its usage limit at 18:17 and is out until 2026-12-04 20:52**, and the owner wants no extra spend, so the eighth reading is by a Claude reviewer that has not seen the director's conclusions, working from the earlier reviews' reports and repro programs.
 2. Keep pull request 1's checks green as round 8 lands. They passed on Linux, macOS and Windows for `6b6883d` at 18:02: format, lint, every test, the contract check and the two generated-file checks.
 3. Make the data store the default for state, and drop its warning.
 4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
@@ -66,9 +66,8 @@ The live results are in `docs/09-verification.md`.
 | Question | Blocks | Where |
 |---|---|---|
 | The ID of a plugin the test account owns | Step 21 | the same |
-| Merge pull request 1, `dev` into `main`, when the owner is content. Its checks pass on Linux, macOS and Windows | The hourly watcher and the nightly check run only from the default branch | https://github.com/nightcycle/rollout/pull/1 |
-| After merging: in the repository's Settings, Actions, General, turn on "Allow GitHub Actions to create and approve pull requests" | The watcher's pull request that moves the pin when Roblox's document changes. Without it the watcher still opens its issue. Roblox's document already changed on 2026-12-01, so the first run will have something to report | "The watcher's report on a real change" in `docs/09-verification.md` |
-| After merging: add three repository secrets, `ROLLOUT_API_KEY`, `ROBLOSECURITY` and `ROLLOUT_TEST_UNIVERSE_ID`, if the nightly read-only check of the sandbox is wanted | The nightly live check, which skips itself without them. It only reads. The director has not put any credential on GitHub and will not without being asked | `.github/workflows/live.yml` |
+| Merge pull request 1, `dev` into `main`, when the owner is content. Its checks pass on Linux, macOS and Windows | The hourly watcher and the nightly check run only from the default branch. The owner has done the rest (18:12): Actions may open pull requests, and the nightly check's repository secrets are set | https://github.com/nightcycle/rollout/pull/1 |
+| Keep or remove the `ROBLOSECURITY` repository secret | Nothing. Roblox ties a cookie to the region it was made in and may end the session when it is used from elsewhere, such as a hosted runner. The nightly check now runs without the cookie too, checking what the API key can read | `.github/workflows/live.yml` |
 | How far should rollout manage data that changes while a game runs: data store entries, memory stores, bans, ad campaigns? | Those rows of M8. The survey's advice: explicit commands for seeding and one-off actions, not reconciliation on every apply. | open question 6, and the survey's "Suggested order" |
 | Does an identity-only read count as seamless? | Nothing now. Built to the recommendation: icons upload in `apply`; a place file is published only with `--publish`. Both ran live. | `docs/11-decisions.md`, open question 1 |
 | What happens to a removed pass, product or badge? | Nothing now. Built to the recommendation, and run live: a pass or product is taken off sale, a badge is disabled, and each is dropped from state. | open question 5 |
@@ -107,6 +106,8 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01.
 - **Roblox lists the source language as a supported language, with the experience's own name as its translation.** Seen live. The two localization kinds leave it out of their lists. A project that names the source language under `languages` or `translations` anyway will be planned as a create on every run.
 - **The dashboards API seems to leave out fields at their default.** Seen live: with no dashboards, the list has no `dashboards` field. An unpinned dashboard's `isPinned` or an empty description may therefore read as unknown, and stay unmanaged, until a live dashboard shows which fields to mark.
 - **Limits the document states in words are not checked.** A description of at most 1000 characters, an icon of at most 5 MB, names that must be unique, counts of at least 1: the document gives them in descriptions, not in its schemas, so the plan does not check them and Roblox refuses at apply. `docs/09-verification.md` lists them.
+- **Codex is out until 2026-12-04 20:52.** It reached its usage limit on 2026-12-01 at 18:17, at the end of the survey refresh. Until then the implementation is by Claude Sonnet workers and reviews by a separate Claude reviewer. A different model family found things in seven reviews that the builders did not: bring Codex back for a reading once it is available.
+- **The nightly check's report is scrubbed before it is published.** The repository is public, so an artifact or an issue is public. The workflow takes the experience's ID, UUIDs and long numbers out of the report first, and fails without publishing if the experience is still named. It has never run.
 - **Workers share two build directories.** `target/w-a` for the Claude worker and `target/w-b` for Codex. A directory per task filled the disk at 81 GB on 2026-12-01. Delete `target/w-*` when no worker is running.
 - **The same list is requested once for each kind that reads it.** The three kinds of translator make three identical requests, and an import reads the source language four times. Correct, and wasteful; identical reads are not shared across kinds.
 - **A failed write may be sent up to four times.** The client treats PATCH, PUT and DELETE as safe to repeat and retries them on a 5xx. That is right for the writes defined so far, which set values rather than add to them. A POST is never retried.
@@ -122,6 +123,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-01 18:19 | Claude (director) | The watcher's report run by hand on a real change to Roblox's document. The nightly check made safe for a public repository. The survey in `docs/14` brought up to date. | `docs/14`'s "Suggested order" is the list of definitions to build next, and none needs an undocumented call. It still names `list.page.last: empty` in two places, which round 8 replaces: correct them when round 8 lands. Anything a workflow uploads or posts is public here, and secret masking covers logs only: scrub it. Codex's `-o` report file is empty when a run ends on an error; its last message is in the log after the last line that is just `codex`. |
 | 2026-12-01 18:03 | Claude (director) | Step 21, a plugin: all 21 live steps run. CI green on Linux, macOS and Windows. The seventh review recorded, and round 8 started. | **`.gitattributes` makes every checkout LF.** Git on Windows otherwise hands tests CRLF definitions, and a test that edits a built-in definition's text by matching `
 ` fails there and nowhere else. `git archive` follows the same rule, so an export made before that commit had CRLF. The sandbox's place was published by someone else during the day (version 5 to 7): the test project no longer manages its file. Never pass `--publish` there without asking. |
 | 2026-12-01 17:29 | Claude (director) | Round 7: the sixth review's seven findings and what a secret's live run showed. A secret's whole round trip, and a rollback undone, live. CI's first runs, and their two fixes. | CI installs Rust 1.90.0, not `stable`: a newer clippy fails the lint step for reasons unrelated to the change. A test that runs a command which asks git must make its own repository: in a pull request's checkout HEAD is detached. **Format a clean copy of the commit before pushing when the working tree holds a worker's unfinished edits**; the gate cannot run on a mixed tree, and one unformatted commit reached CI that way. To commit one hunk of a file a worker is editing, make a patch against `HEAD` and apply it with `git apply --cached` and again to the working tree. |
