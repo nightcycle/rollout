@@ -470,7 +470,7 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
     assert!(block.contains(
-        "31 kinds, 242 properties: 163 documented, 24 probed, 55 verified, 18 in doubt."
+        "31 kinds, 242 properties: 160 documented, 24 probed, 58 verified, 17 in doubt."
     ));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
@@ -497,11 +497,10 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
             "creatorStoreProducts.basePrice.quantity.significand",
             "creatorStoreProducts.basePrice.quantity.exponent",
             "localizedThumbnails.language",
-            "localizedThumbnails.image",
             "localizedThumbnails.altText"
         ]
     );
-    assert_eq!(block.matches(", in doubt |").count(), 18);
+    assert_eq!(block.matches(", in doubt |").count(), 17);
 }
 
 #[test]
@@ -525,9 +524,9 @@ fn the_thumbnails_of_other_languages_are_read_with_the_cookie_and_written_with_a
     // image are set when a thumbnail is created. The language is in the create's path and is not a
     // field of its body, and it is a write all the same.
     for line in [
-        "| `language` | string | 🍪 | 🍪 | ✅ (at creation) | documented, in doubt |",
-        "| `image` | file | ✅ | 🍪 | ✅ (at creation) | documented, in doubt |",
-        "| `altText` | string | 🍪 | 🍪 | ✅ | documented, in doubt |",
+        "| `language` | string | 🍪 | 🍪 | ✅ (at creation) | verified, in doubt |",
+        "| `image` | file | ✅ | 🍪 | ✅ (at creation) | verified |",
+        "| `altText` | string | 🍪 | 🍪 | ✅ | verified, in doubt |",
         "| `moderation` | enum | ❌ | 🍪 | ❌ | documented |",
     ] {
         assert!(table.contains(line), "{line}: {table}");

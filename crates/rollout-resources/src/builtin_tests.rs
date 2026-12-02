@@ -249,6 +249,9 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 "conditionalRules.rulesOrder",
             ],
         ),
+        // A thumbnail in another language: uploaded, its alt text written, replaced and removed
+        // live on the sandbox on 2026-12-02.
+        ("localizedThumbnail", vec!["language", "image", "altText"]),
     ];
     let expected: BTreeSet<_> = expected
         .into_iter()
@@ -269,7 +272,7 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 .map(move |(name, _)| format!("{}.{name}", definition.kind))
         })
         .collect();
-    assert_eq!(expected.len(), 55);
+    assert_eq!(expected.len(), 58);
     assert_eq!(actual, expected);
 }
 

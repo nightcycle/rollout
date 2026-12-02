@@ -738,6 +738,22 @@ At 01:49, with a binary built from `58b9070`, an import into a throwaway project
 
 The nightly workflow ran from `main` for the first time at 02:55 (scheduled for 02:47), with the API key and no cookie, since the owner removed that secret. Every step passed. Its report, uploaded as the workflow's artifact `live-check`, was downloaded and searched for the sandbox's IDs, the key and the cookie: none is in it, and the universe reads `<universe>`. The report calls the sandbox healthy, with nothing that disagrees with a definition: passes and products read in full, ten kinds with no items, and fifteen unavailable, each with its reason. Most need the cookie (the legacy experience and place settings, the localization lists, and every kind that takes the source language from a cookie-only read); assets, configs and plugins need rollout's state, which the check does not have; analytics alerts and ad campaigns were refused (403). So no `live-desync` issue was opened. It checked the code on `main` (27 kinds), which has not yet had the homepage and Creator Store kinds merged.
 
+### Thumbnails in another language, on 2026-12-02
+
+With a binary built from `4fbd395`, against the sandbox, one step at a time, each plan read before it was applied. The project was the scratch one with state in the sandbox's data store; the cookie was set, since no key may read the thumbnail list. The test image was a plain 768×432 PNG of two-tone squares.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| 0 | 10:46 | An import into a throwaway project, read only | The list answered for the cookie, grouped by language: the sandbox had no language but its source language, and no thumbnail in another. |
+| 1 | 10:46 | `languages.es`: a create | Spanish added; the plan after it had no changes. |
+| 2 | 10:46 | `localizedThumbnails.probe` with `language: es` and the image: the per-language upload | Created and confirmed: the upload answered with the `mediaAssetId` the list then gave the thumbnail, so the image's doubt is settled. The plan after it had no changes. |
+| 3 | 10:47 | `altText: Probe`: the alt-text call, the ID sent as a number | Written and confirmed; no changes after. |
+| 4 | 10:47 | The image changed: a replacement | A new upload, then the old thumbnail's delete, which took the old item's language from the list; an import after it listed one Spanish thumbnail, labelled `probe` from its alt text. No changes after. |
+| 5 | 10:48 | The label taken out: the per-language delete | Removed; no changes after. |
+| 6 | 10:48 | `languages.es` taken out | Spanish removed; an import after it found no other language and no thumbnail in one, as before step 1. |
+
+So `localizedThumbnail`'s `language`, `image` and `altText` are `verified`, and the image's doubt is gone. Not tried: an empty alt text (the document lists error 19 without saying what an empty one does), two languages at once, and whether two languages can share a thumbnail ID. The source language's thumbnails stay read and import only.
+
 ## Tests
 
 ### Unit tests

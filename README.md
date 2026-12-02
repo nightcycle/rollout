@@ -43,7 +43,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-31 kinds, 242 properties: 163 documented, 24 probed, 55 verified, 18 in doubt.
+31 kinds, 242 properties: 160 documented, 24 probed, 58 verified, 17 in doubt.
 
 #### `experience`
 
@@ -499,9 +499,9 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `language` | string | 🍪 | 🍪 | ✅ (at creation) | documented, in doubt |
-| `image` | file | ✅ | 🍪 | ✅ (at creation) | documented, in doubt |
-| `altText` | string | 🍪 | 🍪 | ✅ | documented, in doubt |
+| `language` | string | 🍪 | 🍪 | ✅ (at creation) | verified, in doubt |
+| `image` | file | ✅ | 🍪 | ✅ (at creation) | verified |
+| `altText` | string | 🍪 | 🍪 | ✅ | verified, in doubt |
 | `moderation` | enum | ❌ | 🍪 | ❌ | documented |
 
 **Write-only.** `secrets.value` is sealed: Roblox never returns the value, so it is never read, compared or imported. It is encrypted with the experience's public key and sent when the item is created, and afterwards only when `--rewrite` names it.
@@ -524,7 +524,6 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 - `creatorStoreProducts.basePrice.quantity.significand`: Roblox's document says each product type supports only a fixed set of prices, lists them for a plugin alone ($0, then $4.99 to $249.99), and refers to a `productType` attribute that its schema does not have.
 - `creatorStoreProducts.basePrice.quantity.exponent`: Roblox's document says the exponent must be -9, but its example of a free product uses an exponent of 0.
 - `localizedThumbnails.language`: Roblox's document lists error 53, Language is not supported for the game, for each call that names a language, and does not say what makes a language supported, or that a thumbnail's ID is unique across languages, which the list needs to tell which language a thumbnail is in.
-- `localizedThumbnails.image`: Roblox's document says the upload answers with a mediaAssetId, which is what the list calls a thumbnail's ID, but not that they are the same ID, and the upload with no language was seen live to answer with an ID the list does not have.
 - `localizedThumbnails.altText`: Roblox's document lists errors 19 (New name is null or whitespaces or new name/description is too long) and 20 (New name or description is moderated) for this call, and does not say what an empty text does or how long the text may be.
 
 <!-- coverage:end -->
@@ -602,9 +601,9 @@ Icon reads and writes use `legacy-game-internationalization/v1/game-icon/...`; t
 | Property | API field | Import | Read | Write | Notes |
 |---|---|---|---|---|---|
 | Icon | `Files` (write), `imageId`, `imageUrl` (read) | 🍪 | 🍪 | ❌ (source language) | ID-only read per language; rendered import defaults to 512×512. Icon listing uses `legacy-universe:manage`, but finding the source language needs the cookie. Roblox refused the source-language upload live on 2026-12-01; no other documented upload sets it. rollout reads and imports it but cannot write it. Other languages were not tried. |
-| Thumbnail images | `Files` (write), `mediaAssetId`, `mediaAssetUrl` (read) | 🍪 | 🍪 | ❌ (source language) | ID-only read per language; rendered import defaults to 768×432. On 2026-12-01 Roblox refused the source-language upload and delete through the per-language calls. The upload with no language was accepted, but its `targetId` differs from the list's `mediaAssetId`. rollout reads and imports source-language images under `thumbnails` but cannot write them. Other languages were not tried. |
-| Thumbnail order | `mediaAssetIds` (write) | 🍪 | 🍪 | ❌ (source language) | Read with the cookie as the order in which the thumbnail list returns the images. Whether this is the display order, or what an order write does with IDs it leaves out, remains untested; rollout sends every ID. Roblox refused the source-language order write live on 2026-12-01. Other languages were not tried. |
-| Thumbnail alt text | `mediaAssetAltText` (localized read), `altText` (write and public media read) | 🍪 | 🍪 | ❌ (source language) | Localized reads need the cookie; writes use `thumbnailId` and language. Roblox refused the source-language write live on 2026-12-01. Other languages were not tried. The document does not say which language the public media list represents; it did not list the uploaded thumbnail a minute later. |
+| Thumbnail images | `Files` (write), `mediaAssetId`, `mediaAssetUrl` (read) | 🍪 | 🍪 | ✅ other languages, ❌ source language | ID-only read per language; rendered import defaults to 768×432. On 2026-12-01 Roblox refused the source-language upload and delete through the per-language calls. The upload with no language was accepted, but its `targetId` differs from the list's `mediaAssetId`. rollout reads and imports source-language images under `thumbnails` but cannot write them. Other languages are `localizedThumbnails`: an upload, a replacement and a delete passed live on 2026-12-02, and the upload answers with the ID the list gives. |
+| Thumbnail order | `mediaAssetIds` (write) | 🍪 | 🍪 | ❌ (source language) | Read with the cookie as the order in which the thumbnail list returns the images. Whether this is the display order, or what an order write does with IDs it leaves out, remains untested; rollout sends every ID. Roblox refused the source-language order write live on 2026-12-01. Not built for other languages: it needs an order made once per language. |
+| Thumbnail alt text | `mediaAssetAltText` (localized read), `altText` (write and public media read) | 🍪 | 🍪 | ✅ other languages, ❌ source language | Localized reads need the cookie; writes use `thumbnailId` and language. Roblox refused the source-language write live on 2026-12-01. For other languages (`localizedThumbnails`) a write passed live on 2026-12-02. The document does not say which language the public media list represents; it did not list the uploaded thumbnail a minute later. |
 | Video thumbnails | `videoHash`, `videoTitle`, `videoId` | ✅ | ✅ | ❌ | Metadata only from `games/v2/games/{id}/media`; no video attachment, update or removal operation. The document does not say how to download the video. Asked for in Mantle #217. |
 | Homepage thumbnails | `files` (write), `assetId` (read) | ✅ | ✅ | ✅ | `thumbnail-personalization-api/v1` (EXPERIMENTAL). ID-only read; upload needs polling. Import uses asset delivery and is untested for these images. Personalization selects up to five thumbnails. |
 

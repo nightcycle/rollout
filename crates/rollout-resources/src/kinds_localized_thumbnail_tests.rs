@@ -231,8 +231,14 @@ fn the_properties_are_the_language_the_image_the_alt_text_and_the_moderation_sta
         .collect();
     assert_eq!(names, ["language", "image", "altText", "moderation"]);
     for (name, property) in &definition.properties {
-        // Nothing here has been run against Roblox.
-        assert_eq!(property.verified, Verified::Documented, "{name}");
+        // The language, the image and the alt text passed live on the sandbox on 2026-12-02; the
+        // moderation state is only reported.
+        let expected = if name == "moderation" {
+            Verified::Documented
+        } else {
+            Verified::Verified
+        };
+        assert_eq!(property.verified, expected, "{name}");
         assert!(!property.omitted_when_unset, "{name}");
         assert_eq!(property.omitted_at, None, "{name}");
         assert!(!property.undocumented, "{name}");
@@ -299,9 +305,8 @@ fn each_write_says_what_the_document_leaves_unclear() {
         language.contains("Language is not supported for the game"),
         "{language}"
     );
-    let image = doubt("image");
-    assert!(image.contains("mediaAssetId"), "{image}");
-    assert!(image.contains("with no language"), "{image}");
+    // Seen live on 2026-12-02: the upload answers with the ID the list gives the thumbnail.
+    assert_eq!(definition.property("image").unwrap().doubt, None);
     let alt = doubt("altText");
     assert!(alt.contains("19") && alt.contains("20"), "{alt}");
     assert!(alt.contains("moderated"), "{alt}");
