@@ -195,8 +195,8 @@ fn state_with(bindings: &[(&str, &str)]) -> State {
     state
 }
 
-/// The place kind as a project would patch it once it has seen that Roblox leaves a place with no
-/// assignment out of the map: the pointer form of `omitted-when-unset`.
+/// The place kind with a patch that says again what the built-in definition says since the live read
+/// of 2026-12-02 (the pointer form of `omitted-when-unset`): a patch to the same effect changes nothing.
 fn place_that_roblox_leaves_out() -> Definition {
     let patch = json!({"properties": {"scoringConfiguration": {
         "omitted-when-unset": "/placeScoringConfigurations/$id"
@@ -206,6 +206,18 @@ fn place_that_roblox_leaves_out() -> Definition {
         .into_iter()
         .find(|d| d.kind == "place")
         .unwrap()
+}
+
+/// The place kind as it was before the live read of 2026-12-02, with no word on a missing member,
+/// for the engine's behaviour with a property that cannot be read as unset.
+fn place_with_no_word_on_a_missing_member() -> Definition {
+    let mut place = definition("place");
+    for (name, property) in &mut place.properties {
+        if name == "scoringConfiguration" {
+            property.omitted_at = None;
+        }
+    }
+    place
 }
 
 // ------------------------------------------------------------------ a place's configuration
@@ -224,13 +236,13 @@ fn start_project(configuration: Value) -> Value {
 }
 
 #[tokio::test]
-async fn a_place_with_no_assignment_is_not_written_until_the_project_says_roblox_leaves_it_out() {
+async fn a_place_with_no_assignment_is_not_written_while_nothing_says_roblox_leaves_it_out() {
     let env = Env::new();
     env.route(Method::Get, ASSIGNMENTS, assignments(&[("7002", "other")]));
     let state = state_with(&[("places.start", "7001")]);
     let found = run_plan(
         &env,
-        &[definition("place")],
+        &[place_with_no_word_on_a_missing_member()],
         start_project(json!("cfg-1")),
         &state,
     )
@@ -262,7 +274,7 @@ async fn a_place_with_no_assignment_is_not_written_until_the_project_says_roblox
     assert!(reads[0].ends_with(ASSIGNMENTS), "{reads:?}");
     let applied = run_apply(
         &env,
-        &[definition("place")],
+        &[place_with_no_word_on_a_missing_member()],
         start_project(json!("cfg-1")),
         state,
     )
@@ -442,8 +454,9 @@ async fn a_null_for_a_place_with_no_assignment_is_no_change() {
 
 #[tokio::test]
 async fn without_the_patch_taking_a_configuration_away_is_written_and_cannot_be_confirmed() {
-    // The built-in definition does not say Roblox leaves the member out, so the read after the delete
-    // is unknown, and the report says the property is unconfirmed, with the reason.
+    // A definition that does not say Roblox leaves the member out (the built-in one did not, before the
+    // live read of 2026-12-02): the read after the delete is unknown, and the report says the property
+    // is unconfirmed, with the reason.
     let env = Env::new();
     env.then(
         ASSIGNMENTS,
@@ -454,7 +467,7 @@ async fn without_the_patch_taking_a_configuration_away_is_written_and_cannot_be_
     let state = state_with(&[("places.start", "7001")]);
     let applied = run_apply(
         &env,
-        &[definition("place")],
+        &[place_with_no_word_on_a_missing_member()],
         start_project(Value::Null),
         state,
     )
@@ -1301,7 +1314,7 @@ async fn an_import_of_a_configuration_with_two_signals_and_two_assigned_places()
 }
 
 #[tokio::test]
-async fn an_import_names_a_place_with_no_assignment_in_what_it_skipped() {
+async fn an_import_writes_no_configuration_for_a_place_with_none_and_skips_nothing() {
     let env = Env::new();
     env.route(
         Method::Get,
@@ -1334,23 +1347,15 @@ async fn an_import_names_a_place_with_no_assignment_in_what_it_skipped() {
     .await
     .unwrap();
     let hub = &result.sections["places"]["start"];
+    // Roblox leaves a place with no configuration out of the map (seen live on 2026-12-02), so the
+    // place has none: nothing is written for it, and nothing is skipped.
     assert!(hub.get("scoringConfiguration").is_none(), "{hub}");
-    let skipped = result
-        .skipped
-        .iter()
-        .find(|s| s.property.as_deref() == Some("scoringConfiguration"))
-        .unwrap_or_else(|| {
-            panic!(
-                "nothing skipped for the configuration: {:?}",
-                result.skipped
-            )
-        });
-    assert_eq!(skipped.address, "places.start");
     assert!(
-        skipped
-            .reason
-            .contains("no member of /placeScoringConfigurations is named 7003"),
-        "{}",
-        skipped.reason
+        result
+            .skipped
+            .iter()
+            .all(|s| s.property.as_deref() != Some("scoringConfiguration")),
+        "{:?}",
+        result.skipped
     );
 }

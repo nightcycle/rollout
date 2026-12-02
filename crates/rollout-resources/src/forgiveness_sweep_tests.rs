@@ -795,6 +795,11 @@ fn pointer_form_says_unset(property: &PropertyDef, reference: &ReadRef, sources:
     let (Some(at), Some(root)) = (&property.omitted_at, sources.get(&reference.source)) else {
         return false;
     };
+    // A `$id` segment is the member named by the item's ID, as the read itself takes it.
+    let at = match sources.item_id() {
+        Some(id) => at.replace("/$id", &format!("/{id}")),
+        None => at.clone(),
+    };
     let Some((parent, field)) = at.rsplit_once('/') else {
         return false;
     };

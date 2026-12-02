@@ -110,10 +110,12 @@ properties:
       - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
         params: { assetId: $id }
         location: /location
-  # A place that uses no configuration may be left out of the map, and reading it as not set needs a project patch (`omitted-when-unset`).
+  # A place that uses no configuration is left out of the map (seen live on 2026-12-02: the map was
+  # empty while no place had one), so a place with no member has none.
   scoringConfiguration:
     type: string
     read: assignments:/placeScoringConfigurations/$id/id
+    omitted-when-unset: /placeScoringConfigurations/$id
     write: assign:/scoringConfigurationId
     unset: unassign
     doubt: "Roblox's document gives the assign call a summary and no list of errors, marks the configuration's ID nullable without saying what null does, and does not say whether it replaces a configuration the place already has; rollout takes a configuration away with the unassign call, and never sends null."

@@ -147,11 +147,14 @@ fn the_property_is_read_from_the_places_own_member_and_taken_away_by_the_unassig
     );
     assert_eq!(property.unset.as_deref(), Some("unassign"));
     assert_eq!(property.write_targets(), ["assign", "unassign"]);
-    // Nothing is known of whether Roblox leaves out a place's member while it has none, and
-    // nothing here has been run against Roblox.
+    // Roblox leaves out the member of a place that has no configuration (seen live on 2026-12-02:
+    // the map was empty while no place had one), so a missing member is no configuration.
     assert_eq!(property.verified, Verified::Documented);
     assert!(!property.omitted_when_unset);
-    assert_eq!(property.omitted_at, None);
+    assert_eq!(
+        property.omitted_at.as_deref(),
+        Some("/placeScoringConfigurations/$id")
+    );
     assert!(!property.read_only && !property.undocumented && !property.recreate);
     assert_eq!(property.default, None);
     let doubt = property.doubt.as_deref().unwrap();
@@ -229,11 +232,11 @@ fn a_response_built_from_the_schema_gives_the_configuration_of_the_place() {
     let (value, warnings) = observed(&definition, &sources("4242", body.clone()));
     assert_eq!(value, Observed::Known(json!("sample")));
     assert!(warnings.is_empty(), "{warnings:?}");
-    // Another place, with no member of its own: unknown, with the reason it is skipped.
+    // Another place, with no member of its own: it has no configuration, and nothing is warned of.
     let other = sources("7", body);
     let (value, warnings) = observed(&definition, &other);
-    assert_eq!(value, Observed::Unknown);
-    assert_eq!(warnings.len(), 1);
+    assert_eq!(value, Observed::Absent);
+    assert!(warnings.is_empty(), "{warnings:?}");
     let reference = &definition.property("scoringConfiguration").unwrap().read[0];
     assert_eq!(
         member_miss(&other, reference).as_deref(),
@@ -259,7 +262,8 @@ fn two_places_with_their_own_configurations_read_their_own() {
 
 #[test]
 fn with_the_pointer_form_a_place_with_no_assignment_has_none() {
-    // What a project says once it has seen that Roblox leaves the member out: a patch file.
+    // What the built-in definition says since the live read of 2026-12-02; a patch file that says it
+    // again changes nothing.
     let patch = json!({"properties": {"scoringConfiguration": {
         "omitted-when-unset": "/placeScoringConfigurations/$id"
     }}});

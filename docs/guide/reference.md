@@ -151,7 +151,7 @@ places:
 | `reservedSlots` | integer |  |  | needs a cookie to read; needs a cookie to write |
 | `allowCopying` | boolean |  |  | needs a cookie to read; needs a cookie to write |
 | `file` | file | `rbxl` |  |  |
-| `scoringConfiguration` | string |  |  | set to `null` it is taken away by `DELETE apis/matchmaking-api/v1/matchmaking/scoring-configuration/place/{placeId}`, and not by the call that sets it; in doubt: Roblox's document gives the assign call a summary and no list of errors, marks the configuration's ID nullable without saying what null does, and does not say whether it replaces a configuration the place already has; rollout takes a configuration away with the unassign call, and never sends null. |
+| `scoringConfiguration` | string |  |  | set to `null` it is taken away by `DELETE apis/matchmaking-api/v1/matchmaking/scoring-configuration/place/{placeId}`, and not by the call that sets it; Roblox leaves it out while unset; in doubt: Roblox's document gives the assign call a summary and no list of errors, marks the configuration's ID nullable without saying what null does, and does not say whether it replaces a configuration the place already has; rollout takes a configuration away with the unassign call, and never sends null. |
 
 ## `passes`
 
