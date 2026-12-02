@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 01:45
+Last updated: 2026-12-02 01:48
 
 ## Progress
 
@@ -51,10 +51,11 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
+| Round 12, the guard on spending: the eleventh reading's findings 1 to 7 (a campaign's schedule and creatives held without `--allow-spending`; a cancel answered 404 kept, not forgotten; a pause sent on its own and first; `money` names checked when a definition loads; import leaving out values a project cannot hold, and writing a queued budget; creative IDs as text) | Claude Sonnet | M8 | 01:48 |
 
 ## Next
 
-1. Round 12: the eleventh reading's findings (`docs/09-verification.md`, "The eleventh reading"), with the advice that still names `rollout state bind <address> <id>` without `--force` for a replacement that was started. It waits for the definitions now being built, which edit some of the same files.
+1. Round 13: the eleventh reading's findings 8 to 11 and its minor points (the advice for a renamed label, import and started creates, an import that stops after moving its files, replacements in a section that waits), with the advice that still names `rollout state bind <address> <id>` without `--force` for a replacement that was started. It waits for round 12, which edits some of the same files. Then one reading of rounds 12 and 13.
 2. The rest of `docs/14`'s order after the three rows now being built: place scoring assignments, thumbnails for other languages, localization table entries. Live checks stay on the sandbox (decision 32).
 3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 4. The draft pull request from `dev` to `main` marked ready once the eleventh reading's findings are fixed.
