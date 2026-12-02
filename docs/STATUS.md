@@ -4,7 +4,7 @@ Last updated: 2026-12-01 18:03
 
 ## Progress
 
-**Overall: about 88%.**
+**Overall: about 89%.**
 
 Each milestone's weight is its share of the estimated work, taken from the token estimate in `docs/12-build-agents.md`. That estimate has not been tested against a finished milestone, so treat the overall figure as rough. Overall is the sum of weight × done.
 
@@ -23,7 +23,7 @@ Each milestone's weight is its share of the estimated work, taken from the token
 
 Work in progress counts as zero until the director has reviewed and committed it.
 
-How the figure has moved, by the time of the commit that changed it: 6% at 00:41, 25% at 01:15, 40% at 01:33, 50% at 02:09, 54% at 02:33, 56% at 03:20, 58% at 03:37, 62% at 04:09, 64% at 04:34, 67% at 05:10, 69% at 05:54, 71% at 06:43, 72% at 06:54, 74% at 07:49, 75% at 08:37, 76% at 09:01, 77% at 09:17, 83% at 14:15 (the first live writes: five hours of review and fixes that added nothing to the figure, then the proof all at once), 84% at 15:36, 85% at 15:53, 86% at 16:26, 88% at 17:29. The pace fell after 02:30 for three reasons. About 8 points wait on the owner's go-ahead to write to the sandbox. M8 is 28 points spread over some 32 resources, most of which need a format extension first, and those extensions pass through one crate. And hardening found by review and by live reads (a missing field read as unset; import stopping at one failed list) moves no milestone.
+How the figure has moved, by the time of the commit that changed it: 6% at 00:41, 25% at 01:15, 40% at 01:33, 50% at 02:09, 54% at 02:33, 56% at 03:20, 58% at 03:37, 62% at 04:09, 64% at 04:34, 67% at 05:10, 69% at 05:54, 71% at 06:43, 72% at 06:54, 74% at 07:49, 75% at 08:37, 76% at 09:01, 77% at 09:17, 83% at 14:15 (the first live writes: five hours of review and fixes that added nothing to the figure, then the proof all at once), 84% at 15:36, 85% at 15:53, 86% at 16:26, 88% at 17:29, 89% at 18:03. The pace fell after 02:30 for three reasons. About 8 points wait on the owner's go-ahead to write to the sandbox. M8 is 28 points spread over some 32 resources, most of which need a format extension first, and those extensions pass through one crate. And hardening found by review and by live reads (a missing field read as unset; import stopping at one failed list) moves no milestone.
 
 ## Done
 
