@@ -36,8 +36,6 @@ mod lease_tests;
 #[cfg(test)]
 mod list_failed_tests;
 #[cfg(test)]
-mod locale_tests;
-#[cfg(test)]
 mod order_tests;
 #[cfg(test)]
 mod people_plugin_tests;

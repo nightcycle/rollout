@@ -128,14 +128,13 @@ fn the_thumbnail_definition_parses_with_every_new_key() {
 fn a_definition_without_the_new_keys_has_none_of_them() {
     // No built-in kind is ordered or replaced: Roblox refuses the writes that thumbnails, the one
     // kind that was, offered for the source language, so the definition is read and import only
-    // (`resources/thumbnail.yml`). The supported languages and locales, the three kinds of
+    // (`resources/thumbnail.yml`). The supported languages, the three kinds of
     // translator and the events a group hosts are the ones that filter their list with `where`.
     for definition in builtin().unwrap() {
         assert!(definition.order.is_none(), "{}", definition.kind);
         assert!(
             definition.list.as_ref().is_none_or(|l| l.filters.is_empty()
                 || definition.kind == "language"
-                || definition.kind == "locale"
                 || definition.kind == "groupEvent"
                 || definition.kind.starts_with("translator")),
             "{}",

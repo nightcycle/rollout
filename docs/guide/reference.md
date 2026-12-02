@@ -599,7 +599,7 @@ assets:
 | `description` | string |  | `""` | Roblox leaves it out while unset |
 | `creator.user` | string |  |  | set at creation only; Roblox leaves it out while unset |
 | `creator.group` | string |  |  | set at creation only; Roblox leaves it out while unset |
-| `creator.experience` | string |  |  | set at creation only; in doubt: Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience. |
+| `creator.experience` | string |  |  | set at creation only; Roblox leaves it out while unset; in doubt: Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience. |
 | `file` | file |  |  | in doubt: Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way. |
 | `state` | enum | `active`, `archived` |  |  |
 | `published` | boolean |  |  | in doubt: Roblox's document describes `published` as whether to publish the version a request creates, and says to set it to true when a Place's content is updated; it does not say that a request which changes no content publishes the current revision, or that false withdraws it. |
@@ -822,26 +822,6 @@ icons:
 |---|---|---|---|---|
 | `image` | file | `png` |  |  |
 | `moderation` | enum | `approved`, `pendingReview`, `unavailable`, `rejected`, `error` |  | read-only |
-
-## `locales`
-
-A locale the experience is offered in, beside its languages.
-
-The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `es_mx`.
-
-`rollout import` can discover items of this kind.
-rollout can create one.
-Removing one from the project calls Roblox to remove it (`PATCH gameinternationalization/v1/supported-languages/games/{gameId}`), then drops it from state.
-rollout does not manage the order of items.
-
-```yaml
-locales:
-  es_mx: {}
-```
-
-| Property | Type | Values | Default | Notes |
-|---|---|---|---|---|
-| `name` | string |  |  | read-only; needs a cookie to read |
 
 ## `groupEvents`
 

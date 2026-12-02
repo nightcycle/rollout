@@ -469,7 +469,7 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 #[test]
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
-    assert!(block.contains("125 documented, 24 probed, 55 verified, 5 in doubt."));
+    assert!(block.contains("124 documented, 24 probed, 55 verified, 5 in doubt."));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
         .lines()

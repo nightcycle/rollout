@@ -98,10 +98,10 @@ fn both_match_the_pinned_spec() {
 }
 
 #[test]
-fn it_is_built_in_after_the_locale_kind() {
+fn it_is_built_in_after_the_icon_kind() {
     let all = builtin().unwrap();
     let at = |kind: &str| all.iter().position(|d| d.kind == kind).unwrap();
-    assert_eq!(at("groupEvent"), at("locale") + 1);
+    assert_eq!(at("groupEvent"), at("icon") + 1);
     assert_eq!(all[at("groupEvent")], group_event());
     assert_eq!(all[at("event")], event());
     assert_eq!(

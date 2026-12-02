@@ -100,8 +100,6 @@ mod kinds_icon_tests;
 #[cfg(test)]
 mod kinds_l10n_tests;
 #[cfg(test)]
-mod kinds_locale_tests;
-#[cfg(test)]
 mod kinds_media_tests;
 #[cfg(test)]
 mod kinds_ops_tests;

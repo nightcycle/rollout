@@ -271,7 +271,10 @@ fn the_three_properties_are_declared_as_the_file_says() {
         let property = d.property(name).unwrap();
         assert_eq!(property.verified, Verified::Documented, "{name}");
         assert!(!property.omitted_when_unset, "{name}");
-        assert!(property.omitted_at.is_none(), "{name}");
+        // Seen live on 2026-12-01: an asset a user made has no `experienceId` in its creator.
+        let omitted =
+            (name == "creator.experience").then_some("/creationContext/creator/experienceId");
+        assert_eq!(property.omitted_at.as_deref(), omitted, "{name}");
         assert!(property.default.is_none(), "{name}");
         assert!(!property.undocumented, "{name}");
         assert!(!property.recreate, "{name}");
@@ -499,17 +502,29 @@ fn a_null_time_is_not_set_and_a_missing_or_mistyped_field_is_unknown_with_a_warn
         assert_eq!(warnings.len(), 1, "{property}");
         assert_eq!(warnings.iter().next().unwrap().pointer, pointer);
     }
+    // Roblox leaves `experienceId` out of a creator that is a user (seen live on 2026-12-01), and
+    // the definition says so: missing from an intact creator, it is not set. Without the creator
+    // object itself, it is unknown, with a warning.
     let mut body = asset_body(creator(Some("42"), None, None));
     body["creationContext"]["creator"]
         .as_object_mut()
         .unwrap()
         .remove("experienceId");
     let (out, warnings) = observed(body);
+    assert_eq!(value_of(&out, "creator.experience"), Observed::Absent);
+    assert!(warnings.is_empty());
+    let mut body = asset_body(creator(Some("42"), None, None));
+    body["creationContext"]
+        .as_object_mut()
+        .unwrap()
+        .remove("creator");
+    let (out, warnings) = observed(body);
     assert_eq!(value_of(&out, "creator.experience"), Observed::Unknown);
-    assert_eq!(warnings.len(), 1);
-    assert_eq!(
-        warnings.iter().next().unwrap().pointer,
-        "/creationContext/creator/experienceId"
+    assert!(
+        warnings
+            .iter()
+            .any(|w| w.pointer.starts_with("/creationContext/creator")),
+        "{warnings:?}"
     );
 
     // A value of the wrong type is unknown as well.
@@ -648,6 +663,10 @@ fn the_contract_flags_a_wrong_pointer_in_any_of_the_three() {
             .find(|(n, _)| n == name)
             .unwrap();
         property.1.read[0].pointer = wrong.to_owned();
+        // Keep the field Roblox leaves out in step with the read, so only the schema objects.
+        if property.1.omitted_at.is_some() {
+            property.1.omitted_at = Some(wrong.to_owned());
+        }
         let problems = validate(&definition, &spec);
         assert_eq!(problems.len(), 1, "{name}: {problems:?}");
         assert!(problems[0].location.contains(name), "{problems:?}");

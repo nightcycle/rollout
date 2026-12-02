@@ -186,11 +186,13 @@ properties:
     read: main:/creationContext/creator/groupId
     write: create:/request/creationContext/creator/groupId
     omitted-when-unset: true
-  # The third kind of creator, and like the other two fixed at creation.
+  # The third kind of creator, and like the other two fixed at creation. Roblox leaves the field
+  # out when the creator is a user or a group (seen live on 2026-12-01: only `userId` was there).
   creator.experience:
     type: string
     read: main:/creationContext/creator/experienceId
     write: create:/request/creationContext/creator/experienceId
+    omitted-when-unset: /creationContext/creator/experienceId
     doubt: "Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience."
   # The spec documents updating content only for Models and Places.
   file:
