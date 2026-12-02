@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 07:00
+Last updated: 2026-12-02 07:01
 
 ## Progress
 
@@ -51,6 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
+| Round 16, the thirteenth reading's six findings: a new campaign paused even when the save of its ID fails; apply never binding an ID another label holds; a resume waiting for a queued budget cut; apply stopping after a save whose outcome is not known; the lock's renewal and release using the save's comparison; `apply --json` and apply's note | Claude Sonnet | M8 | 07:01 |
 
 ## Next
 
