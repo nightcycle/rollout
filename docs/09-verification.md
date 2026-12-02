@@ -691,6 +691,10 @@ At 23:44, with a binary built from `8ab7e04`. The test account has no ad account
 | A plan with no ad sections in the project | No changes, and no request to the ads API: a kind the project does not name is not read. |
 | An import into a throwaway project | Both kinds skipped with the reason: each list answered `403`, by key and by cookie. rollout printed Roblox's generic title, "Forbidden", where Roblox had said "No ad account is associated with this user."; fixed the same evening (`body.rs`), so the reason is now the detail Roblox gave. |
 
+### Homepage thumbnails and personalization, read-only, on 2026-12-02
+
+At 01:49, with a binary built from `58b9070`, an import into a throwaway project with local state (nothing written to Roblox). Both lists answered for the API key, so the key may read them: `homepageThumbnails: none` and `homepagePersonalizations: none`. The sandbox has no homepage thumbnail and no active personalization configuration, and rollout can make neither (no upload, no create), so their writes cannot be tried there, and no field was seen to mark. `creatorStoreProducts` printed `none in state`, as a kind with no list does; a product is not part of the sandbox (decision 32). A plan of the scratch project, which names none of the three, found no changes.
+
 ## Tests
 
 ### Unit tests
