@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 02:48
+Last updated: 2026-12-02 02:49
 
 ## Progress
 
@@ -51,10 +51,11 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
+| Round 13, started creates and import: the eleventh reading's findings 8 to 11 and its minor points (the advice for a renamed label; import not settling a started create; an import that stops after moving its files putting the project back; replacements held in a section that waits; `apply --json` agreeing with the exit code), the advice that names `state bind` without `--force`, and a campaign's budget in a call of its own | Claude Sonnet | M5 | 02:49 |
 
 ## Next
 
-1. Round 13: the eleventh reading's findings 8 to 11 and its minor points (the advice for a renamed label, import and started creates, an import that stops after moving its files, replacements in a section that waits), with the advice that still names `rollout state bind <address> <id>` without `--force` for a replacement that was started. It waits for round 12, which edits some of the same files. Then one reading of rounds 12 and 13.
+1. One reading of rounds 12 and 13, then its findings.
 2. The rest of `docs/14`'s order after the three rows now being built: place scoring assignments, thumbnails for other languages, localization table entries. Live checks stay on the sandbox (decision 32).
 3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 4. The draft pull request from `dev` to `main` marked ready once the eleventh reading's findings are fixed.
