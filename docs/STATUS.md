@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 20:35
+Last updated: 2026-12-01 21:14
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| A ninth reading, of round 9 only, by a reviewer new to the code | Claude Opus | M5 | 20:37 |
+| Round 10, the ninth review's findings: `import` checks under the lock that state has not moved before it writes anything; a late renewal says what was sent; a pending create makes `apply` fail so CI notices. Briefed; starts when the definitions work lands, since both touch the binary's tests | Claude Sonnet | M5 | queued |
 | Four pieces of the coverage table that fit the format today: locale memberships, events hosted by a group, the asset's remaining readable metadata, a few reporting fields | Claude Sonnet | M8 | 20:37 |
 
 ## Next
@@ -86,8 +86,8 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01.
 
 ## Known problems
 
-- **Fit for unattended use in one arrangement, by the eighth review (received by 19:19): state in a data store, and one job at a time.** The CI system must run one rollout job at a time for an environment, with every writer in that one group: the deploy job, `rollout import`, the `state` commands, a person's own apply; the machines' clocks must agree to within a minute. In that arrangement the reviewer found no path that sends an unasked-for or duplicate write or leaves state wrong. Its three findings, and its note that `rollout import` did not take the lock, were fixed in round 9 (20:33). **Not fit for jobs that overlap**: no lease can recall a request Roblox has already been sent. **Local state** only on one machine with a state directory that persists: a fresh CI runner loses it, and the next run would create second copies.
-- **The save of state is not timed inside the store.** Every write to Roblox carries the time by which it may still be sent; a save of state to a data store is checked against the lease before it starts, and may then retry inside the store's own client.
+- **Fit for unattended use in one arrangement, by the eighth and ninth reviews: state in a data store, and one job at a time.** The CI system must run one rollout job at a time for an environment, with every writer in that one group (the deploy job, `rollout import`, the `state` commands, a person's own apply), and the machines' clocks must agree to within a minute. The ninth review (received by 21:13) found the lock and lease protocol sound within those assumptions, and two things that need a person to act before they cause harm: an import overlapping another writer can leave a second label, and a late renewal says nothing was sent about an upload that was. Both, and a pending create that leaves CI green, are in round 10. Until then, check Creator Hub before forgetting a pending upload. A killed job's lock holds the next job off for up to eleven minutes: queue jobs rather than cancel them. **Not fit for jobs that overlap**: no lease can recall a request Roblox has already been sent. **Local state** only on one machine with a state directory that persists.
+- **What the lease cannot bound.** Every write to Roblox, every renewal of the lock and every save of state to a data store carries the lease's end as its limit, on both clocks (round 9). Not bounded, and harmless by the ninth review: the first look at the lock, taking it, the state read before the first write, and the release; each is a read or a conditional write. A request already sent cannot be recalled.
 - **The source language's icon and thumbnails are read and import only.** Roblox refuses the documented calls that would write them (seen live), and the owner decided against undocumented ones. The built-in definitions no longer offer those writes. One thumbnail uploaded during the live run is still on the sandbox; it can be deleted in Creator Hub.
 - **Antigravity cannot run commands in one-shot mode.** `agy -p` denies every shell command, and a `command(cargo)` allow rule passed with `--settings` did not change that. It still writes code and tests, so the director runs them and feeds back failures. Its last three pieces compiled first time; two had one wrong test each, which the director fixed. `--dangerously-skip-permissions` would lift the limit; it has not been used, and needs the project owner's say-so.
 - **Responses with no schema in the spec.** Asset delivery and the three thumbnail endpoints have no response schema, so the contract test cannot check the pointers the definitions use on them. Only a live call can.

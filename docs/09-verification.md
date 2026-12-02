@@ -429,6 +429,18 @@ Its judgement, in its words where quoted:
 
 This is the first reading to judge the engine fit for unattended use in any arrangement. Its three findings and its notes are in round 9.
 
+**The ninth reading** (received by 21:13), of round 9 (`d12fcec`), by another Claude Opus agent new to the code, working the same way (a copy of the commit, the eighth reading's repros adapted and run, each fix removed in turn; 21 such runs). It judged all five of the eighth reading's points fixed, and every fix covered by a test that fails without it, the wall-clock margin included. Of the lock and lease protocol it said it found no remaining defect within its stated assumptions: clocks that agree to within a minute, and no request that outlasts the transport's 60-second limit.
+
+What it found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | `rollout import` takes the lock, but writes `rollout.yml` before it learns that state moved. If it overlaps another job's apply, it leaves a label for an item state binds under another; importing again, as the message advises, leaves that label in the file, and the next plan creates a second copy. Needs a writer outside the CI system's one group. |
+| 2 | When a renewal of the lock lands late, the run says "Nothing was sent" even about an upload that was sent and is still being carried out. A person who believes it and forgets the started create would upload a second asset. At the save of new IDs, the same case produces one self-contradicting message and loses the per-resource report. |
+| 3 | Minor: a create left pending by a lost lock is skipped by every later run, and the job still exits 0, so in CI nobody looks. |
+
+Its judgement: **fit for unattended use with state in a data store and one job at a time**, on conditions: every writer in the one concurrency group; clocks within a minute; until finding 2 is fixed, check Creator Hub before forgetting a pending upload; watch for pending-create skips; and a killed job's lock holds the next job off for up to eleven minutes, so queue jobs rather than cancel them. **Not fit for jobs that overlap**, because of finding 1 and because no client can fence a request Roblox has already been sent. **Local state** only on one machine whose state folder persists. All three findings are in round 10.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
