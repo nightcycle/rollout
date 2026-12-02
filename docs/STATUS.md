@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-01 18:19
+Last updated: 2026-12-01 18:53
 
 ## Progress
 
@@ -15,7 +15,7 @@ Each milestone's weight is its share of the estimated work, taken from the token
 | M2 Spec watcher | 5% | 92% | The diff, the report and pin commands, the hourly workflow, and classification by what rollout uses are committed and pushed. **Its report was run by hand on a real change on 2026-12-01**: Roblox's document changed that morning, and the report classed it rightly (one operation added, thirteen text-only edits, nothing rollout uses affected). Left: the workflow itself running on GitHub, which needs pull request 1 merged and one repository setting changed. |
 | M3 State | 5% | 99% | The format, storage trait, lock logic, two local backends, the data store backend, and every `rollout state` command. **State kept in a data store ran live on 2026-12-01**: more than a hundred saves; applies started at once, of which exactly one won each time; a dead run's lock refused, cleared and taken over; a rollback, undone from the file it keeps. The local store uses an operating-system lock and writes its lock record whole. Left: making the data store the default. |
 | M4 Read-only resources | 15% | 100% | Definitions, reader, `plan` and `import`, in the engine and the binary. Live on the sandbox: import, then a plan with no changes. |
-| M5 Writes for the core resources | 15% | 95% | **Proven live on 2026-12-01**, through the real binary against the sandbox: experience settings through the key and the cookie, place settings, a place published, and a pass, a product and a badge each created, changed and removed. 55 properties are marked `verified`. Seven reviews; the seventh's five findings are in round 8. Left: round 8, and an eighth reading. |
+| M5 Writes for the core resources | 15% | 96% | **Proven live on 2026-12-01**, through the real binary against the sandbox: experience settings through the key and the cookie, place settings, a place published, and a pass, a product and a badge each created, changed and removed. 55 properties are marked `verified`. Seven reviews, and eight rounds of fixes. Left: the eighth reading's verdict, in progress. |
 | M6 Cookie auth and legacy settings | 8% | 94% | Cookie auth, the cookie-only settings, `auth: key-only`, skips with a reason, `rollout doctor`. **The cookie-only writes ran live**: genre, an avatar setting and reserved slots, with the CSRF handshake. A read the key is refused for is now retried with the cookie, and says so; seen live. Left: where the cookie comes from (open question 4), and one setting the test account may not change. |
 | M7 Patching in projects | 5% | 100% | Overlays for the spec and for definitions, eight built-in ones, `rollout patch check` and `rollout patch new`, the worked example in the user guide, and the plan labelling anything that rests on a field or operation Roblox does not document. Pass-through `extra` fields are dropped by decision and rejected with a pointer to patches. |
 | M8 The rest of the coverage table | 28% | 74% | Nineteen kinds beyond the core five are built in. **Live on 2026-12-01**: notification strings, events, assets, configs, supported languages, translations, translators, secrets, plugins, and matchmaking attributes, server attributes and scoring configurations passed a round trip. All 21 steps of `docs/15` have been run. Roblox refuses the source language's icon and thumbnails, as its document says; the owner decided against the undocumented calls that could do it, so those are read and import only. A dashboard needs a real document. Not run: translator groups and roles, analytics alerts and log rules (the sandbox is not enrolled). Left besides: the Creator Store listing, and the runtime-data rows the owner has not decided on. |
@@ -47,19 +47,20 @@ The live results are in `docs/09-verification.md`.
 
 ## In progress
 
-**The first live writes ran on 2026-12-01, with the owner's go-ahead**, and each step that failed was run again as its fix landed. Every step, and everything the live API contradicted, is in `docs/09-verification.md`, from "First live writes on 2026-12-01" onward. Round 7 was committed at 17:27 (`b32a5c5`); the seventh review of it came back at 17:47.
+**The first live writes ran on 2026-12-01, with the owner's go-ahead**, all 21 steps, and each step that failed was run again as its fix landed. Every step, and everything the live API contradicted, is in `docs/09-verification.md`, from "First live writes on 2026-12-01" onward. Round 8 was committed at 18:32 (`0b449a4`) and a pager fix at 18:51 (`69e5f8f`); CI passes on all three systems.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 8: the seventh review's five findings (recovery commands tied to the version they showed; the look at the lock moved into the engine, and nothing dispatched that could outlive the lease; a list that could not be read whole is an error, and ends only where that can be proved; a restore file checked strictly; carried values labelled by where they come from), and two tests the reviewer showed to be too weak. Each test must be seen to fail first | Claude Sonnet | M5 | 17:49 |
+| An eighth reading of the write engine, at `0b449a4`, by a reviewer that has not seen the code before | Claude Opus | M5 | 18:33 |
+| State in a data store by default: no `state` key means the data store, the warning goes, `rollout init` writes the key, and a project that already has local state is stopped with instructions, not switched | Claude Sonnet | M3 | 18:33 |
 
 ## Next
 
-1. Round 8, then an eighth reading. **Codex reached its usage limit at 18:17 and is out until 2026-12-04 20:52**, and the owner wants no extra spend, so the eighth reading is by a Claude reviewer that has not seen the director's conclusions, working from the earlier reviews' reports and repro programs.
-2. Keep pull request 1's checks green as round 8 lands. They passed on Linux, macOS and Windows for `6b6883d` at 18:02: format, lint, every test, the contract check and the two generated-file checks.
-3. Make the data store the default for state, and drop its warning.
-4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
-5. The Creator Store listing of an asset, and the owner's decision on runtime data.
+1. Act on the eighth review.
+2. The definitions `docs/14` ranks next, none of which needs an undocumented call: `Locale` memberships, the asset quota report, updates to an existing homepage personalization, the remaining asset metadata, the Creator Store listing.
+3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
+4. The owner's decision on runtime data (data store entries, memory stores, bans, ad campaigns).
+5. Bring Codex back for a reading when it is available again (2026-12-04).
 
 ## Waiting on the project owner
 
@@ -67,11 +68,12 @@ The live results are in `docs/09-verification.md`.
 |---|---|---|
 | The ID of a plugin the test account owns | Step 21 | the same |
 | Merge pull request 1, `dev` into `main`, when the owner is content. Its checks pass on Linux, macOS and Windows | The hourly watcher and the nightly check run only from the default branch. The owner has done the rest (18:12): Actions may open pull requests, and the nightly check's repository secrets are set | https://github.com/nightcycle/rollout/pull/1 |
-| Keep or remove the `ROBLOSECURITY` repository secret | Nothing. Roblox ties a cookie to the region it was made in and may end the session when it is used from elsewhere, such as a hosted runner. The nightly check now runs without the cookie too, checking what the API key can read | `.github/workflows/live.yml` |
 | How far should rollout manage data that changes while a game runs: data store entries, memory stores, bans, ad campaigns? | Those rows of M8. The survey's advice: explicit commands for seeding and one-off actions, not reconciliation on every apply. | open question 6, and the survey's "Suggested order" |
 | Does an identity-only read count as seamless? | Nothing now. Built to the recommendation: icons upload in `apply`; a place file is published only with `--publish`. Both ran live. | `docs/11-decisions.md`, open question 1 |
 | What happens to a removed pass, product or badge? | Nothing now. Built to the recommendation, and run live: a pass or product is taken off sale, a badge is disabled, and each is dropped from state. | open question 5 |
 | Where does the cookie come from? | M6 | open question 4 |
+
+The owner removed the `ROBLOSECURITY` repository secret on 2026-12-01 (18:41), after being told that Roblox ties a cookie to a region: the nightly check will read what the API key can.
 
 Answered on 2026-12-01: the director may write to the sandbox ("yes, write to the sandbox"); a cryptography dependency may be added; a second account was named for the translator step, which then passed; **rollout stays away from anything undocumented** ("that will likely change / break without warning"), so the calls Mantle used for the source language's icon and thumbnails will not be tried, and those stay read and import only; and a pull request from `dev` to `main` was opened at 17:07, with `dev` pushed as far as `37d1214`. The `universe.localization:read` scope needs no answer: Roblox's own catalog of scopes has no such scope, so no key can have it, and rollout reads those with the cookie.
 
@@ -88,7 +90,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01.
 
 ## Known problems
 
-- **Still not fit for general unattended use, by the seventh review (17:47).** It judged most of round 7's fixes sound and left five findings; `docs/09-verification.md` lists them. With state in a data store and the CI system running one job at a time, what remains is narrow: a list cut short by a damaged page cursor is taken as complete, and the plan mislabels where some carried values come from. With jobs that overlap, also: a recovery command can replace a state it never showed, and a request already sent cannot be recalled when a lease expires. All five are in round 8. Until then: one job at a time, by the CI system's own concurrency control, and read each plan.
+- **Unattended use waits for the eighth review.** The seventh (17:47) judged the engine still not fit for it and left five findings; all five were fixed in round 8 (18:32). A live check then showed round 8's rule for ending a list to be wrong for a list that goes round, as Roblox's list of secrets does, and that was fixed at 18:51. The eighth reading, by a Claude reviewer, is checking round 8. One limit stays whatever it finds, and the guide says so: the lock cannot recall a request Roblox has already been sent, so a CI system should run one job at a time for an environment.
 - **The save of state is not timed inside the store.** Every write to Roblox carries the time by which it may still be sent; a save of state to a data store is checked against the lease before it starts, and may then retry inside the store's own client.
 - **The source language's icon and thumbnails are read and import only.** Roblox refuses the documented calls that would write them (seen live), and the owner decided against undocumented ones. The built-in definitions no longer offer those writes. One thumbnail uploaded during the live run is still on the sandbox; it can be deleted in Creator Hub.
 - **Antigravity cannot run commands in one-shot mode.** `agy -p` denies every shell command, and a `command(cargo)` allow rule passed with `--settings` did not change that. It still writes code and tests, so the director runs them and feeds back failures. Its last three pieces compiled first time; two had one wrong test each, which the director fixed. `--dangerously-skip-permissions` would lift the limit; it has not been used, and needs the project owner's say-so.
@@ -123,6 +125,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-01 18:53 | Claude (director) | Round 8, and a pager fix the live check forced. The eighth reading started, by a Claude reviewer. | **Do not write a rule from half an observation.** The director followed the list of secrets by hand while it was empty, assumed what it did with one secret, and briefed a rule and a test from the assumption; the worker said it had not verified the third page, and the live run failed. When a rule rests on what Roblox does, follow the real thing in every state the rule covers, and put the sequence seen into the test. A row of a list is not identified by its ID alone (translators: a user and a group can share one). With a worker's edits in the tree, check a change on a clean export with only that change applied, and commit only its files. |
 | 2026-12-01 18:19 | Claude (director) | The watcher's report run by hand on a real change to Roblox's document. The nightly check made safe for a public repository. The survey in `docs/14` brought up to date. | `docs/14`'s "Suggested order" is the list of definitions to build next, and none needs an undocumented call. It still names `list.page.last: empty` in two places, which round 8 replaces: correct them when round 8 lands. Anything a workflow uploads or posts is public here, and secret masking covers logs only: scrub it. Codex's `-o` report file is empty when a run ends on an error; its last message is in the log after the last line that is just `codex`. |
 | 2026-12-01 18:03 | Claude (director) | Step 21, a plugin: all 21 live steps run. CI green on Linux, macOS and Windows. The seventh review recorded, and round 8 started. | **`.gitattributes` makes every checkout LF.** Git on Windows otherwise hands tests CRLF definitions, and a test that edits a built-in definition's text by matching `
 ` fails there and nowhere else. `git archive` follows the same rule, so an export made before that commit had CRLF. The sandbox's place was published by someone else during the day (version 5 to 7): the test project no longer manages its file. Never pass `--publish` there without asking. |

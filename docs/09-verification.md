@@ -563,6 +563,20 @@ The hourly watcher cannot run until its workflow is on the default branch. At 18
 
 So for this change the watcher would open one issue and one pull request moving the pin. It has still not run on GitHub. Two settings of the repository, read at the same time, will matter when it does: the repository does not let Actions create pull requests (`can_approve_pull_request_reviews` is false), so the pin pull request would fail while the issue is opened; and no repository secrets are set, so the nightly live check will skip itself.
 
+### After round 8, on 2026-12-01
+
+Between 18:34 and 18:52, with binaries built from `0b449a4` (round 8) and then `69e5f8f` (the pager fix that followed).
+
+| What was run | Result |
+|---|---|
+| A plan with no secrets on the sandbox | **Passed** with round 8: every page of the list is empty and carries the same cursor, and the list ends there. |
+| A secret created and read back | **Failed with round 8**, with the error of the first live run: `the page cursor ... came back twice`. The list goes round, which the director had not looked for; "The seventh reading" above has the sequence. **Passed with the fix**: the plan is clean with one secret, its domain was changed and confirmed, it was removed, and an import finds none. |
+| `rollout apply` while another run holds the lock (a lock written by hand, good for ten minutes) | **Passed.** Refused before Roblox was read: `another apply is running on sandbox (owner ..., until ...). Wait for it to finish and run again.`, exit 1, and no line about changes having been made. |
+| `rollout plan` under the same lock | **Passed.** It warns once, `another apply is running on sandbox; this plan may be out of date before it is read`, and prints its plan. |
+| `rollout state unlock --force`, then the apply | **Passed.** |
+
+CI passed on Linux, macOS and Windows for round 8 (`0b449a4`) at 18:46.
+
 ## Tests
 
 ### Unit tests
