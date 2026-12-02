@@ -527,6 +527,20 @@ Its judgement: **`plan` and `apply` fit** on the fourteenth reading's conditions
 Round 18, committed at 16:22 after the gate (3,356 tests), fixed all six, and a seventh, minor one: a `$property` in an `even-if-unsaved` call after a create was read from Roblox's list instead of taken from the project. Each fix has a test that was seen to fail before it, except tests of code the fix added, which could not be built before it. A custom signal is now its configuration and its name together (its ID is the two joined by `/`, and `name` is a property whose change is a replacement); `customSignalWeights` is compared by the entries the project sets (`merge: true`); a list whose response lacks its items no longer makes a named item a create, but a skip that says it could not tell. No reviewer had read round 18 when it was committed. Its custom signals were run live at 16:26 ("Custom signals by configuration and name", below).
 
 
+**The sixteenth reading** (received by 16:53 on 2026-12-02), of round 18 (`c3323f6`) alone, by a ninth Claude Opus agent new to the code. Five counterfactuals each failed the round's own tests; it found no path by which an update or a removal reaches a signal its binding was not made for, no regression in an older kind, and that each fix closes the scenario it was written for. It found, each reproduced against a simulated Roblox:
+
+| # | Finding |
+|---|---|
+| 1 | `customSignalWeights` writes only the entries that differ, which is right only if Roblox merges a map that names some of its signals; only an empty map had been seen merged, and a Roblox that replaced the set would have a weight flip on every run, each write reported confirmed. |
+| 2 | A custom signal's create is sent for a configuration and name that already exist (a label bound to nothing for a listed signal, two labels with one configuration and name, a rename onto another label's name), though its ID is known before the call; what Roblox does then had not been seen. |
+| 3a | Misleading: a bound signal whose configuration is listed without its map of signals reads as gone, with no word that the list was incomplete. |
+| 3b | The guide said naming another configuration is always a skip; changed together with `name`, it is part of the replacement. |
+| 3c | The check that a create's ID is made of the pieces the list's ID is made of runs only in the contract check, so a project patch can break it and load. |
+
+And an open risk: ad creatives were never listed live, and if Roblox leaves an empty list's field out, an experience's first creative would be skipped on every run.
+
+Its judgement: **still fit**, `plan` and `apply` unattended and `import` by a person, with state in a data store and one job at a time, on the fourteenth reading's conditions, and two about custom signals while findings 1 and 2 stand. **Both were settled live the same hour** ("Custom signals by configuration and name", the probes): Roblox merged `{"a": 5}` into a configuration with signals `a` and `b` and left `b`'s weight as it was, so the write is right; and Roblox refused a create under a name the configuration already had (`HTTP 400: Key already exists in map`) and changed nothing, so a duplicate create fails with the advice to bind, and overwrites nothing. 3b is corrected in the guide. Finding 2's earlier refusal at plan time, 3a and 3c, and the order of removals, are for round 19.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
@@ -816,6 +830,15 @@ With a binary built from `c3323f6` (round 18), against the sandbox, one step at 
 | L7 | 16:31 | R's `skill` bound again with `rollout state bind`, and every matchmaking item taken out: five removals | **Removed in the order of the kinds, parents first**: the player attribute's delete was refused (`HTTP 412: Component still referenced`), since the signals still used it; the two configurations were deleted, and Roblox deleted their signals with them; the signals' own removals then found them gone and were forgotten, each with a warning. The apply exited 1. A second apply removed the attribute; no changes after, and nothing of the run was left on Roblox. |
 
 So a custom signal is matched by its configuration and its name together, and `customSignal.name` is `verified` (69 properties in all); the weights are compared and written as a merge, as round 18 says. Not tried: an entry in `customSignalWeights` for a signal that does not exist yet. Found: **removals are not ordered children first**, so removing a configuration with its signals, or an attribute and the signals that use it, in one apply leaves work for a second.
+
+The sixteenth reading then asked two questions of Roblox, answered on the sandbox the same hour with the same binary, a fresh player attribute and one fresh configuration (`probe`):
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| P1–P3 | 16:54 | Two signals, `a` and `b`, in one configuration; then `customSignalWeights: {a: 1, b: 2}` | Made, and both weights set by one update and confirmed. |
+| P4 | 16:55 | `{a: 5, b: 2}`: the plan showed `{"a":1} → {"a":5}`, and the update sent `a`'s entry alone | **`a` read 5 and `b` still 2**: Roblox merges a map that names some of its signals, so writing the entries that differ is right. No changes after. |
+| P5 | 16:56 | `sigA` unbound with `rollout state unbind`, then named again with another description: a create for the name `a`, which the configuration already had | **Refused: `HTTP 400: Key already exists in map (Parameter 'key')`**, and the signal was as before (description and weight). Apply reported the failure with `rollout state bind customSignals.sigA <configuration ID>/a`, and nothing was left pending. |
+| P6–P7 | 16:56 | The signals taken out, then the configuration and the attribute | Removed in two applies, children first by hand; no changes after, and nothing of the probe left on Roblox. |
 
 ## Tests
 

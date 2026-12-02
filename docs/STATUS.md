@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 16:52
+Last updated: 2026-12-02 16:58
 
 ## Progress
 
@@ -52,11 +52,10 @@ The live results are in `docs/09-verification.md`.
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
 | The first release, 0.1.0, shaped for Rokit (the owner's go-ahead at 15:46): the release workflow's Intel macOS runner, the guide's install steps, the README and release notes; then pull request 7 from `dev` to `main`, the tag, and the draft release for the owner to publish | Claude (director) | M9 | 15:46 |
-| The sixteenth reading, of round 18 (`c3323f6`) | Claude Opus | M8 | 16:25 |
 
 ## Next
 
-1. Removals ordered children first, so that one apply can remove a scoring configuration with its signals, or a player attribute and the signals that use it (seen live at 16:31), with what the sixteenth reading finds.
+1. Round 19: removals ordered children first, so that one apply can remove a scoring configuration with its signals, or a player attribute and the signals that use it (seen live at 16:31); and the sixteenth reading's finding 2 (a custom signal's create refused at plan time when its ID is bound to another label, and said plainly when Roblox lists it unmanaged), 3a and 3c.
 2. The first release: pull request 7 from `dev` to `main` for the owner to merge, then the tag `v0.1.0`, the release workflow's first run, and the draft release for the owner to publish as an ordinary release (Rokit does not see drafts or prereleases).
 3. The rest of `docs/14`'s order after matchmaking, each of which needs the definition format extended first: localization table entries, homepage-thumbnail uploads, asset history, config revisions, experiments. Live checks stay on the sandbox (decision 32).
 4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
@@ -64,7 +63,7 @@ The live results are in `docs/09-verification.md`.
 
 ## Waiting on the project owner
 
-Pull request 7 (`dev` to `main`), once it is marked ready: merging it is the owner's. Then pull request 6 (the pin moved to creator-docs `92a1139`): its CI failed on tests that pinned the old snapshot, not on anything the update changes; with pull request 7 on `main`, update its branch from `main` and let CI run again before merging it.
+Pull request 7 (`dev` to `main`): ready for the owner to merge, with the release notes (`CHANGELOG.md`) and the README's install section in it; once it is merged, the director pushes the tag `v0.1.0`, and the owner publishes the draft release the workflow makes. Then pull request 6 (the pin moved to creator-docs `92a1139`): its CI failed on tests that pinned the old snapshot, not on anything the update changes; with pull request 7 on `main`, update its branch from `main` and let CI run again before merging it.
 
 Answered on 2026-12-02: the owner merged pull request 1 at 00:06; live checks stay on the sandbox for now, so an ad account, a group and a Creator Store listing are not asked for ("just sandbox for now, we can do more testing in the future if we want", decision 32); and data that changes while a game runs is not built, since configs cover what a running game reads ("no need to do datastores / messaging service", decision 33, open question 8).
 
@@ -121,6 +120,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-02 16:58 | Claude (director) | The sixteenth reading recorded (`docs/09`): round 18 fit; still fit on the fourteenth reading's conditions; its two conditions about custom signals settled live within the hour (Roblox merges a partial weights map; it refuses a create under a name the configuration has, `HTTP 400: Key already exists in map`, and changes nothing). The weights' doubt and the guide say so; the guide's line on moving a signal corrected (3b). | Round 19's scope is under Next. Ad creatives were never listed live: if Roblox leaves an empty list's `creatives` out, a first creative would be skipped every run (no ad account to check, decision 32). |
 | 2026-12-02 16:52 | Claude (director) | Tests that hold for any pinned spec, by a Claude Sonnet worker in the worktree `spec-tests`: the commit in `--version` is read from `spec/pin.json`, and the counts of operations and of each kind of auth are counted from the document, not written as figures. With pull request 6's document, before the change, three tests failed (the version's commit, the auth filters' counts, the embedded counts); after it, the whole suite passes with either document (3,282 tests on the worktree's base), and so do the contract, coverage and reference checks, so nothing rollout uses changed. | Tests that pin facts of one family of operations rollout relies on (the localization overlay's scope, no DELETE under Creator Store products, and the like) were left: a pin move that changes them should fail. Docs that quote the first reading's figures (`docs/03` lines 10-16, `docs/10`, `docs/11` rows at lines 57 and 173, the README's 958 and its commit `47ec857d6a`, `docs/README.md`) will drift with each pin move. A build cache shared by two copies of the repository (same crate paths relative to their roots) can take one copy's files for the other's, `include_str!` of the spec included: run `cargo clean -p` on the workspace's crates first, or give each copy its own target directory. |
 | 2026-12-02 16:34 | Claude (director) | Round 18 run live on the sandbox (`docs/09`, "Custom signals by configuration and name"): two configurations each with a signal named `skill`, each updated and removed on its own; the fifteenth reading's first finding seen fixed live; the weights written and confirmed as a merge; a rename as a replacement. `customSignal.name` marked `verified` (69). The sixteenth reading started at 16:25, on `c3323f6`, building in `target/w-c`. Draft pull request 7 opened from `dev` to `main` for the release. | Removals are not ordered children first (Known problems): the cleanup needed a second apply. Pull request 7 stays a draft until the release notes and the README's install section are in. |
 | 2026-12-02 16:22 | Claude (director) | Round 18 committed after the gate (3,356 tests), by a Claude Sonnet worker: the fifteenth reading's six findings and a seventh, minor one. A custom signal's ID is its configuration's ID and its name joined by `/` (a list `id` written as pieces, `keep` of `$key`, a create's `id` made of `$property` values); its label is the project's own and `name` is a property, changed by a replacement. `merge: true` compares a map Roblox merges into by the entries the project sets, and is on `customSignalWeights`. A list whose response lacks its items makes a named item's create a skip. Taking a value away sends no companions; a money property in a create's parameters holds the create; the contract check matches an update target exactly. | Not run live, not read by a reviewer. A project that bound custom signals before this commit must bind them again: `rollout state unbind customSignals.<label>`, then `rollout state bind customSignals.<label> <configuration ID>/<name>`, or `rollout import`. A kind named by the project whose list leaves out an empty items field would now skip its create; none is known. |
