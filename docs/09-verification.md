@@ -939,6 +939,22 @@ With a binary built from `1b42531`, against the sandbox, reads only: a throwaway
 
 The throwaway project, its local state and its downloads were deleted afterwards.
 
+### Localization table entries, on 2026-12-03
+
+With a binary built from `fab4e62` (round 23), against the sandbox, one step at a time, each plan read before it was applied; state was local, in a throwaway project. Making a table on the test account was first refused by the session's permission check, then asked for by the owner ("create a test table").
+
+| Step | When | What was run | What it showed |
+|---|---|---|---|
+| T1 | 17:21 | `POST localization-table/tables`, by hand, to make a table | **`HTTP 503: Feature is disabled`**: Roblox does not let this call make a table. |
+| T2 | 17:22 | `POST .../autolocalization/games/{gameId}/autolocalizationtable`, by hand, with the API key | Answered the sandbox's automatic table: its ID, its asset ID and settings (automatic localization off). A read of the table by ID then gave its name and owner. This call is the one way found to learn an experience's table, and it makes the table when there is none. |
+| E1 | 17:23 | An entry `Hello` (context `Greeting`, source `Hello`) with `es: Hola`: the create | **The entry was made but its translation refused** (`LocalizationTargetNotSupported`: Spanish was not a language of the sandbox). rollout reported the whole create as failed and kept a started create; the list showed the entry with no translations, and `entryFormat` as `null` in its identifier. Bound by hand with `rollout state bind`, as the message said. |
+| E2 | 17:24 | Spanish added (`languages.es`), then the entry's update with `es: Hola` | Both made and confirmed; no changes after. |
+| E3 | 17:24 | `example: A greeting` and `es: Buenas` | One update, both confirmed; no changes after. |
+| E4 | 17:24 | `es: null`, taking the translation away: rollout sends `{"locale":"es","delete":true}` | **Refused: `HTTP 500: An unknown error occurred`**, and the translation stayed. By hand, the same deletion with the translation's text (`{"locale":"es","translationText":"Buenas","delete":true}`) took it away, and the answer listed no failure and no modification. So **a translation's deletion needs its text.** |
+| E5 | 17:27 | The entry taken out of the project | One read of the table, then the deletion; removed, and the table was empty after. Spanish removed after it; no changes after. |
+
+So a localization entry is made, read back, changed (its example and a translation) and removed through rollout, and the sandbox's automatic table can be found with a documented call. Not working yet: taking a translation away (the deletion needs the translation's text), and a create whose translation is refused (the entry is made, and rollout should bind it and report the translation). Both, and marking what passed as `verified`, are for the round after round 24. The automatic table stays on the sandbox, empty.
+
 ## Tests
 
 ### Unit tests

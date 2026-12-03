@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 16:52
+Last updated: 2026-12-03 17:27
 
 ## Progress
 
@@ -60,7 +60,7 @@ The live results are in `docs/09-verification.md`.
 
 ## Waiting on the project owner
 
-**A localization table for the live run of localization entries.** No documented call reads which table an experience uses, so the run needs a table: either the owner gives the ID of the sandbox's table (Creator Hub, the experience's localization page), or allows the director to make one on the test account (`POST localization-table/tables`, cookie) and give it to the sandbox (`PATCH .../gametables/{gameId}`, cookie only). Making it was refused by the session's permission check at 15:3x as an action on the account; it waits for the owner's word.
+Nothing.
 
 Answered on 2026-12-02: the owner merged pull request 1 at 00:06; live checks stay on the sandbox for now, so an ad account, a group and a Creator Store listing are not asked for ("just sandbox for now, we can do more testing in the future if we want", decision 32); and data that changes while a game runs is not built, since configs cover what a running game reads ("no need to do datastores / messaging service", decision 33, open question 8).
 
@@ -119,6 +119,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 17:27 | Claude (director) | Localization entries run live on the sandbox (`docs/09`, "Localization table entries"), on the owner's "create a test table": a standalone table cannot be made (`503 Feature is disabled`); the sandbox's automatic table was found with `POST .../autolocalizationtable`; an entry made, changed and removed. Two faults found: a translation's deletion needs its text (without it `HTTP 500`), and a create whose translation is refused makes the entry but is reported failed. | After round 24: fix both, mark what passed `verified` in `resources/localization-entry.yml`, and say in the guide how to find the experience's table. |
 | 2026-12-03 16:52 | Claude (director) | The twenty-first reading recorded (`docs/09`): round 23's fixes hold; six findings, one a regression in custom signals' second-environment import. Round 24 started. | The live run still waits for a table. |
 | 2026-12-03 16:29 | Claude (director) | Round 23 committed after the gate (3,752 tests), by a Claude Sonnet worker: the twentieth reading's seven findings (`docs/09`). New general property type `uuid`. The twenty-first reading started. | Import still fails the whole kind when one table cannot be read (the plan judges each table). The live run still waits for a table. |
 | 2026-12-03 15:55 | Claude (director) | The twentieth reading recorded (`docs/09`): no regression in older kinds; seven findings in localization table entries, two of them deletions nobody asked for. Round 23 started. The session restarted at about 15:36 and stopped the reading once; it was resumed. | The live run still waits for a table (Waiting on the project owner). |
