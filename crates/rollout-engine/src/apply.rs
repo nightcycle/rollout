@@ -1503,11 +1503,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             } else {
                 out.push(self.resource(rp).await?);
             }
-            // A kind's order is written once everything else of the kind is done.
-            let last = planned
+            // A kind's order is written once everything else of the kind is done, its removals
+            // included. They are not next to its other resources: every removal comes after every
+            // other change, so the kind's last resource is the one with none of its kind after it.
+            let last = !planned
                 .resources
-                .get(index + 1)
-                .is_none_or(|next| next.kind != rp.kind);
+                .iter()
+                .skip(index + 1)
+                .any(|next| next.kind == rp.kind);
             if last {
                 self.write_orders(planned, Some(&rp.kind), &mut written, &mut orders)
                     .await;

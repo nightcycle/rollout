@@ -227,6 +227,8 @@ Plan: 1 to update.
 | `- passes.x (remove)` | The label is in state but no longer in your file. What removal does depends on the kind; see [The project file](project-file.md#removing-a-resource). |
 | `? price: skipped (reason)` | rollout could not read the live value, so it did not compare it. Nothing will be written for that property, unless the item is replaced: a replacement is a new item, and gets everything your file sets. |
 
+The plan lists the changes in the order `rollout apply` makes them: every create, update and replacement first, and then every removal, the last section first (see [Removing a resource](project-file.md#removing-a-resource)).
+
 A new file shows a note, such as `icon: passes/ship.png  (not uploaded by rollout yet)`. The other notes are `the local file changed` and `changed on Roblox since the last apply`.
 
 A property is skipped when:

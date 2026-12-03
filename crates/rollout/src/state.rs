@@ -15,7 +15,9 @@ use rollout_state::{
 };
 use serde_json::{Value, json};
 
-use crate::context::{load_project, open_state, state_client, stop_if_left_behind_in};
+use crate::context::{
+    load_project, open_state, resolve_fragments_lazily, state_client, stop_if_left_behind_in,
+};
 use crate::import::rfc3339_utc;
 
 #[derive(Debug, Args)]
@@ -47,6 +49,16 @@ enum StateCommand {
 }
 
 impl StateCommand {
+    /// Whether the command takes a label of the project as an argument. Those read the project with
+    /// its fragments in, as `plan` does, since a label that a fragment holds is a label of the
+    /// project (`state bind` says whether it still is). The others need only the environments and
+    /// where state is kept, which `rollout.yml` itself says, so they read the project without
+    /// resolving its includes: a project whose fragments do not resolve can still be unlocked, looked
+    /// at and rolled back.
+    fn names_a_label(&self) -> bool {
+        matches!(self, Self::Mv(_) | Self::Bind(_) | Self::Unbind(_))
+    }
+
     fn target(&self) -> &TargetArgs {
         match self {
             Self::Show(args) => &args.target,
@@ -203,6 +215,15 @@ async fn run_command<T: Transport, C: Clock>(
     let environment = select_environment(&project, Some(&target.env), None)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("unknown environment `{}`", target.env))?;
+    // The project as the commands read it, with its fragments in: a label that a fragment holds is
+    // a label of the project (`state bind` says whether it still is). Only the commands that name a
+    // label read it so; the others need the environments and where state is kept, which are
+    // `rollout.yml`'s own, and do not stop on fragments that do not resolve.
+    let resolved = if args.command.names_a_label() {
+        Some(resolve_fragments_lazily(&target.project, &project, lookup)?.project)
+    } else {
+        None
+    };
     if let StateCommand::Pull(copy) = &args.command
         && (copy.from.is_some() || copy.yes)
     {
@@ -262,8 +283,10 @@ async fn run_command<T: Transport, C: Clock>(
     };
     // Whether the label a bind is for is in `rollout.yml` still: a refusal that says to clear the
     // record of a create that was started has to say, when it is, to take the label out first.
-    let in_project = match &args.command {
-        StateCommand::Bind(bind) => address_in_project(&project, environment, &bind.address),
+    let in_project = match (&args.command, &resolved) {
+        (StateCommand::Bind(bind), Some(resolved)) => {
+            address_in_project(resolved, environment, &bind.address)
+        }
         _ => false,
     };
     let result = match args.command {

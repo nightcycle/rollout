@@ -1,5 +1,33 @@
 # Changelog
 
+## 0.2.0 (2026-12-03)
+
+Update with `rokit update nightcycle/rollout` (or `rokit add nightcycle/rollout` in a new project).
+
+### Added
+
+- **Project fragments.** A project can be split into files, as Rojo's project and model files are, so that a place's settings sit next to its map:
+
+  ```yaml
+  # rollout.yml
+  places:
+    start:
+      $include: "maps/${MAP}/map.place.yml"
+  badges:
+    $include: { path: "badges/*/*.badge.yml", optional: true }
+  ```
+
+  A fragment's name says what it holds: `<name>.<kind>.yml` is one resource (`forest.place.yml`), `<name>.<section>.yml` a map of labels (`shop.passes.yml`). Paths can name environment variables, with a default (`${MAP:-forest}`), and use `*` and `?`; a file a glob finds under a section is labelled by its name. Paths inside a fragment are relative to its own folder. An include that finds nothing stops the plan, so a fragment that goes missing never reads as its resources being taken out; `optional: true` allows it, and the plan says so every time (a job that runs unattended should stop on a plan with a note). Every name in a path is matched with its case on every system, and an optional include that misses a name only by its case, at any level of its path, stops the plan, as does a variable whose value has white space at an end, a control character, or a format character nobody can see. `rollout import` writes only `rollout.yml`, and warns of each label it adds beside an include whose path names a variable, and of each override it writes for a resource whose file a variable chose. The example deploy job in [Continuous deployment](docs/guide/continuous-deployment.md) stops on a plan that has a note. See [Splitting the project into files](docs/guide/project-file.md#splitting-the-project-into-files), and its warnings about renaming a fragment and emptying one.
+
+### Changed
+
+- **Removals run last, children first.** An apply makes every create, update and replacement before it removes anything, and removes in the reverse order, so a scoring configuration and its custom signals, or a player attribute and the signals that use it, go in one apply. The plan lists its changes in that order.
+- **A custom signal that already exists is not created again.** When Roblox lists a signal of that configuration and name with no label bound to it, or another label holds it, the plan skips the create and says how to adopt it (`rollout state bind`), instead of sending a create Roblox refuses.
+- A bound item of a list that Roblox returned incomplete is reported as unknown, not as gone.
+- Environment variables, credentials included, are looked up by their exact name on Windows too, as on macOS and Linux. rollout reads `.env` itself and no longer puts it into the process environment: a variable set in the shell still wins over `.env`, but a setting another library reads from the environment, such as `HTTPS_PROXY`, now belongs in the shell.
+- `rollout state show`, `history`, `unlock`, `rollback`, `push` and `pull` no longer read the project's fragments, so a project whose includes do not resolve can still be unlocked.
+- The pinned copy of Roblox's API document moved to creator-docs `92a1139`.
+
 ## 0.1.0 (2026-12-02)
 
 The first release. rollout is early: read the status note at the top of the [README](README.md) before you point it at an experience that matters.

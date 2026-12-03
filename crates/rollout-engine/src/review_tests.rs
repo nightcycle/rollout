@@ -4802,6 +4802,17 @@ async fn a_create_that_makes_its_own_id_and_returns_late_says_what_the_item_woul
         "scoringConfiguration": "cfg-0",
         "description": "Ours"
     }}});
+    // The plan looks the new ID up (`cfg-0/skill`) before it plans the create: Roblox's list has the
+    // configuration and not the signal.
+    env.route(
+        Method::Get,
+        "scoring-configurations/100",
+        200,
+        json!({"scoringConfigurations": [{
+            "id": "cfg-0", "name": "cfg-0", "signalWeights": {}, "customSignals": {},
+            "createdTime": "2026-12-01T00:00:00Z", "updatedTime": "2026-12-01T00:00:00Z"
+        }]}),
+    );
     env.route(
         Method::Post,
         "scoring-configuration/cfg-0/signals",

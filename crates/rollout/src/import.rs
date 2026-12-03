@@ -8,9 +8,9 @@ use clap::Args;
 use rollout_client::Credentials;
 use rollout_engine::import::{AdditionalImport, import_overrides, is_additional_import};
 use rollout_engine::{
-    AuthMode, Environment, ImportInput, ImportOptions, ImportResult, ImportedFile, LockSeen,
-    Placed, Project, Staging, apply_to_state, import_staged, leaves_for, merge_into_sections_for,
-    remove_stale_staging, see_lock,
+    AuthMode, ChosenFragment, Environment, ImportInput, ImportOptions, ImportResult, ImportedFile,
+    LockSeen, Placed, Project, SectionInclude, Staging, apply_to_state, import_staged, leaves_for,
+    merge_into_written_for, remove_stale_staging, see_lock,
 };
 use rollout_http::{Clock, Transport};
 use rollout_resources::Definition;
@@ -44,8 +44,10 @@ pub struct ImportArgs {
 /// state, which takes no time; the lock is released as soon as they are done.
 const LOCK_SECONDS: u64 = 600;
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run<T: Transport, C: Clock>(
     args: ImportArgs,
+    lookup: &dyn Fn(&str) -> Option<String>,
     credentials: Credentials,
     transport: T,
     clock: C,
@@ -56,7 +58,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     if crate::bad_universe(args.universe.as_deref(), err) {
         return crate::EXIT_USAGE;
     }
-    match run_inner(args, credentials, transport, clock, now, out, err).await {
+    match run_inner(args, lookup, credentials, transport, clock, now, out, err).await {
         Ok(()) => 0,
         Err(message) => {
             let _ = writeln!(err, "error: {message}");
@@ -65,8 +67,10 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_inner<T: Transport, C: Clock>(
     args: ImportArgs,
+    lookup: &dyn Fn(&str) -> Option<String>,
     credentials: Credentials,
     transport: T,
     clock: C,
@@ -88,10 +92,14 @@ async fn run_inner<T: Transport, C: Clock>(
     let (mut project, environment, project_is_new, environment_is_new) =
         resolve_project(&args, yml_before.as_deref())?;
 
+    // `project` is `rollout.yml` as it is written, `$include`s and all, and is what import writes
+    // back. The context reads the fragments too, and holds the project as the commands see it:
+    // that is what import compares Roblox with, and what it must not copy into `rollout.yml`.
     let mut context = build_context(
         &args.project,
         &project,
         environment,
+        lookup,
         credentials,
         transport,
         clock,
@@ -143,25 +151,32 @@ async fn run_inner<T: Transport, C: Clock>(
     let owner = rollout_state::new_lock_owner(started);
     let staging = Staging::new(&context.dir, started, &owner);
     // An environment added to a project that already describes another is imported into its own
-    // overrides; the shared sections are left alone.
-    let additional = !project_is_new && is_additional_import(&project, &context.environment.name);
+    // overrides; the shared sections are left alone. What the project says is what it says with its
+    // fragments in (`context.sections`, and `context.resolved` before the overrides).
+    let additional =
+        !project_is_new && is_additional_import(&context.resolved, &context.environment.name);
+    // The resources of a fragment that import would have added something to, and left as they are.
+    let mut left_alone: Vec<String> = Vec::new();
+    // What import says of each label it added that a fragment may hold under other variables.
+    let held: Vec<String>;
     let (result, added) = if additional {
-        let resolved = project.resolved_sections(&context.environment);
         let result = import_staged(
             &context.client,
             &input,
-            Some(&resolved),
+            Some(&context.sections),
             Some(&AdditionalImport {
                 environment: &context.environment.name,
-                sections: &resolved,
+                sections: &context.sections,
             }),
             &staging,
         )
         .await
         .map_err(|error| error.to_string())?;
+        // What differs goes into the environment's overrides, in `rollout.yml`, which apply on top of
+        // a resource by its address whichever file it came from.
         let update = import_overrides(
             &context.definitions,
-            &project,
+            &context.resolved,
             &context.environment,
             &result,
         );
@@ -173,22 +188,60 @@ async fn run_inner<T: Transport, C: Clock>(
         {
             target.overrides = Some(update.overrides);
         }
+        let mut said = held_back(
+            &update.new_labels,
+            &context.section_includes,
+            Wrote::Overrides(&context.environment.name),
+        );
+        // And each resource of a fragment that it wrote overrides for, when a path that names a
+        // variable chose the fragment's file.
+        said.extend(held_to_values(
+            &context.origins.chosen_among(&update.written),
+            &context.environment.name,
+        ));
+        held = said;
         (result, update.written)
     } else {
         // An existing project names items Roblox cannot list; import reads those too.
         let result = if project_is_new {
             import_staged(&context.client, &input, None, None, &staging).await
         } else {
-            let resolved = project.resolved_sections(&context.environment);
-            import_staged(&context.client, &input, Some(&resolved), None, &staging).await
+            import_staged(
+                &context.client,
+                &input,
+                Some(&context.sections),
+                None,
+                &staging,
+            )
+            .await
         }
         .map_err(|error| error.to_string())?;
-        let added = merge_into_sections_for(
+        // What goes into `rollout.yml` is what it holds itself: a resource that came from a
+        // fragment is left as it is, and said so. Import never writes into a fragment, and never
+        // copies one into `rollout.yml`, where it would be defined twice.
+        let merged = merge_into_written_for(
             &context.definitions,
             &mut project.sections,
+            &context.resolved.sections,
+            &context.origins,
             &result.sections,
         );
-        (result, added)
+        left_alone = merged
+            .left_alone
+            .iter()
+            .map(|left| {
+                format!(
+                    "{} comes from {}; import left it as it is",
+                    left.address, left.path
+                )
+            })
+            .collect();
+        held = held_back(
+            &merged.new_labels,
+            &context.section_includes,
+            Wrote::RolloutYml,
+        );
+        (result, merged.added)
     };
     let write_yml = project_is_new || environment_is_new || !added.is_empty();
 
@@ -277,9 +330,13 @@ async fn run_inner<T: Transport, C: Clock>(
             added: added.len(),
             yml_written: write_yml,
         },
-        additional,
+        (additional, &left_alone),
+        &context.notes,
         out,
     );
+    for warning in &held {
+        let _ = writeln!(err, "warning: {warning}");
+    }
     print_warnings(&result.warnings, err);
     Ok(())
 }
@@ -651,6 +708,202 @@ fn resolve_project(
     Ok((project, environment, false, true))
 }
 
+/// Where import put the labels it added.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Wrote<'a> {
+    /// Into the sections of `rollout.yml`.
+    RolloutYml,
+    /// Whole, into the overrides of this environment.
+    Overrides(&'a str),
+}
+
+/// What import says of each label it added to a section that has an include which a fragment of
+/// that label may be found under: `new_labels` are the addresses (`passes.gold`), `includes` every
+/// include under a section, as the project was read. Import reads the project with the variables
+/// of whoever runs it and finds the files that are there, so a label that a fragment defines under
+/// other variables, or in another checkout, looks new to it, and what it writes then defines the
+/// label a second time (in `rollout.yml`, a plan stops; in an environment's overrides, the override
+/// would lie over the fragment, and the fragment's own values would stop reaching that
+/// environment). Two kinds of include may hold such a label:
+///
+/// - one whose path names a variable, whether or not it found files in this run: under other
+///   values the same path names other files (`seasonal/${SEASON}/*.pass.yml` with `SEASON=summer`
+///   did not read winter's folder);
+/// - an `optional` one that found nothing and names no variable: a plan run where its folder holds
+///   files finds them.
+///
+/// Import does not refuse and does not leave the label out: a label left out while its item is
+/// bound would be planned as a removal.
+///
+/// One message for each such label, without `warning: `, in the order of the labels.
+fn held_back(new_labels: &[String], includes: &[SectionInclude], wrote: Wrote<'_>) -> Vec<String> {
+    let mut said = Vec::new();
+    for address in new_labels {
+        let Some((section, _)) = address.split_once('.') else {
+            continue;
+        };
+        let relevant: Vec<&SectionInclude> = includes
+            .iter()
+            .filter(|include| {
+                include.section == section
+                    && (include.names_a_variable() || include.found_nothing())
+            })
+            .collect();
+        if relevant.is_empty() {
+            continue;
+        }
+        // The variables the includes name, each once, and the includes that name none (each found
+        // nothing, or it would not be here).
+        let mut variables: Vec<&str> = Vec::new();
+        for name in relevant.iter().flat_map(|include| &include.variables) {
+            if !variables.contains(&name.as_str()) {
+                variables.push(name);
+            }
+        }
+        let absent: Vec<&SectionInclude> = relevant
+            .iter()
+            .copied()
+            .filter(|include| !include.names_a_variable())
+            .collect();
+        // Each include as it is written, and as it was searched when its variables changed it.
+        let named = |include: &SectionInclude| {
+            if include.written == include.searched {
+                include.written.clone()
+            } else {
+                format!("{} (as {})", include.written, include.searched)
+            }
+        };
+        let listed: Vec<String> = relevant.iter().map(|include| named(include)).collect();
+        let lead = match (variables.is_empty(), absent.is_empty(), relevant.len()) {
+            (false, true, 1) => "an include whose path names a variable",
+            (false, true, _) => "includes whose paths name variables",
+            (true, false, 1) => "an optional include that found no file in this run",
+            (true, false, _) => "optional includes that found no file in this run",
+            _ => "includes that may find more files than this run did",
+        };
+        // What was written, and what comes of it if the label is a fragment's after all: after
+        // "under other values" (a plan run with them) and after "where it finds files" (a plan run
+        // where the include does).
+        let (what, under_other_values, where_it_finds_files) = match wrote {
+            Wrote::RolloutYml => (
+                format!("{address} was added to rollout.yml"),
+                "a plan run with those values would then stop, since a label is defined in one file"
+                    .to_owned(),
+                "would then stop, since a label is defined in one file".to_owned(),
+            ),
+            Wrote::Overrides(environment) => {
+                let lies_over = format!(
+                    "this override would then lie over the fragment's resource by its address, so that edits to the fragment would no longer reach {environment}"
+                );
+                (
+                    format!("{address} was written whole into environments.{environment}.overrides"),
+                    lies_over.clone(),
+                    lies_over,
+                )
+            }
+        };
+        let mut text = format!("{what}, and `{section}` has {lead}: {}.", listed.join("; "));
+        if !variables.is_empty() {
+            text.push_str(&format!(
+                " Under other values of {}, {address} may be a fragment's, and {under_other_values}.",
+                quoted_names(&variables),
+            ));
+        }
+        if !absent.is_empty() {
+            if variables.is_empty() {
+                let when = if absent.len() == 1 {
+                    "that include"
+                } else {
+                    "one of them"
+                };
+                text.push_str(&format!(
+                    " A plan run where {when} finds files may find {address} in a fragment, and {where_it_finds_files}."
+                ));
+            } else {
+                let which = match absent.as_slice() {
+                    [only] => named(only),
+                    several => format!(
+                        "one of {}",
+                        several
+                            .iter()
+                            .map(|include| named(include))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                };
+                text.push_str(&format!(
+                    " A plan run where {which} finds files may find {address} in a fragment too."
+                ));
+            }
+        }
+        if !variables.is_empty() {
+            text.push_str(" Run rollout import with the values the plan uses.");
+        }
+        said.push(text);
+    }
+    said
+}
+
+/// What import says of each resource of a fragment that an additional import wrote overrides for,
+/// when the include that found the fragment's file has a path that names a variable: `chosen` are
+/// those resources, with the values written for each ([`rollout_engine::Origins::chosen_among`]
+/// of the values the import wrote).
+///
+/// Import reads the project with the variables of whoever runs it, so it compares the environment
+/// with the file those values found. The plan finds another file under other values (the person's
+/// `TIER` is `silver` and CI's is `gold`; both folders define the label, so import has no new label
+/// to warn of), and what import wrote is the environment's to hold from then on: an override lies
+/// over the fragment's resource by its address, so that edits to the fragment no longer reach the
+/// environment for those values, and nothing says why. This is as true when the values are the
+/// plan's, since import cannot tell, so it is said for every override written for such a resource.
+///
+/// Import does not refuse and does not skip the override. One message for each resource, without
+/// `warning: `, in the order of the addresses.
+fn held_to_values(chosen: &[ChosenFragment], environment: &str) -> Vec<String> {
+    chosen
+        .iter()
+        .map(|resource| {
+            let found_by = &resource.found_by;
+            let variables: Vec<&str> = found_by.variables.iter().map(String::as_str).collect();
+            let which = if variables.len() == 1 {
+                "a variable"
+            } else {
+                "variables"
+            };
+            let named = if found_by.written == found_by.searched {
+                found_by.written.clone()
+            } else {
+                format!("{} (as {})", found_by.written, found_by.searched)
+            };
+            // The properties are the locations inside the resource; the resource's own address, when
+            // a whole one was written, stands for itself.
+            let prefix = format!("{}.", resource.address);
+            let properties: Vec<&str> = resource
+                .locations
+                .iter()
+                .map(|location| location.strip_prefix(prefix.as_str()).unwrap_or(location))
+                .collect();
+            let properties = quoted_names(&properties);
+            format!(
+                "{address} comes from {fragment}, which an include whose path names {which} found: {named}. Import wrote the values of {properties} into environments.{environment}.overrides. That would hold {environment} to these values: edits to the fragment would no longer reach {environment} for {properties}. Under other values of {names} the path may find other files, and a plan run with them would read those. Run rollout import with the values the plan uses.",
+                address = resource.address,
+                fragment = resource.fragment,
+                names = quoted_names(&variables),
+            )
+        })
+        .collect()
+}
+
+/// Names in backticks: `` `A` ``, `` `A` and `B` ``, `` `A`, `B` and `C` ``.
+fn quoted_names(names: &[&str]) -> String {
+    let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    match quoted.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
+}
+
 struct Report<'a> {
     environment: &'a Environment,
     definitions: &'a [Definition],
@@ -670,12 +923,20 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 /// The report of a first import.
 #[cfg(test)]
 fn print_report(report: &Report<'_>, out: &mut dyn Write) {
-    print_report_for(report, false, out);
+    print_report_for(report, (false, &[]), &[], out);
 }
 
 /// The report. For an additional import (`additional`), the values went into the environment's
-/// overrides, and the closing line says so.
-fn print_report_for(report: &Report<'_>, additional: bool, out: &mut dyn Write) {
+/// overrides, and the closing line says so. `left_alone` says of each resource that came from a
+/// fragment that import left it as it is: they are notes, listed after the ones import made of
+/// Roblox's values. `notes` is what reading the project had to say, each as a `note:` line under the
+/// heading, as a plan prints them: an `optional` include that found no file is said every time.
+fn print_report_for(
+    report: &Report<'_>,
+    (additional, left_alone): (bool, &[String]),
+    notes: &[String],
+    out: &mut dyn Write,
+) {
     let result = report.result;
     let _ = writeln!(
         out,
@@ -683,6 +944,12 @@ fn print_report_for(report: &Report<'_>, additional: bool, out: &mut dyn Write) 
         report.environment.name, report.environment.universe
     );
     let _ = writeln!(out);
+    if !notes.is_empty() {
+        for note in notes {
+            let _ = writeln!(out, "note: {note}");
+        }
+        let _ = writeln!(out);
+    }
     for definition in report.definitions {
         let section = definition.section.as_deref().unwrap_or(&definition.kind);
         if definition.singleton {
@@ -784,10 +1051,13 @@ fn print_report_for(report: &Report<'_>, additional: bool, out: &mut dyn Write) 
     }
     // What import wrote that is not what Roblox reports now. Each property is brought in, so these
     // are no skips: a value Roblox has queued is written instead of the one it has.
-    if !result.notes.is_empty() {
-        let _ = writeln!(out, "Notes: {}", result.notes.len());
+    if !result.notes.is_empty() || !left_alone.is_empty() {
+        let _ = writeln!(out, "Notes: {}", result.notes.len() + left_alone.len());
         for note in &result.notes {
             let _ = writeln!(out, "  {}.{}: {}", note.address, note.property, note.text);
+        }
+        for line in left_alone {
+            let _ = writeln!(out, "  {line}");
         }
         let _ = writeln!(out);
     }

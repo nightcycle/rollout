@@ -65,10 +65,11 @@ The detailed rules are in [04-api-client.md](04-api-client.md).
 1. Load `rollout.yml` and pick the environment.
 2. Load the spec and apply overlays.
 3. Load resource definitions and apply their overlays.
-4. Read state from the experience's data store.
-5. For each resource in the project, read its live values through the client.
-6. Compare the project's values with the live values, property by property.
-7. Print the differences. Mark each step that needs a cookie and each property that was skipped as unknown.
+4. Read the files that `rollout.yml` names with `$include` (project fragments), and build the project they make: the same project with each `$include` replaced by what it names. The file as written is kept apart from this one, because only `rollout import` writes it back, and every `$include` must come back as it was written. The environment's overrides are applied to the resolved project.
+5. Read state from the experience's data store.
+6. For each resource in the project, read its live values through the client.
+7. Compare the project's values with the live values, property by property.
+8. Print the differences. Mark each step that needs a cookie and each property that was skipped as unknown.
 
 ### `rollout apply`
 

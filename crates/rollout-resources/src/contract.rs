@@ -6,7 +6,7 @@ use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{
     Definition, IdPart, KEY_ID, ListDef, Money, PROPERTY_PLACES, ParamValue, PropertyKind, ReadRef,
-    context_name, example_label_problem, money_name_problems,
+    context_name, create_id_problems, example_label_problem, money_name_problems,
 };
 use crate::map_fields::{MEMBER, member_fields};
 use crate::member::{ID_SEGMENT, split_id_segment};
@@ -639,53 +639,10 @@ impl Checker<'_> {
         let Some(list) = &definition.list else {
             return;
         };
-        let parts = list.id.parts();
-        if parts.len() != create.id_from.len() {
-            self.problem(
-                "bad-id",
-                "create.id",
-                format!(
-                    "the new item's ID is made of {} properties and the list's `id` of {} pieces: they are one ID, so they have as many pieces",
-                    create.id_from.len(),
-                    parts.len()
-                ),
-            );
-            return;
-        }
-        for (index, (part, name)) in parts.iter().zip(&create.id_from).enumerate() {
-            let here = place(index);
-            let piece = match part {
-                IdPart::Pointer(pointer) => Some(pointer.clone()),
-                // The key is a field of the item only where the list keeps it.
-                IdPart::Key => list
-                    .keep
-                    .iter()
-                    .find(|(_, pointer)| pointer == KEY_ID)
-                    .map(|(kept, _)| format!("/{kept}")),
-            };
-            let Some(piece) = piece else {
-                self.problem(
-                    "bad-id",
-                    &here,
-                    "the list's `id` uses `$key` here, and the list keeps no field for the key, so no property reads it".to_owned(),
-                );
-                continue;
-            };
-            let reads_it = definition.property(name).is_some_and(|property| {
-                property
-                    .read
-                    .iter()
-                    .any(|r| r.source == "item" && r.pointer == piece)
-            });
-            if !reads_it {
-                self.problem(
-                    "bad-id",
-                    &here,
-                    format!(
-                        "`{name}` does not read `{piece}` from the item, which is the piece of the list's `id` at this place, so the ID the create records may not be the ID the list gives the item"
-                    ),
-                );
-            }
+        // The pieces are the ones the list's `id` is made of, in number and in order. Loading says the
+        // first of these of a definition made from text; this is for one built another way.
+        for problem in create_id_problems(&create.id_from, list, &definition.properties) {
+            self.problem("bad-id", &problem.location, problem.message);
         }
     }
 

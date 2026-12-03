@@ -186,6 +186,41 @@ pub fn create_property_params(definition: &Definition) -> Vec<String> {
     names
 }
 
+/// The ID a create makes the new item's of the project's values (`id: [$property.a, $property.b]`, "A
+/// create the list shows under another ID" in `docs/13`), as apply records it: the text of each property
+/// the create names, as a parameter takes it, joined by `/` in the order written. `desired` is every value
+/// the project sets for the item. The plan has this ID before anything is sent, and looks it up.
+///
+/// `None` when the create does not say its ID so (it is a pointer in the answer, or the kind has no
+/// create); `Some(Err(..))` says which piece the project does not set, or has no text.
+pub fn new_item_id(
+    definition: &Definition,
+    desired: &[(String, Value)],
+) -> Option<Result<String, String>> {
+    let create = definition
+        .create
+        .as_ref()
+        .filter(|create| !create.id_from.is_empty())?;
+    let held: ContextValues = create
+        .id_from
+        .iter()
+        .filter_map(|name| {
+            desired
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(n, value)| property_value(definition, n, value))
+        })
+        .collect();
+    let mut pieces = Vec::with_capacity(create.id_from.len());
+    for name in &create.id_from {
+        match property_text(&held, name) {
+            Ok(text) => pieces.push(text),
+            Err(reason) => return Some(Err(reason)),
+        }
+    }
+    Some(Ok(pieces.join("/")))
+}
+
 /// Whether the create takes the property's value in a parameter, as opposed to only making the new
 /// item's ID of it ([`create_property_params`] holds both).
 pub fn create_names_in_params(definition: &Definition, name: &str) -> bool {

@@ -6,8 +6,6 @@
 # `rollout-<version>-<os>-<arch>.zip` (os: windows, macos, linux; arch: x86_64, aarch64) with the
 # binary at the archive's root. Rokit finds only a published release that is not a prerelease, so the
 # draft this makes is published by hand once it has been looked at.
-#
-# Note: this workflow has not been run yet.
 
 name: Release
 

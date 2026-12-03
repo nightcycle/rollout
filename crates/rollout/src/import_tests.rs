@@ -3,12 +3,13 @@
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 
+use rollout_engine::FoundBy;
 use rollout_http::testing::FakeClock;
 use rollout_http::{HttpRequest, HttpResponse, Method, Transport, TransportError};
 use rollout_state::{FileStore, State, StateStore};
 use serde_json::{Value, json};
 
-use super::rfc3339_utc;
+use super::{ChosenFragment, SectionInclude, Wrote, held_back, held_to_values, rfc3339_utc};
 use crate::run_with_patches;
 
 const KEY: &str = "sk-test-key-123456";
@@ -410,14 +411,34 @@ impl Dir {
     /// Runs a command through the binary's entry point, checks every request
     /// was a GET, and that no credential was printed.
     fn run(&self, command: &str, args: &[&str], router: &Router) -> Outcome {
+        self.run_with(command, args, router, &[])
+    }
+
+    /// As `run`, with these environment variables beside the credentials: what `${NAME}` in an
+    /// `$include` reads.
+    fn run_with(
+        &self,
+        command: &str,
+        args: &[&str],
+        router: &Router,
+        variables: &[(&str, &str)],
+    ) -> Outcome {
         let dir = self.0.to_str().unwrap();
         let mut argv = vec!["rollout", command, "--project", dir];
         argv.extend_from_slice(args);
         let mut out = Vec::new();
         let mut err = Vec::new();
+        let with_variables = |name: &str| -> Option<String> {
+            lookup(name).or_else(|| {
+                variables
+                    .iter()
+                    .find(|(known, _)| *known == name)
+                    .map(|(_, value)| (*value).to_owned())
+            })
+        };
         let code = runtime().block_on(run_with_patches(
             argv.into_iter().map(str::to_owned),
-            &lookup,
+            &with_variables,
             router.clone(),
             FakeClock::new(),
             &mut out,
@@ -845,6 +866,7 @@ fn context_reading(
             &dir.0,
             &project,
             environment,
+            &lookup,
             rollout_client::Credentials::from_lookup(lookup),
             router.clone(),
             FakeClock::new(),
@@ -3474,6 +3496,1463 @@ fn with_key_only_localization_import_skips_cookie_reads_without_sending_them() {
             .iter()
             .all(|(k, _)| !k.eq_ignore_ascii_case("cookie"))
     }));
+}
+
+// ------------------------------------------------------------ project fragments (`$include`)
+
+/// Production imported into a folder, and then its project written by hand again with the pass
+/// `vip` in a fragment: the fragment is `shop/shop.passes.yml`, holds `vip` as import wrote it
+/// (with its icon path written from the fragment's folder), and `rollout.yml` says
+/// `$include: shop/shop.passes.yml` in its place. `leave_out` names properties the fragment does
+/// not hold, which import then has something to add to it.
+fn with_the_pass_in_a_fragment(leave_out: &[&str]) -> Dir {
+    let dir = with_production();
+    let mut project = project_of(&dir);
+    let mut vip = project.sections["passes"]["vip"].clone();
+    // The icon was written for the project folder; from `shop/` it is one folder up.
+    if let Some(icon) = vip["icon"].as_str().map(|icon| format!("../{icon}")) {
+        vip["icon"] = json!(icon);
+    }
+    for name in leave_out {
+        vip.as_object_mut().unwrap().shift_remove(*name);
+    }
+    let gold = project.sections["passes"]["gold"].clone();
+    dir.write_file(
+        "shop/shop.passes.yml",
+        &serde_yaml_ng::to_string(&json!({ "vip": vip })).unwrap(),
+    );
+    project.sections.insert(
+        "passes".to_owned(),
+        json!({"$include": "shop/shop.passes.yml", "gold": gold}),
+    );
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    dir
+}
+
+impl Dir {
+    fn write_file(&self, name: &str, text: &str) {
+        let path = self.path(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn read_bytes(&self, name: &str) -> Vec<u8> {
+        std::fs::read(self.path(name)).unwrap()
+    }
+}
+
+#[test]
+fn import_writes_an_include_back_as_it_was_and_leaves_a_resource_of_a_fragment_as_it_is() {
+    // The fragment holds `vip` without its price, which import would add to a resource written in
+    // `rollout.yml`.
+    let dir = with_the_pass_in_a_fragment(&["price", "description"]);
+    let yml_before = dir.yml().unwrap();
+    let fragment_before = dir.read_bytes("shop/shop.passes.yml");
+    assert!(
+        yml_before.contains("$include: shop/shop.passes.yml"),
+        "{yml_before}"
+    );
+    let result = dir.import(&["--env", "production"], &production_router());
+    ok(&result);
+    // Nothing was added to rollout.yml, so it is left as it is, byte for byte: every `$include` as
+    // it was written. And the fragment is untouched.
+    assert_eq!(dir.yml().unwrap(), yml_before);
+    assert_eq!(dir.read_bytes("shop/shop.passes.yml"), fragment_before);
+    assert!(
+        result
+            .out
+            .contains("rollout.yml was left untouched: nothing to add."),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains(
+            "Notes: 1\n  passes.vip comes from shop/shop.passes.yml; import left it as it is\n"
+        ),
+        "{}",
+        result.out
+    );
+    // The state was written all the same, with the binding the label already had.
+    assert_eq!(
+        dir.state("production")
+            .unwrap()
+            .resource("passes.vip")
+            .unwrap()
+            .id,
+        "555"
+    );
+}
+
+#[test]
+fn import_adds_a_new_label_beside_the_include_and_the_project_still_plans_clean() {
+    let dir = with_the_pass_in_a_fragment(&["price"]);
+    let fragment_before = dir.read_bytes("shop/shop.passes.yml");
+    let router = || {
+        scenario_with(
+            "100",
+            "PRIVATE",
+            &[
+                pass(555, "VIP", 499, Some(123)),
+                pass(556, "Gold", 999, None),
+                pass(557, "Fresh", 50, None),
+            ],
+        )
+    };
+    let result = dir.import(&["--env", "production"], &router());
+    ok(&result);
+    // The new pass is in rollout.yml, beside the include, which is as it was written.
+    let written = dir.yml().unwrap();
+    assert!(
+        written.contains("$include: shop/shop.passes.yml"),
+        "{written}"
+    );
+    let project = project_of(&dir);
+    let passes = &project.sections["passes"];
+    assert_eq!(passes["$include"], json!("shop/shop.passes.yml"));
+    assert_eq!(passes["fresh"]["name"], json!("Fresh"));
+    assert_eq!(passes["fresh"]["price"], json!(50));
+    // `vip` is not copied into rollout.yml, where it would be defined twice, and not touched in
+    // the fragment.
+    assert!(passes.get("vip").is_none(), "{passes}");
+    assert_eq!(dir.read_bytes("shop/shop.passes.yml"), fragment_before);
+    assert!(
+        result
+            .out
+            .contains("  passes.vip comes from shop/shop.passes.yml; import left it as it is\n"),
+        "{}",
+        result.out
+    );
+    // What the report counts is what went into rollout.yml: the new pass's four values.
+    assert!(
+        result.out.contains("Wrote rollout.yml (")
+            && !result.out.contains("passes.fresh comes from"),
+        "{}",
+        result.out
+    );
+    // And the project it wrote resolves, and plans with nothing to change but the price the
+    // fragment leaves out, which nothing manages.
+    let plan = plan_text(&dir, "production", &router());
+    assert!(plan.contains(NOTHING), "{plan}");
+}
+
+#[test]
+fn import_leaves_a_label_and_the_experience_that_come_from_files_as_they_are() {
+    let dir = with_production();
+    let mut project = project_of(&dir);
+    let gold = project.sections["passes"]["gold"].clone();
+    project.sections.insert(
+        "passes".to_owned(),
+        json!({"vip": {"$include": "vip.pass.yml"}, "gold": gold}),
+    );
+    project.sections.insert(
+        "experience".to_owned(),
+        json!({"$include": "game.experience.yml"}),
+    );
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    dir.write_file("vip.pass.yml", "name: VIP\n");
+    dir.write_file("game.experience.yml", "visibility: private\n");
+    let yml_before = dir.yml().unwrap();
+    let result = dir.import(&["--env", "production"], &production_router());
+    ok(&result);
+    assert_eq!(dir.yml().unwrap(), yml_before);
+    assert_eq!(dir.read_bytes("vip.pass.yml"), b"name: VIP\n");
+    assert_eq!(
+        dir.read_bytes("game.experience.yml"),
+        b"visibility: private\n"
+    );
+    // Said once for each, in the order of their addresses.
+    assert!(
+        result.out.contains(
+            "Notes: 2\n  experience comes from game.experience.yml; import left it as it is\n  passes.vip comes from vip.pass.yml; import left it as it is\n"
+        ),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn import_says_nothing_of_a_fragment_that_holds_everything_roblox_has() {
+    // A fragment with every property import reads is left as it is with nothing said: import had
+    // nothing to add to it.
+    let dir = with_the_pass_in_a_fragment(&[]);
+    let result = dir.import(&["--env", "production"], &production_router());
+    ok(&result);
+    assert!(!result.out.contains("comes from"), "{}", result.out);
+    assert!(!result.out.contains("Notes"), "{}", result.out);
+}
+
+#[test]
+fn a_second_environments_differences_go_into_rollout_ymls_overrides_for_a_resource_of_a_fragment() {
+    let dir = with_the_pass_in_a_fragment(&[]);
+    let fragment_before = dir.read_bytes("shop/shop.passes.yml");
+    let staging = || {
+        scenario_with(
+            "200",
+            "PUBLIC",
+            &[
+                pass(655, "VIP", 599, Some(123)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+    let result = dir.import(&["--env", "staging", "--universe", "200"], &staging());
+    ok(&result);
+    // The include is as written and the fragment is untouched; the difference is an override of the
+    // address, in rollout.yml, as it is for a resource written there.
+    assert_eq!(dir.read_bytes("shop/shop.passes.yml"), fragment_before);
+    let project = project_of(&dir);
+    assert_eq!(
+        project.sections["passes"]["$include"],
+        json!("shop/shop.passes.yml")
+    );
+    let overrides = overrides_of(&dir, "staging");
+    assert_eq!(overrides["passes"]["vip"], json!({"price": 599}));
+    assert_eq!(overrides["experience"], json!({"visibility": "public"}));
+    assert!(
+        project
+            .environment("production")
+            .unwrap()
+            .overrides
+            .is_none()
+    );
+    // The icon is the file production already names, from the fragment's folder: no second copy.
+    assert!(!dir.path("assets/staging").exists(), "{}", result.out);
+    assert!(
+        result.out.contains("identical to the file already"),
+        "{}",
+        result.out
+    );
+    // And no note of a fragment left as it is: its differences were written, as overrides.
+    assert!(!result.out.contains("comes from"), "{}", result.out);
+    // Staging's plan reads the fragment and the override, and finds nothing to change; so does
+    // production's, as before.
+    let plan = plan_text(&dir, "staging", &staging());
+    assert!(plan.contains(NOTHING), "{plan}");
+    let plan = plan_text(&dir, "production", &production_router());
+    assert!(plan.contains(NOTHING), "{plan}");
+}
+
+#[test]
+fn a_project_with_no_include_is_imported_as_before_whatever_files_lie_around_it() {
+    // Files named like fragments are nothing to a project that includes none, even when they could
+    // not be read as one: nothing is looked for, and nothing is said.
+    let text =
+        format!("{BASE}experience:\n  visibility: public\npasses:\n  vip:\n    price: 599\n");
+    let plain = Dir::with_yml(&text);
+    let expected = plain.import(&["--env", "production"], &scenario("100", "VIP"));
+    ok(&expected);
+    let crowded = Dir::with_yml(&text);
+    crowded.write_file("shop.passes.yml", "vip: [not even yaml\n");
+    crowded.write_file("badges/a/first.badge.yml", "- a list\n");
+    let result = crowded.import(&["--env", "production"], &scenario("100", "VIP"));
+    ok(&result);
+    assert_eq!(result.out, expected.out);
+    assert_eq!(crowded.yml(), plain.yml());
+    assert!(!result.out.contains("comes from"), "{}", result.out);
+    assert!(!result.out.contains("Notes"), "{}", result.out);
+}
+
+#[test]
+fn an_include_that_does_not_resolve_stops_an_import_before_it_reads_roblox() {
+    let dir = Dir::local();
+    let mut project = project_of(&dir);
+    project.sections.insert(
+        "passes".to_owned(),
+        json!({"$include": "shops/${SHOP}/*.passes.yml"}),
+    );
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    let before = dir.yml().unwrap();
+    let router = scenario("100", "VIP");
+    let result = dir.import(&["--env", "production"], &router);
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .err
+            .contains("the environment variable `SHOP` is not set"),
+        "{}",
+        result.err
+    );
+    assert!(router.requests().is_empty());
+    assert_eq!(dir.yml().unwrap(), before);
+    assert!(dir.state("production").is_none());
+}
+
+// ------------------------- import run with other variables than the plan's (round 20)
+
+/// The include that finds `gold`'s fragment under `SEASON=winter`, and nothing without it.
+const SEASONAL: &str = "seasonal/${SEASON:-none}/*.pass.yml";
+
+/// What CI runs with: the variable that makes `SEASONAL` find the fragment.
+const WINTER: [(&str, &str); 1] = [("SEASON", "winter")];
+
+/// `gold` taken out of `rollout.yml` of a project that has been imported, into
+/// `seasonal/winter/gold.pass.yml`, and `passes` given an `optional` include of `SEASONAL`: the
+/// project of the seventeenth reading's third finding. CI plans and applies it with
+/// `SEASON=winter`.
+fn move_gold_to_a_seasonal_fragment(dir: &Dir) {
+    let mut project = project_of(dir);
+    let vip = project.sections["passes"]["vip"].clone();
+    let gold = project.sections["passes"]["gold"].clone();
+    dir.write_file(
+        "seasonal/winter/gold.pass.yml",
+        &serde_yaml_ng::to_string(&gold).unwrap(),
+    );
+    project.sections.insert(
+        "passes".to_owned(),
+        json!({"vip": vip, "$include": [{"path": SEASONAL, "optional": true}]}),
+    );
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+}
+
+fn with_gold_in_a_seasonal_fragment() -> Dir {
+    let dir = with_production();
+    move_gold_to_a_seasonal_fragment(&dir);
+    dir
+}
+
+#[test]
+fn import_prints_each_note_the_reading_of_the_project_made_as_a_plan_does() {
+    // Both passes stay in rollout.yml and the include finds nothing, so import adds nothing and the
+    // note is all there is to say.
+    let dir = with_production();
+    let mut project = project_of(&dir);
+    let mut passes = project.sections["passes"].clone();
+    passes.as_object_mut().unwrap().insert(
+        "$include".to_owned(),
+        json!([{"path": SEASONAL, "optional": true}]),
+    );
+    project.sections.insert("passes".to_owned(), passes);
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    let note = "note: seasonal/none/*.pass.yml (optional) matched no files\n";
+    assert!(
+        plan_text(&dir, "production", &production_router()).contains(note),
+        "the plan says it"
+    );
+    let result = dir.import(&["--env", "production"], &production_router());
+    ok(&result);
+    // As the plan puts it: under the heading, then a blank line.
+    assert!(
+        result.out.starts_with(&format!(
+            "rollout import: production (universe 100)\n\n{note}\n"
+        )),
+        "{}",
+        result.out
+    );
+    // Nothing was added, so there is no label to warn of.
+    assert!(!result.err.contains("optional include"), "{}", result.err);
+}
+
+#[test]
+fn import_without_the_variable_warns_of_each_label_a_fragment_may_hold_and_still_writes_it() {
+    let dir = with_gold_in_a_seasonal_fragment();
+    // With the variable CI uses, the include finds gold's fragment and the plan is clean.
+    let plan = dir.run_with(
+        "plan",
+        &["--env", "production"],
+        &production_router(),
+        &WINTER,
+    );
+    assert_eq!(plan.code, 0, "{}", plan.err);
+    assert!(plan.out.contains(NOTHING), "{}", plan.out);
+
+    // A person's import, without it.
+    let result = dir.import(&["--env", "production"], &production_router());
+    ok(&result);
+    assert!(
+        result
+            .out
+            .contains("note: seasonal/none/*.pass.yml (optional) matched no files\n"),
+        "{}",
+        result.out
+    );
+    // The warning names the label, the include as written and as searched, and says what may
+    // happen under other values of the variable it names, and what to do.
+    let warning = format!(
+        "warning: passes.gold was added to rollout.yml, and `passes` has an include whose path names a variable: {SEASONAL} (as seasonal/none/*.pass.yml). Under other values of `SEASON`, passes.gold may be a fragment's"
+    );
+    assert!(result.err.contains(&warning), "{}", result.err);
+    assert!(
+        result
+            .err
+            .contains("Run rollout import with the values the plan uses."),
+        "{}",
+        result.err
+    );
+    // Import did not refuse, and did not leave the label out: a label that is left out while its
+    // item is bound would be planned as a removal. It is in rollout.yml.
+    let written = project_of(&dir);
+    assert_eq!(written.sections["passes"]["gold"]["name"], json!("Gold"));
+    // And that is what the warning is about: a plan that finds the fragment now stops.
+    let after = dir.run_with(
+        "plan",
+        &["--env", "production"],
+        &production_router(),
+        &WINTER,
+    );
+    assert_eq!(after.code, 1, "{}", after.out);
+    assert!(
+        after.err.contains(
+            "passes.gold: this label is defined in seasonal/winter/gold.pass.yml and in rollout.yml"
+        ),
+        "{}",
+        after.err
+    );
+}
+
+#[test]
+fn import_with_the_variables_the_plan_uses_finds_the_fragment_and_warns_of_nothing() {
+    let dir = with_gold_in_a_seasonal_fragment();
+    let before = dir.yml().unwrap();
+    let result = dir.run_with(
+        "import",
+        &["--env", "production"],
+        &production_router(),
+        &WINTER,
+    );
+    ok(&result);
+    assert!(!result.out.contains("note:"), "{}", result.out);
+    assert!(!result.err.contains("optional include"), "{}", result.err);
+    // `gold` is the fragment's, which holds all that Roblox has: nothing to add.
+    assert_eq!(dir.yml().unwrap(), before);
+    let plan = dir.run_with(
+        "plan",
+        &["--env", "production"],
+        &production_router(),
+        &WINTER,
+    );
+    assert!(plan.out.contains(NOTHING), "{}", plan.out);
+}
+
+#[test]
+fn a_label_import_adds_beside_an_include_that_found_files_is_warned_of_when_its_path_names_a_variable()
+ {
+    let dir = with_gold_in_a_seasonal_fragment();
+    let router = scenario_with(
+        "100",
+        "PRIVATE",
+        &[
+            pass(555, "VIP", 499, Some(123)),
+            pass(556, "Gold", 999, None),
+            pass(557, "Fresh", 50, None),
+        ],
+    );
+    let result = dir.run_with("import", &["--env", "production"], &router, &WINTER);
+    ok(&result);
+    // `fresh` is new and goes into rollout.yml. The include found a file, so there is no note; but
+    // its path names `SEASON`, and under another season it may find a fragment of `fresh`.
+    assert_eq!(
+        project_of(&dir).sections["passes"]["fresh"]["name"],
+        json!("Fresh")
+    );
+    assert!(!result.out.contains("note:"), "{}", result.out);
+    let warning = format!(
+        "warning: passes.fresh was added to rollout.yml, and `passes` has an include whose path names a variable: {SEASONAL} (as seasonal/winter/*.pass.yml). Under other values of `SEASON`, passes.fresh may be a fragment's"
+    );
+    assert!(result.err.contains(&warning), "{}", result.err);
+}
+
+#[test]
+fn a_label_import_adds_beside_an_include_that_names_no_variable_and_found_files_is_not_warned_of() {
+    let dir = with_production();
+    let mut project = project_of(&dir);
+    let vip = project.sections["passes"]["vip"].clone();
+    let gold = project.sections["passes"]["gold"].clone();
+    dir.write_file(
+        "shop/gold.pass.yml",
+        &serde_yaml_ng::to_string(&gold).unwrap(),
+    );
+    project.sections.insert(
+        "passes".to_owned(),
+        json!({"vip": vip, "$include": "shop/*.pass.yml"}),
+    );
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    let router = scenario_with(
+        "100",
+        "PRIVATE",
+        &[
+            pass(555, "VIP", 499, Some(123)),
+            pass(556, "Gold", 999, None),
+            pass(557, "Fresh", 50, None),
+        ],
+    );
+    let result = dir.import(&["--env", "production"], &router);
+    ok(&result);
+    // The include names no variable and found its files: what it finds does not change with the
+    // person who runs import, so a label it did not find is not one it holds.
+    assert_eq!(
+        project_of(&dir).sections["passes"]["fresh"]["name"],
+        json!("Fresh")
+    );
+    // (The warnings of Roblox's answer being short of fields are not this: they name no label.)
+    assert!(
+        !result.err.contains("was added to rollout.yml"),
+        "{}",
+        result.err
+    );
+    assert!(!result.err.contains("include"), "{}", result.err);
+    assert!(!result.out.contains("note:"), "{}", result.out);
+}
+
+#[test]
+fn an_include_that_is_not_optional_is_warned_of_too_when_its_path_names_a_variable() {
+    // The reading's first scenario, with an include that is not marked `optional`: it must find
+    // files, so it finds `beach` under `SEASON=summer`, and winter's folder is not read.
+    let dir = with_production();
+    let mut project = project_of(&dir);
+    let vip = project.sections["passes"]["vip"].clone();
+    let gold = project.sections["passes"]["gold"].clone();
+    dir.write_file(
+        "seasonal/winter/gold.pass.yml",
+        &serde_yaml_ng::to_string(&gold).unwrap(),
+    );
+    dir.write_file(
+        "seasonal/summer/beach.pass.yml",
+        "name: Beach\nprice: 300\n",
+    );
+    project.sections.insert(
+        "passes".to_owned(),
+        json!({"vip": vip, "$include": "seasonal/${SEASON}/*.pass.yml"}),
+    );
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    let result = dir.run_with(
+        "import",
+        &["--env", "production"],
+        &production_router(),
+        &[("SEASON", "summer")],
+    );
+    ok(&result);
+    assert!(
+        result.err.contains(
+            "warning: passes.gold was added to rollout.yml, and `passes` has an include whose path names a variable: seasonal/${SEASON}/*.pass.yml (as seasonal/summer/*.pass.yml). Under other values of `SEASON`, passes.gold may be a fragment's"
+        ),
+        "{}",
+        result.err
+    );
+}
+
+#[test]
+fn an_additional_import_without_the_variable_warns_of_each_label_it_writes_whole_into_the_overrides()
+ {
+    let dir = with_production();
+    let staging = || {
+        scenario_with(
+            "200",
+            "PRIVATE",
+            &[
+                pass(655, "VIP", 499, Some(123)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+    ok(&dir.import(&["--env", "staging", "--universe", "200"], &staging()));
+    move_gold_to_a_seasonal_fragment(&dir);
+    let plan = dir.run_with("plan", &["--env", "staging"], &staging(), &WINTER);
+    assert!(plan.out.contains(NOTHING), "{}\n{}", plan.out, plan.err);
+
+    // Staging imported again, without the variable.
+    let result = dir.run_with("import", &["--env", "staging"], &staging(), &[]);
+    ok(&result);
+    assert!(
+        result
+            .out
+            .contains("note: seasonal/none/*.pass.yml (optional) matched no files\n"),
+        "{}",
+        result.out
+    );
+    let warning = format!(
+        "warning: passes.gold was written whole into environments.staging.overrides, and `passes` has an include whose path names a variable: {SEASONAL} (as seasonal/none/*.pass.yml). Under other values of `SEASON`, passes.gold may be a fragment's"
+    );
+    assert!(result.err.contains(&warning), "{}", result.err);
+    assert!(
+        result
+            .err
+            .contains("Run rollout import with the values the plan uses."),
+        "{}",
+        result.err
+    );
+    // It was written, not left out, as the warning says.
+    assert_eq!(
+        overrides_of(&dir, "staging")["passes"]["gold"]["name"],
+        json!("Gold")
+    );
+}
+
+// ------------- import run with another value of the variable, not none (the eighteenth reading)
+
+/// `gold` taken out into winter's fragment, and next season's pass written beside it, in
+/// `seasonal/summer/beach.pass.yml`: with `SEASON=summer` the include finds `beach` and not `gold`.
+fn with_a_pass_for_each_season() -> Dir {
+    let dir = with_production();
+    move_gold_to_a_seasonal_fragment(&dir);
+    dir.write_file(
+        "seasonal/summer/beach.pass.yml",
+        "name: Beach\nprice: 300\n",
+    );
+    dir
+}
+
+#[test]
+fn import_warns_of_a_label_an_include_may_hold_under_other_values_though_the_include_found_files() {
+    let dir = with_a_pass_for_each_season();
+    // CI plans and applies with `SEASON=winter`, which finds `gold`'s fragment.
+    let plan = dir.run_with(
+        "plan",
+        &["--env", "production"],
+        &production_router(),
+        &WINTER,
+    );
+    assert_eq!(plan.code, 0, "{}", plan.err);
+    assert!(plan.out.contains(NOTHING), "{}", plan.out);
+
+    // A person imports with the season they work on. The include finds `beach`, so it is not an
+    // include that found nothing, and `gold` (bound in state, from winter's fragment) is not in the
+    // project they read.
+    let result = dir.run_with(
+        "import",
+        &["--env", "production"],
+        &production_router(),
+        &[("SEASON", "summer")],
+    );
+    ok(&result);
+    assert!(!result.out.contains("note:"), "{}", result.out);
+    let warning = format!(
+        "warning: passes.gold was added to rollout.yml, and `passes` has an include whose path names a variable: {SEASONAL} (as seasonal/summer/*.pass.yml). Under other values of `SEASON`, passes.gold may be a fragment's, and a plan run with those values would then stop, since a label is defined in one file. Run rollout import with the values the plan uses."
+    );
+    assert!(result.err.contains(&warning), "{}", result.err);
+    // Import did not refuse and did not leave the label out: it is in rollout.yml.
+    assert_eq!(
+        project_of(&dir).sections["passes"]["gold"]["name"],
+        json!("Gold")
+    );
+    // And that is what the warning is about: CI's plan now stops.
+    let after = dir.run_with(
+        "plan",
+        &["--env", "production"],
+        &production_router(),
+        &WINTER,
+    );
+    assert_eq!(after.code, 1, "{}", after.out);
+    assert!(
+        after.err.contains(
+            "passes.gold: this label is defined in seasonal/winter/gold.pass.yml and in rollout.yml"
+        ),
+        "{}",
+        after.err
+    );
+}
+
+#[test]
+fn an_additional_import_with_another_value_warns_of_a_label_it_writes_whole_into_the_overrides() {
+    let dir = with_production();
+    let staging = || {
+        scenario_with(
+            "200",
+            "PRIVATE",
+            &[
+                pass(655, "VIP", 499, Some(123)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+    ok(&dir.import(&["--env", "staging", "--universe", "200"], &staging()));
+    move_gold_to_a_seasonal_fragment(&dir);
+    dir.write_file(
+        "seasonal/summer/beach.pass.yml",
+        "name: Beach\nprice: 300\n",
+    );
+    let plan = dir.run_with("plan", &["--env", "staging"], &staging(), &WINTER);
+    assert!(plan.out.contains(NOTHING), "{}\n{}", plan.out, plan.err);
+
+    // Staging imported again with the other season: `gold` goes whole into its overrides, where it
+    // lies over winter's fragment by its address.
+    let result = dir.run_with(
+        "import",
+        &["--env", "staging"],
+        &staging(),
+        &[("SEASON", "summer")],
+    );
+    ok(&result);
+    let warning = format!(
+        "warning: passes.gold was written whole into environments.staging.overrides, and `passes` has an include whose path names a variable: {SEASONAL} (as seasonal/summer/*.pass.yml). Under other values of `SEASON`, passes.gold may be a fragment's, and this override would then lie over the fragment's resource by its address, so that edits to the fragment would no longer reach staging. Run rollout import with the values the plan uses."
+    );
+    assert!(result.err.contains(&warning), "{}", result.err);
+    // It was written, not left out.
+    assert_eq!(
+        overrides_of(&dir, "staging")["passes"]["gold"]["name"],
+        json!("Gold")
+    );
+}
+
+// ---- an additional import under another value of a variable that chose a fragment (round 22)
+
+/// What staging has on Roblox: `vip` and `gold`, as production does, under other IDs.
+fn staging_router() -> Router {
+    scenario_with(
+        "200",
+        "PRIVATE",
+        &[
+            pass(655, "VIP", 499, Some(123)),
+            pass(656, "Gold", 999, None),
+        ],
+    )
+}
+
+/// The path of `gold`'s file, chosen by the tier the variable names.
+const BY_TIER: &str = "shop/${TIER}/gold.pass.yml";
+
+/// Production and staging imported, and then `gold` taken out of `rollout.yml` into two fragments,
+/// one for each tier: `shop/gold/gold.pass.yml` holds what Roblox has for it (999), and
+/// `shop/silver/gold.pass.yml` a cheaper tier (799). `gold` is a label whose resource is the file
+/// that `TIER` names. CI deploys staging with `TIER=gold`, where the plan finds nothing to change.
+fn gold_chosen_by_the_tier() -> Dir {
+    let dir = with_production();
+    ok(&dir.import(
+        &["--env", "staging", "--universe", "200"],
+        &staging_router(),
+    ));
+    let mut project = project_of(&dir);
+    let gold = project.sections["passes"]["gold"].clone();
+    dir.write_file(
+        "shop/gold/gold.pass.yml",
+        &serde_yaml_ng::to_string(&gold).unwrap(),
+    );
+    let mut silver = gold.clone();
+    silver["price"] = json!(799);
+    dir.write_file(
+        "shop/silver/gold.pass.yml",
+        &serde_yaml_ng::to_string(&silver).unwrap(),
+    );
+    project.sections["passes"]
+        .as_object_mut()
+        .unwrap()
+        .insert("gold".to_owned(), json!({"$include": BY_TIER}));
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    let plan = dir.run_with(
+        "plan",
+        &["--env", "staging"],
+        &staging_router(),
+        &[("TIER", "gold")],
+    );
+    assert!(plan.out.contains(NOTHING), "{}\n{}", plan.out, plan.err);
+    dir
+}
+
+#[test]
+fn an_additional_import_under_another_value_warns_of_an_override_it_writes_for_a_fragment_a_variable_chose()
+ {
+    // The nineteenth reading's third finding: staging imported again by a person whose `TIER` is
+    // `silver`, where CI's is `gold`. Import compares staging's Roblox pass (999) with the silver
+    // fragment (799), writes the difference into staging's overrides and said nothing, since the
+    // warning of round 21 is for a label it adds. From then on an edit of the gold fragment's price
+    // no longer reaches staging.
+    let dir = gold_chosen_by_the_tier();
+    let result = dir.run_with(
+        "import",
+        &["--env", "staging"],
+        &staging_router(),
+        &[("TIER", "silver")],
+    );
+    ok(&result);
+    // Import does not refuse, and does not skip the override.
+    assert_eq!(
+        overrides_of(&dir, "staging")["passes"]["gold"],
+        json!({"price": 999})
+    );
+    let warning = "warning: passes.gold comes from shop/silver/gold.pass.yml, which an include whose path names a variable found: shop/${TIER}/gold.pass.yml (as shop/silver/gold.pass.yml). Import wrote the values of `price` into environments.staging.overrides. That would hold staging to these values: edits to the fragment would no longer reach staging for `price`. Under other values of `TIER` the path may find other files, and a plan run with them would read those. Run rollout import with the values the plan uses.\n";
+    assert!(result.err.contains(warning), "{}", result.err);
+    // It is a word about the override, not about a label that import added.
+    assert!(!result.err.contains("was written whole"), "{}", result.err);
+    // Said once: the override now holds what Roblox has, so importing again writes nothing more.
+    let again = dir.run_with(
+        "import",
+        &["--env", "staging"],
+        &staging_router(),
+        &[("TIER", "silver")],
+    );
+    ok(&again);
+    assert!(!again.err.contains("which an include"), "{}", again.err);
+
+    // And that is what it says: the gold tier's price is raised, and CI's plan for staging does not
+    // see it, where production's does.
+    let mut raised: Value = serde_yaml_ng::from_str(
+        &String::from_utf8(dir.read_bytes("shop/gold/gold.pass.yml")).unwrap(),
+    )
+    .unwrap();
+    raised["price"] = json!(1099);
+    dir.write_file(
+        "shop/gold/gold.pass.yml",
+        &serde_yaml_ng::to_string(&raised).unwrap(),
+    );
+    let ci = [("TIER", "gold")];
+    let plan = dir.run_with("plan", &["--env", "staging"], &staging_router(), &ci);
+    assert!(plan.out.contains(NOTHING), "{}", plan.out);
+    let plan = dir.run_with("plan", &["--env", "production"], &production_router(), &ci);
+    assert!(plan.out.contains("passes.gold"), "{}", plan.out);
+}
+
+#[test]
+fn the_override_import_writes_under_the_variables_the_plan_uses_draws_no_warning() {
+    // `TIER=gold` is CI's value: the gold fragment is what Roblox has for staging, so import writes
+    // nothing for it and has nothing to warn of.
+    let dir = gold_chosen_by_the_tier();
+    let before = dir.yml().unwrap();
+    let result = dir.run_with(
+        "import",
+        &["--env", "staging"],
+        &staging_router(),
+        &[("TIER", "gold")],
+    );
+    ok(&result);
+    assert_eq!(dir.yml().unwrap(), before);
+    assert!(!result.err.contains("which an include"), "{}", result.err);
+    assert!(!result.err.contains("TIER"), "{}", result.err);
+}
+
+/// Production and staging imported, and then `gold` in a folder for each season, which the include
+/// of the section finds by the season that `SEASON` names. Both folders define `gold`, so it is no
+/// label that import adds: the folder that was found holds it. Winter's is what Roblox has for
+/// staging, and summer's is cheaper.
+fn gold_in_a_folder_for_each_season() -> Dir {
+    let dir = with_production();
+    ok(&dir.import(
+        &["--env", "staging", "--universe", "200"],
+        &staging_router(),
+    ));
+    let mut project = project_of(&dir);
+    let vip = project.sections["passes"]["vip"].clone();
+    let gold = project.sections["passes"]["gold"].clone();
+    dir.write_file(
+        "seasonal/winter/gold.pass.yml",
+        &serde_yaml_ng::to_string(&gold).unwrap(),
+    );
+    let mut summer = gold.clone();
+    summer["price"] = json!(799);
+    dir.write_file(
+        "seasonal/summer/gold.pass.yml",
+        &serde_yaml_ng::to_string(&summer).unwrap(),
+    );
+    project.sections.insert(
+        "passes".to_owned(),
+        json!({"vip": vip, "$include": "seasonal/${SEASON}/*.pass.yml"}),
+    );
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    let plan = dir.run_with("plan", &["--env", "staging"], &staging_router(), &WINTER);
+    assert!(plan.out.contains(NOTHING), "{}\n{}", plan.out, plan.err);
+    dir
+}
+
+#[test]
+fn an_override_written_for_a_label_both_values_folders_define_is_warned_of_too() {
+    // The same under a section: the label is in winter's folder and in summer's, so it is not new
+    // to the project that import reads with `SEASON=summer`, and the warning for a label that is
+    // added does not say a word of it.
+    let dir = gold_in_a_folder_for_each_season();
+    let result = dir.run_with(
+        "import",
+        &["--env", "staging"],
+        &staging_router(),
+        &[("SEASON", "summer")],
+    );
+    ok(&result);
+    assert_eq!(
+        overrides_of(&dir, "staging")["passes"]["gold"],
+        json!({"price": 999})
+    );
+    let warning = "warning: passes.gold comes from seasonal/summer/gold.pass.yml, which an include whose path names a variable found: seasonal/${SEASON}/*.pass.yml (as seasonal/summer/*.pass.yml). Import wrote the values of `price` into environments.staging.overrides. That would hold staging to these values: edits to the fragment would no longer reach staging for `price`. Under other values of `SEASON` the path may find other files, and a plan run with them would read those. Run rollout import with the values the plan uses.\n";
+    assert!(result.err.contains(warning), "{}", result.err);
+    assert!(!result.err.contains("was written whole"), "{}", result.err);
+    // One word for the resource, and none for `vip`, which holds what Roblox has.
+    assert_eq!(result.err.matches("which an include").count(), 1);
+}
+
+#[test]
+fn an_override_for_a_resource_whose_file_a_path_with_no_variable_found_is_not_warned_of() {
+    // What such a path finds does not change with who runs import: the override is the
+    // environment's own. Under a label, and under a section with a pattern.
+    for (under_a_label, include) in [
+        (true, json!({"gold": {"$include": "shop/gold.pass.yml"}})),
+        (false, json!({"$include": "shop/*.pass.yml"})),
+    ] {
+        let dir = with_production();
+        ok(&dir.import(
+            &["--env", "staging", "--universe", "200"],
+            &staging_router(),
+        ));
+        let mut project = project_of(&dir);
+        let mut section = include;
+        section["vip"] = project.sections["passes"]["vip"].clone();
+        let mut cheaper = project.sections["passes"]["gold"].clone();
+        cheaper["price"] = json!(799);
+        dir.write_file(
+            "shop/gold.pass.yml",
+            &serde_yaml_ng::to_string(&cheaper).unwrap(),
+        );
+        project.sections.insert("passes".to_owned(), section);
+        dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+        let result = dir.run_with("import", &["--env", "staging"], &staging_router(), &[]);
+        ok(&result);
+        assert_eq!(
+            overrides_of(&dir, "staging")["passes"]["gold"],
+            json!({"price": 999}),
+            "under a label {under_a_label}: {}",
+            result.err
+        );
+        assert!(
+            !result.err.contains("which an include"),
+            "under a label {under_a_label}: {}",
+            result.err
+        );
+        assert!(
+            !result.err.contains("path names"),
+            "under a label {under_a_label}: {}",
+            result.err
+        );
+    }
+}
+
+#[test]
+fn each_resource_a_variable_chose_is_warned_of_once_with_every_property_import_wrote() {
+    // Two resources of the folder that `SEASON` names differ from staging's: `gold` in its name and
+    // its price, `vip` in its price. One warning for each, in the order of their addresses, and each
+    // names the properties that were written for it.
+    let dir = with_production();
+    ok(&dir.import(
+        &["--env", "staging", "--universe", "200"],
+        &staging_router(),
+    ));
+    let mut project = project_of(&dir);
+    // Whole resources as import wrote them, with changes: the icon is written for the project
+    // folder, and from `seasonal/summer/` it is two folders up.
+    let mut vip = project.sections["passes"]["vip"].clone();
+    vip["price"] = json!(599);
+    if let Some(icon) = vip["icon"].as_str().map(|icon| format!("../../{icon}")) {
+        vip["icon"] = json!(icon);
+    }
+    let mut gold = project.sections["passes"]["gold"].clone();
+    gold["name"] = json!("Summer Gold");
+    gold["price"] = json!(799);
+    dir.write_file(
+        "seasonal/summer/gold.pass.yml",
+        &serde_yaml_ng::to_string(&gold).unwrap(),
+    );
+    dir.write_file(
+        "seasonal/summer/vip.pass.yml",
+        &serde_yaml_ng::to_string(&vip).unwrap(),
+    );
+    project.sections.insert(
+        "passes".to_owned(),
+        json!({"$include": "seasonal/${SEASON}/*.pass.yml"}),
+    );
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    let result = dir.run_with(
+        "import",
+        &["--env", "staging"],
+        &staging_router(),
+        &[("SEASON", "summer")],
+    );
+    ok(&result);
+    let overrides = overrides_of(&dir, "staging");
+    assert_eq!(overrides["passes"]["gold"]["price"], json!(999));
+    assert_eq!(overrides["passes"]["gold"]["name"], json!("Gold"));
+    assert_eq!(overrides["passes"]["vip"]["price"], json!(499));
+    let gold = result
+        .err
+        .find("warning: passes.gold comes from seasonal/summer/gold.pass.yml,")
+        .unwrap_or_else(|| panic!("{}", result.err));
+    let vip = result
+        .err
+        .find("warning: passes.vip comes from seasonal/summer/vip.pass.yml,")
+        .unwrap_or_else(|| panic!("{}", result.err));
+    assert!(gold < vip, "{}", result.err);
+    assert!(
+        result.err[gold..].contains(
+            "Import wrote the values of `name` and `price` into environments.staging.overrides."
+        ),
+        "{}",
+        result.err
+    );
+    assert!(
+        result.err[vip..]
+            .contains("Import wrote the values of `price` into environments.staging.overrides."),
+        "{}",
+        result.err
+    );
+    assert_eq!(result.err.matches("which an include").count(), 2);
+}
+
+#[test]
+fn an_override_for_the_experience_whose_file_a_variable_chose_is_warned_of_too() {
+    // `experience` is a resource with one file, which `TIER` names here.
+    let dir = with_production();
+    ok(&dir.import(
+        &["--env", "staging", "--universe", "200"],
+        &staging_router(),
+    ));
+    let mut project = project_of(&dir);
+    let experience = project.sections["experience"].clone();
+    assert_eq!(experience["visibility"], json!("private"));
+    dir.write_file(
+        "game/gold.experience.yml",
+        &serde_yaml_ng::to_string(&experience).unwrap(),
+    );
+    let mut open = experience.clone();
+    open["visibility"] = json!("public");
+    dir.write_file(
+        "game/silver.experience.yml",
+        &serde_yaml_ng::to_string(&open).unwrap(),
+    );
+    project.sections.insert(
+        "experience".to_owned(),
+        json!({"$include": "game/${TIER}.experience.yml"}),
+    );
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    let result = dir.run_with(
+        "import",
+        &["--env", "staging"],
+        &staging_router(),
+        &[("TIER", "silver")],
+    );
+    ok(&result);
+    assert_eq!(
+        overrides_of(&dir, "staging")["experience"]["visibility"],
+        json!("private")
+    );
+    assert!(
+        result.err.contains(
+            "warning: experience comes from game/silver.experience.yml, which an include whose path names a variable found: game/${TIER}.experience.yml (as game/silver.experience.yml). Import wrote the values of "
+        ),
+        "{}",
+        result.err
+    );
+    assert!(result.err.contains("`visibility`"), "{}", result.err);
+    assert!(
+        result
+            .err
+            .contains("Under other values of `TIER` the path may find other files"),
+        "{}",
+        result.err
+    );
+}
+
+// What `held_back` says, without a project: the pairs of a label and the includes of its section.
+
+/// An `optional` include that found no file in this run, naming these variables.
+fn empty(section: &str, written: &str, searched: &str, variables: &[&str]) -> SectionInclude {
+    SectionInclude {
+        section: section.to_owned(),
+        written: written.to_owned(),
+        searched: searched.to_owned(),
+        variables: variables.iter().map(|name| (*name).to_owned()).collect(),
+        optional: true,
+        found: false,
+    }
+}
+
+/// An include that found files in this run, `optional` or not, naming these variables.
+fn found(
+    section: &str,
+    written: &str,
+    searched: &str,
+    (variables, optional): (&[&str], bool),
+) -> SectionInclude {
+    SectionInclude {
+        optional,
+        found: true,
+        ..empty(section, written, searched, variables)
+    }
+}
+
+fn labels_added(addresses: &[&str]) -> Vec<String> {
+    addresses
+        .iter()
+        .map(|address| (*address).to_owned())
+        .collect()
+}
+
+#[test]
+fn a_warning_is_for_a_label_of_a_section_that_has_an_include_that_may_hold_it() {
+    let includes = [empty(
+        "passes",
+        SEASONAL,
+        "seasonal/none/*.pass.yml",
+        &["SEASON"],
+    )];
+    // A label of `badges` is not one a pass include may hold; nor is anything with no `.`.
+    let said = held_back(
+        &labels_added(&["badges.first", "passes.gold", "passes.silver"]),
+        &includes,
+        Wrote::RolloutYml,
+    );
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said[0].starts_with("passes.gold was added to rollout.yml, "),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[1].starts_with("passes.silver was added to rollout.yml, "),
+        "{}",
+        said[1]
+    );
+    assert!(
+        held_back(
+            &labels_added(&["badges.first"]),
+            &includes,
+            Wrote::RolloutYml
+        )
+        .is_empty()
+    );
+    assert!(held_back(&labels_added(&["passes.gold"]), &[], Wrote::RolloutYml).is_empty());
+    assert!(held_back(&[], &includes, Wrote::RolloutYml).is_empty());
+    // A label that holds a dot is still a label of its section.
+    let said = held_back(&labels_added(&["passes.a.b"]), &includes, Wrote::RolloutYml);
+    assert!(
+        said[0].starts_with("passes.a.b was added to rollout.yml, "),
+        "{}",
+        said[0]
+    );
+}
+
+#[test]
+fn a_label_is_warned_of_once_whatever_the_number_of_includes_of_its_section_that_may_hold_it() {
+    // One that names a variable and found nothing, and one that names none and found nothing: one
+    // warning, which names both as written and, when its variables changed it, as searched.
+    let includes = [
+        empty("passes", SEASONAL, "seasonal/none/*.pass.yml", &["SEASON"]),
+        empty("passes", "extra.passes.yml", "extra.passes.yml", &[]),
+    ];
+    let said = held_back(
+        &labels_added(&["passes.gold"]),
+        &includes,
+        Wrote::RolloutYml,
+    );
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains(&format!(
+            "`passes` has includes that may find more files than this run did: {SEASONAL} (as seasonal/none/*.pass.yml); extra.passes.yml."
+        )),
+        "{}",
+        said[0]
+    );
+    // Each cause is said: the variable's other values, and the other include's files.
+    assert!(
+        said[0].contains(
+            "Under other values of `SEASON`, passes.gold may be a fragment's, and a plan run with those values would then stop, since a label is defined in one file."
+        ),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[0].contains(
+            "A plan run where extra.passes.yml finds files may find passes.gold in a fragment too."
+        ),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[0].ends_with(" Run rollout import with the values the plan uses."),
+        "{}",
+        said[0]
+    );
+}
+
+#[test]
+fn an_include_whose_path_names_a_variable_may_hold_the_label_whether_or_not_it_found_files() {
+    let said_for = |include: SectionInclude| {
+        held_back(
+            &labels_added(&["passes.gold"]),
+            &[include],
+            Wrote::RolloutYml,
+        )
+    };
+    // Found files, optional or not: the variable may name other files under other values.
+    for optional in [true, false] {
+        let said = said_for(found(
+            "passes",
+            SEASONAL,
+            "seasonal/summer/*.pass.yml",
+            (&["SEASON"], optional),
+        ));
+        assert_eq!(said.len(), 1, "optional {optional}: {said:?}");
+        assert_eq!(
+            said[0],
+            format!(
+                "passes.gold was added to rollout.yml, and `passes` has an include whose path names a variable: {SEASONAL} (as seasonal/summer/*.pass.yml). Under other values of `SEASON`, passes.gold may be a fragment's, and a plan run with those values would then stop, since a label is defined in one file. Run rollout import with the values the plan uses."
+            )
+        );
+    }
+    // Found nothing: the same, since it is the variable that is in question.
+    let said = said_for(empty(
+        "passes",
+        SEASONAL,
+        "seasonal/none/*.pass.yml",
+        &["SEASON"],
+    ));
+    assert!(
+        said[0].contains("has an include whose path names a variable: "),
+        "{}",
+        said[0]
+    );
+    // An include that names no variable and found files has nothing more to find: no warning,
+    // whether it is optional or not.
+    for optional in [true, false] {
+        assert!(
+            said_for(found(
+                "passes",
+                "shop.passes.yml",
+                "shop.passes.yml",
+                (&[], optional)
+            ))
+            .is_empty()
+        );
+    }
+    // And one that names none and is not optional found files, or the project did not resolve.
+}
+
+#[test]
+fn every_variable_the_includes_of_a_section_name_is_said_once() {
+    let includes = [
+        found(
+            "passes",
+            "maps/${MAP}/${SEASON}/*.pass.yml",
+            "maps/forest/summer/*.pass.yml",
+            (&["MAP", "SEASON"], false),
+        ),
+        found(
+            "passes",
+            "extras/${SEASON}/${KIND}.passes.yml",
+            "extras/summer/shop.passes.yml",
+            (&["SEASON", "KIND"], true),
+        ),
+    ];
+    let said = held_back(
+        &labels_added(&["passes.gold"]),
+        &includes,
+        Wrote::RolloutYml,
+    );
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("`passes` has includes whose paths name variables: maps/${MAP}/${SEASON}/*.pass.yml (as maps/forest/summer/*.pass.yml); extras/${SEASON}/${KIND}.passes.yml (as extras/summer/shop.passes.yml)."),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[0].contains(
+            "Under other values of `MAP`, `SEASON` and `KIND`, passes.gold may be a fragment's,"
+        ),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[0].ends_with("Run rollout import with the values the plan uses."),
+        "{}",
+        said[0]
+    );
+}
+
+#[test]
+fn what_a_warning_says_depends_on_where_the_label_went_and_on_whether_variables_are_in_the_path() {
+    let with_variables = [found(
+        "passes",
+        SEASONAL,
+        "seasonal/summer/*.pass.yml",
+        (&["SEASON"], true),
+    )];
+    let said = held_back(
+        &labels_added(&["passes.gold"]),
+        &with_variables,
+        Wrote::Overrides("staging"),
+    );
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with(
+            "passes.gold was written whole into environments.staging.overrides, and `passes` has an include whose path names a variable: "
+        ),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[0].contains("Under other values of `SEASON`, passes.gold may be a fragment's, and this override would then lie over the fragment's resource by its address, so that edits to the fragment would no longer reach staging."),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[0].ends_with("Run rollout import with the values the plan uses."),
+        "{}",
+        said[0]
+    );
+    // A path with no variable in it is not asked for under other values, but a plan where its
+    // folder holds files finds them as well, and nothing is said of values to run import with.
+    let without = [empty(
+        "passes",
+        "extras/*.pass.yml",
+        "extras/*.pass.yml",
+        &[],
+    )];
+    let said = held_back(&labels_added(&["passes.gold"]), &without, Wrote::RolloutYml);
+    assert_eq!(
+        said[0],
+        "passes.gold was added to rollout.yml, and `passes` has an optional include that found no file in this run: extras/*.pass.yml. A plan run where that include finds files may find passes.gold in a fragment, and would then stop, since a label is defined in one file."
+    );
+    let said = held_back(
+        &labels_added(&["passes.gold"]),
+        &without,
+        Wrote::Overrides("staging"),
+    );
+    assert!(
+        said[0].contains("A plan run where that include finds files may find passes.gold in a fragment, and this override would then lie over the fragment's resource by its address"),
+        "{}",
+        said[0]
+    );
+    assert!(!said[0].contains("values"), "{}", said[0]);
+}
+
+// What `held_to_values` says, without a project: the resources a variable chose and the values written.
+
+/// A resource that came from a fragment found by an include (as written, as searched, and the
+/// variables it names), with the locations of the values import wrote inside it.
+fn chosen(
+    (address, fragment): (&str, &str),
+    (written, searched, variables): (&str, &str, &[&str]),
+    locations: &[&str],
+) -> ChosenFragment {
+    ChosenFragment {
+        address: address.to_owned(),
+        fragment: fragment.to_owned(),
+        found_by: FoundBy {
+            written: written.to_owned(),
+            searched: searched.to_owned(),
+            variables: variables.iter().map(|name| (*name).to_owned()).collect(),
+        },
+        locations: locations
+            .iter()
+            .map(|location| (*location).to_owned())
+            .collect(),
+    }
+}
+
+#[test]
+fn a_warning_for_an_override_names_the_resource_the_include_the_variables_and_the_values() {
+    let said = held_to_values(
+        &[chosen(
+            ("passes.gold", "shop/silver/gold.pass.yml"),
+            (
+                "shop/${TIER}/gold.pass.yml",
+                "shop/silver/gold.pass.yml",
+                &["TIER"],
+            ),
+            &["passes.gold.price"],
+        )],
+        "staging",
+    );
+    assert_eq!(
+        said,
+        [
+            "passes.gold comes from shop/silver/gold.pass.yml, which an include whose path names a variable found: shop/${TIER}/gold.pass.yml (as shop/silver/gold.pass.yml). Import wrote the values of `price` into environments.staging.overrides. That would hold staging to these values: edits to the fragment would no longer reach staging for `price`. Under other values of `TIER` the path may find other files, and a plan run with them would read those. Run rollout import with the values the plan uses."
+        ]
+    );
+}
+
+#[test]
+fn a_warning_for_an_override_says_variables_when_the_path_names_several_and_lists_each_value() {
+    let said = held_to_values(
+        &[chosen(
+            ("passes.gold", "maps/forest/summer/gold.pass.yml"),
+            (
+                "maps/${MAP}/${SEASON}/*.pass.yml",
+                "maps/forest/summer/*.pass.yml",
+                &["MAP", "SEASON"],
+            ),
+            &[
+                "passes.gold.name",
+                "passes.gold.price",
+                "passes.gold.socialLinks.discord",
+            ],
+        )],
+        "production",
+    );
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains(
+            "which an include whose path names variables found: maps/${MAP}/${SEASON}/*.pass.yml (as maps/forest/summer/*.pass.yml)."
+        ),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[0].contains(
+            "Import wrote the values of `name`, `price` and `socialLinks.discord` into environments.production.overrides. That would hold production to these values: edits to the fragment would no longer reach production for `name`, `price` and `socialLinks.discord`."
+        ),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[0].contains("Under other values of `MAP` and `SEASON` the path may find other files,"),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[0].ends_with(" Run rollout import with the values the plan uses."),
+        "{}",
+        said[0]
+    );
+}
+
+#[test]
+fn a_warning_for_an_override_comes_once_for_each_resource_in_the_order_given_and_never_for_none() {
+    let resources = [
+        chosen(
+            ("experience", "game/silver.experience.yml"),
+            (
+                "game/${TIER}.experience.yml",
+                "game/silver.experience.yml",
+                &["TIER"],
+            ),
+            &["experience.visibility"],
+        ),
+        chosen(
+            ("passes.gold", "seasonal/summer/gold.pass.yml"),
+            (
+                "seasonal/${SEASON}/*.pass.yml",
+                "seasonal/summer/*.pass.yml",
+                &["SEASON"],
+            ),
+            &["passes.gold.price"],
+        ),
+    ];
+    let said = held_to_values(&resources, "staging");
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said[0].starts_with("experience comes from game/silver.experience.yml, "),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[1].starts_with("passes.gold comes from seasonal/summer/gold.pass.yml, "),
+        "{}",
+        said[1]
+    );
+    assert!(held_to_values(&[], "staging").is_empty());
+    // A whole resource that was written is named as it is: its address is its own value.
+    let said = held_to_values(
+        &[chosen(
+            ("passes.gold", "shop/silver/gold.pass.yml"),
+            (
+                "shop/${TIER}/gold.pass.yml",
+                "shop/silver/gold.pass.yml",
+                &["TIER"],
+            ),
+            &["passes.gold"],
+        )],
+        "staging",
+    );
+    assert!(
+        said[0].contains(
+            "Import wrote the values of `passes.gold` into environments.staging.overrides."
+        ),
+        "{}",
+        said[0]
+    );
 }
 
 // ---------------------------------------------------------- saves that are sent again (round 15)

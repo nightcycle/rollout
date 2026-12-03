@@ -18,6 +18,9 @@ mod plan;
 mod spec;
 mod state;
 mod state_store;
+mod variables;
+
+pub use variables::{DotEnv, process_variable};
 
 use std::io::{BufRead, Write};
 
@@ -113,6 +116,10 @@ pub(crate) fn bad_universe(universe: Option<&str>, err: &mut dyn Write) -> bool 
 /// Runs the command line and returns the process exit code: 0 for success,
 /// 1 when the command ran and failed, 64 for a usage error. 2 is used only by
 /// `plan --detailed-exitcode`, when the plan has changes.
+///
+/// `env` gives the value of the variable called exactly the name it is asked, with its case, on
+/// every system: [`process_variable`] is that for the process's own environment, and
+/// [`DotEnv::variable`] for the process's environment and then `.env`.
 pub async fn run<T: Transport, C: Clock>(
     args: impl IntoIterator<Item = String>,
     env: &dyn Fn(&str) -> Option<String>,
@@ -291,6 +298,7 @@ async fn run_command<T: Transport, C: Clock>(
         Some(Command::Doctor(args)) if !version => {
             return doctor::run(
                 args,
+                env,
                 Credentials::from_lookup(env),
                 transport,
                 clock,
@@ -302,6 +310,7 @@ async fn run_command<T: Transport, C: Clock>(
         Some(Command::Check(args)) if !version => {
             return check::run(
                 args,
+                env,
                 Credentials::from_lookup(env),
                 transport,
                 clock,
@@ -325,6 +334,7 @@ async fn run_command<T: Transport, C: Clock>(
         Some(Command::Import(args)) if !version => {
             return import::run(
                 args,
+                env,
                 Credentials::from_lookup(env),
                 transport,
                 clock,
@@ -390,6 +400,9 @@ async fn run_command<T: Transport, C: Clock>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod include_tests;
 
 #[cfg(test)]
 mod plan_tests;

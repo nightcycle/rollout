@@ -541,6 +541,52 @@ And an open risk: ad creatives were never listed live, and if Roblox leaves an e
 
 Its judgement: **still fit**, `plan` and `apply` unattended and `import` by a person, with state in a data store and one job at a time, on the fourteenth reading's conditions, and two about custom signals while findings 1 and 2 stand. **Both were settled live the same hour** ("Custom signals by configuration and name", the probes): Roblox merged `{"a": 5}` into a configuration with signals `a` and `b` and left `b`'s weight as it was, so the write is right; and Roblox refused a create under a name the configuration already had (`HTTP 400: Key already exists in map`) and changed nothing, so a duplicate create fails with the advice to bind, and overwrites nothing. 3b is corrected in the guide. Finding 2's earlier refusal at plan time, 3a and 3c, and the order of removals, are for round 19.
 
+**The seventeenth reading** (received by 02:26 on 2026-12-03), of round 19 (`2cd9504`) and project fragments (`1b42531`), by a tenth Claude Opus agent new to the code. It found no defect in round 19 (within a kind, creates already came before removals, so no older kind changed; no create across kinds needs an earlier kind's removal first; the plan-time look-up reads only the list the kind already reads), and that a project with no `$include` takes the old path unchanged. In fragments it found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | **A folder a pattern walks that cannot be read is skipped without a word**: a link or junction whose target is gone (a sparse checkout), or a name that is not UTF-8. The pattern finds the rest, so a resource under the skipped folder reads as taken out; `apply` took a pass off sale. |
+| 2 | **A folder name is matched by the file system**, without its case on Windows and macOS and with it on Linux, so one path can find a fragment on a person's machine and nothing in CI; with `optional`, CI's apply removes it. Variable names also ignore case on Windows. |
+| 3 | Import run with other variables than CI's can write a resource a fragment defines into `rollout.yml` (later plans then fail, "defined in two files") or into a second environment's overrides (where it silently stops following the fragment), and it never prints the optional include's note. |
+| 4 | The guide still said one apply removes a language before its localized thumbnails; removals now run the other way. |
+| 5 | A key named `$include` inside a property's value (a config's entries) or deep in `overrides` stops the plan; it used to be data. |
+
+And two risks of the design, which the guide does not warn of: renaming a fragment that a glob labels by its name renames the label (a removal and a create), and a section fragment emptied of its labels removes them all.
+
+Its judgement: **for a project in one file, still fit** to run unattended on the earlier conditions; **for a project split into files, not yet**, until findings 1 to 3 are fixed. All five, and the guide's warnings, are in round 20.
+
+Round 20, committed at 03:28 after the gate (3,549 tests), fixed all five, each with a test seen to fail first where the code it tests existed: an entry a walk cannot examine (a broken link, a name that is not text) is an error naming it; every name of a path is matched with its case against its folder's listing, on every system, and a name that differs only in case is no match, with a guess in the error; variables are looked up by their exact name, credentials included; import prints the resolution's notes and warns of each label it adds to a section whose optional include found nothing; `$include` is special only where an include can go. The guide warns of renaming a labelled fragment and of emptying a section fragment. The Unix-only tests (a symlink, a name that is not UTF-8) were not run on Windows; CI runs them.
+
+**The eighteenth reading** (received by 03:54 on 2026-12-03), of round 20 (`9b96274`) alone, by an eleventh Claude Opus agent new to the code. It ran the seventeenth reading's repros against round 20: the dangling link, the folder's case, `$include` inside a config's entries, and import without the variable are closed. It found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | An optional include that misses only by case (`SEASON=Winter` for the folder `winter`) still lets the plan remove everything it would have found, with only a note, though round 20 knows the near match; so does a value with a stray space or line break. |
+| 2 | Import's warning is given only when an optional include found nothing; with the variable set to another value than CI's, import writes a fragment's label into `rollout.yml` or an environment's overrides with no word. |
+| 3 | An entry no path could reach (an editor's lock file, a `result` link) stops every command that reads the project, `state unlock --force` included. |
+| 4 | On Windows, `.env` is not read for a name the shell holds in another case, since dotenvy's check ignores case and round 20's lookup does not: neither value is read. |
+
+Its judgement: **a project split into files is now fit to run `plan` and `apply` unattended**, on the earlier conditions and three more (the job stops on a plan with a note; import is run with CI's variables and its change read; no dangling links in folders an include passes through); **a project in one file is still fit**. All four are in round 21.
+
+Round 21, committed at 05:02 after the gate (3,584 tests), fixed all four, each with a test seen to fail first or, where the test needed code the fix added, with the old rule put back to see it fail: an optional include that misses a name only by its case, and a variable whose value has white space at an end or a control character, stop the plan (the value is never printed); import warns of each label it adds beside an include whose path names a variable; an entry a walk cannot examine stops it only where its name could be the one looked for, and the `state` commands that name no label do not read the includes; `.env` is read into a map of its own and every variable is looked up by its exact name, the shell first. A setting another library reads from the environment (`HTTPS_PROXY`) now has to be in the shell.
+
+**The nineteenth reading** (received by 05:23 on 2026-12-03), of round 21 (`b7ef08f`) alone, by a twelfth Claude Opus agent new to the code, ran the eighteenth reading's repros (all closed) and the real binary offline on scratch projects, for `.env` and credentials: found where it was before, a shell variable of the exact name winning, a stale name in another case no longer hiding `.env`'s value, no value printed, and every variable read through one function. It found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | A miss only by case at a level with a pattern (`seasonal/${SEASON}*/...` with `SEASON=Winter`) is still a note under `optional`, and the plan removes what the files hold; round 21 found the near match only at a plain name. |
+| 2 | A format character nobody can see (a zero-width space, a byte order mark) in a variable's value passes the new check. |
+| 3 | An additional import with another value of a variable writes the fragment's values into that environment's overrides with no warning, which holds the environment to them. |
+| 4 | Documents: the worked deploy job does not stop on a plan with a note; the authentication page leaves secrets out of what `.env` is read for; the notes for 0.2.0 overstated round 21's fix. |
+
+Its judgement: **fit to release as 0.2.0** once the notes are narrowed or finding 1 is fixed; a project in one file fit to run unattended on the earlier conditions, and a project split into files on two more: the job stops on a plan with a note, and import is run with CI's values and its change read. All four are in round 22, before the release.
+
+Round 22, committed at 06:21 after the gate (3,609 tests), fixed all four, each code fix with a test seen to fail first: a miss only by case at a level with a pattern is found from the listing already read, so an optional include that misses that way is an error with a guess; a format character (Unicode's category Cf, a table of 170 code points) anywhere in a variable's value is refused as a control character is; an additional import warns of each override it writes for a resource whose file a path naming a variable found; the deploy job stops on a plan that has a note, and the authentication page names secrets among what `.env` is read for. Not read by another reviewer: the nineteenth reading's judgement (fit to release once finding 1 or the notes were put right) is what the release rests on.
+
+While checking `.env`, three of its binary runs started in scratch folders inside the repository with no `.env` of their own, and so found and read the repository's `.env` above them; it never opened the file, nothing was printed, and each run stopped offline before any request. Briefs now say to run the binary only outside the repository, with a `.env` of made-up values.
+
+The director checked the new `.env` reading against the sandbox at 05:02, with a binary built from `b7ef08f`: from a folder inside the repository's `target/`, with no credential in the shell, `rollout plan` found the repository's `.env` two folders up, read the key and the cookie from it, and planned the sandbox with no changes.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
@@ -839,6 +885,30 @@ The sixteenth reading then asked two questions of Roblox, answered on the sandbo
 | P4 | 16:55 | `{a: 5, b: 2}`: the plan showed `{"a":1} → {"a":5}`, and the update sent `a`'s entry alone | **`a` read 5 and `b` still 2**: Roblox merges a map that names some of its signals, so writing the entries that differ is right. No changes after. |
 | P5 | 16:56 | `sigA` unbound with `rollout state unbind`, then named again with another description: a create for the name `a`, which the configuration already had | **Refused: `HTTP 400: Key already exists in map (Parameter 'key')`**, and the signal was as before (description and weight). Apply reported the failure with `rollout state bind customSignals.sigA <configuration ID>/a`, and nothing was left pending. |
 | P6–P7 | 16:56 | The signals taken out, then the configuration and the attribute | Removed in two applies, children first by hand; no changes after, and nothing of the probe left on Roblox. |
+
+### Removals children first, on 2026-12-03
+
+With a binary built from `dc24bb6` (round 19, and the spec pinned to creator-docs `92a1139`), against the sandbox, one step at a time, each plan read before it was applied. State was in the sandbox's data store, which held no matchmaking item before step R1.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| R1 | 01:05 | A player attribute and a scoring configuration, then two signals in it, `a` and `b` | Made and confirmed; the signals bound as `<configuration>/a` and `<configuration>/b`. |
+| R2 | 01:06 | `sigA` unbound with `rollout state unbind` and left in the file | **No create:** the plan skipped it, `Roblox has the customSignal <configuration>/a already and no label stands for it, so nothing is created: adopt it with rollout state bind customSignals.sigA <configuration>/a`, where round 18 had sent a create that Roblox refused (P5). Bound again as the skip said: no changes after. |
+| R3 | 01:07 | Every matchmaking item taken out: the plan listed `- customSignals.sigB`, `- customSignals.sigA`, `- scoringConfigurations.probe`, `- playerAttributes.r18Probe`, in that order | **All four removed in one apply, in that order**, with no warning, exit 0; no changes after, and nothing of the run left on Roblox. In L7 the same removal took two applies. |
+
+So removals run last and children first, and a signal Roblox lists with no label is not created again, as round 19 says.
+
+### Project fragments, on 2026-12-03
+
+With a binary built from `1b42531`, against the sandbox, reads only: a throwaway project with `state: local`, so nothing was written to Roblox or to the sandbox's state. Its `rollout.yml` held the environment, `passes.rolloutTestPass: { $include: "passes/test.pass.yml" }` and `badges: { $include: { path: "badges/*/*.badge.yml", optional: true } }`; `passes/test.pass.yml` held the pass's six properties; there was no `badges/` folder.
+
+| Step | When | What was run | What it showed |
+|---|---|---|---|
+| F1 | 02:03 | `rollout plan`, before anything was bound | `note: badges/*/*.badge.yml (optional) matched no files`, and the pass, read from its fragment, planned as a create (the label was bound to nothing, and rollout does not adopt by name). Not applied. |
+| F2 | 02:04 | `rollout import` | The other resources written into `rollout.yml` (32 values) and bound in the local state, the pass bound too; `passes.rolloutTestPass comes from passes/test.pass.yml; import left it as it is`. Both `$include` entries were written back with their paths and `optional` as they were (in YAML's block form). The pass's icon was downloaded to `assets/` though the fragment does not set it, as import does for any resource it leaves alone. |
+| F3 | 02:04 | `rollout plan --detailed-exitcode` | `Plan: no changes`, exit 0, with the note. |
+
+The throwaway project, its local state and its downloads were deleted afterwards.
 
 ## Tests
 

@@ -22,7 +22,9 @@ use rollout_resources::Definition;
 use rollout_state::{MemoryStore, State};
 use serde_json::{Map, Value, json};
 
-use crate::apply::{ApplyInput, ApplyOptions, ApplyReport, Outcome, ResourceResult, apply};
+use crate::apply::{
+    ApplyInput, ApplyOptions, ApplyReport, Outcome, ResourceResult, apply, apply_plan,
+};
 use crate::import::{ImportInput, ImportOptions, ImportResult, import};
 use crate::plan::{Action, Plan, PlanInput, ResourcePlan, plan};
 use crate::testing::{RoutedClient, definition, routed_client};
@@ -281,9 +283,12 @@ async fn a_signal_named_for_one_configuration_is_not_matched_to_a_same_named_one
 }
 
 /// `r2`: the project's configuration and its signal are both taken out in one run, and another
-/// configuration has a signal of the same name. The configuration goes first (kinds run in order), and
-/// Roblox takes its signals with it; the removal of the signal then finds nothing under its binding, and
-/// is forgotten. It never reaches the other configuration's signal.
+/// configuration has a signal of the same name. Removals run children first, so the signal goes first,
+/// from the configuration its binding names (`cfg-0`), and the configuration's delete follows. It never
+/// reaches the other configuration's signal.
+///
+/// This test once had the configuration go first (the removals ran in the order of the kinds), Roblox take
+/// its signals with it, and the removal of the signal find nothing under its binding and be forgotten.
 #[tokio::test]
 async fn removing_a_configuration_and_its_signal_does_not_delete_a_same_named_signal_of_another() {
     let definitions = [
@@ -306,22 +311,32 @@ async fn removing_a_configuration_and_its_signal_does_not_delete_a_same_named_si
         "scoring-configuration/cfg-0/signals/skill",
         json!({}),
     );
-    // After the delete, Roblox lists only the other configuration and its signal.
+    // Roblox lists both configurations and both signals while the signal is removed.
     env.route(
         Method::Get,
         CONFIGURATIONS,
-        listed(vec![configuration(
-            "cfg-1",
-            json!({"skill": signal("skill", "Their own signal")}),
-        )]),
+        listed(vec![
+            configuration("cfg-0", json!({"skill": signal("skill", "Ours")})),
+            configuration(
+                "cfg-1",
+                json!({"skill": signal("skill", "Their own signal")}),
+            ),
+        ]),
     );
     let applied = run_apply(&env, &definitions, json!({}), state).await;
     assert_eq!(
         env.lines(),
-        ["DELETE matchmaking-api/v1/matchmaking/scoring-configuration/cfg-0"]
+        [
+            "DELETE matchmaking-api/v1/matchmaking/scoring-configuration/cfg-0/signals/skill",
+            "DELETE matchmaking-api/v1/matchmaking/scoring-configuration/cfg-0",
+        ]
     );
     assert_eq!(
         result(&applied, "customSignals.skill").outcome,
+        Outcome::Removed
+    );
+    assert_eq!(
+        result(&applied, "scoringConfigurations.zero").outcome,
         Outcome::Removed
     );
     assert!(applied.state.resource("customSignals.skill").is_none());
@@ -509,11 +524,19 @@ async fn taking_one_of_two_same_named_signals_out_deletes_only_its_own() {
 
 /// A signal's name is part of what it is: a changed name is a new signal, so it is a replacement, and the
 /// old signal is deleted by the name it has on Roblox, read afresh, from the configuration it is in.
+///
+/// The new name is one the configuration does not have: the plan looks the new signal's ID up, and a name
+/// Roblox lists already is no replacement (see `signal_id_tests`). Once the new signal is made, Roblox lists
+/// both until the old one is deleted.
 #[tokio::test]
 async fn a_changed_name_is_a_replacement_that_makes_the_new_signal_and_deletes_the_old_by_its_name()
 {
     let definitions = [definition("customSignal")];
     let roblox = listed(vec![configuration(
+        "cfg-0",
+        json!({"skill": signal("skill", "Ours")}),
+    )]);
+    let after_the_create = listed(vec![configuration(
         "cfg-0",
         json!({"skill": signal("skill", "Ours"), "rank": signal("rank", "Ours")}),
     )]);
@@ -535,7 +558,7 @@ async fn a_changed_name_is_a_replacement_that_makes_the_new_signal_and_deletes_t
         skill.changes
     );
     let env = Env::new();
-    env.route(Method::Get, CONFIGURATIONS, roblox);
+    env.then(roblox, after_the_create);
     env.route(
         Method::Post,
         "scoring-configuration/cfg-0/signals",
@@ -729,37 +752,81 @@ async fn an_import_of_two_configurations_with_one_name_in_both_gives_two_labels_
 /// Two labels for one signal would make taking either out of the project delete what the other wants, so
 /// the create that answers with an ID another label holds binds nothing: the ID the project's values give
 /// the signal is the ID the other label holds.
+///
+/// The plan looks that ID up and makes no such create (see `signal_id_tests`), so this is the check at
+/// apply, which stays as the backstop. A plan cannot see a binding made after it: it is made when the other
+/// label is not bound, and apply meets the binding when it comes to bind the new ID.
 #[tokio::test]
 async fn a_second_label_for_a_signal_that_is_managed_already_is_not_bound_a_second_time() {
     let definitions = [definition("customSignal")];
-    let roblox = listed(vec![configuration(
-        "cfg-0",
-        json!({"skill": signal("skill", "Ours")}),
-    )]);
     let env = Env::new();
-    env.route(Method::Get, CONFIGURATIONS, roblox);
+    env.route(
+        Method::Get,
+        CONFIGURATIONS,
+        listed(vec![configuration("cfg-0", json!({}))]),
+    );
     env.route(
         Method::Post,
         "scoring-configuration/cfg-0/signals",
         json!({}),
     );
-    let state = state_with(&[("customSignals.first", "cfg-0/skill")]);
-    let project = json!({"customSignals": {
-        "first": skill_in("cfg-0", "Ours"),
-        "second": skill_in("cfg-0", "Ours"),
-    }});
-    let applied = run_apply(&env, &definitions, project, state).await;
-    let second = result(&applied, "customSignals.second");
+    let project = json!({"customSignals": {"second": skill_in("cfg-0", "Ours")}});
+    let sections = sections(project);
+    let planned = crate::testing::plan(
+        &env.client,
+        &PlanInput {
+            definitions: &definitions,
+            sections: &sections,
+            universe: "100",
+            project_dir: project_dir(),
+            state: &State::new(),
+        },
+    )
+    .await
+    .unwrap();
+    assert_eq!(
+        resource(&planned, "customSignals.second").action,
+        Action::Create
+    );
+    // By the time apply binds the new ID, another label is bound to it.
+    let mut state = state_with(&[("customSignals.first", "cfg-0/skill")]);
+    let report = apply_plan(
+        &env.client,
+        &ApplyInput {
+            definitions: &definitions,
+            sections: &sections,
+            universe: "100",
+            project_dir: project_dir(),
+            options: ApplyOptions {
+                allow_purchases: false,
+                allow_spending: false,
+                publish: false,
+                written_by: "test",
+                written_at: "2026-12-02T15:00:00Z",
+                lock_owner: "me",
+                now: 1_000,
+                lock_seconds: 600,
+            },
+        },
+        &planned,
+        &mut state,
+        &mut None,
+        &MemoryStore::new(),
+    )
+    .await
+    .unwrap();
+    let second = report
+        .resources
+        .iter()
+        .find(|r| r.address == "customSignals.second")
+        .unwrap();
     assert_eq!(second.outcome, Outcome::Failed, "{second:?}");
     let error = second.error.as_deref().unwrap_or_default();
     assert!(error.contains("customSignals.first"), "{error}");
     assert!(error.contains("cfg-0/skill"), "{error}");
-    assert!(applied.state.resource("customSignals.second").is_none());
+    assert!(state.resource("customSignals.second").is_none());
     assert_eq!(
-        applied
-            .state
-            .resource("customSignals.first")
-            .map(|r| r.id.as_str()),
+        state.resource("customSignals.first").map(|r| r.id.as_str()),
         Some("cfg-0/skill")
     );
 }

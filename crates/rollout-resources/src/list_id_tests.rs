@@ -163,8 +163,14 @@ fn a_key_is_kept_in_a_list_in_groups_as_a_list_in_groups_keeps_a_field() {
 #[test]
 fn the_contract_types_a_kept_key_as_text_and_refuses_one_that_hides_a_field() {
     assert_eq!(contract(SIGNALS), []);
-    // The member has a field called `name` already: a kept member of that name would hide it.
-    let found = contract(&with("signalName: $key", "name: $key"));
+    // The member has a field called `name` already: a kept member of that name would hide it. The
+    // property that reads the key reads it under that name too, so that the definition loads: the create's
+    // ID is still made of the pieces the list's is.
+    let found = contract(&with("signalName: $key", "name: $key").replacen(
+        "    read: item:/signalName\n    write: create:/signalConfiguration/name",
+        "    read: item:/name\n    write: create:/signalConfiguration/name",
+        1,
+    ));
     assert!(
         found.contains(&pair("bad-list", "list.keep.name")),
         "{found:?}"
@@ -175,7 +181,13 @@ fn the_contract_types_a_kept_key_as_text_and_refuses_one_that_hides_a_field() {
 
 #[test]
 fn every_pointer_piece_is_checked_in_the_item_the_kept_names_are_fields_of() {
-    let found = contract(&with(ID, "id: [/scoringConfigurationX, $key]"));
+    // The property that makes the create's first piece reads the same field, so that the definition
+    // loads: the create's ID is still made of the pieces the list's is.
+    let found = contract(&with(ID, "id: [/scoringConfigurationX, $key]").replacen(
+        "    read: item:/scoringConfiguration\n    write: create:/scoringConfigurationId",
+        "    read: item:/scoringConfigurationX\n    write: create:/scoringConfigurationId",
+        1,
+    ));
     assert!(
         found.contains(&pair("unknown-pointer", "list.id[0]")),
         "{found:?}"
@@ -198,11 +210,13 @@ fn a_create_may_make_the_new_ids_of_the_projects_values() {
     let create = Definition::from_yaml_str(SIGNALS).unwrap().create.unwrap();
     assert_eq!(create.id, None);
     assert_eq!(create.id_from, ["scoringConfiguration", "name"]);
-    // One expression written alone is one piece.
-    let one = Definition::from_yaml_str(&with(CREATE_ID, "id: $property.name"))
-        .unwrap()
-        .create
-        .unwrap();
+    // One expression written alone is one piece, against a list whose ID is one piece too (the key).
+    let one = Definition::from_yaml_str(
+        &with(CREATE_ID, "id: $property.name").replacen(ID, "id: $key", 1),
+    )
+    .unwrap()
+    .create
+    .unwrap();
     assert_eq!(one.id_from, ["name"]);
     // A pointer is what it was, and takes no property.
     let pointer = Definition::from_yaml_str(&with(CREATE_ID, "id: /scoringConfiguration/id"))
@@ -249,23 +263,35 @@ fn an_update_target_and_a_removal_have_no_id_to_make() {
     assert_eq!(location, "remove.id");
 }
 
+/// The built-in custom signal, changed in code after it has loaded: a definition built another way than
+/// from text, which loading never saw. The contract check says what loading says of the same mistake.
+fn built_with(change: impl FnOnce(&mut Definition)) -> Vec<(String, String)> {
+    let mut definition = Definition::from_yaml_str(SIGNALS).unwrap();
+    change(&mut definition);
+    validate(&definition, &Spec::embedded().unwrap())
+        .into_iter()
+        .map(|p| (p.kind, p.location))
+        .collect()
+}
+
+fn create_of(definition: &mut Definition) -> &mut TargetDef {
+    definition.create.as_mut().unwrap()
+}
+
 #[test]
 fn a_create_id_is_checked_against_the_properties_and_the_lists_id() {
-    // A property the kind has not got.
-    let found = contract(&with(
-        CREATE_ID,
-        "id: [$property.scoringConfiguration, $property.nam]",
-    ));
+    // A property the kind has not got, in a definition built another way (loading refuses it: see
+    // `a_create_id_that_does_not_match_the_lists_id_is_refused_when_the_definition_loads`).
+    let found =
+        built_with(|d| create_of(d).id_from = vec!["scoringConfiguration".into(), "nam".into()]);
     assert!(
         found.contains(&pair("unknown-property", "create.id[1]")),
         "{found:?}"
     );
     // The right number of pieces, each the property that reads the piece of the list's `id` at that
     // place: the ID the create records is the ID the list gives.
-    let swapped = contract(&with(
-        CREATE_ID,
-        "id: [$property.name, $property.scoringConfiguration]",
-    ));
+    let swapped =
+        built_with(|d| create_of(d).id_from = vec!["name".into(), "scoringConfiguration".into()]);
     assert!(
         swapped.contains(&pair("bad-id", "create.id[0]")),
         "{swapped:?}"
@@ -274,8 +300,18 @@ fn a_create_id_is_checked_against_the_properties_and_the_lists_id() {
         swapped.contains(&pair("bad-id", "create.id[1]")),
         "{swapped:?}"
     );
-    let fewer = contract(&with(CREATE_ID, "id: $property.name"));
+    let fewer = built_with(|d| create_of(d).id_from = vec!["name".into()]);
     assert!(fewer.contains(&pair("bad-id", "create.id")), "{fewer:?}");
+    // The list's `id` uses the key, and the list keeps it nowhere: no property can read it.
+    let unkept = built_with(|d| {
+        if let Some(list) = d.list.as_mut() {
+            list.keep.retain(|(_, pointer)| pointer != "$key");
+        }
+    });
+    assert!(
+        unkept.contains(&pair("bad-id", "create.id[1]")),
+        "{unkept:?}"
+    );
     // A property that no create sends is no piece of the ID it makes.
     let note = "  note:\n    type: string\n    read: item:/signalName\n    write: main:/signalConfiguration/description\n";
     let unsent = contract(
@@ -292,6 +328,132 @@ fn a_create_id_is_checked_against_the_properties_and_the_lists_id() {
     // The item's ID is its label when the kind says so: the create has none of its own to make.
     let named = contract(&format!("id: label\n{SIGNALS}"));
     assert!(named.contains(&pair("bad-id", "create.id")), "{named:?}");
+}
+
+// ------------------------------------------------------------------ the pieces of a create's ID, when a definition loads
+
+/// What loading the built-in custom signal with this patch says: the location and the reason of the
+/// refusal. A patch that loads is a failure of the test.
+fn refused(patch: &serde_json::Value) -> (String, String) {
+    match builtin_with_patches(&[("customSignal", patch)]) {
+        Err(DefinitionError::Invalid { location, message }) => (location, message),
+        Err(other) => panic!("another error: {other}"),
+        Ok(all) => panic!("the patch loaded ({} definitions)", all.len()),
+    }
+}
+
+/// `r16_patch_breaking_the_id_correspondence_loads_and_binds_an_unlisted_id`. A project patch that puts
+/// the list's `id` back to the key alone (the form before the signal's ID was its configuration's and its
+/// name together) leaves a create that makes its ID of two properties against a list that gives it of one
+/// piece: every create would bind an ID the list never gives. Only the contract check said so, and `plan`
+/// and `apply` do not run it. Loading refuses it now.
+#[test]
+fn a_patch_that_puts_the_lists_id_back_to_the_key_is_refused_when_the_definition_loads() {
+    let (location, message) = refused(&json!({"list": {"id": "$key"}}));
+    assert_eq!(location, "create.id");
+    assert_eq!(
+        message,
+        "the new item's ID is made of 2 properties and the list's `id` of 1 pieces: they are one ID, so they have as many pieces"
+    );
+}
+
+#[test]
+fn a_patch_that_changes_what_a_piece_reads_is_refused_with_the_piece_and_the_property() {
+    // `name` is the second piece of the create's ID, and the list's second piece is the key, kept as
+    // `signalName`: a `name` that reads another field no longer makes the ID the list gives.
+    let (location, message) =
+        refused(&json!({"properties": {"name": {"read": "item:/description"}}}));
+    assert_eq!(location, "create.id[1]");
+    assert_eq!(
+        message,
+        "`name` does not read `/signalName` from the item, which is the piece of the list's `id` at this place, so the ID the create records may not be the ID the list gives the item"
+    );
+}
+
+#[test]
+fn a_patch_that_stops_the_list_keeping_the_key_is_refused_where_the_key_is_a_piece() {
+    let (location, message) = refused(&json!({"list": {"keep": {"signalName": null}}}));
+    assert_eq!(location, "create.id[1]");
+    assert_eq!(
+        message,
+        "the list's `id` uses `$key` here, and the list keeps no field for the key, so no property reads it"
+    );
+}
+
+#[test]
+fn a_create_id_with_pieces_in_another_order_than_the_lists_is_refused_at_the_first_piece_that_differs()
+ {
+    let (location, message) = parse_err(&with(
+        CREATE_ID,
+        "id: [$property.name, $property.scoringConfiguration]",
+    ));
+    assert_eq!(location, "create.id[0]");
+    assert_eq!(
+        message,
+        "`name` does not read `/scoringConfiguration` from the item, which is the piece of the list's `id` at this place, so the ID the create records may not be the ID the list gives the item"
+    );
+}
+
+#[test]
+fn a_create_id_with_more_or_fewer_pieces_than_the_lists_is_refused() {
+    let (location, message) = parse_err(&with(CREATE_ID, "id: $property.name"));
+    assert_eq!(location, "create.id");
+    assert_eq!(
+        message,
+        "the new item's ID is made of 1 properties and the list's `id` of 2 pieces: they are one ID, so they have as many pieces"
+    );
+    let (location, message) = parse_err(&with(
+        CREATE_ID,
+        "id: [$property.scoringConfiguration, $property.name, $property.description]",
+    ));
+    assert_eq!(location, "create.id");
+    assert!(message.contains("made of 3 properties"), "{message}");
+}
+
+#[test]
+fn a_create_id_that_names_a_property_the_kind_has_not_got_is_refused_with_the_name() {
+    let (location, message) = parse_err(&with(
+        CREATE_ID,
+        "id: [$property.scoringConfiguration, $property.nam]",
+    ));
+    assert_eq!(location, "create.id[1]");
+    assert_eq!(
+        message,
+        "`nam` is not a property of the kind, so nothing reads `/signalName` from the item, which is the piece of the list's `id` at this place, and the ID the create records may not be the ID the list gives the item"
+    );
+}
+
+/// The rule is about the two agreeing, not about the built-in order: both sides changed together load.
+#[test]
+fn a_change_that_moves_both_sides_together_loads() {
+    let text = with(
+        CREATE_ID,
+        "id: [$property.name, $property.scoringConfiguration]",
+    )
+    .replacen(ID, "id: [$key, /scoringConfiguration]", 1);
+    let definition = Definition::from_yaml_str(&text).unwrap();
+    assert_eq!(
+        definition.list.unwrap().id.parts(),
+        [
+            IdPart::Key,
+            IdPart::Pointer("/scoringConfiguration".to_owned())
+        ]
+    );
+    assert_eq!(
+        definition.create.unwrap().id_from,
+        ["name", "scoringConfiguration"]
+    );
+    // And a patch that changes nothing about the ID loads, with the same definition.
+    let patch = json!({"properties": {"description": {"doubt": "a sentence"}}});
+    assert!(builtin_with_patches(&[("customSignal", &patch)]).is_ok());
+}
+
+/// Every built-in kind still loads with the rule in force, and the custom signal still passes the contract
+/// check, which keeps saying the same of a definition built another way.
+#[test]
+fn every_built_in_kind_still_loads_and_the_custom_signal_passes_the_contract() {
+    assert!(builtin().is_ok());
+    assert_eq!(contract(SIGNALS), []);
 }
 
 // ------------------------------------------------------------------ what a create makes
@@ -340,6 +502,83 @@ fn the_new_id_is_the_projects_values_joined_by_a_slash_in_the_order_written() {
     };
     let (call, _) = plan_create(&definition, &desired, &context).unwrap();
     assert_eq!(call.new_id.as_deref(), Some("cfg-1/a/b"));
+}
+
+#[test]
+fn the_id_a_plan_looks_up_is_the_id_a_create_records() {
+    let definition = Definition::from_yaml_str(SIGNALS).unwrap();
+    let desired = vec![
+        ("name".to_owned(), json!("skill")),
+        ("scoringConfiguration".to_owned(), json!("cfg-1")),
+        ("description".to_owned(), json!("How far apart")),
+    ];
+    // The same ID whatever order the project gave the values in, and whatever else it sets.
+    assert_eq!(
+        new_item_id(&definition, &desired),
+        Some(Ok("cfg-1/skill".to_owned()))
+    );
+    // It is what the create records for the same values.
+    let held = values(
+        &definition,
+        &[
+            ("scoringConfiguration", json!("cfg-1")),
+            ("name", json!("skill")),
+        ],
+    );
+    let context = ParamContext {
+        experience_id: Some("5"),
+        context: &held,
+        ..ParamContext::default()
+    };
+    let (call, _) = plan_create(&definition, &desired, &context).unwrap();
+    assert_eq!(
+        call.new_id,
+        new_item_id(&definition, &desired).and_then(Result::ok)
+    );
+    // A name that holds the joiner is the name.
+    let slashed = vec![
+        ("scoringConfiguration".to_owned(), json!("cfg-1")),
+        ("name".to_owned(), json!("a/b")),
+    ];
+    assert_eq!(
+        new_item_id(&definition, &slashed),
+        Some(Ok("cfg-1/a/b".to_owned()))
+    );
+}
+
+#[test]
+fn a_piece_the_project_does_not_set_gives_no_id_and_the_reason_names_it() {
+    let definition = Definition::from_yaml_str(SIGNALS).unwrap();
+    let desired = vec![("scoringConfiguration".to_owned(), json!("cfg-1"))];
+    match new_item_id(&definition, &desired) {
+        Some(Err(reason)) => assert_eq!(reason, "`$property.name` has no value"),
+        other => panic!("expected the reason, found {other:?}"),
+    }
+    // A null is no value either.
+    let null = vec![
+        ("scoringConfiguration".to_owned(), json!("cfg-1")),
+        ("name".to_owned(), json!(null)),
+    ];
+    assert!(matches!(new_item_id(&definition, &null), Some(Err(_))));
+}
+
+#[test]
+fn a_kind_whose_create_does_not_make_its_id_of_properties_has_none_to_look_up() {
+    // The ID is a pointer in the answer, as every other built-in kind's is.
+    let definition = builtin()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.kind == "playerAttribute")
+        .unwrap();
+    let desired = vec![("name".to_owned(), json!("skill"))];
+    assert_eq!(new_item_id(&definition, &desired), None);
+    // And a kind that cannot create at all has none either.
+    let place = builtin()
+        .unwrap()
+        .into_iter()
+        .find(|d| d.kind == "place")
+        .unwrap();
+    assert_eq!(new_item_id(&place, &[]), None);
 }
 
 #[test]

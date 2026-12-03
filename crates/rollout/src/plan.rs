@@ -75,6 +75,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     let context = match load_context(
         &args.project,
         args.env.as_deref(),
+        env,
         credentials,
         transport,
         clock,
@@ -115,7 +116,11 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     {
         Ok(plan) => plan,
         Err(error) => {
-            let _ = writeln!(err, "error: {}", engine_message(&error));
+            let _ = writeln!(
+                err,
+                "error: {}",
+                engine_message(&error, &context.origins, &context.environment)
+            );
             return error_code(&error);
         }
     };
@@ -148,14 +153,16 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         add_cautions(&mut value, &plan, &context.definitions);
         add_sent_with_doubts(&mut value, &plan, &context.definitions);
         add_spending(&mut value, &plan, &context.definitions);
+        add_project_notes(&mut value, &context.notes);
         let text = serde_json::to_string_pretty(&value).unwrap_or_default();
         let _ = writeln!(out, "{text}");
     } else {
-        print_text(
+        print_text_noting(
             &plan,
             &context.environment.name,
             &context.definitions,
             &undocumented,
+            &context.notes,
             out,
         );
     }
@@ -189,9 +196,29 @@ pub(crate) fn error_code(error: &EngineError) -> i32 {
     }
 }
 
-pub(crate) fn engine_message(error: &EngineError) -> String {
-    // `Invalid` displays as `location: message`.
+/// What an engine error says. `Invalid` displays as `location: message`; when the location is in a
+/// resource that came from a fragment, the fragment is named after the location, unless an
+/// override of the environment set the value (see [`crate::context::name_the_fragment`]).
+pub(crate) fn engine_message(
+    error: &EngineError,
+    origins: &rollout_engine::Origins,
+    environment: &rollout_engine::Environment,
+) -> String {
+    if let EngineError::Invalid { location, message } = error
+        && let Some(named) =
+            crate::context::name_the_fragment(location, message, origins, environment)
+    {
+        return named;
+    }
     error.to_string()
+}
+
+/// Adds `"notes": [...]` to the `--json` form of a plan when reading the project had something to
+/// say: an `optional` include that found no file. A plan with none has no such key.
+pub(crate) fn add_project_notes(value: &mut Value, notes: &[String]) {
+    if !notes.is_empty() {
+        value["notes"] = json!(notes);
+    }
 }
 
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -530,11 +557,27 @@ pub(crate) fn plan_json(plan: &Plan, environment: &str, undocumented: &Undocumen
     value
 }
 
+/// The text of a plan with nothing to note about reading the project: what a project with no
+/// `$include` prints.
+#[cfg(test)]
 pub(crate) fn print_text(
     plan: &Plan,
     environment: &str,
     definitions: &[Definition],
     undocumented: &Undocumented,
+    out: &mut dyn Write,
+) {
+    print_text_noting(plan, environment, definitions, undocumented, &[], out);
+}
+
+/// As [`print_text`], with what reading the project had to say, each as a `note:` line under the
+/// heading: an `optional` include that found no file is said every time the plan is made.
+pub(crate) fn print_text_noting(
+    plan: &Plan,
+    environment: &str,
+    definitions: &[Definition],
+    undocumented: &Undocumented,
+    notes: &[String],
     out: &mut dyn Write,
 ) {
     let _ = writeln!(
@@ -543,6 +586,12 @@ pub(crate) fn print_text(
         plan.universe
     );
     let _ = writeln!(out);
+    if !notes.is_empty() {
+        for note in notes {
+            let _ = writeln!(out, "note: {note}");
+        }
+        let _ = writeln!(out);
+    }
     for resource in &plan.resources {
         if resource.action == Action::None
             && resource.skipped.is_empty()

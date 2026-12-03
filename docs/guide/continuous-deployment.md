@@ -189,6 +189,8 @@ Leave `--publish` and `--allow-purchases` out of a default job. The first includ
 
 A CI job that may create an ad campaign, resume one, or change its budget (a raise, or a cut), its automatic reload, its schedule or its creatives must pass `--allow-spending` itself, and should do so only from the branch that deploys production. A campaign spends real money (a card, an invoice or ad credit), and the flag is not `--allow-purchases`: without it `rollout apply` skips the create or the change with `this spends money; pass --allow-spending`, and still exits 0, like any skip, so a job that never passes it does not fail on one. A job on any other branch should leave it out. `rollout plan` takes no flag, and ends with a line that counts the resources that would commit money, with a `spends money:` line under each, so a review of the plan shows what a merge would spend. Cancelling a campaign, by taking it out of the project, needs no flag and is permanent.
 
+A project split into files with `$include` needs one step more before `apply`: stop the job when the plan has a note. An `optional` include that finds no file is not an error. The plan goes on without what the include would have found, says so in a note, and `apply --yes` would then remove the resources that only those files hold, with nobody to read the note. `rollout plan --json` has the notes under `notes`, a list that is there only when the plan has a note, so the step stops when the key is there (it reads the report with `jq`, which GitHub's runners have); a project with no `$include` has none, and the step passes. The worked job below has it, and [Splitting the project into files](project-file.md#what-changing-the-files-changes) says why.
+
 ### Locks and interrupted runs
 
 Run one deploy at a time per environment: rollout rejects a second writer while a lock is held in the same state store, and a lock stays held for a minute after it expires (see "Clocks" below). A held lock gives exit 1 and an error shaped like this:
@@ -370,6 +372,24 @@ jobs:
           path: ${{ runner.temp }}/rollout-state-before.json
           if-no-files-found: error
 
+      - name: Stop on a plan that has a note
+        shell: bash
+        env:
+          ROLLOUT_API_KEY: ${{ secrets.ROLLOUT_DEPLOY_API_KEY }}
+        run: |
+          set -euo pipefail
+          test -n "$ROLLOUT_API_KEY"
+          rollout plan --env staging --json > "$RUNNER_TEMP/rollout-plan.json"
+          # The plan has `notes` only when reading the project had something to say, such as an
+          # `optional` include that found no file. Apply would go on without those files and remove
+          # what only they hold, and nobody is here to read the note, so the job stops. A project
+          # with no `$include` never has one, and this step passes.
+          if ! jq -e 'has("notes") | not' "$RUNNER_TEMP/rollout-plan.json" > /dev/null; then
+            jq -r '.notes[]? | "note: " + .' "$RUNNER_TEMP/rollout-plan.json" >&2
+            echo "Not applying: the plan has a note, or its report could not be read." >&2
+            exit 1
+          fi
+
       - name: Apply
         shell: bash
         env:
@@ -378,6 +398,8 @@ jobs:
 ```
 
 Reviewers can read the plan step's log or download `rollout-staging-plan`. A changed plan passes the job after producing its report; changes are expected in a pull request. A passing job still needs review of skips and warnings.
+
+The deploy job's "Stop on a plan that has a note" step runs `rollout plan` once more before `apply`. A note comes from reading the project's files and variables, and `apply` reads them again in the next step, so a note the step finds is one that `apply` would have gone on past. If a path in `rollout.yml` names an environment variable (`${SEASON}`), give both steps the same value, so that they read the same files.
 
 ## When something goes wrong
 

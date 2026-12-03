@@ -9,7 +9,9 @@ use rollout_http::{Clock, Transport};
 use rollout_state::{State, StateStore};
 use serde_json::{Map, Value};
 
-use crate::context::{load_project, open_state, state_client, stop_if_left_behind_in};
+use crate::context::{
+    load_project, open_state, resolve_fragments_lazily, state_client, stop_if_left_behind_in,
+};
 
 #[derive(Debug, Args)]
 pub struct OutputsArgs {
@@ -60,6 +62,10 @@ async fn run_inner<T: Transport, C: Clock>(
     let environment = select_environment(&project, Some(&args.env), None)
         .map_err(|error| error.to_string())?
         .ok_or_else(|| format!("unknown environment `{}`", args.env))?;
+    // Every command reads the project with its fragments in, and a project that does not resolve
+    // is an error here as it is for `plan`. Nothing of the sections is used: outputs are the IDs
+    // state holds.
+    resolve_fragments_lazily(&args.project, &project, lookup)?;
     let backend = project.state_backend();
     let client = state_client(&args.project, &project, backend, lookup, transport, clock)?;
     let store = open_state(&args.project, backend, environment, client, err)?;

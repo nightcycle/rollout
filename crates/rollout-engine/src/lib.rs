@@ -74,6 +74,8 @@ mod people_plugin_tests;
 #[cfg(test)]
 mod property_param_tests;
 #[cfg(test)]
+mod removal_order_tests;
+#[cfg(test)]
 mod report_fields_tests;
 #[cfg(test)]
 mod required_tests;
@@ -89,6 +91,8 @@ mod secret_tests;
 mod settle_tests;
 #[cfg(test)]
 mod shared_source_tests;
+#[cfg(test)]
+mod signal_id_tests;
 #[cfg(test)]
 mod spending_tests;
 #[cfg(test)]
@@ -118,9 +122,9 @@ pub use doctor::{
     scopes_needed, write_operations_for, write_operations_used,
 };
 pub use import::{
-    Binding, ImportInput, ImportNote, ImportOptions, ImportResult, ImportedFile, SkippedImport,
-    apply_to_state, import, import_in_project, import_staged, merge_into_sections,
-    merge_into_sections_for,
+    Binding, ImportInput, ImportNote, ImportOptions, ImportResult, ImportedFile, LeftAlone, Merged,
+    SkippedImport, apply_to_state, import, import_in_project, import_staged, merge_into_sections,
+    merge_into_sections_for, merge_into_written_for,
 };
 pub use plan::{
     Action, LiveFile, LockSeen, MoneyChange, Note, OrderPlan, Plan, PlanInput, PlannedUpload,
@@ -128,8 +132,9 @@ pub use plan::{
     plan_for_apply, plan_guarded, plan_with, see_lock, spends_money,
 };
 pub use project::{
-    AuthMode, Environment, Head, Project, ProjectError, current_branch, get_path, git_head,
-    glob_match, leaves, leaves_for, merge, remove_path, select_environment,
+    AuthMode, ChosenFragment, DiskFiles, EntryKind, Environment, FoundBy, Head, INCLUDE_KEY,
+    Origins, Project, ProjectError, ProjectFiles, ResolvedProject, SectionInclude, current_branch,
+    get_path, git_head, glob_match, leaves, leaves_for, merge, remove_path, select_environment,
     select_environment_for_head, set_path,
 };
 pub use reader::{

@@ -16,8 +16,8 @@ use crate::api::print_warnings;
 use crate::context::{Loaded, load_context, no_environment_message};
 use crate::import::rfc3339_utc;
 use crate::plan::{
-    add_cautions, add_doubts, add_sent_with_doubts, add_spending, engine_message, error_code,
-    plan_json, print_text, undocumented_properties,
+    add_cautions, add_doubts, add_project_notes, add_sent_with_doubts, add_spending,
+    engine_message, error_code, plan_json, print_text_noting, undocumented_properties,
 };
 
 #[derive(Debug, Args)]
@@ -99,6 +99,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     let mut context = match load_context(
         &args.project,
         args.env.as_deref(),
+        env,
         credentials,
         transport,
         clock,
@@ -174,7 +175,11 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             return 1;
         }
         Err(error) => {
-            let _ = writeln!(err, "error: {}", engine_message(&error));
+            let _ = writeln!(
+                err,
+                "error: {}",
+                engine_message(&error, &context.origins, &context.environment)
+            );
             return error_code(&error);
         }
     };
@@ -185,11 +190,13 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     add_cautions(&mut plan_value, &planned, &context.definitions);
     add_sent_with_doubts(&mut plan_value, &planned, &context.definitions);
     add_spending(&mut plan_value, &planned, &context.definitions);
-    print_text(
+    add_project_notes(&mut plan_value, &context.notes);
+    print_text_noting(
         &planned,
         environment,
         &context.definitions,
         &undocumented,
+        &context.notes,
         if args.json { err } else { out },
     );
     print_warnings(&planned.warnings, err);
@@ -319,7 +326,11 @@ pub(crate) async fn run<T: Transport, C: Clock>(
                     let _ = writeln!(err, "error: {message}");
                 }
                 other => {
-                    let _ = writeln!(err, "error: {}", engine_message(other));
+                    let _ = writeln!(
+                        err,
+                        "error: {}",
+                        engine_message(other, &context.origins, &context.environment)
+                    );
                 }
             }
             // Only a run that sent a request that is not a GET can have changed anything: a stale

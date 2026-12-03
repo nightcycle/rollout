@@ -1019,7 +1019,6 @@ fn pagination_counts_all_listed_items_but_reads_only_the_limit() {
 fn workflow_is_scheduled_and_gated_and_passes_secrets_only_through_env() {
     let text = include_str!("../../../.github/workflows/live.yml");
     let workflow: Value = serde_yaml_ng::from_str(text).unwrap();
-    assert!(text.starts_with("# This workflow has not been run yet."));
     assert!(workflow["on"]["schedule"].is_array());
     assert!(workflow["on"].get("workflow_dispatch").is_some());
     assert!(workflow["on"].get("pull_request").is_none());
