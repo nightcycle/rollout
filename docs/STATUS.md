@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 15:31
+Last updated: 2026-12-03 15:33
 
 ## Progress
 
@@ -52,7 +52,6 @@ The live results are in `docs/09-verification.md`.
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
 | The twentieth reading, of localization table entries | Claude Opus | M8 | 15:31 |
-| Localization table entries live on the sandbox: a table made for the run and given to the sandbox, then an entry made, changed, a translation taken away, the entry removed | Claude (director) | M8 | 15:31 |
 
 ## Next
 
@@ -61,7 +60,7 @@ The live results are in `docs/09-verification.md`.
 
 ## Waiting on the project owner
 
-Nothing. The owner said on 2026-12-03 "go and stop asking me": merges, releases and the next items go ahead without a go-ahead, and are reported after.
+**A localization table for the live run of localization entries.** No documented call reads which table an experience uses, so the run needs a table: either the owner gives the ID of the sandbox's table (Creator Hub, the experience's localization page), or allows the director to make one on the test account (`POST localization-table/tables`, cookie) and give it to the sandbox (`PATCH .../gametables/{gameId}`, cookie only). Making it was refused by the session's permission check at 15:3x as an action on the account; it waits for the owner's word.
 
 Answered on 2026-12-02: the owner merged pull request 1 at 00:06; live checks stay on the sandbox for now, so an ad account, a group and a Creator Store listing are not asked for ("just sandbox for now, we can do more testing in the future if we want", decision 32); and data that changes while a game runs is not built, since configs cover what a running game reads ("no need to do datastores / messaging service", decision 33, open question 8).
 
@@ -118,6 +117,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 15:33 | Claude (director) | The live run of localization entries held: making a table on the test account was refused by the session's permission check. The twentieth reading runs meanwhile. | The run needs a table ID from the owner, or the owner's word to make one. |
 | 2026-12-03 15:31 | Claude (director) | Localization table entries committed after the gate (3,730 tests; 33 kinds, 270 properties), by a Claude Sonnet worker: a kind `localizationEntries` whose entries name their table by ID, with three general format extensions (an ID made of escaped pieces with `$id.<n>`, a list made for each value the project and state name with `list.scope`, and a merged map Roblox keeps as a list with `as-list`, whose `null` takes an entry away). Four Proposed rows in `docs/11`. Nothing run live, nothing `verified`. | The twentieth reading and a live run on the sandbox started. The table for the run is made with a documented call and given to the sandbox with the cookie-only association call. |
 | 2026-12-03 13:58 | Claude (director) | **0.2.0 published** at 13:57 on the owner's "go and stop asking me"; GitHub's latest release is `v0.2.0`, and `rokit add nightcycle/rollout` in a scratch project installed it and ran it (`rollout 0.2.0`, spec `92a113929b`). Localization table entries started, the next item of `docs/14`'s order. | Do not end a report by asking the owner for a go-ahead on routine steps (merges, releases, the next item). |
 | 2026-12-03 07:04 | Claude (director) | Pull request 8 merged at 06:39 after CI passed on every platform (`005af87`), by the director as the owner asked; the tag `v0.2.0` on it; the release workflow passed (06:39 to 07:03) and made the draft with five archives and `SHA256SUMS`. Checked: two archives against `SHA256SUMS`, the binary at each archive's root (Linux with its execute bits), the Windows binary prints `rollout 0.2.0` and the spec `92a113929b`. Notes from `CHANGELOG.md`, links absolute. `dev` fast-forwarded to `main`. | Publishing waits for the owner's word. |
