@@ -112,6 +112,18 @@ pub fn normalize_desired(
                 found(other)
             )),
         },
+        PropertyKind::Uuid => match value {
+            Value::String(text) => canonical_uuid(text).map(Value::String).ok_or_else(|| {
+                format!(
+                    "expected a UUID, like 3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10; found {}",
+                    found(value)
+                )
+            }),
+            other => Err(format!(
+                "expected a UUID, like 3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10; found {}",
+                found(other)
+            )),
+        },
         PropertyKind::Json if property.add_only && !value.is_array() => Err(format!(
             "expected a list, which Roblox can only add to; found {}",
             found(value)
@@ -474,6 +486,19 @@ pub fn compare(property: &PropertyDef, desired: &Value, observed: &Observed) -> 
             to: desired.clone(),
         }
     }
+}
+
+/// A UUID in its one form, lower case with its hyphens (8-4-4-4-12 hexadecimal digits), or `None` for text
+/// that is not one.
+pub fn canonical_uuid(text: &str) -> Option<String> {
+    let groups: Vec<&str> = text.split('-').collect();
+    let lengths = [8usize, 4, 4, 4, 12];
+    let well_formed = groups.len() == lengths.len()
+        && groups
+            .iter()
+            .zip(lengths)
+            .all(|(group, len)| group.len() == len && group.chars().all(|c| c.is_ascii_hexdigit()));
+    well_formed.then(|| text.to_ascii_lowercase())
 }
 
 /// Two times are equal when they are the same instant; text that is not a time is compared as text.

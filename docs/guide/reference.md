@@ -1130,7 +1130,7 @@ rollout does not manage the order of items.
 ```yaml
 localizationEntries:
   example:
-    table: "..."
+    table: "3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10"
     key: "..."
     context: "..."
     source: "..."
@@ -1140,8 +1140,8 @@ localizationEntries:
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
-| `table` | string |  |  | set at creation only; changing it replaces the item; in doubt: Roblox's document says that creating a table does not give any experience access to it and that more setup is needed, lists errors 3 (the table ID is invalid), 4 (the table does not exist) and 14 (the game ID is invalid) for the calls that name one, and a refusal for a caller without permission, and has no call that reads which tables an experience uses, so whether this experience may use this table is known only when a call is made. |
-| `key` | string |  | `""` | set at creation only; changing it replaces the item; Roblox leaves it out while unset; in doubt: Roblox's document does not say whether an entry may have an empty key, context or source, whether a part that a create leaves out and the same part sent empty by an update or a removal name the same entry (rollout's create sends only the parts the project sets, and its update and removal send all three), or whether the list shows entries of every format: the identifier has a format as well as the three, which rollout leaves out, and the list takes one format and defaults to Legacy, so an entry in another format may not be listed. |
+| `table` | uuid |  |  | set at creation only; changing it replaces the item; in doubt: Roblox's document says that creating a table does not give any experience access to it and that more setup is needed, lists errors 3 (the table ID is invalid), 4 (the table does not exist) and 14 (the game ID is invalid) for the calls that name one, and a refusal for a caller without permission, and has no call that reads which tables an experience uses, so whether this experience may use this table is known only when a call is made. |
+| `key` | string |  | `""` | set at creation only; changing it replaces the item; Roblox leaves it out while unset; in doubt: Roblox's document does not say whether an entry may have an empty key, context or source, whether an entry whose context is empty is the one that has none, which rollout sends as "" in a create, an update and a removal alike (none has run), or whether the list shows entries of every format: every call says the format Legacy, which the list takes as its default, and none has been run, so whether an entry in another format is listed, or is named by a call that says Legacy, is not known. |
 | `context` | string |  | `""` | set at creation only; changing it replaces the item; Roblox leaves it out while unset |
 | `source` | string |  | `""` | set at creation only; changing it replaces the item; Roblox leaves it out while unset |
 | `example` | string |  | `""` | Roblox leaves it out while unset; in doubt: Roblox's document does not say what an empty example does, or whether it clears one. |

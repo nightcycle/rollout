@@ -27,8 +27,8 @@ pub use definition::{
     list_filters_resolve, list_item_matches, unlisted_values,
 };
 pub use desired::{
-    Difference, add_only_extra, compare, is_variable_name, merge_extra, normalize_desired,
-    sealed_variable, value_eq,
+    Difference, add_only_extra, canonical_uuid, compare, is_variable_name, merge_extra,
+    normalize_desired, sealed_variable, value_eq,
 };
 pub use helpers::{
     ContextValues, FreshValue, ParamContext, context_sources, create_names_in_params,
@@ -38,7 +38,9 @@ pub use helpers::{
     reads_item, resolve_context, resolve_params, resolve_pointer, resolve_pointer_for,
     scope_values, sources_needed, suggest_label, to_label, writing_uses_context,
 };
-pub use id_pieces::{escape_piece, id_piece, join_pieces, split_pieces};
+pub use id_pieces::{
+    canonical_id, escape_piece, id_piece, id_pieces_problem, join_pieces, split_pieces,
+};
 pub use observe::{
     Observed, Scheduled, Sources, member_miss, observe, observe_property, observe_property_origin,
     observe_scheduled,

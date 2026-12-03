@@ -438,6 +438,8 @@ pub struct Listing {
     /// Set when a page, or a group, had no list of items: the items are those of the parts that were
     /// there, so an item that is not among them is not shown to be gone ([`Gap`]).
     pub gap: Option<Gap>,
+    /// The values of a list made for each value whose call failed, each with why ([`ListRead::unlisted`]).
+    pub unlisted: Vec<(String, String)>,
 }
 
 /// As [`list_items_whole`], and also where the response lacked its list of items. A caller that
@@ -450,7 +452,7 @@ pub async fn list_items_noted<T: Transport, C: Clock>(
     ctx: &ContextRead,
     warnings: &mut Warnings,
 ) -> Result<Listing, EngineError> {
-    let read = list_read(client, definition, context, ctx, warnings).await?;
+    let read = list_read_per_scope(client, definition, context, ctx, warnings).await?;
     if !read.items_whole {
         return Err(EngineError::List {
             kind: definition.kind.clone(),
@@ -461,6 +463,7 @@ pub async fn list_items_noted<T: Transport, C: Clock>(
     Ok(Listing {
         items: read.items,
         gap: read.gap,
+        unlisted: read.unlisted,
     })
 }
 
@@ -505,6 +508,10 @@ pub struct ListRead {
     /// is false): the items found are the items of the parts that were there, and an item that is not
     /// among them may be in the part that was not.
     pub gap: Option<Gap>,
+    /// In a list made for each value, the values whose call could not be made, each with why: the items
+    /// of those values are not here and are not shown to be gone, so `complete` is false. Only
+    /// [`list_read_per_scope`] gives any; [`list_read`] fails on the first.
+    pub unlisted: Vec<(String, String)>,
 }
 
 impl ListRead {
@@ -822,6 +829,31 @@ pub async fn list_read<T: Transport, C: Clock>(
     ctx: &ContextRead,
     warnings: &mut Warnings,
 ) -> Result<ListRead, EngineError> {
+    list_read_with(client, definition, context, ctx, warnings, false).await
+}
+
+/// As [`list_read`], except that in a list made for each value a value whose call fails does not fail the
+/// list: it is left out of the items and named in [`ListRead::unlisted`] with why, and the values that
+/// could be read are read. The caller judges each item by its own value ("A list made for each value" in
+/// `docs/13`). A list that is made once fails as it does in [`list_read`].
+pub async fn list_read_per_scope<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    context: &ReadContext<'_>,
+    ctx: &ContextRead,
+    warnings: &mut Warnings,
+) -> Result<ListRead, EngineError> {
+    list_read_with(client, definition, context, ctx, warnings, true).await
+}
+
+async fn list_read_with<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    context: &ReadContext<'_>,
+    ctx: &ContextRead,
+    warnings: &mut Warnings,
+    per_scope: bool,
+) -> Result<ListRead, EngineError> {
     let kind = definition.kind.clone();
     let list_error = |message: String| EngineError::List {
         kind: kind.clone(),
@@ -876,11 +908,12 @@ pub async fn list_read<T: Transport, C: Clock>(
         complete: true,
         items_whole: true,
         gap: None,
+        unlisted: Vec::new(),
     };
     for value in values {
         let mut params = base.clone();
         params.insert(scope.param.clone(), Value::String(value.clone()));
-        let one = read_pages(
+        let one = match read_pages(
             client,
             &prepared,
             &params,
@@ -888,13 +921,21 @@ pub async fn list_read<T: Transport, C: Clock>(
             warnings,
         )
         .await
-        .map_err(|error| match error {
-            EngineError::List { kind, message } => EngineError::List {
-                kind,
-                message: format!("{} `{value}`: {message}", scope.property),
-            },
-            other => other,
-        })?;
+        {
+            Ok(one) => one,
+            Err(EngineError::List { message, .. }) if per_scope => {
+                merged.complete = false;
+                merged.unlisted.push((value.clone(), message));
+                continue;
+            }
+            Err(EngineError::List { kind, message }) => {
+                return Err(EngineError::List {
+                    kind,
+                    message: format!("{} `{value}`: {message}", scope.property),
+                });
+            }
+            Err(other) => return Err(other),
+        };
         merged.items.extend(one.items);
         merged.row_ids.extend(one.row_ids);
         merged.complete &= one.complete;
@@ -1053,6 +1094,7 @@ async fn read_pages<T: Transport, C: Clock>(
                 complete,
                 items_whole,
                 gap,
+                unlisted: Vec::new(),
             });
         };
         // A missing or null cursor, or an empty one, is the end. A cursor of any other type is a
@@ -1079,6 +1121,7 @@ async fn read_pages<T: Transport, C: Clock>(
                 complete,
                 items_whole,
                 gap,
+                unlisted: Vec::new(),
             });
         };
         if !seen_cursors.insert(next.clone()) {
@@ -1109,6 +1152,7 @@ async fn read_pages<T: Transport, C: Clock>(
                 complete,
                 items_whole,
                 gap,
+                unlisted: Vec::new(),
             });
         }
         followed_at.insert(next.clone(), page_was_empty.len());

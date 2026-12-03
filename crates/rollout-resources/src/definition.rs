@@ -64,6 +64,19 @@ impl Definition {
         self.id.as_deref() == Some(PIECES_ID)
     }
 
+    /// How many pieces an item's ID has, for a kind with `id: pieces`: those of the list's `id`, or, with no
+    /// list, of the ID the create makes. `None` for a kind whose ID is not made of pieces.
+    pub fn id_piece_count(&self) -> Option<usize> {
+        if !self.id_is_pieces() {
+            return None;
+        }
+        match (&self.list, &self.create) {
+            (Some(list), _) => Some(list.id.parts().len()),
+            (None, Some(create)) if !create.id_from.is_empty() => Some(create.id_from.len()),
+            _ => None,
+        }
+    }
+
     pub fn property(&self, name: &str) -> Option<&PropertyDef> {
         self.properties
             .iter()
@@ -134,6 +147,9 @@ pub struct ScopeDef {
     /// value as a member of the item, named like the property, so that `read: item:/<name>` and a
     /// piece of `id` can use it.
     pub property: String,
+    /// The property is a `uuid`: the values are kept in one form (lower case), wherever they come from, so
+    /// that a table written two ways is one table. Set when the definition is loaded.
+    pub uuid: bool,
 }
 
 impl ListDef {
@@ -141,17 +157,22 @@ impl ListDef {
     /// the scope in, taken out of the ID and unescaped. `None` when the list has no scope, its ID is
     /// not made of pieces, or the ID has no piece there.
     pub fn scope_of_id(&self, id: &str) -> Option<String> {
+        let index = self.scope_index()?;
+        crate::id_pieces::split_pieces(id).into_iter().nth(index)
+    }
+
+    /// The position of the scope's value among the pieces of an ID. `None` when the list has no scope or
+    /// its ID is not made of pieces.
+    pub fn scope_index(&self) -> Option<usize> {
         let scope = self.scope.as_ref()?;
         if !self.pieces {
             return None;
         }
         let member = format!("/{}", scope.property);
-        let index = self
-            .id
+        self.id
             .parts()
             .iter()
-            .position(|part| matches!(part, IdPart::Pointer(pointer) if *pointer == member))?;
-        crate::id_pieces::split_pieces(id).into_iter().nth(index)
+            .position(|part| matches!(part, IdPart::Pointer(pointer) if *pointer == member))
     }
 
     /// Whether the items are the members of an object, each with its key (`$key` in `id`, "A list over
@@ -479,6 +500,9 @@ pub enum PropertyKind {
     Boolean,
     /// An RFC 3339 date and time, written as the project wrote it and compared as an instant.
     Time,
+    /// A UUID (`3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10`), kept in lower case: text that is not one is an error
+    /// where the project writes it, and two spellings of one UUID are one value.
+    Uuid,
     /// A whole JSON value, with no schema for its contents.
     Json,
     /// A value Roblox takes only encrypted, such as a secret's. The project names the environment
@@ -895,7 +919,7 @@ pub(crate) fn pieces_problems(definition: &Definition) -> Vec<CreateIdProblem> {
                         ),
                     );
                 }
-                if !matches!(property.kind, PropertyKind::String) {
+                if !matches!(property.kind, PropertyKind::String | PropertyKind::Uuid) {
                     say(
                         at,
                         format!(
@@ -1538,6 +1562,11 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let mut list = list;
     if let Some(list) = &mut list {
         list.pieces = id.as_deref() == Some(PIECES_ID);
+        if let Some(scope) = &mut list.scope {
+            scope.uuid = properties
+                .iter()
+                .any(|(name, p)| *name == scope.property && matches!(p.kind, PropertyKind::Uuid));
+        }
     }
 
     let definition = Definition {
@@ -1780,7 +1809,11 @@ fn parse_scope(value: &Value, loc: &str) -> Parsed<ScopeDef> {
             "the property a list is made for has letters, digits, `_` and `-`, and starts with a letter: each item keeps its value as a member of that name",
         );
     }
-    Ok(ScopeDef { param, property })
+    Ok(ScopeDef {
+        param,
+        property,
+        uuid: false,
+    })
 }
 
 /// `list.keep`: what an item keeps of the group it sits in, as a mapping from the name the kept
@@ -2293,6 +2326,7 @@ fn parse_property(
         "number" => PropertyKind::Number,
         "boolean" => PropertyKind::Boolean,
         "time" => PropertyKind::Time,
+        "uuid" => PropertyKind::Uuid,
         "json" => {
             each = o.pointer("each")?;
             PropertyKind::Json

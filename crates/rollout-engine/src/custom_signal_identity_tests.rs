@@ -886,3 +886,59 @@ async fn one_id_that_two_groups_make_fails_the_list_and_two_ids_do_not() {
     .unwrap();
     assert_eq!(again.items.len(), 1);
 }
+
+/// The project's `skill` is for `cfg-0`, which has no such signal yet; `cfg-1` has one called `skill`. Import
+/// gives the signal it finds another label: `skill` is the project's, for a signal still to be made, and
+/// binding the other configuration's to it would make the next plan replace that signal, and delete it. A
+/// project label whose values make the found signal's ID is the one it gets.
+#[tokio::test]
+async fn import_never_binds_a_found_signal_to_the_label_of_another_one_still_to_be_made() {
+    let definitions = [definition("customSignal")];
+    let run = |project: Value| {
+        let env = Env::new();
+        env.route(
+            Method::Get,
+            CONFIGURATIONS,
+            listed(vec![
+                configuration("cfg-0", json!({})),
+                configuration("cfg-1", json!({"skill": signal("skill", "Theirs")})),
+            ]),
+        );
+        let definitions = definitions.clone();
+        async move {
+            let imported = crate::import::import_in_project(
+                &env.client,
+                &ImportInput {
+                    definitions: &definitions,
+                    universe: "100",
+                    project_dir: project_dir(),
+                    state: &State::new(),
+                    options: ImportOptions {
+                        download_files: false,
+                        overwrite_files: false,
+                    },
+                },
+                &sections(project),
+            )
+            .await
+            .unwrap();
+            imported
+                .bindings
+                .iter()
+                .map(|b| (b.address.clone(), b.id.clone()))
+                .collect::<Vec<_>>()
+        }
+    };
+    // `skill` is the project's own, for `cfg-0`.
+    let bound = run(json!({"customSignals": {"skill": skill_in("cfg-0", "Ours")}})).await;
+    assert_eq!(
+        bound,
+        [("customSignals.skill2".to_owned(), "cfg-1/skill".to_owned())]
+    );
+    // A label of the project whose values make the found signal's ID is the label it gets.
+    let bound = run(json!({"customSignals": {"theirs": skill_in("cfg-1", "Theirs")}})).await;
+    assert_eq!(
+        bound,
+        [("customSignals.theirs".to_owned(), "cfg-1/skill".to_owned())]
+    );
+}

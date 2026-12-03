@@ -293,7 +293,17 @@ pub fn scope_values<'a>(
         Value::String(text) => Some(text.clone()),
         _ => None,
     });
-    let from_state = ids.into_iter().filter_map(|id| list.scope_of_id(id));
+    let uuid = list.scope.as_ref().is_some_and(|scope| scope.uuid);
+    let from_state = ids
+        .into_iter()
+        .filter_map(|id| list.scope_of_id(id))
+        .map(|value| {
+            if uuid {
+                crate::desired::canonical_uuid(&value).unwrap_or(value)
+            } else {
+                value
+            }
+        });
     for value in from_project.chain(from_state) {
         if !value.is_empty() && !out.contains(&value) {
             out.push(value);

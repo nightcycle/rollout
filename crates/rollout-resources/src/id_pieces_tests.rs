@@ -192,7 +192,7 @@ fn a_piece_is_allowed_in_a_call_on_an_item_and_in_no_other_place() {
     // A source, the list and a follow-up call take no piece: the item is not there yet, or is the
     // thing being listed.
     let (location, message) = parse_err(&with(
-        "params: { gameId: $experience.id }\n  scope:",
+        "params: { gameId: $experience.id, entryFormat: Legacy }\n  scope:",
         "params: { gameId: $id.0 }\n  scope:",
     ));
     assert_eq!(location, "list.params.gameId");
@@ -404,7 +404,7 @@ fn the_scopes_keys_are_a_parameter_and_a_property_and_nothing_else() {
 #[test]
 fn the_scopes_parameter_is_the_scopes_to_give() {
     let (location, message) = parse_err(&with(
-        "params: { gameId: $experience.id }\n  scope:",
+        "params: { gameId: $experience.id, entryFormat: Legacy }\n  scope:",
         "params: { gameId: $experience.id, tableId: x }\n  scope:",
     ));
     assert_eq!(location, "list.params.tableId");
@@ -642,4 +642,116 @@ fn a_kind_that_is_not_made_of_pieces_still_needs_each_piece_set() {
     let desired = vec![("scoringConfiguration".to_owned(), json!("cfg-1"))];
     assert_eq!(create_params_unset(&signal, &desired), ["name"]);
     assert!(matches!(new_item_id(&signal, &desired), Some(Err(_))));
+}
+
+// ------------------------------------------------------------------ the number of pieces, and a table in one form
+
+const TABLE_ID: &str = "3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10";
+
+#[test]
+fn an_id_with_another_number_of_pieces_than_the_kinds_is_a_problem() {
+    let kind = entries();
+    assert_eq!(kind.id_piece_count(), Some(4));
+    assert_eq!(
+        id_pieces_problem(&kind, &format!("{TABLE_ID}/Play/Menu/Play")),
+        None
+    );
+    assert_eq!(id_pieces_problem(&kind, &format!("{TABLE_ID}///")), None);
+    let five = format!("{TABLE_ID}/menu/play//Play");
+    let problem = id_pieces_problem(&kind, &five).unwrap();
+    assert!(
+        problem.starts_with(&format!(
+            "the ID `{five}` has 5 pieces, and the ID of a localizationEntry has 4"
+        )),
+        "{problem}"
+    );
+    assert!(
+        id_pieces_problem(&kind, "one")
+            .unwrap()
+            .contains("has 1 piece,")
+    );
+    // A kind whose ID is not made of pieces has no such problem.
+    let pass = builtin_definition("pass").unwrap().unwrap();
+    assert_eq!(pass.id_piece_count(), None);
+    assert_eq!(id_pieces_problem(&pass, "a/b/c"), None);
+}
+
+#[test]
+fn only_the_table_of_an_id_is_written_in_lower_case() {
+    let kind = entries();
+    let upper = TABLE_ID.to_ascii_uppercase();
+    assert_eq!(
+        canonical_id(&kind, &format!("{upper}/Menu%2FPlay/A/B")).as_deref(),
+        Some(format!("{TABLE_ID}/Menu%2FPlay/A/B").as_str())
+    );
+    // Already in one form, not a UUID, or too short: left as it is.
+    assert_eq!(canonical_id(&kind, &format!("{TABLE_ID}/A//B")), None);
+    assert_eq!(canonical_id(&kind, "TABLE/A//B"), None);
+    assert_eq!(canonical_id(&kind, ""), None);
+    // A kind with no scope has nothing to change.
+    let pass = builtin_definition("pass").unwrap().unwrap();
+    assert_eq!(canonical_id(&pass, &format!("{upper}/a")), None);
+}
+
+#[test]
+fn a_uuid_is_kept_in_lower_case_and_text_that_is_not_one_is_refused() {
+    let kind = entries();
+    let table = kind.property("table").unwrap();
+    assert_eq!(table.kind, PropertyKind::Uuid);
+    let upper = TABLE_ID.to_ascii_uppercase();
+    assert_eq!(
+        normalize_desired("table", table, &json!(upper)),
+        Ok(json!(TABLE_ID))
+    );
+    assert_eq!(
+        normalize_desired("table", table, &json!(TABLE_ID)),
+        Ok(json!(TABLE_ID))
+    );
+    assert_eq!(
+        normalize_desired("table", table, &Value::Null),
+        Ok(Value::Null)
+    );
+    for bad in [
+        json!("my table"),
+        json!(""),
+        json!("3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f1"),
+        json!("3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f1g"),
+        json!("3f2c0a525b0f4d6a9c1e7a5b8e2d4f10"),
+        json!(5),
+        json!(["x"]),
+    ] {
+        let error = normalize_desired("table", table, &bad).unwrap_err();
+        assert!(error.starts_with("expected a UUID"), "{bad}: {error}");
+    }
+}
+
+#[test]
+fn the_ids_of_state_give_one_value_for_a_table_written_two_ways() {
+    let kind = entries();
+    let list = kind.list.as_ref().unwrap();
+    assert!(list.scope.as_ref().unwrap().uuid);
+    let upper = TABLE_ID.to_ascii_uppercase();
+    let project = [json!(TABLE_ID)];
+    let ids = [format!("{upper}/k/c/s"), format!("{TABLE_ID}/x//y")];
+    assert_eq!(
+        scope_values(list, project.iter(), ids.iter().map(String::as_str)),
+        [TABLE_ID]
+    );
+}
+
+#[test]
+fn a_scope_that_is_text_may_be_a_string_or_a_uuid_and_nothing_else() {
+    let (location, message) = parse_err(&with(
+        "  table:\n    type: uuid",
+        "  table:\n    type: integer",
+    ));
+    assert_eq!(location, "list.scope.property");
+    assert!(message.contains("which is text"), "{message}");
+    // A string stays allowed, and then the value is not changed.
+    let plain = Definition::from_yaml_str(&with(
+        "  table:\n    type: uuid",
+        "  table:\n    type: string",
+    ))
+    .unwrap();
+    assert!(!plain.list.as_ref().unwrap().scope.as_ref().unwrap().uuid);
 }

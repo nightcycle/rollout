@@ -130,7 +130,13 @@ fn it_is_listed_a_table_at_a_time_with_the_tables_cursor() {
     assert!(list.keep.is_empty());
     assert_eq!(
         list.params,
-        [("gameId".to_owned(), ParamValue::ExperienceId)]
+        [
+            ("gameId".to_owned(), ParamValue::ExperienceId),
+            (
+                "entryFormat".to_owned(),
+                ParamValue::Literal(json!("Legacy"))
+            )
+        ]
     );
     let scope = list.scope.as_ref().unwrap();
     assert_eq!(
@@ -239,7 +245,7 @@ fn a_create_sends_the_table_the_identifier_the_example_and_the_translations() {
     assert_eq!(
         json_of(&call),
         &json!({"entries": [{
-            "identifier": {"key": "Play", "context": "Menu", "source": "Play"},
+            "identifier": {"key": "Play", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
             "metadata": {"example": "The button that starts a round"},
             "translations": [
                 {"locale": "es", "translationText": "Jugar"},
@@ -282,7 +288,7 @@ fn a_create_leaves_out_what_the_project_does_not_set_and_the_id_has_an_empty_pie
     ]);
     assert_eq!(
         json_of(&call),
-        &json!({"entries": [{"identifier": {"key": "Play", "source": "Play"}}]})
+        &json!({"entries": [{"identifier": {"key": "Play", "context": "", "source": "Play", "entryFormat": "Legacy"}}]})
     );
     assert_eq!(
         call.new_id.as_deref(),
@@ -292,7 +298,7 @@ fn a_create_leaves_out_what_the_project_does_not_set_and_the_id_has_an_empty_pie
     let (call, _) = create(&[("table", json!(TABLE)), ("source", json!("Play"))]);
     assert_eq!(
         json_of(&call),
-        &json!({"entries": [{"identifier": {"source": "Play"}}]})
+        &json!({"entries": [{"identifier": {"key": "", "context": "", "source": "Play", "entryFormat": "Legacy"}}]})
     );
     assert_eq!(
         call.new_id.as_deref(),
@@ -311,7 +317,7 @@ fn a_key_with_a_slash_or_a_percent_is_one_piece_of_the_id() {
     // The body has the texts as they are; only the ID escapes them.
     assert_eq!(
         json_of(&call)["entries"][0]["identifier"],
-        json!({"key": "menu/play", "context": "100%", "source": "a/b"})
+        json!({"key": "menu/play", "context": "100%", "source": "a/b", "entryFormat": "Legacy"})
     );
     assert_eq!(
         call.new_id.as_deref(),
@@ -357,7 +363,7 @@ fn an_update_names_the_entry_by_the_pieces_of_its_id_and_sends_what_changed() {
     assert_eq!(
         json_of(call),
         &json!({"entries": [{
-            "identifier": {"key": "Play", "context": "Menu", "source": "Play"},
+            "identifier": {"key": "Play", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
             "metadata": {"example": "A new example"},
             "translations": [
                 {"locale": "es", "translationText": "Juega"},
@@ -380,7 +386,7 @@ fn an_update_of_one_translation_sends_that_translation_alone() {
     assert_eq!(
         json_of(&calls[0]),
         &json!({"entries": [{
-            "identifier": {"key": "Play", "context": "Menu", "source": "Play"},
+            "identifier": {"key": "Play", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
             "translations": [{"locale": "es", "translationText": "Juega"}]
         }]})
     );
@@ -392,7 +398,7 @@ fn an_update_of_one_translation_sends_that_translation_alone() {
     assert_eq!(
         json_of(&calls[0]),
         &json!({"entries": [{
-            "identifier": {"key": "Play", "context": "Menu", "source": "Play"},
+            "identifier": {"key": "Play", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
             "metadata": {"example": "Only this"}
         }]})
     );
@@ -407,7 +413,7 @@ fn an_update_takes_a_translation_away_with_the_deletion_flag() {
     assert_eq!(
         json_of(&calls[0]),
         &json!({"entries": [{
-            "identifier": {"key": "Play", "context": "Menu", "source": "Play"},
+            "identifier": {"key": "Play", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
             "translations": [
                 {"locale": "fr", "delete": true},
                 {"locale": "es", "translationText": "Juega"}
@@ -424,7 +430,7 @@ fn an_update_takes_the_pieces_of_an_id_that_holds_slashes_apart_again() {
     );
     assert_eq!(
         json_of(&calls[0])["entries"][0]["identifier"],
-        json!({"key": "menu/play", "context": "", "source": "100%"})
+        json!({"key": "menu/play", "context": "", "source": "100%", "entryFormat": "Legacy"})
     );
     assert_eq!(
         calls[0].params,
@@ -441,7 +447,7 @@ fn a_removal_names_the_entry_and_flags_it_for_deletion() {
     assert_eq!(
         json_of(&call),
         &json!({"entries": [{
-            "identifier": {"key": "Play", "context": "Menu", "source": "Play"},
+            "identifier": {"key": "Play", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
             "delete": true
         }]})
     );
@@ -457,7 +463,7 @@ fn a_removal_of_an_entry_with_empty_pieces_sends_them_empty() {
     let call = remove(&format!("{TABLE}///Play"));
     assert_eq!(
         json_of(&call)["entries"][0]["identifier"],
-        json!({"key": "", "context": "", "source": "Play"})
+        json!({"key": "", "context": "", "source": "Play", "entryFormat": "Legacy"})
     );
 }
 

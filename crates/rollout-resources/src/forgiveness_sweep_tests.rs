@@ -125,6 +125,7 @@ fn sample(kind: &PropertyKind) -> Value {
     match kind {
         PropertyKind::String => json!("Sweep Name"),
         PropertyKind::Time => json!("2026-12-20T18:00:00Z"),
+        PropertyKind::Uuid => json!("3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10"),
         PropertyKind::Integer => json!(7),
         PropertyKind::Number => json!(2.5),
         PropertyKind::Boolean => json!(true),
@@ -399,7 +400,10 @@ fn replacements(kind: &PropertyKind, original: &Value) -> Vec<(&'static str, Val
         ("empty-object", json!({})),
     ];
     match kind {
-        PropertyKind::String | PropertyKind::Time | PropertyKind::Enum { .. } => {
+        PropertyKind::String
+        | PropertyKind::Time
+        | PropertyKind::Uuid
+        | PropertyKind::Enum { .. } => {
             table.extend([
                 ("long-string", json!("x".repeat(LONG_TEXT))),
                 (
@@ -665,6 +669,8 @@ fn coerce(kind: &PropertyKind, value: &Value) -> Option<Value> {
         PropertyKind::Time => scalar_text(value)
             .filter(|text| crate::instant::parse_instant(text).is_some())
             .map(Value::String),
+        PropertyKind::Uuid => scalar_text(value)
+            .map(|text| Value::String(crate::canonical_uuid(&text).unwrap_or(text))),
         PropertyKind::Integer => whole(value)
             .and_then(|n| i64::try_from(n).ok())
             .map(Value::from),
@@ -1003,7 +1009,7 @@ fn check_case(
 // silently must fail this floor. Every target has 10 leaf + 3 parent cases.
 fn implied_cases(kind: &PropertyKind, path: &[Step]) -> usize {
     let typed = match kind {
-        PropertyKind::String | PropertyKind::Time => 3,
+        PropertyKind::String | PropertyKind::Time | PropertyKind::Uuid => 3,
         PropertyKind::Enum { values } => {
             4 + usize::from(values.iter().any(|v| v.number.is_some())) * 2
         }

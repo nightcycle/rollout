@@ -549,7 +549,7 @@ Can be listed, created and updated. Roblox lists these a table at a time, so rol
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `table` | string | ✅ | ✅ | ✅ (at creation) | documented, in doubt |
+| `table` | uuid | ✅ | ✅ | ✅ (at creation) | documented, in doubt |
 | `key` | string | ✅ | ✅ | ✅ (at creation) | documented, in doubt |
 | `context` | string | ✅ | ✅ | ✅ (at creation) | documented |
 | `source` | string | ✅ | ✅ | ✅ (at creation) | documented |
@@ -580,7 +580,7 @@ Can be listed, created and updated. Roblox lists these a table at a time, so rol
 - `localizedThumbnails.language`: Roblox's document lists error 53, Language is not supported for the game, for each call that names a language, and does not say what makes a language supported, or that a thumbnail's ID is unique across languages, which the list needs to tell which language a thumbnail is in.
 - `localizedThumbnails.altText`: Roblox's document lists errors 19 (New name is null or whitespaces or new name/description is too long) and 20 (New name or description is moderated) for this call, and does not say what an empty text does or how long the text may be.
 - `localizationEntries.table`: Roblox's document says that creating a table does not give any experience access to it and that more setup is needed, lists errors 3 (the table ID is invalid), 4 (the table does not exist) and 14 (the game ID is invalid) for the calls that name one, and a refusal for a caller without permission, and has no call that reads which tables an experience uses, so whether this experience may use this table is known only when a call is made.
-- `localizationEntries.key`: Roblox's document does not say whether an entry may have an empty key, context or source, whether a part that a create leaves out and the same part sent empty by an update or a removal name the same entry (rollout's create sends only the parts the project sets, and its update and removal send all three), or whether the list shows entries of every format: the identifier has a format as well as the three, which rollout leaves out, and the list takes one format and defaults to Legacy, so an entry in another format may not be listed.
+- `localizationEntries.key`: Roblox's document does not say whether an entry may have an empty key, context or source, whether an entry whose context is empty is the one that has none, which rollout sends as "" in a create, an update and a removal alike (none has run), or whether the list shows entries of every format: every call says the format Legacy, which the list takes as its default, and none has been run, so whether an entry in another format is listed, or is named by a call that says Legacy, is not known.
 - `localizationEntries.example`: Roblox's document does not say what an empty example does, or whether it clears one.
 - `localizationEntries.translations`: Roblox's document does not say what an update does to a translation it leaves out, what the deletion flag does to a translation the entry does not have, or whether a translation's text may be empty. Its answer lists the entries and translations that failed, each with an error code and a message, and rollout reports any as a failure of the entry.
 

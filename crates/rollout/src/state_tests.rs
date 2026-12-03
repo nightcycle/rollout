@@ -2282,3 +2282,61 @@ fn moving_a_binding_with_mv_is_the_way_to_give_an_item_another_label() {
     assert!(current.resource("passes.vip").is_none());
     assert_eq!(current.resource("passes.founder").unwrap().id, "123456");
 }
+
+// -------------------------------------------------------------- an ID made of pieces
+
+const ENTRY_TABLE: &str = "3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10";
+
+#[test]
+fn bind_of_an_entry_takes_only_an_id_with_the_pieces_of_the_kinds_id() {
+    let project = project_with_sample_state();
+    // A `/` in a part left unescaped: five pieces where a localization entry's ID has four, which would
+    // name another entry when a call takes the pieces apart.
+    assert_refused(
+        &project,
+        "bind",
+        &[
+            "localizationEntries.menuPlay",
+            &format!("{ENTRY_TABLE}/menu/play//Play"),
+            "--env",
+            "production",
+        ],
+        &format!(
+            "error: the ID `{ENTRY_TABLE}/menu/play//Play` has 5 pieces, and the ID of a localizationEntry has 4: a `/` inside a part is written `%2F`, and an ID with another number of pieces would name another item.\n"
+        ),
+    );
+    assert_refused(
+        &project,
+        "bind",
+        &[
+            "localizationEntries.menuPlay",
+            "no-slash",
+            "--env",
+            "production",
+        ],
+        "error: the ID `no-slash` has 1 piece, and the ID of a localizationEntry has 4: a `/` inside a part is written `%2F`, and an ID with another number of pieces would name another item.\n",
+    );
+    // With the slash written as `%2F`, and the table in capitals, it works, and state holds the table in
+    // the one form the plan lists it by.
+    let upper = ENTRY_TABLE.to_ascii_uppercase();
+    let result = project.state_at(
+        "bind",
+        &[
+            "localizationEntries.menuPlay",
+            &format!("{upper}/menu%2Fplay//Play"),
+            "--env",
+            "production",
+        ],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    let current = runtime()
+        .block_on(project.store("production").read())
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(
+        current.resource("localizationEntries.menuPlay").unwrap().id,
+        format!("{ENTRY_TABLE}/menu%2Fplay//Play")
+    );
+}

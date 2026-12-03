@@ -6,7 +6,7 @@ use rollout_lenient::{Lookup, Presence, Reader, Variant, Warning, Warnings};
 use serde_json::Value;
 
 use crate::definition::{Definition, PropertyDef, PropertyKind, ReadRef};
-use crate::desired::{canonical_json, canonical_number, text_element};
+use crate::desired::{canonical_json, canonical_number, canonical_uuid, text_element};
 use crate::instant::parse_instant;
 use std::borrow::Cow;
 
@@ -715,6 +715,9 @@ fn warn_missing(reference: &ReadRef, ctx: &mut Ctx<'_>) {
 fn read_typed(kind: &PropertyKind, reader: &mut Reader<'_, '_>, pointer: &str) -> Lookup<Value> {
     match kind {
         PropertyKind::String | PropertyKind::Time => reader.string(pointer).map(Value::String),
+        PropertyKind::Uuid => reader
+            .string(pointer)
+            .map(|text| Value::String(canonical_uuid(&text).unwrap_or(text))),
         PropertyKind::Json => reader.value(pointer).map(canonical_json),
         PropertyKind::File { .. } => reader.id(pointer).map(Value::String),
         PropertyKind::Integer => reader.integer(pointer).map(Value::from),

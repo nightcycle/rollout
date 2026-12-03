@@ -142,7 +142,8 @@ pub use project::{
 pub use reader::{
     ContextCache, ContextRead, EngineError, Gap, ItemRead, ListRead, Listing, LiveItem,
     ReadContext, SharedSources, list_items, list_items_noted, list_items_whole, list_read,
-    read_context, read_context_full, read_fresh, read_sources, read_sources_status,
+    list_read_per_scope, read_context, read_context_full, read_fresh, read_sources,
+    read_sources_status,
 };
 pub use seal::{SealError, Sealing, Secret, seal};
 pub use staging::{

@@ -78,3 +78,38 @@ pub fn id_piece(id: &str, index: usize) -> Result<String, String> {
         )
     })
 }
+
+/// Why the ID cannot be taken apart as this kind's ID is made, or `None` when it can: the number of its
+/// pieces is not the number the kind's ID has. A `/` inside a part is written `%2F`, so an ID with more
+/// pieces than the list's `id` has names another item with `$id.<n>`, and one with fewer has no piece
+/// for each. `None` too for a kind whose ID is not made of pieces.
+pub fn id_pieces_problem(definition: &crate::Definition, id: &str) -> Option<String> {
+    let expected = definition.id_piece_count()?;
+    let found = split_pieces(id).len();
+    (found != expected).then(|| {
+        let noun = |n: usize| if n == 1 { "piece" } else { "pieces" };
+        format!(
+            "the ID `{id}` has {found} {}, and the ID of a {} has {expected}: a `/` inside a part is written `%2F`, and an ID with another number of pieces would name another item",
+            noun(found),
+            definition.kind
+        )
+    })
+}
+
+/// The ID with the piece that holds the list's scope in the one form its type keeps (a `uuid` in lower
+/// case), or `None` when it is that already, or the kind has no such piece. Only that piece is touched.
+pub fn canonical_id(definition: &crate::Definition, id: &str) -> Option<String> {
+    let list = definition.list.as_ref()?;
+    if !list.scope.as_ref().is_some_and(|scope| scope.uuid) {
+        return None;
+    }
+    let index = list.scope_index()?;
+    let mut raw: Vec<&str> = id.split('/').collect();
+    let piece = *raw.get(index)?;
+    let canonical = crate::desired::canonical_uuid(piece)?;
+    if canonical == piece {
+        return None;
+    }
+    raw[index] = &canonical;
+    Some(raw.join("/"))
+}

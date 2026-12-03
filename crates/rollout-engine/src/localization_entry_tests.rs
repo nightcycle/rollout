@@ -368,8 +368,12 @@ async fn the_list_is_made_once_for_each_table_and_the_same_key_in_two_is_two_ent
     assert_eq!(
         env.reads(),
         [
-            format!("https://apis.roblox.com/{TABLES}/{TABLE}/entries?gameId=100"),
-            format!("https://apis.roblox.com/{TABLES}/{OTHER}/entries?gameId=100"),
+            format!(
+                "https://apis.roblox.com/{TABLES}/{TABLE}/entries?gameId=100&entryFormat=Legacy"
+            ),
+            format!(
+                "https://apis.roblox.com/{TABLES}/{OTHER}/entries?gameId=100&entryFormat=Legacy"
+            ),
         ]
     );
 }
@@ -693,7 +697,7 @@ async fn an_entry_the_table_does_not_have_is_a_create() {
     assert_eq!(
         env.reads(),
         [format!(
-            "https://apis.roblox.com/{TABLES}/{TABLE}/entries?gameId=100"
+            "https://apis.roblox.com/{TABLES}/{TABLE}/entries?gameId=100&entryFormat=Legacy"
         )]
     );
     assert!(env.writes().is_empty());
@@ -925,7 +929,7 @@ async fn a_create_sends_the_entry_and_binds_the_id_its_values_make() {
     assert_eq!(
         body(&writes[0]),
         &json!({"entries": [{
-            "identifier": {"key": "Play", "context": "Menu", "source": "Play"},
+            "identifier": {"key": "Play", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
             "metadata": {"example": ""},
             "translations": [
                 {"locale": "es", "translationText": "Jugar"},
@@ -964,7 +968,7 @@ async fn an_entry_with_no_context_is_made_without_one_and_found_by_its_id() {
     assert_eq!(
         body(&env.writes()[0]),
         &json!({"entries": [{
-            "identifier": {"key": "Play", "source": "Play"},
+            "identifier": {"key": "Play", "context": "", "source": "Play", "entryFormat": "Legacy"},
             "translations": [{"locale": "es", "translationText": "Jugar"}]
         }]})
     );
@@ -1017,7 +1021,7 @@ async fn an_update_sends_the_translations_that_changed_and_the_flag_for_the_one_
     assert_eq!(
         body(&writes[0]),
         &json!({"entries": [{
-            "identifier": {"key": "Play", "context": "Menu", "source": "Play"},
+            "identifier": {"key": "Play", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
             "translations": [
                 {"locale": "es", "translationText": "Juega"},
                 {"locale": "de", "translationText": "Spielen"},
@@ -1059,7 +1063,7 @@ async fn an_update_of_the_example_alone_sends_no_translations() {
     assert_eq!(
         body(&env.writes()[0]),
         &json!({"entries": [{
-            "identifier": {"key": "Play", "context": "Menu", "source": "Play"},
+            "identifier": {"key": "Play", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
             "metadata": {"example": "A new example"}
         }]})
     );
@@ -1094,7 +1098,7 @@ async fn an_entry_whose_parts_hold_a_slash_is_updated_by_its_parts_not_by_its_id
     assert_eq!(
         body(&env.writes()[0]),
         &json!({"entries": [{
-            "identifier": {"key": "menu/play", "context": "", "source": "100%"},
+            "identifier": {"key": "menu/play", "context": "", "source": "100%", "entryFormat": "Legacy"},
             "translations": [{"locale": "es", "translationText": "Juega"}]
         }]})
     );
@@ -1106,10 +1110,14 @@ async fn an_entry_whose_parts_hold_a_slash_is_updated_by_its_parts_not_by_its_id
 }
 
 /// `a6`: taking a label out of the project sends the entry with the deletion flag, from the pieces of its
-/// ID, and state forgets it. The table is not listed: nothing needs it to remove.
+/// ID, and state forgets it. The table is read first, and the deletion is sent because the list shows the entry.
 #[tokio::test]
 async fn a_removal_sends_the_entry_with_the_deletion_flag_and_state_forgets_it() {
     let env = Env::new();
+    env.list(
+        TABLE,
+        vec![entry("Play", "Menu", "Play", &[("es", "Jugar")])],
+    );
     env.accepts(TABLE);
     let applied = run_apply(&env, json!({}), play_state()).await;
     let writes = env.writes();
@@ -1119,7 +1127,7 @@ async fn a_removal_sends_the_entry_with_the_deletion_flag_and_state_forgets_it()
     assert_eq!(
         body(&writes[0]),
         &json!({"entries": [{
-            "identifier": {"key": "Play", "context": "Menu", "source": "Play"},
+            "identifier": {"key": "Play", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
             "delete": true
         }]})
     );
@@ -1128,8 +1136,9 @@ async fn a_removal_sends_the_entry_with_the_deletion_flag_and_state_forgets_it()
         Outcome::Removed
     );
     assert!(applied.state.resource("localizationEntries.play").is_none());
-    // No list was read to remove it.
-    assert!(env.reads().is_empty(), "{:?}", env.reads());
+    // The table was read, to plan the removal and to see that the list shows the entry before the
+    // deletion was sent, and once more to confirm it.
+    assert!(!env.reads().is_empty());
 }
 
 /// `a7`: the answer lists a failed entry: the call was made and the entry was not changed, and the resource
@@ -1197,6 +1206,10 @@ async fn a_failed_entry_in_an_update_or_a_removal_keeps_the_entry_in_state() {
     assert!(applied.state.resource("localizationEntries.play").is_some());
     // A removal.
     let env = Env::new();
+    env.list(
+        TABLE,
+        vec![entry("Play", "Menu", "Play", &[("es", "Jugar")])],
+    );
     env.route(Method::Patch, &format!("tables/{TABLE}"), failed);
     let applied = run_apply(&env, json!({}), play_state()).await;
     let play = result(&applied, "localizationEntries.play");
@@ -1256,14 +1269,14 @@ async fn a_changed_key_makes_the_entry_again_and_deletes_the_old_one() {
     assert_eq!(
         body(&writes[0]),
         &json!({"entries": [{
-            "identifier": {"key": "PlayNow", "context": "Menu", "source": "Play"},
+            "identifier": {"key": "PlayNow", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
             "translations": [{"locale": "es", "translationText": "Jugar"}]
         }]})
     );
     assert_eq!(
         body(&writes[1]),
         &json!({"entries": [{
-            "identifier": {"key": "Play", "context": "Menu", "source": "Play"},
+            "identifier": {"key": "Play", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
             "delete": true
         }]})
     );
@@ -1540,4 +1553,497 @@ async fn import_reads_the_tables_state_holds_entries_of() {
     );
     assert_eq!(imported.bindings.len(), 1);
     assert_eq!(imported.bindings[0].address, "localizationEntries.play");
+}
+
+// ------------------------------------------------------------------ round 23: the twentieth reading
+
+const UPPER: &str = "3F2C0A52-5B0F-4D6A-9C1E-7A5B8E2D4F10";
+
+fn bindings_of(imported: &ImportResult) -> Vec<(String, String)> {
+    imported
+        .bindings
+        .iter()
+        .map(|b| (b.address.clone(), b.id.clone()))
+        .collect()
+}
+
+/// What `rollout import` does to the project and to state, then what the guide says: take the stand-in out.
+fn after_import(
+    imported: &ImportResult,
+    project: &Value,
+    take_out: &str,
+) -> (Map<String, Value>, State) {
+    let mut merged = sections(project.clone());
+    merge_into_sections_for(&[kind()], &mut merged, &imported.sections);
+    let mut state = State::new();
+    apply_to_state(&mut state, imported);
+    if let Some(Value::Object(entries)) = merged.get_mut("localizationEntries") {
+        entries.remove(take_out);
+    }
+    (merged, state)
+}
+
+/// `f1a` (R2): the stand-in label `seed` is the project's, for an entry with nothing in it. A found entry
+/// whose key suggests `seed` is given another label, so taking the stand-in out, as the guide says, removes
+/// nothing that exists.
+#[tokio::test]
+async fn import_never_gives_a_found_entry_the_label_of_the_stand_in() {
+    let live = vec![
+        entry("Seed", "", "Seed packet", &[("es", "Paquete de semillas")]),
+        entry("Play", "", "Play", &[("es", "Jugar")]),
+    ];
+    let env = Env::new();
+    env.list(TABLE, live.clone());
+    let project = json!({"localizationEntries": {"seed": {"table": TABLE}}});
+    let imported = run_import(&env, &project, &State::new()).await;
+    let bound = bindings_of(&imported);
+    assert!(
+        bound
+            .iter()
+            .all(|(address, _)| address != "localizationEntries.seed"),
+        "{bound:?}"
+    );
+    assert!(
+        bound
+            .iter()
+            .any(|(_, id)| *id == format!("{TABLE}/Seed//Seed packet")),
+        "{bound:?}"
+    );
+    let (merged, state) = after_import(&imported, &project, "seed");
+    let again = Env::new();
+    again.list(TABLE, live);
+    let found = run_plan(&again, Value::Object(merged), &state).await;
+    assert!(
+        found.resources.iter().all(|r| r.action != Action::Remove),
+        "{:#?}",
+        found.resources
+    );
+    assert!(!found.has_changes(), "{:#?}", found.resources);
+}
+
+/// `f1b` (R3): an unbound label of the project names another entry (key `Menu.Play`), and a found entry's key
+/// suggests the same label. The found entry gets another label, and the project's label stays unbound, so
+/// the next plan makes `Menu.Play` and takes nothing away.
+#[tokio::test]
+async fn import_never_binds_an_unbound_project_label_to_another_entry() {
+    let live = vec![entry(
+        "Play",
+        "",
+        "Play",
+        &[("es", "Jugar"), ("fr", "Jouer")],
+    )];
+    let env = Env::new();
+    env.list(TABLE, live.clone());
+    let project = json!({"localizationEntries": {"play": {
+        "table": TABLE, "key": "Menu.Play", "source": "Play", "translations": {"es": "Jugar"}
+    }}});
+    let imported = run_import(&env, &project, &State::new()).await;
+    let bound = bindings_of(&imported);
+    assert!(
+        bound
+            .iter()
+            .all(|(address, _)| address != "localizationEntries.play"),
+        "{bound:?}"
+    );
+    assert_eq!(bound.len(), 1, "{bound:?}");
+    assert_eq!(bound[0].1, format!("{TABLE}/Play//Play"));
+}
+
+/// `f1c`: a project label whose values make the found entry's ID is the label it gets, whatever label its
+/// key would have suggested.
+#[tokio::test]
+async fn import_gives_a_found_entry_the_project_label_whose_values_make_its_id() {
+    let env = Env::new();
+    env.list(TABLE, vec![entry("Play", "", "Play", &[("es", "Jugar")])]);
+    let project = json!({"localizationEntries": {"hello": {
+        "table": TABLE, "key": "Play", "source": "Play"
+    }}});
+    let imported = run_import(&env, &project, &State::new()).await;
+    assert_eq!(
+        bindings_of(&imported),
+        [(
+            "localizationEntries.hello".to_owned(),
+            format!("{TABLE}/Play//Play")
+        )]
+    );
+}
+
+fn state_of(id: &str) -> State {
+    state_with(&[("localizationEntries.menuPlay", id)])
+}
+
+/// `f2a` (R4): an ID bound by hand with a `/` left unescaped has five pieces where the list's `id` has four,
+/// so `$id.1..3` would name another entry. Plan and apply send nothing for it, and say why.
+#[tokio::test]
+async fn an_id_with_more_pieces_than_the_list_has_is_refused_by_plan_and_apply() {
+    let id = format!("{TABLE}/menu/play//Play");
+    let live = vec![
+        entry("menu/play", "", "Play", &[("es", "Jugar")]),
+        entry("menu", "play", "", &[("es", "Menu")]),
+    ];
+    let env = Env::new();
+    env.list(TABLE, live.clone());
+    env.accepts(TABLE);
+    let found = run_plan(&env, json!({}), &state_of(&id)).await;
+    let held = resource(&found, "localizationEntries.menuPlay");
+    assert_eq!(held.action, Action::None);
+    assert!(
+        held.skipped[0].reason.contains("5 pieces") && held.skipped[0].reason.contains("4"),
+        "{}",
+        held.skipped[0].reason
+    );
+    let env = Env::new();
+    env.list(TABLE, live);
+    env.accepts(TABLE);
+    let applied = run_apply(&env, json!({}), state_of(&id)).await;
+    assert!(env.writes().is_empty(), "{:?}", env.lines());
+    assert!(
+        applied
+            .state
+            .resource("localizationEntries.menuPlay")
+            .is_some()
+    );
+    assert_ne!(
+        result(&applied, "localizationEntries.menuPlay").outcome,
+        Outcome::Removed
+    );
+}
+
+/// `f2b`: a removal reads the table first and sends the deletion only when the list shows the ID.
+#[tokio::test]
+async fn a_removal_is_sent_only_for_an_entry_the_list_shows() {
+    let env = Env::new();
+    env.list(
+        TABLE,
+        vec![entry("Play", "Menu", "Play", &[("es", "Jugar")])],
+    );
+    env.accepts(TABLE);
+    let applied = run_apply(&env, json!({}), play_state()).await;
+    let reads = env.reads();
+    assert!(!reads.is_empty());
+    assert_eq!(env.writes().len(), 1, "{:?}", env.lines());
+    assert_eq!(
+        result(&applied, "localizationEntries.play").outcome,
+        Outcome::Removed
+    );
+}
+
+/// `f2c`: an ID the complete list does not show is forgotten, as for other kinds, and nothing is sent.
+#[tokio::test]
+async fn an_entry_the_complete_list_does_not_show_is_forgotten_without_a_deletion() {
+    let env = Env::new();
+    env.list(TABLE, vec![entry("Other", "", "Other", &[])]);
+    env.accepts(TABLE);
+    let applied = run_apply(&env, json!({}), play_state()).await;
+    assert!(env.writes().is_empty(), "{:?}", env.lines());
+    let play = result(&applied, "localizationEntries.play");
+    assert_eq!(play.outcome, Outcome::Removed, "{play:?}");
+    assert!(applied.state.resource("localizationEntries.play").is_none());
+}
+
+/// `f3a`: a create, an update and a removal name the entry alike: all three parts, `""` for one the project
+/// leaves out, and the format Legacy in each identifier; and the list says the format.
+#[tokio::test]
+async fn every_call_names_an_entry_by_three_parts_and_its_format() {
+    // A create with no context.
+    let env = Env::new();
+    env.list_then(
+        TABLE,
+        1,
+        vec![],
+        vec![entry("Play", "", "Play", &[("es", "Jugar")])],
+    );
+    env.accepts(TABLE);
+    let project = json!({"localizationEntries": {"play": {
+        "table": TABLE, "key": "Play", "source": "Play", "translations": {"es": "Jugar"}
+    }}});
+    run_apply(&env, project, State::new()).await;
+    assert_eq!(
+        body(&env.writes()[0]),
+        &json!({"entries": [{
+            "identifier": {"key": "Play", "context": "", "source": "Play", "entryFormat": "Legacy"},
+            "translations": [{"locale": "es", "translationText": "Jugar"}]
+        }]})
+    );
+    assert!(
+        env.reads().iter().all(|r| r.contains("entryFormat=Legacy")),
+        "{:?}",
+        env.reads()
+    );
+    // An update.
+    let env = Env::new();
+    env.list_then(
+        TABLE,
+        1,
+        vec![entry("Play", "", "Play", &[("es", "Jugar")])],
+        vec![entry("Play", "", "Play", &[("es", "Juega")])],
+    );
+    env.accepts(TABLE);
+    let project = json!({"localizationEntries": {"play": {
+        "table": TABLE, "key": "Play", "source": "Play", "translations": {"es": "Juega"}
+    }}});
+    run_apply(
+        &env,
+        project,
+        state_with(&[("localizationEntries.play", &format!("{TABLE}/Play//Play"))]),
+    )
+    .await;
+    assert_eq!(
+        body(&env.writes()[0]),
+        &json!({"entries": [{
+            "identifier": {"key": "Play", "context": "", "source": "Play", "entryFormat": "Legacy"},
+            "translations": [{"locale": "es", "translationText": "Juega"}]
+        }]})
+    );
+    // A removal.
+    let env = Env::new();
+    env.list(TABLE, vec![entry("Play", "", "Play", &[])]);
+    env.accepts(TABLE);
+    run_apply(
+        &env,
+        json!({}),
+        state_with(&[("localizationEntries.play", &format!("{TABLE}/Play//Play"))]),
+    )
+    .await;
+    assert_eq!(
+        body(&env.writes()[0]),
+        &json!({"entries": [{
+            "identifier": {"key": "Play", "context": "", "source": "Play", "entryFormat": "Legacy"},
+            "delete": true
+        }]})
+    );
+}
+
+/// `f4a` (R5): the list after the create shows neither entry. The old entry is not deleted, the
+/// replacement is reported as not finished, and the message says why.
+#[tokio::test]
+async fn a_replacement_that_the_list_does_not_show_keeps_the_old_entry() {
+    let state = state_with(&[("localizationEntries.play", &format!("{TABLE}/Play//Play"))]);
+    let project = json!({"localizationEntries": {"play": {
+        "table": TABLE, "key": "play", "source": "Play", "translations": {"es": "Jugar"}
+    }}});
+    let env = Env::new();
+    env.list_then(
+        TABLE,
+        1,
+        vec![entry("Play", "", "Play", &[("es", "Jugar")])],
+        vec![],
+    );
+    env.accepts(TABLE);
+    let applied = run_apply(&env, project, state).await;
+    assert_eq!(env.writes().len(), 1, "{:?}", env.lines());
+    let play = result(&applied, "localizationEntries.play");
+    assert_eq!(play.outcome, Outcome::Failed, "{play:?}");
+    let error = play.error.clone().unwrap_or_default();
+    assert!(
+        error.contains("not finished") && error.contains(&format!("{TABLE}/Play//Play")),
+        "{error}"
+    );
+}
+
+/// `f4b`: the list shows only the new entry (the create overwrote the old one): nothing is deleted either.
+#[tokio::test]
+async fn a_replacement_whose_list_shows_one_row_deletes_nothing() {
+    let state = state_with(&[("localizationEntries.play", &format!("{TABLE}/Play//Play"))]);
+    let project = json!({"localizationEntries": {"play": {
+        "table": TABLE, "key": "play", "source": "Play", "translations": {"es": "Jugar"}
+    }}});
+    let env = Env::new();
+    env.list_then(
+        TABLE,
+        1,
+        vec![entry("Play", "", "Play", &[("es", "Jugar")])],
+        vec![entry("play", "", "Play", &[("es", "Jugar")])],
+    );
+    env.accepts(TABLE);
+    let applied = run_apply(&env, project, state).await;
+    assert_eq!(env.writes().len(), 1, "{:?}", env.lines());
+    assert_eq!(
+        result(&applied, "localizationEntries.play").outcome,
+        Outcome::Failed
+    );
+}
+
+/// `f5` (R1): the stand-in `seed: { table: T }` carries no part of an identifier: its create is skipped at
+/// plan time, with what to set, and nothing is sent.
+#[tokio::test]
+async fn a_create_that_names_no_part_of_the_identifier_is_a_skip() {
+    for seed in [
+        json!({"table": TABLE}),
+        json!({"table": TABLE, "key": "", "context": "", "source": ""}),
+    ] {
+        let env = Env::new();
+        env.list(TABLE, vec![entry("Play", "", "Play", &[("es", "Jugar")])]);
+        env.accepts(TABLE);
+        let project = json!({"localizationEntries": {"seed": seed}});
+        let found = run_plan(&env, project.clone(), &State::new()).await;
+        let planned = resource(&found, "localizationEntries.seed");
+        assert_eq!(planned.action, Action::None, "{planned:?}");
+        assert!(
+            planned.skipped[0].reason.contains("set at least one of"),
+            "{}",
+            planned.skipped[0].reason
+        );
+        let applied = run_apply(&env, project, State::new()).await;
+        assert!(env.writes().is_empty(), "{:?}", env.lines());
+        assert!(applied.state.resource("localizationEntries.seed").is_none());
+    }
+}
+
+/// `f6a` (R6): a table written in capitals is the table in small letters: one list, and the ID made of the
+/// small letters.
+#[tokio::test]
+async fn a_table_written_two_ways_is_one_table() {
+    let env = Env::new();
+    env.list(TABLE, vec![entry("Play", "", "Play", &[("es", "Jugar")])]);
+    let project = json!({"localizationEntries": {
+        "play": {"table": UPPER, "key": "Play", "source": "Play", "translations": {"es": "Jugar"}},
+        "quit": {"table": TABLE, "key": "Quit", "source": "Quit"}
+    }});
+    let found = run_plan(&env, project, &State::new()).await;
+    assert_eq!(env.reads().len(), 1, "{:?}", env.reads());
+    assert!(!env.reads()[0].contains(UPPER), "{:?}", env.reads());
+    assert_eq!(
+        resource(&found, "localizationEntries.play").action,
+        Action::None,
+        "the entry is listed, so it is adopted and not created"
+    );
+    assert!(
+        resource(&found, "localizationEntries.play").skipped[0]
+            .reason
+            .contains(&format!("{TABLE}/Play//Play"))
+    );
+}
+
+/// `f6b`: state's table in capitals and the project's in small letters are one table to list and one ID to
+/// compare, so import gives each entry one label.
+#[tokio::test]
+async fn import_lists_a_table_once_when_state_and_the_project_spell_it_differently() {
+    let env = Env::new();
+    env.list(TABLE, vec![entry("Play", "", "Play", &[("es", "Jugar")])]);
+    let state = state_with(&[("localizationEntries.play", &format!("{UPPER}/Play//Play"))]);
+    let project =
+        json!({"localizationEntries": {"play": {"table": TABLE, "key": "Play", "source": "Play"}}});
+    let imported = run_import(&env, &project, &state).await;
+    assert_eq!(env.reads().len(), 1, "{:?}", env.reads());
+    assert_eq!(
+        bindings_of(&imported),
+        [(
+            "localizationEntries.play".to_owned(),
+            format!("{TABLE}/Play//Play")
+        )]
+    );
+}
+
+/// `f6c`: a table that is not a UUID is refused where it is written.
+#[tokio::test]
+async fn a_table_that_is_not_a_uuid_is_refused_with_its_location() {
+    let env = Env::new();
+    let error = plan(
+        &env.client,
+        &PlanInput {
+            definitions: &[kind()],
+            sections: &sections(json!({"localizationEntries": {
+                "play": {"table": "my table", "key": "Play"}
+            }})),
+            state: &State::new(),
+            universe: "100",
+            project_dir: project_dir(),
+        },
+    )
+    .await
+    .unwrap_err();
+    let text = error.to_string();
+    assert!(text.contains("localizationEntries.play.table"), "{text}");
+    assert!(text.contains("UUID"), "{text}");
+    assert!(env.reads().is_empty());
+}
+
+/// `f7` (R7): one table cannot be read. The entry of the table that can be is planned and changed as
+/// usual; the entry of the table that cannot is skipped with the table and the reason; and the removal of an
+/// entry of that table is held, with the command that forgets it.
+#[tokio::test]
+async fn one_table_that_cannot_be_read_holds_only_its_own_entries() {
+    let state = state_with(&[
+        ("localizationEntries.play", &format!("{TABLE}/Play//Play")),
+        ("localizationEntries.old", &format!("{OTHER}/Old//Old")),
+        ("localizationEntries.kept", &format!("{OTHER}/Kept//Kept")),
+    ]);
+    let project = json!({"localizationEntries": {
+        "play": {"table": TABLE, "key": "Play", "source": "Play", "translations": {"es": "Juega"}},
+        "kept": {"table": OTHER, "key": "Kept", "source": "Kept", "translations": {"es": "Hola"}}
+    }});
+    let setup = || {
+        let env = Env::new();
+        env.list(TABLE, vec![entry("Play", "", "Play", &[("es", "Jugar")])]);
+        env.transport.route_json(
+            Method::Get,
+            &format!("tables/{OTHER}/entries"),
+            400,
+            json!({"errors": [{"code": 4, "message": "Table does not exist."}]}),
+        );
+        env.accepts(TABLE);
+        env.transport.route_json(
+            Method::Patch,
+            &format!("tables/{OTHER}"),
+            400,
+            json!({"errors": [{"code": 4, "message": "Table does not exist."}]}),
+        );
+        env
+    };
+    let env = setup();
+    let found = run_plan(&env, project.clone(), &state).await;
+    assert_eq!(
+        resource(&found, "localizationEntries.play").action,
+        Action::Update
+    );
+    let kept = resource(&found, "localizationEntries.kept");
+    assert_eq!(kept.action, Action::None);
+    let why = kept
+        .skipped
+        .iter()
+        .map(|s| s.reason.clone())
+        .collect::<Vec<_>>()
+        .join(" | ");
+    assert!(
+        why.contains(OTHER) && why.contains("Table does not exist"),
+        "{why}"
+    );
+    let old = resource(&found, "localizationEntries.old");
+    assert_eq!(old.action, Action::None);
+    let why = old.skipped[0].reason.clone();
+    assert!(
+        why.contains(OTHER)
+            && why.contains("Table does not exist")
+            && why.contains("rollout state unbind localizationEntries.old"),
+        "{why}"
+    );
+
+    let env = setup();
+    let applied = run_apply(&env, project, state).await;
+    let writes = env.writes();
+    assert_eq!(writes.len(), 1, "{:?}", env.lines());
+    assert_eq!(writes[0].url, patch_url());
+    assert_eq!(
+        result(&applied, "localizationEntries.play").outcome,
+        Outcome::Updated
+    );
+    assert!(applied.state.resource("localizationEntries.old").is_some());
+    assert!(applied.state.resource("localizationEntries.kept").is_some());
+}
+
+/// `f6d`: an entry state binds under a table in capitals, and the project writes in small letters, is the
+/// same entry: one list, nothing to change, nothing removed and nothing made again.
+#[tokio::test]
+async fn an_id_state_holds_with_the_table_in_capitals_is_the_entry_the_list_shows() {
+    let env = Env::new();
+    env.list(TABLE, vec![entry("Play", "", "Play", &[("es", "Jugar")])]);
+    let state = state_with(&[("localizationEntries.play", &format!("{UPPER}/Play//Play"))]);
+    let project = json!({"localizationEntries": {"play": {
+        "table": TABLE, "key": "Play", "source": "Play", "translations": {"es": "Jugar"}
+    }}});
+    let found = run_plan(&env, project, &state).await;
+    assert_eq!(env.reads().len(), 1, "{:?}", env.reads());
+    assert!(!found.has_changes(), "{:#?}", found.resources);
+    assert!(found.resources.iter().all(|r| r.skipped.is_empty()));
 }

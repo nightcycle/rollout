@@ -1350,7 +1350,8 @@ pub fn plan_create(
         return Err(format!("`{}` has no `create`", definition.kind));
     };
     check_names(definition, desired)?;
-    let entries = entries_for(definition, desired, "create");
+    let carried = with_piece_stand_ins(definition, desired);
+    let entries = entries_for(definition, &carried, "create");
     let writers = writer_paths(definition, "create");
     let mut call = build_call(
         "create",
@@ -1390,6 +1391,44 @@ pub fn plan_create(
         .map(|(name, _)| name.clone())
         .collect();
     Ok((call, left))
+}
+
+/// The values a create carries: the project's, and, for a kind with `id: pieces`, the default of each piece of
+/// the new item's ID that the project leaves out and the create writes into its body (an entry with no context
+/// has an empty one). An update and a removal name the item by every piece of its ID, so a create names it by
+/// every piece too, and the three calls name one item alike ("An ID made of pieces" in `docs/13`).
+fn with_piece_stand_ins<'a>(
+    definition: &Definition,
+    desired: &'a [(String, Value)],
+) -> std::borrow::Cow<'a, [(String, Value)]> {
+    let Some(create) = definition
+        .create
+        .as_ref()
+        .filter(|_| definition.id_is_pieces())
+    else {
+        return std::borrow::Cow::Borrowed(desired);
+    };
+    let mut values: Option<Vec<(String, Value)>> = None;
+    for name in &create.id_from {
+        if desired.iter().any(|(n, _)| n == name) {
+            continue;
+        }
+        let Some(property) = definition.property(name) else {
+            continue;
+        };
+        let Some(default) = &property.default else {
+            continue;
+        };
+        if property.write.iter().any(|r| r.target == "create") {
+            values
+                .get_or_insert_with(|| desired.to_vec())
+                .push((name.clone(), default.clone()));
+        }
+    }
+    match values {
+        Some(values) => std::borrow::Cow::Owned(values),
+        None => std::borrow::Cow::Borrowed(desired),
+    }
 }
 
 /// Whether the create of an item named by the project has nothing to carry: its body is JSON,

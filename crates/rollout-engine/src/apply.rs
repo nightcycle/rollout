@@ -948,6 +948,19 @@ struct Work {
     /// They are not changes either, and a call that goes after every other call waits for them,
     /// whether this run or an earlier one made them.
     queued: Vec<(String, Option<String>)>,
+    /// A read of the kind's list has just shown the item, so a removal of it need not read it again (a
+    /// replacement reads both rows before it removes the old one).
+    shown: bool,
+}
+
+/// What reading an item's table before a removal says of the item, for a kind whose ID is made of pieces.
+enum Shown {
+    /// The list shows the ID.
+    Yes,
+    /// The list, read in full, does not show it.
+    No,
+    /// The list could not be read, or not in full: nothing says whether the item is there.
+    Unknown(String),
 }
 
 impl Work {
@@ -1884,6 +1897,23 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
         work.queued = rp.queued_by_roblox(definition);
 
+        // An ID with another number of pieces than the kind's would be taken apart into the pieces of
+        // another item: nothing is sent for it (the plan holds such an item, and this is the check under it).
+        if matches!(rp.action, Action::Update | Action::Remove | Action::Replace)
+            && let Some(problem) = rp
+                .id
+                .as_deref()
+                .and_then(|id| rollout_resources::id_pieces_problem(definition, id))
+        {
+            fail(
+                &mut result,
+                &mut work,
+                format!("{problem}: nothing was sent for it"),
+            );
+            result.outcome = Outcome::Failed;
+            return Ok(result);
+        }
+
         let ctx = if needs_context(definition, rp) {
             self.context_for(definition, rp).await
         } else if definition
@@ -2490,10 +2520,39 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             );
             return Ok(());
         }
+        // For an entry made of pieces, the old one is removed only once the table lists the new one and the
+        // old one as two rows: a create that Roblox took for an upsert, or matched more loosely than rollout
+        // compares keys, would otherwise be written and then deleted.
+        let mut shown = false;
+        if matches!(&definition.remove, RemoveDef::Call(_))
+            && definition
+                .list
+                .as_ref()
+                .is_some_and(|list| list.pieces && list.scope.is_some())
+        {
+            if let Err(why) = self
+                .both_rows_shown(definition, &new_id, &old_id, ctx)
+                .await
+            {
+                fail(
+                    result,
+                    work,
+                    format!(
+                        "the replacement is not finished: the new entry (ID {new_id}) is recorded, and the old entry (ID {old_id}) was not removed, because {why}. Check the table in Creator Hub; rollout state bind {} {old_id} --force binds the label to the old entry again.",
+                        rp.address
+                    ),
+                );
+                return Ok(());
+            }
+            shown = true;
+        }
         // The removal reports into its own record, so its failure can say which item it was.
         let mut gone = unchanged(rp);
         gone.id = Some(old_id.clone());
-        let mut gone_work = Work::default();
+        let mut gone_work = Work {
+            shown,
+            ..Work::default()
+        };
         match &definition.remove {
             RemoveDef::None => {}
             RemoveDef::Call(_) => {
@@ -3054,6 +3113,61 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         ))
     }
 
+    /// Read the table the entry `id` is in, and say whether its list shows the entry.
+    async fn entry_shown(&mut self, definition: &Definition, id: &str, ctx: &ContextRead) -> Shown {
+        let context = ReadContext {
+            experience_id: self.input.universe,
+            parent_id: parent_id(definition, self.input.universe),
+        };
+        let own = ctx.for_item(definition, id);
+        match list_read(self.client, definition, &context, &own, &mut self.warnings).await {
+            Ok(read) if read.items.iter().any(|item| item.id == id) => Shown::Yes,
+            Ok(read) if read.shows_absent(id) => Shown::No,
+            Ok(_) => Shown::Unknown("the list could not be read in full".to_owned()),
+            Err(error) => Shown::Unknown(error.to_string()),
+        }
+    }
+
+    /// Read the tables of the new and the old entry of a replacement, and say why not, when the list does not
+    /// show them as two rows.
+    async fn both_rows_shown(
+        &mut self,
+        definition: &Definition,
+        new_id: &str,
+        old_id: &str,
+        ctx: &ContextRead,
+    ) -> Result<(), String> {
+        let context = ReadContext {
+            experience_id: self.input.universe,
+            parent_id: parent_id(definition, self.input.universe),
+        };
+        let mut tables: Vec<String> = Vec::new();
+        if let Some(list) = &definition.list {
+            for id in [new_id, old_id] {
+                if let Some(table) = list.scope_of_id(id)
+                    && !tables.contains(&table)
+                {
+                    tables.push(table);
+                }
+            }
+        }
+        let mut own = ctx.clone();
+        own.scope = Some(tables);
+        let read = list_read(self.client, definition, &context, &own, &mut self.warnings)
+            .await
+            .map_err(|error| format!("the list could not be read ({error})"))?;
+        if !read.complete {
+            return Err("the list could not be read in full".to_owned());
+        }
+        let shows = |id: &str| read.items.iter().any(|item| item.id == id);
+        match (shows(new_id), shows(old_id)) {
+            (true, true) if new_id != old_id => Ok(()),
+            (false, _) => Err("the list does not show the new entry".to_owned()),
+            (true, false) => Err("the list shows the new entry and not the old one as a row of its own: Roblox may have matched the new key to the old entry's, and the create overwrote it".to_owned()),
+            (true, true) => Err("the new entry has the ID of the old one".to_owned()),
+        }
+    }
+
     /// Remove a resource by calling the operation its definition names for that. `still_bound` says
     /// that the item is the one state binds the resource's address to, as it is for a removal; the
     /// old item of a replacement is not, its address stands for the new one.
@@ -3072,6 +3186,43 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             RemoveDef::Call(target) => target.not_found_is_not_gone.as_deref(),
             _ => None,
         };
+        // For an entry whose ID is made of pieces, the removal is built from the pieces, so the table is
+        // read first and the deletion is sent only for an ID the list shows. An ID the complete list does
+        // not show is forgotten, as for any kind; a list that cannot say holds the removal.
+        if !work.shown
+            && matches!(&definition.remove, RemoveDef::Call(_))
+            && definition
+                .list
+                .as_ref()
+                .is_some_and(|list| list.pieces && list.scope.is_some())
+        {
+            match self.entry_shown(definition, id, ctx).await {
+                Shown::Yes => {}
+                Shown::No => {
+                    self.deleted
+                        .insert((definition.kind.clone(), id.to_owned()));
+                    self.changed.insert(definition.kind.clone());
+                    self.warnings.push(Warning {
+                        context: result.address.clone(),
+                        pointer: String::new(),
+                        expected: "the resource to be there to remove".to_owned(),
+                        found: format!("it was already gone ({LIST_LACKS_ITEM})"),
+                    });
+                    return;
+                }
+                Shown::Unknown(why) => {
+                    fail(
+                        result,
+                        work,
+                        format!(
+                            "{id} was not removed: the table could not be read first ({why}), and a removal is sent only for an entry the table lists. If the table is gone for good, forget the entry with rollout state unbind {}.",
+                            result.address
+                        ),
+                    );
+                    return;
+                }
+            }
+        }
         // What the call names of the item with `$property.<name>`, as Roblox has it now.
         let named = item_property_params(definition, "remove");
         let (values, gone) = self.item_properties(definition, id, ctx, &named).await;

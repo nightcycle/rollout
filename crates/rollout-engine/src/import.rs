@@ -256,6 +256,28 @@ async fn import_with<T: Transport, C: Clock>(
     project_sections: Option<&Map<String, Value>>,
     staging: Option<&Staging>,
 ) -> Result<ImportResult, EngineError> {
+    // An ID that state holds with its table in capitals is the one with the table in small letters: the
+    // tables are listed once and an entry is found under one ID ("A table written two ways is one table").
+    if let Some(state) = crate::plan::canonical_state(input.definitions, input.state) {
+        let canonical = ImportInput {
+            definitions: input.definitions,
+            universe: input.universe,
+            project_dir: input.project_dir,
+            state: &state,
+            options: input.options,
+        };
+        return import_checked(client, &canonical, additional, project_sections, staging).await;
+    }
+    import_checked(client, input, additional, project_sections, staging).await
+}
+
+async fn import_checked<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    input: &ImportInput<'_>,
+    additional: Option<&AdditionalImport<'_>>,
+    project_sections: Option<&Map<String, Value>>,
+    staging: Option<&Staging>,
+) -> Result<ImportResult, EngineError> {
     let mut result = ImportResult {
         sections: Map::new(),
         bindings: Vec::new(),
@@ -458,6 +480,12 @@ async fn import_with<T: Transport, C: Clock>(
             .map(str::to_owned)
             .collect();
         let mut labelled = Map::new();
+        // The labels the project has in this section that state does not bind, each with the ID its values
+        // make, for a kind whose create makes its ID from the project's values: a found item may take such a
+        // label only when it is that item, and must not be given one that names another ("A label import
+        // never takes for another item" in `docs/13`).
+        let unbound =
+            project_labels_unbound(definition, section, &prefix, project_sections, &taken);
         // A create of this section that an earlier run started and nobody has settled, whose address
         // is bound to nothing, may have made any item here that state gives no label: while one
         // is there, import binds no new item in the section, whatever label it would get
@@ -521,7 +549,16 @@ async fn import_with<T: Transport, C: Clock>(
                         left_out.push((id, item_name(definition, &sources)));
                         continue;
                     }
-                    None => suggest_label(definition, &sources, &taken),
+                    None => match unbound.iter().find(|(label, made)| {
+                        made.as_deref() == Some(id.as_str()) && !labelled.contains_key(label)
+                    }) {
+                        Some((label, _)) => label.clone(),
+                        None => {
+                            let mut avoid = taken.clone();
+                            avoid.extend(unbound.iter().map(|(label, _)| label.clone()));
+                            suggest_label(definition, &sources, &avoid)
+                        }
+                    },
                 }
             };
             taken.insert(label.clone());
@@ -560,6 +597,40 @@ async fn import_with<T: Transport, C: Clock>(
     }
     note_pending_creates(input.state, &mut result);
     Ok(result)
+}
+
+/// The labels of the project in one section that state does not bind, each with the ID the project's values
+/// make of the item (`new_item_id`), for a kind whose create says its ID so. Nothing for any other kind: a
+/// found item is labelled as it always was.
+fn project_labels_unbound(
+    definition: &Definition,
+    section: &str,
+    prefix: &str,
+    project_sections: Option<&Map<String, Value>>,
+    bound: &BTreeSet<String>,
+) -> Vec<(String, Option<String>)> {
+    if definition
+        .create
+        .as_ref()
+        .is_none_or(|create| create.id_from.is_empty())
+    {
+        return Vec::new();
+    }
+    let Some(Value::Object(items)) = project_sections.and_then(|sections| sections.get(section))
+    else {
+        return Vec::new();
+    };
+    items
+        .iter()
+        .filter(|(label, _)| !bound.contains(*label))
+        .map(|(label, value)| {
+            let made = crate::plan::parse_desired(definition, &format!("{prefix}{label}"), value)
+                .ok()
+                .and_then(|desired| rollout_resources::new_item_id(definition, &desired))
+                .and_then(Result::ok);
+            (label.clone(), made)
+        })
+        .collect()
 }
 
 /// The addresses of one section (`prefix` is `<section>.`) that have a create an earlier run started

@@ -144,6 +144,7 @@ pub(super) fn type_name(kind: &PropertyKind) -> &'static str {
         PropertyKind::Number => "number",
         PropertyKind::Boolean => "boolean",
         PropertyKind::Time => "time",
+        PropertyKind::Uuid => "uuid",
         PropertyKind::Json => "json",
         PropertyKind::Enum { .. } => "enum",
         PropertyKind::Flags { .. } => "flags",

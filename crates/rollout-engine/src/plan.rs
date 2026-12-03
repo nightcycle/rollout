@@ -561,9 +561,9 @@ const MERGE_DELETES_NOTE: &str =
 const EXTRA_MESSAGE: &str = "rollout has no pass-through fields. To use a field rollout does not know, add it as a property in a patch file under patches/ (see docs/guide/when-roblox-changes.md).";
 
 /// A desired property: its name and normalized value.
-type Desired = Vec<(String, Value)>;
+pub(crate) type Desired = Vec<(String, Value)>;
 
-fn parse_desired(
+pub(crate) fn parse_desired(
     definition: &Definition,
     location: &str,
     value: &Value,
@@ -1358,6 +1358,53 @@ pub(crate) fn cannot_create(definition: &Definition, address: &str) -> String {
 }
 
 /// A resource that will not be changed, with one skip that says why.
+/// For a kind whose create makes the item's ID from the pieces of its identifier (`id: pieces`): why the
+/// project names none of them, when it names none. The scope (the table) does not count, since it says where
+/// the item is and not which item it is: every other piece is empty or left out. `None` when the project names
+/// one, and for a kind whose ID is not made of pieces.
+fn names_no_identifier(
+    definition: &Definition,
+    address: &str,
+    desired: &Desired,
+) -> Option<String> {
+    if !definition.id_is_pieces() {
+        return None;
+    }
+    let create = definition.create.as_ref()?;
+    let scope = definition
+        .list
+        .as_ref()
+        .and_then(|list| list.scope.as_ref())
+        .map(|scope| scope.property.as_str());
+    let identifying: Vec<&String> = create
+        .id_from
+        .iter()
+        .filter(|name| Some(name.as_str()) != scope)
+        .collect();
+    if identifying.is_empty() {
+        return None;
+    }
+    let names_one = identifying.iter().any(|name| {
+        desired
+            .iter()
+            .any(|(n, value)| n == *name && value.as_str().is_some_and(|text| !text.is_empty()))
+    });
+    if names_one {
+        return None;
+    }
+    let properties: Vec<String> = identifying
+        .iter()
+        .map(|name| format!("{address}.{name}"))
+        .collect();
+    let bare: Vec<&str> = identifying.iter().map(|name| name.as_str()).collect();
+    Some(format!(
+        "a {} with none of {} set has no identifier, so nothing is created for it: set at least one of {}",
+        definition.kind,
+        or_list(&bare),
+        or_list(&properties)
+    ))
+}
+
 fn skipped_resource(
     definition: &Definition,
     address: &str,
@@ -1411,6 +1458,20 @@ fn plan_create<T: Transport, C: Clock>(
     let unnamed = unset_create_params(definition, address, desired);
     if !unnamed.is_empty() {
         return Ok(skipped_resource(definition, address, id, desired, unnamed));
+    }
+    // An item whose ID is its identifier's pieces needs at least one of them: a create that names none would
+    // make nothing, and be bound to an ID no item has.
+    if let Some(reason) = names_no_identifier(definition, address, desired) {
+        return Ok(skipped_resource(
+            definition,
+            address,
+            id,
+            desired,
+            vec![Skipped {
+                name: CREATE_SKIP.to_owned(),
+                reason,
+            }],
+        ));
     }
     // A sealed value is what the create carries that cannot be left out: a secret cannot be made
     // without it, and with no value to seal nothing is sent for the item at all.
@@ -1816,6 +1877,9 @@ async fn refuse_known_id<T: Transport, C: Clock>(
         plan
     };
     let ids = IdPieces::of(pieces);
+    if let Some(reason) = names_no_identifier(definition, &address, &plan.desired) {
+        return skip(plan, CREATE_SKIP, reason);
+    }
     // A replacement whose new values give the ID its own label is bound to would make a second item
     // under one ID, which Roblox refuses: nothing says it is an item no label stands for.
     if replacing && plan.id.as_deref() == Some(id.as_str()) {
@@ -1875,6 +1939,9 @@ async fn refuse_known_id<T: Transport, C: Clock>(
         return skip(plan, CREATE_SKIP, reason);
     }
     let what = format!("the {kind} {id}");
+    if let Some(why) = unlisted_reason(definition, listed, &id) {
+        return skip(plan, "(list)", could_not_tell(&what, &why));
+    }
     if let Some(reason) = failure {
         return skip(plan, "(list)", could_not_tell(&what, &reason));
     }
@@ -2172,6 +2239,51 @@ pub async fn plan_with<T: Transport, C: Clock>(
     input: &PlanInput<'_>,
     sealing: &Sealing<'_>,
 ) -> Result<Plan, EngineError> {
+    // An ID that state holds with its table in capitals is the ID with the table in small letters: the
+    // plan compares and lists the one form ("A table written two ways is one table" in `docs/13`).
+    if let Some(state) = canonical_state(input.definitions, input.state) {
+        let canonical = PlanInput {
+            definitions: input.definitions,
+            sections: input.sections,
+            state: &state,
+            universe: input.universe,
+            project_dir: input.project_dir,
+        };
+        return plan_checked(client, &canonical, sealing).await;
+    }
+    plan_checked(client, input, sealing).await
+}
+
+/// `state` with each ID of a kind whose list is made for each `uuid` written in its one form (lower case), or
+/// `None` when every ID is already. Only the piece that holds the value is changed.
+pub(crate) fn canonical_state(definitions: &[Definition], state: &State) -> Option<State> {
+    let mut changed: Option<State> = None;
+    for definition in definitions {
+        if definition.singleton {
+            continue;
+        }
+        let section = definition.section.as_deref().unwrap_or(&definition.kind);
+        let prefix = format!("{section}.");
+        for (address, bound) in &state.resources {
+            if !address.starts_with(&prefix) {
+                continue;
+            }
+            if let Some(id) = rollout_resources::canonical_id(definition, &bound.id) {
+                let state = changed.get_or_insert_with(|| state.clone());
+                if let Some(held) = state.resources.get_mut(address) {
+                    held.id = id;
+                }
+            }
+        }
+    }
+    changed
+}
+
+async fn plan_checked<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    input: &PlanInput<'_>,
+    sealing: &Sealing<'_>,
+) -> Result<Plan, EngineError> {
     let known: Vec<&str> = input
         .definitions
         .iter()
@@ -2358,8 +2470,27 @@ pub async fn plan_with<T: Transport, C: Clock>(
                     );
                 }
                 Some(bound) => {
+                    // An ID with another number of pieces than the kind's would be taken apart into the
+                    // pieces of another item: nothing is read or sent for it.
+                    if let Some(problem) =
+                        rollout_resources::id_pieces_problem(definition, &bound.id)
+                    {
+                        resources.push(skipped_resource(
+                            definition,
+                            address,
+                            Some(&bound.id),
+                            desired,
+                            vec![Skipped {
+                                name: "(id)".to_owned(),
+                                reason: format!(
+                                    "{problem}. Nothing is sent for {address}: bind it to the ID of its entry (rollout state bind {address} <id> --force), or forget it with rollout state unbind {address}."
+                                ),
+                            }],
+                        ));
+                        continue;
+                    }
                     let names: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
-                    let (mut item, absent) = if reads_item(definition, Some(&names)) {
+                    let (mut item, mut absent) = if reads_item(definition, Some(&names)) {
                         let listing = list_once(
                             client,
                             definition,
@@ -2377,6 +2508,25 @@ pub async fn plan_with<T: Transport, C: Clock>(
                     } else {
                         (ItemRead::NotNeeded, false)
                     };
+                    // An item whose table could not be listed is neither shown nor shown to be gone:
+                    // the others are planned as usual, and this one says why it was not read.
+                    if let Some(why) = unlisted_reason(definition, &listed, &bound.id) {
+                        absent = false;
+                        if sources_needed(definition, Some(&names)).is_empty() {
+                            resources.push(skipped_resource(
+                                definition,
+                                address,
+                                Some(&bound.id),
+                                desired,
+                                vec![Skipped {
+                                    name: "(list)".to_owned(),
+                                    reason: could_not_tell(address, &why),
+                                }],
+                            ));
+                            continue;
+                        }
+                        item = ItemRead::Missing(why);
+                    }
                     // An item the list does not show, in a list whose response lacked its list of
                     // items, may be in the part that was not there: nothing says it is gone, so the
                     // plan says it could not tell, as it does for an item the project names, and the
@@ -2448,6 +2598,55 @@ pub async fn plan_with<T: Transport, C: Clock>(
             };
             if parsed.iter().any(|(l, _, _)| l == label) {
                 continue;
+            }
+            // A removal built from the pieces of an ID deletes only the entry the table lists: an ID
+            // with another number of pieces names another one, and an entry of a table that could not
+            // be listed is not removed on a guess.
+            if let Some(problem) = rollout_resources::id_pieces_problem(definition, &bound.id) {
+                resources.push(skipped_resource(
+                    definition,
+                    address,
+                    Some(&bound.id),
+                    &Vec::new(),
+                    vec![Skipped {
+                        name: "(id)".to_owned(),
+                        reason: format!(
+                            "{problem}. It is not removed: forget it with rollout state unbind {address}, or bind it to the ID of its entry (rollout state bind {address} <id> --force)."
+                        ),
+                    }],
+                ));
+                continue;
+            }
+            if definition
+                .list
+                .as_ref()
+                .is_some_and(|list| list.pieces && list.scope.is_some())
+            {
+                list_once(
+                    client,
+                    definition,
+                    input,
+                    &mut cache,
+                    &mut warnings,
+                    &mut listed,
+                )
+                .await;
+                if let Some(why) = unlisted_reason(definition, &listed, &bound.id) {
+                    resources.push(skipped_resource(
+                        definition,
+                        address,
+                        Some(&bound.id),
+                        &Vec::new(),
+                        vec![Skipped {
+                            name: "(remove)".to_owned(),
+                            reason: format!(
+                                "{why}, so {address} ({}) is not removed. If the table is gone for good, forget the entry with rollout state unbind {address}.",
+                                bound.id
+                            ),
+                        }],
+                    ));
+                    continue;
+                }
             }
             resources.push(ResourcePlan {
                 address: address.clone(),
@@ -2779,6 +2978,23 @@ struct Listed {
     gap: Option<Gap>,
     /// The plan has said so, once for the kind.
     warned: bool,
+    /// The values of a list made for each value whose call failed, each with why: an item of such a value is
+    /// neither shown nor shown to be gone ([`unlisted_reason`]).
+    unlisted: Vec<(String, String)>,
+}
+
+/// Why the table (the value) an item's ID names could not be listed, when it could not, said as a sentence
+/// that begins with the value.
+fn unlisted_reason(definition: &Definition, listed: &Option<Listed>, id: &str) -> Option<String> {
+    let list = definition.list.as_ref()?;
+    let scope = list.scope.as_ref()?;
+    let value = list.scope_of_id(id)?;
+    let listed = listed.as_ref()?;
+    listed
+        .unlisted
+        .iter()
+        .find(|(failed, _)| *failed == value)
+        .map(|(failed, why)| format!("{} `{failed}` could not be listed: {why}", scope.property))
 }
 
 /// What a plan warns when the response of a list lacked its list of items: which field, and where.
@@ -2828,11 +3044,13 @@ async fn list_once<'l, T: Transport, C: Clock>(
                     items: Ok(listing.items),
                     gap: listing.gap,
                     warned: false,
+                    unlisted: listing.unlisted,
                 },
                 Err(error) => Listed {
                     items: Err(error.to_string()),
                     gap: None,
                     warned: false,
+                    unlisted: Vec::new(),
                 },
             },
         );
@@ -2842,6 +3060,7 @@ async fn list_once<'l, T: Transport, C: Clock>(
             items: Err("the list was not read".to_owned()),
             gap: None,
             warned: false,
+            unlisted: Vec::new(),
         })
         .items
 }

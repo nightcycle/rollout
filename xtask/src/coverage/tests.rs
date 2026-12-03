@@ -599,7 +599,7 @@ fn localization_entries_are_read_for_the_tables_the_project_names_and_need_no_co
     // Nothing has run against Roblox, and every write takes a key: no property needs the cookie. The
     // table and the identifier are set when an entry is made, since Roblox has no call that changes them.
     for line in [
-        "| `table` | string | ✅ | ✅ | ✅ (at creation) | documented, in doubt |",
+        "| `table` | uuid | ✅ | ✅ | ✅ (at creation) | documented, in doubt |",
         "| `key` | string | ✅ | ✅ | ✅ (at creation) | documented, in doubt |",
         "| `context` | string | ✅ | ✅ | ✅ (at creation) | documented |",
         "| `source` | string | ✅ | ✅ | ✅ (at creation) | documented |",
