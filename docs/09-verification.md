@@ -840,6 +840,18 @@ The sixteenth reading then asked two questions of Roblox, answered on the sandbo
 | P5 | 16:56 | `sigA` unbound with `rollout state unbind`, then named again with another description: a create for the name `a`, which the configuration already had | **Refused: `HTTP 400: Key already exists in map (Parameter 'key')`**, and the signal was as before (description and weight). Apply reported the failure with `rollout state bind customSignals.sigA <configuration ID>/a`, and nothing was left pending. |
 | P6–P7 | 16:56 | The signals taken out, then the configuration and the attribute | Removed in two applies, children first by hand; no changes after, and nothing of the probe left on Roblox. |
 
+### Removals children first, on 2026-12-03
+
+With a binary built from `dc24bb6` (round 19, and the spec pinned to creator-docs `92a1139`), against the sandbox, one step at a time, each plan read before it was applied. State was in the sandbox's data store, which held no matchmaking item before step R1.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| R1 | 01:05 | A player attribute and a scoring configuration, then two signals in it, `a` and `b` | Made and confirmed; the signals bound as `<configuration>/a` and `<configuration>/b`. |
+| R2 | 01:06 | `sigA` unbound with `rollout state unbind` and left in the file | **No create:** the plan skipped it, `Roblox has the customSignal <configuration>/a already and no label stands for it, so nothing is created: adopt it with rollout state bind customSignals.sigA <configuration>/a`, where round 18 had sent a create that Roblox refused (P5). Bound again as the skip said: no changes after. |
+| R3 | 01:07 | Every matchmaking item taken out: the plan listed `- customSignals.sigB`, `- customSignals.sigA`, `- scoringConfigurations.probe`, `- playerAttributes.r18Probe`, in that order | **All four removed in one apply, in that order**, with no warning, exit 0; no changes after, and nothing of the run left on Roblox. In L7 the same removal took two applies. |
+
+So removals run last and children first, and a signal Roblox lists with no label is not created again, as round 19 says.
+
 ## Tests
 
 ### Unit tests
