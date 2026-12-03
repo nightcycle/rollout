@@ -11,7 +11,7 @@ use serde_yaml_ng::{Mapping as YamlMapping, Number as YamlNumber, Value as YamlV
 mod include;
 
 pub use include::{
-    DiskFiles, EmptyInclude, EntryKind, INCLUDE_KEY, Origins, ProjectFiles, ResolvedProject,
+    DiskFiles, EntryKind, INCLUDE_KEY, Origins, ProjectFiles, ResolvedProject, SectionInclude,
 };
 
 #[cfg(test)]

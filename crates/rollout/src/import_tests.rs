@@ -8,7 +8,7 @@ use rollout_http::{HttpRequest, HttpResponse, Method, Transport, TransportError}
 use rollout_state::{FileStore, State, StateStore};
 use serde_json::{Value, json};
 
-use super::{EmptyInclude, Wrote, held_back, rfc3339_utc};
+use super::{SectionInclude, Wrote, held_back, rfc3339_utc};
 use crate::run_with_patches;
 
 const KEY: &str = "sk-test-key-123456";
@@ -3865,15 +3865,15 @@ fn import_without_the_variable_warns_of_each_label_a_fragment_may_hold_and_still
         result.out
     );
     // The warning names the label, the include as written and as searched, and says what may
-    // happen under other variables, and what to do.
+    // happen under other values of the variable it names, and what to do.
     let warning = format!(
-        "warning: passes.gold was added to rollout.yml, and `passes` has an optional include that found no file in this run: {SEASONAL} (as seasonal/none/*.pass.yml). A plan run with other variables may find passes.gold in a fragment"
+        "warning: passes.gold was added to rollout.yml, and `passes` has an include whose path names a variable: {SEASONAL} (as seasonal/none/*.pass.yml). Under other values of `SEASON`, passes.gold may be a fragment's"
     );
     assert!(result.err.contains(&warning), "{}", result.err);
     assert!(
         result
             .err
-            .contains("Run rollout import with the variables the plan uses."),
+            .contains("Run rollout import with the values the plan uses."),
         "{}",
         result.err
     );
@@ -3923,7 +3923,8 @@ fn import_with_the_variables_the_plan_uses_finds_the_fragment_and_warns_of_nothi
 }
 
 #[test]
-fn a_label_import_adds_beside_an_include_that_found_files_is_not_warned_of() {
+fn a_label_import_adds_beside_an_include_that_found_files_is_warned_of_when_its_path_names_a_variable()
+ {
     let dir = with_gold_in_a_seasonal_fragment();
     let router = scenario_with(
         "100",
@@ -3936,14 +3937,96 @@ fn a_label_import_adds_beside_an_include_that_found_files_is_not_warned_of() {
     );
     let result = dir.run_with("import", &["--env", "production"], &router, &WINTER);
     ok(&result);
-    // `fresh` is new and goes into rollout.yml; the include found a file, so no fragment is
-    // missing from this run, and nothing is said of it.
+    // `fresh` is new and goes into rollout.yml. The include found a file, so there is no note; but
+    // its path names `SEASON`, and under another season it may find a fragment of `fresh`.
     assert_eq!(
         project_of(&dir).sections["passes"]["fresh"]["name"],
         json!("Fresh")
     );
-    assert!(!result.err.contains("optional include"), "{}", result.err);
     assert!(!result.out.contains("note:"), "{}", result.out);
+    let warning = format!(
+        "warning: passes.fresh was added to rollout.yml, and `passes` has an include whose path names a variable: {SEASONAL} (as seasonal/winter/*.pass.yml). Under other values of `SEASON`, passes.fresh may be a fragment's"
+    );
+    assert!(result.err.contains(&warning), "{}", result.err);
+}
+
+#[test]
+fn a_label_import_adds_beside_an_include_that_names_no_variable_and_found_files_is_not_warned_of() {
+    let dir = with_production();
+    let mut project = project_of(&dir);
+    let vip = project.sections["passes"]["vip"].clone();
+    let gold = project.sections["passes"]["gold"].clone();
+    dir.write_file(
+        "shop/gold.pass.yml",
+        &serde_yaml_ng::to_string(&gold).unwrap(),
+    );
+    project.sections.insert(
+        "passes".to_owned(),
+        json!({"vip": vip, "$include": "shop/*.pass.yml"}),
+    );
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    let router = scenario_with(
+        "100",
+        "PRIVATE",
+        &[
+            pass(555, "VIP", 499, Some(123)),
+            pass(556, "Gold", 999, None),
+            pass(557, "Fresh", 50, None),
+        ],
+    );
+    let result = dir.import(&["--env", "production"], &router);
+    ok(&result);
+    // The include names no variable and found its files: what it finds does not change with the
+    // person who runs import, so a label it did not find is not one it holds.
+    assert_eq!(
+        project_of(&dir).sections["passes"]["fresh"]["name"],
+        json!("Fresh")
+    );
+    // (The warnings of Roblox's answer being short of fields are not this: they name no label.)
+    assert!(
+        !result.err.contains("was added to rollout.yml"),
+        "{}",
+        result.err
+    );
+    assert!(!result.err.contains("include"), "{}", result.err);
+    assert!(!result.out.contains("note:"), "{}", result.out);
+}
+
+#[test]
+fn an_include_that_is_not_optional_is_warned_of_too_when_its_path_names_a_variable() {
+    // The reading's first scenario, with an include that is not marked `optional`: it must find
+    // files, so it finds `beach` under `SEASON=summer`, and winter's folder is not read.
+    let dir = with_production();
+    let mut project = project_of(&dir);
+    let vip = project.sections["passes"]["vip"].clone();
+    let gold = project.sections["passes"]["gold"].clone();
+    dir.write_file(
+        "seasonal/winter/gold.pass.yml",
+        &serde_yaml_ng::to_string(&gold).unwrap(),
+    );
+    dir.write_file(
+        "seasonal/summer/beach.pass.yml",
+        "name: Beach\nprice: 300\n",
+    );
+    project.sections.insert(
+        "passes".to_owned(),
+        json!({"vip": vip, "$include": "seasonal/${SEASON}/*.pass.yml"}),
+    );
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    let result = dir.run_with(
+        "import",
+        &["--env", "production"],
+        &production_router(),
+        &[("SEASON", "summer")],
+    );
+    ok(&result);
+    assert!(
+        result.err.contains(
+            "warning: passes.gold was added to rollout.yml, and `passes` has an include whose path names a variable: seasonal/${SEASON}/*.pass.yml (as seasonal/summer/*.pass.yml). Under other values of `SEASON`, passes.gold may be a fragment's"
+        ),
+        "{}",
+        result.err
+    );
 }
 
 #[test]
@@ -3976,13 +4059,13 @@ fn an_additional_import_without_the_variable_warns_of_each_label_it_writes_whole
         result.out
     );
     let warning = format!(
-        "warning: passes.gold was written whole into environments.staging.overrides, and `passes` has an optional include that found no file in this run: {SEASONAL} (as seasonal/none/*.pass.yml). A plan run with other variables may find passes.gold in a fragment"
+        "warning: passes.gold was written whole into environments.staging.overrides, and `passes` has an include whose path names a variable: {SEASONAL} (as seasonal/none/*.pass.yml). Under other values of `SEASON`, passes.gold may be a fragment's"
     );
     assert!(result.err.contains(&warning), "{}", result.err);
     assert!(
         result
             .err
-            .contains("Run rollout import with the variables the plan uses."),
+            .contains("Run rollout import with the values the plan uses."),
         "{}",
         result.err
     );
@@ -3993,13 +4076,137 @@ fn an_additional_import_without_the_variable_warns_of_each_label_it_writes_whole
     );
 }
 
+// ------------- import run with another value of the variable, not none (the eighteenth reading)
+
+/// `gold` taken out into winter's fragment, and next season's pass written beside it, in
+/// `seasonal/summer/beach.pass.yml`: with `SEASON=summer` the include finds `beach` and not `gold`.
+fn with_a_pass_for_each_season() -> Dir {
+    let dir = with_production();
+    move_gold_to_a_seasonal_fragment(&dir);
+    dir.write_file(
+        "seasonal/summer/beach.pass.yml",
+        "name: Beach\nprice: 300\n",
+    );
+    dir
+}
+
+#[test]
+fn import_warns_of_a_label_an_include_may_hold_under_other_values_though_the_include_found_files() {
+    let dir = with_a_pass_for_each_season();
+    // CI plans and applies with `SEASON=winter`, which finds `gold`'s fragment.
+    let plan = dir.run_with(
+        "plan",
+        &["--env", "production"],
+        &production_router(),
+        &WINTER,
+    );
+    assert_eq!(plan.code, 0, "{}", plan.err);
+    assert!(plan.out.contains(NOTHING), "{}", plan.out);
+
+    // A person imports with the season they work on. The include finds `beach`, so it is not an
+    // include that found nothing, and `gold` (bound in state, from winter's fragment) is not in the
+    // project they read.
+    let result = dir.run_with(
+        "import",
+        &["--env", "production"],
+        &production_router(),
+        &[("SEASON", "summer")],
+    );
+    ok(&result);
+    assert!(!result.out.contains("note:"), "{}", result.out);
+    let warning = format!(
+        "warning: passes.gold was added to rollout.yml, and `passes` has an include whose path names a variable: {SEASONAL} (as seasonal/summer/*.pass.yml). Under other values of `SEASON`, passes.gold may be a fragment's, and a plan run with those values would then stop, since a label is defined in one file. Run rollout import with the values the plan uses."
+    );
+    assert!(result.err.contains(&warning), "{}", result.err);
+    // Import did not refuse and did not leave the label out: it is in rollout.yml.
+    assert_eq!(
+        project_of(&dir).sections["passes"]["gold"]["name"],
+        json!("Gold")
+    );
+    // And that is what the warning is about: CI's plan now stops.
+    let after = dir.run_with(
+        "plan",
+        &["--env", "production"],
+        &production_router(),
+        &WINTER,
+    );
+    assert_eq!(after.code, 1, "{}", after.out);
+    assert!(
+        after.err.contains(
+            "passes.gold: this label is defined in seasonal/winter/gold.pass.yml and in rollout.yml"
+        ),
+        "{}",
+        after.err
+    );
+}
+
+#[test]
+fn an_additional_import_with_another_value_warns_of_a_label_it_writes_whole_into_the_overrides() {
+    let dir = with_production();
+    let staging = || {
+        scenario_with(
+            "200",
+            "PRIVATE",
+            &[
+                pass(655, "VIP", 499, Some(123)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+    ok(&dir.import(&["--env", "staging", "--universe", "200"], &staging()));
+    move_gold_to_a_seasonal_fragment(&dir);
+    dir.write_file(
+        "seasonal/summer/beach.pass.yml",
+        "name: Beach\nprice: 300\n",
+    );
+    let plan = dir.run_with("plan", &["--env", "staging"], &staging(), &WINTER);
+    assert!(plan.out.contains(NOTHING), "{}\n{}", plan.out, plan.err);
+
+    // Staging imported again with the other season: `gold` goes whole into its overrides, where it
+    // lies over winter's fragment by its address.
+    let result = dir.run_with(
+        "import",
+        &["--env", "staging"],
+        &staging(),
+        &[("SEASON", "summer")],
+    );
+    ok(&result);
+    let warning = format!(
+        "warning: passes.gold was written whole into environments.staging.overrides, and `passes` has an include whose path names a variable: {SEASONAL} (as seasonal/summer/*.pass.yml). Under other values of `SEASON`, passes.gold may be a fragment's, and this override would then lie over the fragment's resource by its address, so that edits to the fragment would no longer reach staging. Run rollout import with the values the plan uses."
+    );
+    assert!(result.err.contains(&warning), "{}", result.err);
+    // It was written, not left out.
+    assert_eq!(
+        overrides_of(&dir, "staging")["passes"]["gold"]["name"],
+        json!("Gold")
+    );
+}
+
 // What `held_back` says, without a project: the pairs of a label and the includes of its section.
 
-fn empty(section: &str, written: &str, searched: &str) -> EmptyInclude {
-    EmptyInclude {
+/// An `optional` include that found no file in this run, naming these variables.
+fn empty(section: &str, written: &str, searched: &str, variables: &[&str]) -> SectionInclude {
+    SectionInclude {
         section: section.to_owned(),
         written: written.to_owned(),
         searched: searched.to_owned(),
+        variables: variables.iter().map(|name| (*name).to_owned()).collect(),
+        optional: true,
+        found: false,
+    }
+}
+
+/// An include that found files in this run, `optional` or not, naming these variables.
+fn found(
+    section: &str,
+    written: &str,
+    searched: &str,
+    (variables, optional): (&[&str], bool),
+) -> SectionInclude {
+    SectionInclude {
+        optional,
+        found: true,
+        ..empty(section, written, searched, variables)
     }
 }
 
@@ -4011,8 +4218,13 @@ fn labels_added(addresses: &[&str]) -> Vec<String> {
 }
 
 #[test]
-fn a_warning_is_for_a_label_of_a_section_that_has_an_include_that_found_nothing() {
-    let includes = [empty("passes", SEASONAL, "seasonal/none/*.pass.yml")];
+fn a_warning_is_for_a_label_of_a_section_that_has_an_include_that_may_hold_it() {
+    let includes = [empty(
+        "passes",
+        SEASONAL,
+        "seasonal/none/*.pass.yml",
+        &["SEASON"],
+    )];
     // A label of `badges` is not one a pass include may hold; nor is anything with no `.`.
     let said = held_back(
         &labels_added(&["badges.first", "passes.gold", "passes.silver"]),
@@ -4050,10 +4262,12 @@ fn a_warning_is_for_a_label_of_a_section_that_has_an_include_that_found_nothing(
 }
 
 #[test]
-fn a_label_is_warned_of_once_for_every_include_of_its_section_that_found_nothing() {
+fn a_label_is_warned_of_once_whatever_the_number_of_includes_of_its_section_that_may_hold_it() {
+    // One that names a variable and found nothing, and one that names none and found nothing: one
+    // warning, which names both as written and, when its variables changed it, as searched.
     let includes = [
-        empty("passes", SEASONAL, "seasonal/none/*.pass.yml"),
-        empty("passes", "extra.passes.yml", "extra.passes.yml"),
+        empty("passes", SEASONAL, "seasonal/none/*.pass.yml", &["SEASON"]),
+        empty("passes", "extra.passes.yml", "extra.passes.yml", &[]),
     ];
     let said = held_back(
         &labels_added(&["passes.gold"]),
@@ -4061,11 +4275,124 @@ fn a_label_is_warned_of_once_for_every_include_of_its_section_that_found_nothing
         Wrote::RolloutYml,
     );
     assert_eq!(said.len(), 1, "{said:?}");
-    // Each include is named as written and, when its variables changed it, as searched.
     assert!(
         said[0].contains(&format!(
-            "found no file in this run: {SEASONAL} (as seasonal/none/*.pass.yml); extra.passes.yml."
+            "`passes` has includes that may find more files than this run did: {SEASONAL} (as seasonal/none/*.pass.yml); extra.passes.yml."
         )),
+        "{}",
+        said[0]
+    );
+    // Each cause is said: the variable's other values, and the other include's files.
+    assert!(
+        said[0].contains(
+            "Under other values of `SEASON`, passes.gold may be a fragment's, and a plan run with those values would then stop, since a label is defined in one file."
+        ),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[0].contains(
+            "A plan run where extra.passes.yml finds files may find passes.gold in a fragment too."
+        ),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[0].ends_with(" Run rollout import with the values the plan uses."),
+        "{}",
+        said[0]
+    );
+}
+
+#[test]
+fn an_include_whose_path_names_a_variable_may_hold_the_label_whether_or_not_it_found_files() {
+    let said_for = |include: SectionInclude| {
+        held_back(
+            &labels_added(&["passes.gold"]),
+            &[include],
+            Wrote::RolloutYml,
+        )
+    };
+    // Found files, optional or not: the variable may name other files under other values.
+    for optional in [true, false] {
+        let said = said_for(found(
+            "passes",
+            SEASONAL,
+            "seasonal/summer/*.pass.yml",
+            (&["SEASON"], optional),
+        ));
+        assert_eq!(said.len(), 1, "optional {optional}: {said:?}");
+        assert_eq!(
+            said[0],
+            format!(
+                "passes.gold was added to rollout.yml, and `passes` has an include whose path names a variable: {SEASONAL} (as seasonal/summer/*.pass.yml). Under other values of `SEASON`, passes.gold may be a fragment's, and a plan run with those values would then stop, since a label is defined in one file. Run rollout import with the values the plan uses."
+            )
+        );
+    }
+    // Found nothing: the same, since it is the variable that is in question.
+    let said = said_for(empty(
+        "passes",
+        SEASONAL,
+        "seasonal/none/*.pass.yml",
+        &["SEASON"],
+    ));
+    assert!(
+        said[0].contains("has an include whose path names a variable: "),
+        "{}",
+        said[0]
+    );
+    // An include that names no variable and found files has nothing more to find: no warning,
+    // whether it is optional or not.
+    for optional in [true, false] {
+        assert!(
+            said_for(found(
+                "passes",
+                "shop.passes.yml",
+                "shop.passes.yml",
+                (&[], optional)
+            ))
+            .is_empty()
+        );
+    }
+    // And one that names none and is not optional found files, or the project did not resolve.
+}
+
+#[test]
+fn every_variable_the_includes_of_a_section_name_is_said_once() {
+    let includes = [
+        found(
+            "passes",
+            "maps/${MAP}/${SEASON}/*.pass.yml",
+            "maps/forest/summer/*.pass.yml",
+            (&["MAP", "SEASON"], false),
+        ),
+        found(
+            "passes",
+            "extras/${SEASON}/${KIND}.passes.yml",
+            "extras/summer/shop.passes.yml",
+            (&["SEASON", "KIND"], true),
+        ),
+    ];
+    let said = held_back(
+        &labels_added(&["passes.gold"]),
+        &includes,
+        Wrote::RolloutYml,
+    );
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].contains("`passes` has includes whose paths name variables: maps/${MAP}/${SEASON}/*.pass.yml (as maps/forest/summer/*.pass.yml); extras/${SEASON}/${KIND}.passes.yml (as extras/summer/shop.passes.yml)."),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[0].contains(
+            "Under other values of `MAP`, `SEASON` and `KIND`, passes.gold may be a fragment's,"
+        ),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[0].ends_with("Run rollout import with the values the plan uses."),
         "{}",
         said[0]
     );
@@ -4073,7 +4400,12 @@ fn a_label_is_warned_of_once_for_every_include_of_its_section_that_found_nothing
 
 #[test]
 fn what_a_warning_says_depends_on_where_the_label_went_and_on_whether_variables_are_in_the_path() {
-    let with_variables = [empty("passes", SEASONAL, "seasonal/none/*.pass.yml")];
+    let with_variables = [found(
+        "passes",
+        SEASONAL,
+        "seasonal/summer/*.pass.yml",
+        (&["SEASON"], true),
+    )];
     let said = held_back(
         &labels_added(&["passes.gold"]),
         &with_variables,
@@ -4082,28 +4414,45 @@ fn what_a_warning_says_depends_on_where_the_label_went_and_on_whether_variables_
     assert_eq!(said.len(), 1, "{said:?}");
     assert!(
         said[0].starts_with(
-            "passes.gold was written whole into environments.staging.overrides, and `passes` has an optional include that found no file in this run: "
+            "passes.gold was written whole into environments.staging.overrides, and `passes` has an include whose path names a variable: "
         ),
         "{}",
         said[0]
     );
     assert!(
-        said[0].contains("A plan run with other variables may find passes.gold in a fragment, and this override would then lie over the fragment's resource by its address"),
+        said[0].contains("Under other values of `SEASON`, passes.gold may be a fragment's, and this override would then lie over the fragment's resource by its address, so that edits to the fragment would no longer reach staging."),
         "{}",
         said[0]
     );
-    // A path with no variable in it is not asked for under other variables, but a plan where its
-    // folder holds files finds them as well.
-    let without = [empty("passes", "extras/*.pass.yml", "extras/*.pass.yml")];
+    assert!(
+        said[0].ends_with("Run rollout import with the values the plan uses."),
+        "{}",
+        said[0]
+    );
+    // A path with no variable in it is not asked for under other values, but a plan where its
+    // folder holds files finds them as well, and nothing is said of values to run import with.
+    let without = [empty(
+        "passes",
+        "extras/*.pass.yml",
+        "extras/*.pass.yml",
+        &[],
+    )];
     let said = held_back(&labels_added(&["passes.gold"]), &without, Wrote::RolloutYml);
+    assert_eq!(
+        said[0],
+        "passes.gold was added to rollout.yml, and `passes` has an optional include that found no file in this run: extras/*.pass.yml. A plan run where that include finds files may find passes.gold in a fragment, and would then stop, since a label is defined in one file."
+    );
+    let said = held_back(
+        &labels_added(&["passes.gold"]),
+        &without,
+        Wrote::Overrides("staging"),
+    );
     assert!(
-        said[0].contains(
-            "A plan run where that include finds files may find passes.gold in a fragment"
-        ),
+        said[0].contains("A plan run where that include finds files may find passes.gold in a fragment, and this override would then lie over the fragment's resource by its address"),
         "{}",
         said[0]
     );
-    assert!(!said[0].contains("other variables"), "{}", said[0]);
+    assert!(!said[0].contains("values"), "{}", said[0]);
 }
 
 // ---------------------------------------------------------- saves that are sent again (round 15)

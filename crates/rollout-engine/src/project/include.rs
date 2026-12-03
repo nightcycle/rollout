@@ -27,10 +27,15 @@ use super::{
 pub const INCLUDE_KEY: &str = "$include";
 
 /// What a name inside a folder is.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum EntryKind {
     File,
     Folder,
+    /// An entry that cannot be examined, with why: a link whose target is gone, an entry the system
+    /// will not describe, or a name that is not text. It is neither a file nor a folder as far as
+    /// anyone can tell, so what lies behind it cannot be found. The reason is the sentence a person
+    /// is shown when the entry matters: it names the entry and says what to do.
+    Unexaminable(String),
 }
 
 /// The files a project's fragments are read from. Paths are relative to the project folder and
@@ -39,9 +44,13 @@ pub trait ProjectFiles {
     /// The names directly inside `folder`, each with what it is. A folder that is not there has
     /// no entries. The order is not promised: what is found is sorted afterwards.
     ///
-    /// A folder is listed whole or not at all: an entry that cannot be examined (a link whose
-    /// target is gone, a name that is not text) is an error that names it, never a gap in the
-    /// listing, since what lies behind a gap would read as taken out of the project.
+    /// A folder is listed whole, and an entry is never left out: one that cannot be examined (a
+    /// link whose target is gone, a name that is not text) is there as [`EntryKind::Unexaminable`],
+    /// with its name (for a name that is not text, its lossy form: each part that is not text as
+    /// U+FFFD) and why. Whether it matters is for the walk to say, which knows the name or the
+    /// pattern it is looking for at that level: only an entry whose name could match it can hold
+    /// what the path is meant to find, and one that could would read as taken out of the project.
+    /// An error is for a folder that cannot be listed at all.
     fn list(&self, folder: &str) -> Result<Vec<(String, EntryKind)>, String>;
 
     /// The text of the file at `path`.
@@ -85,30 +94,41 @@ impl ProjectFiles for DiskFiles {
         };
         let mut found = Vec::new();
         for entry in entries {
+            // An entry the system cannot even name leaves nothing to decide by: the folder cannot
+            // be listed.
             let entry = entry.map_err(|error| error.to_string())?;
-            // The folder is read whole, or the walk is an error. An entry left out of the listing
-            // would leave out whatever lies behind it, and what a pattern finds in the rest would
-            // read as all there is, so the plan would offer to remove the rest.
+            // The folder is read whole. An entry that cannot be examined is listed as such and not
+            // left out: whether it matters is for the walk, which knows what name it wants here.
             let file_name = entry.file_name();
             let Some(name) = file_name.to_str() else {
-                return Err(format!(
-                    "{} has a name that is not valid text, so a pattern cannot match it and a path cannot name it; what it holds would read as taken out of the project. Rename it, or take it out",
-                    join_path(folder, &file_name.to_string_lossy())
-                ));
+                // Decided on its lossy form, in which each part that is not text is U+FFFD: a
+                // path cannot name this entry, and a pattern is matched against that form.
+                let lossy = file_name.to_string_lossy().into_owned();
+                let reason = format!(
+                    "{} has a name that is not valid text (shown here with each part that is not text as U+FFFD), so a path cannot name it and it cannot be read; what it holds would read as taken out of the project. Rename it, or take it out",
+                    join_path(folder, &lossy)
+                );
+                found.push((lossy, EntryKind::Unexaminable(reason)));
+                continue;
             };
             let shown = join_path(folder, name);
             // What a link points at is what it is.
-            let metadata = std::fs::metadata(entry.path()).map_err(|error| {
-                if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
-                    format!(
-                        "{shown} is a link that cannot be followed ({error}); what lies behind it cannot be listed, and would read as taken out of the project. Mend the link, or take it out"
-                    )
-                } else {
-                    format!(
-                        "{shown} cannot be read ({error}); what it holds would read as taken out of the project. Make it readable, or take it out"
-                    )
+            let metadata = match std::fs::metadata(entry.path()) {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    let reason = if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
+                        format!(
+                            "{shown} is a link that cannot be followed ({error}); what lies behind it cannot be listed, and would read as taken out of the project. Mend the link, or take it out"
+                        )
+                    } else {
+                        format!(
+                            "{shown} cannot be read ({error}); what it holds would read as taken out of the project. Make it readable, or take it out"
+                        )
+                    };
+                    found.push((name.to_owned(), EntryKind::Unexaminable(reason)));
+                    continue;
                 }
-            })?;
+            };
             let kind = if metadata.is_dir() {
                 EntryKind::Folder
             } else if metadata.is_file() {
@@ -217,22 +237,45 @@ pub struct ResolvedProject {
     /// file, as `badges/*/*.badge.yml (optional) matched no files`. One for each include that
     /// did.
     pub notes: Vec<String>,
-    /// The same includes as data: the section each one adds labels to, and its path as written
-    /// and as it was searched. `rollout import` reads them to tell which labels it adds to a
-    /// section that an include may hold more of.
-    pub empty_includes: Vec<EmptyInclude>,
+    /// Every include under a section, as data, in the order of the sections and, in one, of its
+    /// includes: the section each one adds labels to, its path as written and as it was searched,
+    /// and whether it found files. `rollout import` reads them to tell which of the labels it adds
+    /// to a section a fragment may hold under other variables or in another checkout.
+    pub section_includes: Vec<SectionInclude>,
 }
 
-/// An include marked `optional` that found no file in this run. What it would have found, under
-/// other variables or in another checkout, is not in the project that was read.
+/// An include under a section, which adds labels to it. What it finds depends on the variables its
+/// path names and on the files that are there, so what it found in this run is not all it could
+/// hold: under other values of its variables, or in another checkout, it may find a fragment of a
+/// label that the project as it was read does not have.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EmptyInclude {
+pub struct SectionInclude {
     /// The key of the section the include adds labels to: `passes`.
     pub section: String,
     /// The path as it is written, with its variables: `seasonal/${SEASON:-none}/*.pass.yml`.
     pub written: String,
     /// The path as it was searched, with its variables filled in: `seasonal/none/*.pass.yml`.
     pub searched: String,
+    /// The names of the variables the path names, each once, in the order they are written:
+    /// `["SEASON"]`. Empty when it names none.
+    pub variables: Vec<String>,
+    /// Whether the include is marked `optional`.
+    pub optional: bool,
+    /// Whether the include found a file in this run. An include that is not `optional` has, or the
+    /// project does not resolve.
+    pub found: bool,
+}
+
+impl SectionInclude {
+    /// Whether the path names a variable, so that another value of it may name other files.
+    pub fn names_a_variable(&self) -> bool {
+        !self.variables.is_empty()
+    }
+
+    /// Whether this is an `optional` include that found nothing, which is told in a note.
+    pub fn found_nothing(&self) -> bool {
+        self.optional && !self.found
+    }
 }
 
 impl Project {
@@ -268,7 +311,7 @@ impl Project {
                 project: self.clone(),
                 origins: Origins::default(),
                 notes: Vec::new(),
-                empty_includes: Vec::new(),
+                section_includes: Vec::new(),
             });
         }
 
@@ -304,7 +347,7 @@ impl Project {
             },
             origins,
             notes: said.notes,
-            empty_includes: said.empty,
+            section_includes: said.includes,
         })
     }
 }
@@ -395,6 +438,8 @@ struct Include {
     /// The names in the path once its variables are in: its folders, then its file or pattern.
     segments: Vec<String>,
     optional: bool,
+    /// The variables the path names, each once, in the order they are written.
+    variables: Vec<String>,
 }
 
 impl Include {
@@ -678,6 +723,7 @@ fn include_of(
     })?;
     Ok(Include {
         location: location.to_owned(),
+        variables: variables_named(&written),
         written,
         segments,
         optional,
@@ -704,6 +750,9 @@ enum ExpandError {
     BadName(String),
     /// The variable is not set, or is empty, and the path gives no default.
     Unset(String),
+    /// The variable's value cannot be meant as part of a path. `problem` says what kind of
+    /// character is wrong and where, and never shows the value, which may be a secret.
+    BadValue { name: String, problem: String },
 }
 
 impl ExpandError {
@@ -716,8 +765,52 @@ impl ExpandError {
             Self::Unset(name) => format!(
                 "{written}: the environment variable `{name}` is not set, or is empty; set it, or write `${{{name}:-text}}` to give it a default"
             ),
+            Self::BadValue { name, problem } => format!(
+                "{written}: the environment variable `{name}` {problem}; the value is part of the path and is not trimmed, so set it without that character (in the shell, in the CI settings or in .env)"
+            ),
         }
     }
+}
+
+/// What kind of character this is, for a message about a value that is not shown.
+fn kind_of_character(character: char) -> String {
+    match character {
+        ' ' => "a space".to_owned(),
+        '\t' => "a tab".to_owned(),
+        '\n' | '\r' => "a line break".to_owned(),
+        other if other.is_whitespace() => {
+            format!("a white space character (U+{:04X})", u32::from(other))
+        }
+        other if other.is_control() => format!("a control character (U+{:04X})", u32::from(other)),
+        other => format!("the character U+{:04X}", u32::from(other)),
+    }
+}
+
+/// What is wrong with a variable's value as part of a path, if anything: white space at its start or
+/// its end, which a person cannot see and a path would keep, or a control character anywhere. It
+/// says what kind of character and where, as `has a space at its end`, and never shows the value:
+/// the variable may be a credential's, and the message is printed.
+fn problem_with_value(value: &str) -> Option<String> {
+    let first = value.chars().next()?;
+    if first.is_whitespace() {
+        return Some(format!("has {} at its start", kind_of_character(first)));
+    }
+    if let Some(last) = value.chars().next_back()
+        && last.is_whitespace()
+    {
+        return Some(format!("has {} at its end", kind_of_character(last)));
+    }
+    value
+        .chars()
+        .enumerate()
+        .find(|(_, character)| character.is_control())
+        .map(|(index, character)| {
+            format!(
+                "has {} at position {}",
+                kind_of_character(character),
+                index + 1
+            )
+        })
 }
 
 /// Whether text is a variable name: letters, digits and underscores, not starting with a digit.
@@ -729,9 +822,34 @@ fn is_variable_name(name: &str) -> bool {
         && characters.all(|character| character.is_ascii_alphanumeric() || character == '_')
 }
 
+/// The names of the variables a path names, each once, in the order they are written: `${A}`,
+/// `${B:-text}` and `${A}` again are `A` and `B`. It reads the text as [`expand_variables`] does (the
+/// text of a default runs to the first `}`, and is not read again), so the two agree on what is a
+/// variable; a `${` that does not name one is not counted, and the path is an error where it is
+/// filled in.
+fn variables_named(text: &str) -> Vec<String> {
+    let mut names: Vec<String> = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find("${") {
+        let after = &rest[at + 2..];
+        let Some(end) = after.find('}') else {
+            break;
+        };
+        let inner = &after[..end];
+        let name = inner.split_once(":-").map_or(inner, |(name, _)| name);
+        if is_variable_name(name) && !names.iter().any(|known| known == name) {
+            names.push(name.to_owned());
+        }
+        rest = &after[end + 1..];
+    }
+    names
+}
+
 /// Fill in `${NAME}` and `${NAME:-text}`. A variable that is not set, or is empty, is `text` when
-/// there is one and an error when there is not. A `$` that does not start `${` is itself, and the
-/// text of a default runs to the first `}`: it is not filled in again.
+/// there is one and an error when there is not. A value with white space at its start or its end,
+/// or a control character anywhere, is an error that names the variable: it is not trimmed, and
+/// not used as it is. A `$` that does not start `${` is itself, and the text of a default runs to
+/// the first `}`: it is not filled in again.
 fn expand_variables(
     text: &str,
     lookup: &dyn Fn(&str) -> Option<String>,
@@ -753,7 +871,15 @@ fn expand_variables(
             return Err(ExpandError::BadName(inner.to_owned()));
         }
         match lookup(name).filter(|value| !value.is_empty()) {
-            Some(value) => out.push_str(&value),
+            Some(value) => {
+                if let Some(problem) = problem_with_value(&value) {
+                    return Err(ExpandError::BadValue {
+                        name: name.to_owned(),
+                        problem,
+                    });
+                }
+                out.push_str(&value);
+            }
             None => match default {
                 Some(default) => out.push_str(default),
                 None => return Err(ExpandError::Unset(name.to_owned())),
@@ -865,12 +991,12 @@ enum Found {
     Folder,
 }
 
-/// What reading the fragments has to say that is no error: [`ResolvedProject::notes`] and the
-/// includes behind them.
+/// What reading the fragments has to say that is no error: [`ResolvedProject::notes`], and every
+/// include under a section as data ([`ResolvedProject::section_includes`]).
 #[derive(Default)]
 struct Said {
     notes: Vec<String>,
-    empty: Vec<EmptyInclude>,
+    includes: Vec<SectionInclude>,
 }
 
 struct Reader<'a> {
@@ -1000,38 +1126,46 @@ impl Reader<'_> {
 
     /// The files an include under the section `section` finds, in the order of their paths. An
     /// include that finds none is an error, unless it is marked `optional`, which adds a note and
-    /// no files, and is kept in `said` with its section.
+    /// no files. Every include is kept in `said` as data, with its section and whether it found
+    /// files, since what it did not find under other variables is what import has to warn of.
     fn files_of(
         &self,
         include: &Include,
         section: &str,
         said: &mut Said,
     ) -> Result<Vec<String>, ProjectError> {
-        match self.find(include)? {
-            Found::Folder => Err(invalid(
-                &include.location,
-                format!("{} is a folder, not a file", include.named()),
-            )),
-            Found::Files { files, near } if files.is_empty() => {
-                if include.optional {
-                    // The note says what a name in another case would have found, since that is
-                    // the likeliest reason for finding nothing: it is not said only in an error.
-                    let guess = did_you_mean(&near).map_or_else(String::new, |g| format!("; {g}"));
-                    said.notes.push(format!(
-                        "{} (optional) matched no files{guess}",
-                        include.shown()
-                    ));
-                    said.empty.push(EmptyInclude {
-                        section: section.to_owned(),
-                        written: include.written.clone(),
-                        searched: include.shown(),
-                    });
-                    return Ok(files);
-                }
-                Err(invalid(&include.location, missing(include, true, &near)))
+        let (files, near) = match self.find(include)? {
+            Found::Folder => {
+                return Err(invalid(
+                    &include.location,
+                    format!("{} is a folder, not a file", include.named()),
+                ));
             }
-            Found::Files { files, .. } => Ok(files),
+            Found::Files { files, near } => (files, near),
+        };
+        if files.is_empty() {
+            if !include.optional {
+                return Err(invalid(&include.location, missing(include, true, &near)));
+            }
+            // `optional` allows an absence. A name that differs from one that is there only in
+            // case is not that: it is a mistake in the path or in a variable, and the plan that
+            // went on would read what the files hold as taken out of the project. It is an error,
+            // as the miss of an include that is not optional is.
+            if !near.is_empty() {
+                return Err(invalid(&include.location, missed_by_case(include, &near)));
+            }
+            said.notes
+                .push(format!("{} (optional) matched no files", include.shown()));
         }
+        said.includes.push(SectionInclude {
+            section: section.to_owned(),
+            written: include.written.clone(),
+            searched: include.shown(),
+            variables: include.variables.clone(),
+            optional: include.optional,
+            found: !files.is_empty(),
+        });
+        Ok(files)
     }
 
     /// The one file an include under a label or under a singleton names. A pattern is fine when
@@ -1065,18 +1199,30 @@ impl Reader<'_> {
     /// find a fragment on one machine and nothing on another, and with `optional` the run that
     /// found nothing would plan to remove what the other made. Matched against the listing, a
     /// path finds the same files on every system, and a name that differs only in case is no match.
+    ///
+    /// A folder is listed whole, and an entry in it that cannot be examined (a link whose target is
+    /// gone, a name that is not text) is an error only where its name could be the one the path is
+    /// looking for at that level: the name written there, or a name the pattern written there
+    /// matches (a name that starts with a dot only by a pattern that starts with one). What lies
+    /// behind such an entry could be a fragment, and the plan would read it as taken out of the
+    /// project. Any other entry is passed over: nothing the path could find is behind it, whatever
+    /// it is (an editor's lock file beside `rollout.yml`, a `result` or `bazel-*` link, a link into
+    /// a submodule that is not checked out). A name that is not text is decided on its lossy form.
     fn find(&self, include: &Include) -> Result<Found, ProjectError> {
+        let cannot_read = |folder: &str, reason: &str| {
+            invalid(
+                &include.location,
+                format!(
+                    "{}: cannot read the folder {}: {reason}",
+                    include.named(),
+                    if folder.is_empty() { "." } else { folder }
+                ),
+            )
+        };
         let listing = |folder: &str| {
-            self.files.list(folder).map_err(|reason| {
-                invalid(
-                    &include.location,
-                    format!(
-                        "{}: cannot read the folder {}: {reason}",
-                        include.named(),
-                        if folder.is_empty() { "." } else { folder }
-                    ),
-                )
-            })
+            self.files
+                .list(folder)
+                .map_err(|reason| cannot_read(folder, &reason))
         };
         let segments = &include.segments;
         let mut level = vec![String::new()];
@@ -1104,7 +1250,10 @@ impl Reader<'_> {
                 EntryKind::Folder
             };
             for folder in &level {
-                let listed = listing(folder)?;
+                let mut listed = listing(folder)?;
+                // In the order of their names, so that the entry an error names does not depend on
+                // the order the system lists a folder in.
+                listed.sort_by(|a, b| a.0.cmp(&b.0));
                 if is_pattern(segment) {
                     for (name, kind) in &listed {
                         // As in a shell, a name that starts with a dot is matched only by a
@@ -1113,11 +1262,29 @@ impl Reader<'_> {
                         if name.starts_with('.') && !segment.starts_with('.') {
                             continue;
                         }
-                        if *kind == wanted && glob_match(segment, name) {
-                            next.push(join_path(folder, name));
+                        if !glob_match(segment, name) {
+                            continue;
+                        }
+                        match kind {
+                            // Its name could be one this pattern is looking for here, and nothing
+                            // says what it is or what lies behind it.
+                            EntryKind::Unexaminable(reason) => {
+                                return Err(cannot_read(folder, reason));
+                            }
+                            kind if *kind == wanted => next.push(join_path(folder, name)),
+                            _ => {}
                         }
                     }
                     continue;
+                }
+                // The name written here: an entry called that, and one that cannot be examined is
+                // not passed over.
+                if let Some((_, EntryKind::Unexaminable(reason))) =
+                    listed.iter().find(|(name, kind)| {
+                        name == segment && matches!(kind, EntryKind::Unexaminable(_))
+                    })
+                {
+                    return Err(cannot_read(folder, reason));
                 }
                 match listed.iter().find(|(name, _)| name == segment) {
                     Some((_, kind)) if *kind == wanted => next.push(join_path(folder, segment)),
@@ -1198,15 +1365,31 @@ impl Reader<'_> {
     }
 }
 
-/// What is said of an include that found no file, or names none. `near` is what a name of the path
-/// would have found had case been ignored.
-fn missing(include: &Include, under_a_section: bool, near: &[String]) -> String {
+/// How an include found nothing: it matched no files, or names no file.
+fn how_it_missed(include: &Include) -> String {
     let named = include.named();
-    let how = if include.has_pattern() {
+    if include.has_pattern() {
         format!("{named} matched no files")
     } else {
         format!("{named}: no such file")
-    };
+    }
+}
+
+/// What is said of an `optional` include that found nothing while a name of its path differs from
+/// one that is there only in case. `near` is what the path would have found had case been ignored,
+/// and is not empty.
+fn missed_by_case(include: &Include, near: &[String]) -> String {
+    let how = how_it_missed(include);
+    let guess = did_you_mean(near).unwrap_or_default();
+    format!(
+        "{how}; {guess} `optional` allows an include to find nothing, not to miss a name that is there in another case: that is a mistake in the path or in a variable, and what the files hold would read as taken out of the project. Write the name as it is there"
+    )
+}
+
+/// What is said of an include that found no file, or names none. `near` is what a name of the path
+/// would have found had case been ignored.
+fn missing(include: &Include, under_a_section: bool, near: &[String]) -> String {
+    let how = how_it_missed(include);
     match (under_a_section, did_you_mean(near)) {
         (true, Some(guess)) => format!(
             "{how}; {guess} If finding nothing is all right, write it as {{ path: ..., optional: true }}"

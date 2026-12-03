@@ -8,8 +8,8 @@ use clap::Args;
 use rollout_client::Credentials;
 use rollout_engine::import::{AdditionalImport, import_overrides, is_additional_import};
 use rollout_engine::{
-    AuthMode, EmptyInclude, Environment, ImportInput, ImportOptions, ImportResult, ImportedFile,
-    LockSeen, Placed, Project, Staging, apply_to_state, import_staged, leaves_for,
+    AuthMode, Environment, ImportInput, ImportOptions, ImportResult, ImportedFile, LockSeen,
+    Placed, Project, SectionInclude, Staging, apply_to_state, import_staged, leaves_for,
     merge_into_written_for, remove_stale_staging, see_lock,
 };
 use rollout_http::{Clock, Transport};
@@ -190,7 +190,7 @@ async fn run_inner<T: Transport, C: Clock>(
         }
         held = held_back(
             &update.new_labels,
-            &context.empty_includes,
+            &context.section_includes,
             Wrote::Overrides(&context.environment.name),
         );
         (result, update.written)
@@ -231,7 +231,7 @@ async fn run_inner<T: Transport, C: Clock>(
             .collect();
         held = held_back(
             &merged.new_labels,
-            &context.empty_includes,
+            &context.section_includes,
             Wrote::RolloutYml,
         );
         (result, merged.added)
@@ -710,77 +710,141 @@ enum Wrote<'a> {
     Overrides(&'a str),
 }
 
-/// What import says of each label it added to a section that has an `optional` include that found
-/// no file in this run: `new_labels` are the addresses (`passes.gold`), `empty` the includes. A
-/// plan run with other variables may find the label in a fragment under that include, which the
-/// label import wrote would then define a second time (in `rollout.yml`, a plan stops; in an
-/// environment's overrides, the override would lie over the fragment, and the fragment's own
-/// values would stop reaching that environment). Import does not refuse and does not leave the
-/// label out: a label left out while its item is bound would be planned as a removal.
+/// What import says of each label it added to a section that has an include which a fragment of
+/// that label may be found under: `new_labels` are the addresses (`passes.gold`), `includes` every
+/// include under a section, as the project was read. Import reads the project with the variables
+/// of whoever runs it and finds the files that are there, so a label that a fragment defines under
+/// other variables, or in another checkout, looks new to it, and what it writes then defines the
+/// label a second time (in `rollout.yml`, a plan stops; in an environment's overrides, the override
+/// would lie over the fragment, and the fragment's own values would stop reaching that
+/// environment). Two kinds of include may hold such a label:
+///
+/// - one whose path names a variable, whether or not it found files in this run: under other
+///   values the same path names other files (`seasonal/${SEASON}/*.pass.yml` with `SEASON=summer`
+///   did not read winter's folder);
+/// - an `optional` one that found nothing and names no variable: a plan run where its folder holds
+///   files finds them.
+///
+/// Import does not refuse and does not leave the label out: a label left out while its item is
+/// bound would be planned as a removal.
 ///
 /// One message for each such label, without `warning: `, in the order of the labels.
-fn held_back(new_labels: &[String], empty: &[EmptyInclude], wrote: Wrote<'_>) -> Vec<String> {
+fn held_back(new_labels: &[String], includes: &[SectionInclude], wrote: Wrote<'_>) -> Vec<String> {
     let mut said = Vec::new();
     for address in new_labels {
         let Some((section, _)) = address.split_once('.') else {
             continue;
         };
-        let includes: Vec<&EmptyInclude> = empty
+        let relevant: Vec<&SectionInclude> = includes
             .iter()
-            .filter(|include| include.section == section)
-            .collect();
-        if includes.is_empty() {
-            continue;
-        }
-        // Each include as it is written, and as it was searched when its variables changed it.
-        let named: Vec<String> = includes
-            .iter()
-            .map(|include| {
-                if include.written == include.searched {
-                    include.written.clone()
-                } else {
-                    format!("{} (as {})", include.written, include.searched)
-                }
+            .filter(|include| {
+                include.section == section
+                    && (include.names_a_variable() || include.found_nothing())
             })
             .collect();
-        let variables = includes
+        if relevant.is_empty() {
+            continue;
+        }
+        // The variables the includes name, each once, and the includes that name none (each found
+        // nothing, or it would not be here).
+        let mut variables: Vec<&str> = Vec::new();
+        for name in relevant.iter().flat_map(|include| &include.variables) {
+            if !variables.contains(&name.as_str()) {
+                variables.push(name);
+            }
+        }
+        let absent: Vec<&SectionInclude> = relevant
             .iter()
-            .any(|include| include.written.contains("${"));
-        let may_find = match (variables, includes.len()) {
-            (true, _) => "A plan run with other variables",
-            (false, 1) => "A plan run where that include finds files",
-            (false, _) => "A plan run where one of them finds files",
+            .copied()
+            .filter(|include| !include.names_a_variable())
+            .collect();
+        // Each include as it is written, and as it was searched when its variables changed it.
+        let named = |include: &SectionInclude| {
+            if include.written == include.searched {
+                include.written.clone()
+            } else {
+                format!("{} (as {})", include.written, include.searched)
+            }
         };
-        let (what, then) = match wrote {
+        let listed: Vec<String> = relevant.iter().map(|include| named(include)).collect();
+        let lead = match (variables.is_empty(), absent.is_empty(), relevant.len()) {
+            (false, true, 1) => "an include whose path names a variable",
+            (false, true, _) => "includes whose paths name variables",
+            (true, false, 1) => "an optional include that found no file in this run",
+            (true, false, _) => "optional includes that found no file in this run",
+            _ => "includes that may find more files than this run did",
+        };
+        // What was written, and what comes of it if the label is a fragment's after all: after
+        // "under other values" (a plan run with them) and after "where it finds files" (a plan run
+        // where the include does).
+        let (what, under_other_values, where_it_finds_files) = match wrote {
             Wrote::RolloutYml => (
                 format!("{address} was added to rollout.yml"),
-                format!(
-                    "{may_find} may find {address} in a fragment, and would then stop, since a label is defined in one file."
-                ),
+                "a plan run with those values would then stop, since a label is defined in one file"
+                    .to_owned(),
+                "would then stop, since a label is defined in one file".to_owned(),
             ),
-            Wrote::Overrides(environment) => (
-                format!("{address} was written whole into environments.{environment}.overrides"),
-                format!(
-                    "{may_find} may find {address} in a fragment, and this override would then lie over the fragment's resource by its address, so that edits to the fragment would no longer reach {environment}."
-                ),
-            ),
+            Wrote::Overrides(environment) => {
+                let lies_over = format!(
+                    "this override would then lie over the fragment's resource by its address, so that edits to the fragment would no longer reach {environment}"
+                );
+                (
+                    format!("{address} was written whole into environments.{environment}.overrides"),
+                    lies_over.clone(),
+                    lies_over,
+                )
+            }
         };
-        let include = if includes.len() == 1 {
-            "an optional include that found"
-        } else {
-            "optional includes that found"
-        };
-        let advice = if variables {
-            " Run rollout import with the variables the plan uses."
-        } else {
-            ""
-        };
-        said.push(format!(
-            "{what}, and `{section}` has {include} no file in this run: {}. {then}{advice}",
-            named.join("; ")
-        ));
+        let mut text = format!("{what}, and `{section}` has {lead}: {}.", listed.join("; "));
+        if !variables.is_empty() {
+            text.push_str(&format!(
+                " Under other values of {}, {address} may be a fragment's, and {under_other_values}.",
+                quoted_names(&variables),
+            ));
+        }
+        if !absent.is_empty() {
+            if variables.is_empty() {
+                let when = if absent.len() == 1 {
+                    "that include"
+                } else {
+                    "one of them"
+                };
+                text.push_str(&format!(
+                    " A plan run where {when} finds files may find {address} in a fragment, and {where_it_finds_files}."
+                ));
+            } else {
+                let which = match absent.as_slice() {
+                    [only] => named(only),
+                    several => format!(
+                        "one of {}",
+                        several
+                            .iter()
+                            .map(|include| named(include))
+                            .collect::<Vec<_>>()
+                            .join(", ")
+                    ),
+                };
+                text.push_str(&format!(
+                    " A plan run where {which} finds files may find {address} in a fragment too."
+                ));
+            }
+        }
+        if !variables.is_empty() {
+            text.push_str(" Run rollout import with the values the plan uses.");
+        }
+        said.push(text);
     }
     said
+}
+
+/// Names in backticks: `` `A` ``, `` `A` and `B` ``, `` `A`, `B` and `C` ``.
+fn quoted_names(names: &[&str]) -> String {
+    let quoted: Vec<String> = names.iter().map(|name| format!("`{name}`")).collect();
+    match quoted.split_last() {
+        Some((last, [])) => last.clone(),
+        Some((last, rest)) => format!("{} and {last}", rest.join(", ")),
+        None => String::new(),
+    }
 }
 
 struct Report<'a> {

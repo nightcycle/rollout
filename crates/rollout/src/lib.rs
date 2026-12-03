@@ -20,7 +20,7 @@ mod state;
 mod state_store;
 mod variables;
 
-pub use variables::process_variable;
+pub use variables::{DotEnv, process_variable};
 
 use std::io::{BufRead, Write};
 
@@ -118,7 +118,8 @@ pub(crate) fn bad_universe(universe: Option<&str>, err: &mut dyn Write) -> bool 
 /// `plan --detailed-exitcode`, when the plan has changes.
 ///
 /// `env` gives the value of the variable called exactly the name it is asked, with its case, on
-/// every system: [`process_variable`] is that for the process's own environment.
+/// every system: [`process_variable`] is that for the process's own environment, and
+/// [`DotEnv::variable`] for the process's environment and then `.env`.
 pub async fn run<T: Transport, C: Clock>(
     args: impl IntoIterator<Item = String>,
     env: &dyn Fn(&str) -> Option<String>,

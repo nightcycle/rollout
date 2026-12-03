@@ -132,8 +132,8 @@ pub use plan::{
     plan_for_apply, plan_guarded, plan_with, see_lock, spends_money,
 };
 pub use project::{
-    AuthMode, DiskFiles, EmptyInclude, EntryKind, Environment, Head, INCLUDE_KEY, Origins, Project,
-    ProjectError, ProjectFiles, ResolvedProject, current_branch, get_path, git_head, glob_match,
+    AuthMode, DiskFiles, EntryKind, Environment, Head, INCLUDE_KEY, Origins, Project, ProjectError,
+    ProjectFiles, ResolvedProject, SectionInclude, current_branch, get_path, git_head, glob_match,
     leaves, leaves_for, merge, remove_path, select_environment, select_environment_for_head,
     set_path,
 };

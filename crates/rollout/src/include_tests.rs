@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 
 use rollout_http::HttpRequest;
 use rollout_http::testing::{FakeClock, FakeTransport};
-use rollout_state::{FileStore, State, StateStore};
+use rollout_state::{FileStore, LockRecord, State, StateStore};
 use serde_json::{Value, json};
 
 use super::run_with_patches;
@@ -95,6 +95,11 @@ impl Project {
         runtime().block_on(store.write(&state, None)).unwrap();
     }
 
+    /// The store of the production environment's state folder, which holds its lock.
+    fn store(&self) -> FileStore {
+        FileStore::new(self.0.join(".rollout").join("state").join("production"))
+    }
+
     /// Runs `rollout <args> --project <this folder>` with credentials and these variables.
     fn run(&self, args: &[&str], transport: FakeTransport, variables: &[(&str, &str)]) -> Outcome {
         let lookup = |name: &str| -> Option<String> {
@@ -107,6 +112,17 @@ impl Project {
                     .map(|(_, value)| (*value).to_owned()),
             }
         };
+        self.run_with_lookup(args, transport, &lookup)
+    }
+
+    /// As [`Project::run`], with the whole environment the command reads given as a lookup, the
+    /// credentials in it or not.
+    fn run_with_lookup(
+        &self,
+        args: &[&str],
+        transport: FakeTransport,
+        lookup: &dyn Fn(&str) -> Option<String>,
+    ) -> Outcome {
         let mut argv = vec!["rollout"];
         argv.extend_from_slice(args);
         argv.extend_from_slice(&["--project", self.0.to_str().unwrap()]);
@@ -116,7 +132,7 @@ impl Project {
         clock.set_wall(1_800_000_000);
         let code = runtime().block_on(run_with_patches(
             argv.into_iter().map(str::to_owned),
-            &lookup,
+            lookup,
             transport.clone(),
             clock,
             &mut out,
@@ -451,6 +467,68 @@ fn a_missing_fragment_a_glob_that_finds_nothing_and_a_missing_variable_stop_the_
         "{}",
         result.err
     );
+    assert!(result.requests().is_empty());
+}
+
+/// The eighteenth reading's third scenario: the guide's own example, with CI's matrix value written
+/// `Winter` where the folder is `winter`. Round 20 knew the include missed by case alone, said so in
+/// a note, and went on with no fragment: the plan removed `gold`, and `apply --yes` took it off sale.
+/// It must stop, say what it would have found, and send nothing.
+#[test]
+fn an_optional_include_that_misses_by_case_stops_plan_and_apply_and_removes_nothing() {
+    let project = Project::with(
+        "passes:\n  vip:\n    price: 499\n  $include: { path: 'seasonal/${SEASON:-none}/*.pass.yml', optional: true }\n",
+    );
+    project.write("seasonal/winter/gold.pass.yml", "name: Gold\nprice: 999\n");
+    project.write_state(
+        "production",
+        &[("passes.vip", "555"), ("passes.gold", "556")],
+    );
+    let capital = [("SEASON", "Winter")];
+    for args in [
+        &["plan", "--env", "production"][..],
+        &["apply", "--env", "production", "--yes"],
+    ] {
+        let result = project.run(args, FakeTransport::new(), &capital);
+        assert_eq!(result.code, 1, "{args:?}: {}{}", result.out, result.err);
+        assert!(
+            result.err.contains(
+                "passes.$include: seasonal/${SEASON:-none}/*.pass.yml (as seasonal/Winter/*.pass.yml) matched no files; did you mean seasonal/winter/*.pass.yml?"
+            ),
+            "{args:?}: {}",
+            result.err
+        );
+        assert!(!result.out.contains("remove"), "{args:?}: {}", result.out);
+        assert!(
+            result.requests().is_empty(),
+            "{args:?}: {:?}",
+            result.urls()
+        );
+    }
+}
+
+/// A value with a trailing line break (a secret pasted into CI settings with its newline) is not
+/// trimmed and not used: the include would find nothing, and `optional` would plan the removal.
+#[test]
+fn a_variable_with_a_trailing_line_break_stops_the_plan_and_names_the_variable_not_its_value() {
+    let project = Project::with(
+        "passes:\n  $include: { path: 'seasonal/${SEASON:-none}/*.pass.yml', optional: true }\n",
+    );
+    project.write("seasonal/winter/gold.pass.yml", "name: Gold\nprice: 999\n");
+    let result = project.run(
+        &["plan", "--env", "production"],
+        FakeTransport::new(),
+        &[("SEASON", "winter\n")],
+    );
+    assert_eq!(result.code, 1, "{}{}", result.out, result.err);
+    assert!(
+        result.err.contains(
+            "passes.$include: seasonal/${SEASON:-none}/*.pass.yml: the environment variable `SEASON` has a line break at its end"
+        ),
+        "{}",
+        result.err
+    );
+    assert!(!result.err.contains("winter"), "{}", result.err);
     assert!(result.requests().is_empty());
 }
 
@@ -876,6 +954,210 @@ fn a_link_whose_target_is_gone_stops_plan_and_apply_and_nothing_behind_it_is_rem
     }
 }
 
+/// The eighteenth reading's fifth case, through a command: an include's variable is in `.env`, and
+/// the shell has a variable of the same name in another case. On Windows `dotenvy::dotenv()` took
+/// that for the same variable and did not set `.env`'s, and the exact lookup found neither, so the
+/// include read its default there and nowhere else. The shell's variable is another name; `.env`'s
+/// is read, and a variable the shell has by the exact name still wins over it.
+#[test]
+fn an_include_reads_dot_envs_variable_when_the_shell_has_the_name_in_another_case() {
+    let project = Project::with("passes:\n  $include: seasonal/${SEASON}/*.pass.yml\n");
+    project.write("seasonal/winter/gold.pass.yml", "name: Gold\nprice: 999\n");
+    project.write_state("production", &[("passes.gold", "556")]);
+    let dot_env = crate::DotEnv::parse(b"SEASON=winter\n");
+    let outputs = |shell: &[(&str, &str)]| {
+        let process: Vec<(std::ffi::OsString, std::ffi::OsString)> = shell
+            .iter()
+            .map(|(name, value)| ((*name).into(), (*value).into()))
+            .collect();
+        let lookup = |name: &str| dot_env.variable_over(process.clone(), name);
+        project.run_with_lookup(
+            &["outputs", "--env", "production"],
+            FakeTransport::new(),
+            &lookup,
+        )
+    };
+    // Nothing in the shell: `.env`'s `SEASON` is the season.
+    let result = outputs(&[]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    // A stale `season` in the shell is not `SEASON`, whatever the system does with case.
+    let result = outputs(&[("season", "summer")]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    // The shell's own `SEASON` wins over `.env`'s, by that name: there is no folder for summer.
+    let result = outputs(&[("SEASON", "summer")]);
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert!(
+        result.err.contains(
+            "seasonal/${SEASON}/*.pass.yml (as seasonal/summer/*.pass.yml) matched no files"
+        ),
+        "{}",
+        result.err
+    );
+}
+
+/// A link at `link` that cannot be followed: a link to a folder that is then removed. What a sparse
+/// checkout, a cleaned build tree or an editor's lock file (`.#rollout.yml`) leaves.
+#[cfg(any(windows, unix))]
+fn dangling_link(link: &Path) {
+    let name = link.file_name().unwrap().to_string_lossy().into_owned();
+    let target = link.with_file_name(format!("{name}-target"));
+    std::fs::create_dir_all(&target).unwrap();
+    link_to_folder(link, &target);
+    std::fs::remove_dir(&target).unwrap();
+}
+
+/// The eighteenth reading's fourth case: `vip` takes its resource from `vip.pass.yml` beside
+/// `rollout.yml`, as a project that resolved before. Then an editor's lock file appears there (a link
+/// that never resolves, for as long as the buffer has unsaved edits). No path names it and no `*`
+/// could match it, yet `plan`, `outputs` and `state unlock --force` all stopped.
+#[cfg(any(windows, unix))]
+#[test]
+fn a_link_that_cannot_be_followed_beside_rollout_yml_stops_no_command_whose_paths_could_not_reach_it()
+ {
+    let project = Project::with("passes:\n  vip:\n    $include: vip.pass.yml\n");
+    project.write("vip.pass.yml", "price: 599\n");
+    project.write_state("production", &[("passes.vip", "555")]);
+    dangling_link(&project.0.join(".#rollout.yml"));
+
+    let plan = project.plan(&["--env", "production"], one_pass_transport(499));
+    assert_eq!(plan.code, 0, "{}", plan.err);
+    assert!(plan.out.contains("~ passes.vip"), "{}", plan.out);
+    let outputs = project.run(
+        &["outputs", "--env", "production"],
+        FakeTransport::new(),
+        &[],
+    );
+    assert_eq!(outputs.code, 0, "{}", outputs.err);
+    assert_eq!(
+        serde_json::from_str::<Value>(&outputs.out).unwrap(),
+        json!({"passes": {"vip": "555"}})
+    );
+    let unlock = project.run(
+        &["state", "unlock", "--env", "production", "--force"],
+        FakeTransport::new(),
+        &[],
+    );
+    assert_eq!(unlock.code, 0, "{}", unlock.err);
+}
+
+/// A project whose fragments do not resolve, as a folder that was renamed leaves it: the include
+/// finds nothing. It stops everything that reads the sections; the `state` commands that need no
+/// label read the environments, which are `rollout.yml`'s own, and so a project in that state can
+/// still be unlocked, looked at and rolled back.
+#[test]
+fn the_state_commands_that_name_no_label_do_not_resolve_the_fragments() {
+    let project = Project::with("passes:\n  $include: shop/*.pass.yml\n");
+    let store = project.store();
+    let lock = LockRecord {
+        owner: "ci-runner".to_owned(),
+        acquired_at: 1_799_999_000,
+        expires_at: 1_800_003_000,
+        note: Some("apply".to_owned()),
+    };
+    runtime().block_on(store.create_lock(&lock)).unwrap();
+    project.write_state("production", &[("passes.vip", "555")]);
+    let include_error = "passes.$include: shop/*.pass.yml matched no files";
+
+    // The one that matters: a job that died holding the lock, in a project that does not resolve.
+    let unlock = project.run(
+        &["state", "unlock", "--env", "production", "--force"],
+        FakeTransport::new(),
+        &[],
+    );
+    assert_eq!(unlock.code, 0, "{}", unlock.err);
+    assert!(
+        unlock.out.contains("removed lock on production"),
+        "{}",
+        unlock.out
+    );
+    assert_eq!(runtime().block_on(store.read_lock()).unwrap(), None);
+
+    let show = project.run(
+        &["state", "show", "--env", "production"],
+        FakeTransport::new(),
+        &[],
+    );
+    assert_eq!(show.code, 0, "{}", show.err);
+    assert!(show.out.contains("passes.vip"), "{}", show.out);
+    let history = project.run(
+        &["state", "history", "--env", "production"],
+        FakeTransport::new(),
+        &[],
+    );
+    assert_eq!(history.code, 0, "{}", history.err);
+    // Rollback, push and pull get as far as what they are for, and none of them is stopped by the
+    // fragments: each says what is wrong with its own request. The rollback has no such revision;
+    // the push has local state to copy and reaches the data store, where the transport has no
+    // answer for it.
+    for (args, said) in [
+        (
+            &[
+                "state",
+                "rollback",
+                "no-such-revision",
+                "--env",
+                "production",
+            ][..],
+            "there is no revision no-such-revision for production",
+        ),
+        (
+            &["state", "push", "--env", "production"][..],
+            "state storage I/O error",
+        ),
+    ] {
+        let result = project.run(args, FakeTransport::new(), &[]);
+        assert_eq!(result.code, 1, "{args:?}: {}", result.out);
+        assert!(result.err.contains(said), "{args:?}: {}", result.err);
+        assert!(
+            !result.err.contains(include_error),
+            "{args:?}: {}",
+            result.err
+        );
+    }
+    let pull = project.run(
+        &["state", "pull", "--env", "production"],
+        FakeTransport::new(),
+        &[],
+    );
+    assert!(!pull.err.contains(include_error), "{}", pull.err);
+    assert!(!pull.err.contains("$include"), "{}", pull.err);
+
+    // The commands that name a label read the project as `plan` does, and stop at the same place.
+    for args in [
+        &["state", "bind", "passes.vip", "555", "--env", "production"][..],
+        &["state", "unbind", "passes.vip", "--env", "production"],
+        &[
+            "state",
+            "mv",
+            "passes.vip",
+            "passes.vip2",
+            "--env",
+            "production",
+        ],
+    ] {
+        let result = project.run(args, FakeTransport::new(), &[]);
+        assert_eq!(result.code, 1, "{args:?}: {}", result.out);
+        assert!(
+            result.err.contains(include_error),
+            "{args:?}: {}",
+            result.err
+        );
+    }
+    // So do `outputs` and `plan`.
+    for args in [
+        &["outputs", "--env", "production"][..],
+        &["plan", "--env", "production"],
+    ] {
+        let result = project.run(args, FakeTransport::new(), &[]);
+        assert_eq!(result.code, 1, "{args:?}: {}", result.out);
+        assert!(
+            result.err.contains(include_error),
+            "{args:?}: {}",
+            result.err
+        );
+    }
+}
+
 // ------------------------------------------------------- every other command
 
 #[test]
@@ -951,14 +1233,22 @@ fn check_with_a_project_reads_the_items_a_fragment_names() {
 }
 
 #[test]
-fn outputs_and_state_read_the_project_resolved_too() {
+fn outputs_and_the_state_commands_that_name_a_label_read_the_project_resolved_too() {
     let project = Project::with("passes:\n  $include: ${WHERE}/shop.passes.yml\n");
     project.write("here/shop.passes.yml", "vip:\n  price: 1\n");
     project.write_state("production", &[("passes.vip", "555")]);
     for args in [
         &["outputs", "--env", "production"][..],
-        &["state", "show", "--env", "production"],
-        &["state", "history", "--env", "production"],
+        &["state", "bind", "passes.gold", "556", "--env", "production"],
+        &["state", "unbind", "passes.vip", "--env", "production"],
+        &[
+            "state",
+            "mv",
+            "passes.vip",
+            "passes.vip2",
+            "--env",
+            "production",
+        ],
     ] {
         // Not resolved: the variable is not set.
         let result = project.run(args, FakeTransport::new(), &[]);
@@ -988,18 +1278,23 @@ fn outputs_and_state_read_the_project_resolved_too() {
         json!({"passes": {"vip": "555"}})
     );
     let result = project.run(
-        &["state", "show", "--env", "production"],
+        &["state", "bind", "passes.gold", "556", "--env", "production"],
         FakeTransport::new(),
         &[("WHERE", "here")],
     );
     assert_eq!(result.code, 0, "{}", result.err);
-    assert!(result.out.contains("passes.vip"), "{}", result.out);
+    assert!(
+        result.out.contains("Bound passes.gold to 556"),
+        "{}",
+        result.out
+    );
 }
 
 #[test]
 fn a_project_with_no_include_has_outputs_and_state_read_no_definition() {
-    // The overlays of a project are loaded for a state command only to resolve fragments. With none,
-    // a patch file that cannot be read is not noticed by `outputs`, as it never was.
+    // The overlays of a project are loaded for `outputs`, and for the `state` commands that take a
+    // label, only to resolve fragments (the other `state` commands resolve nothing). With none, a
+    // patch file that cannot be read is not noticed by `outputs`, as it never was.
     let project = Project::with("passes:\n  vip:\n    price: 1\n");
     project.write("patches/broken.yml", "this: [is not\n");
     project.write_state("production", &[("passes.vip", "555")]);
