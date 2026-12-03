@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 06:21
+Last updated: 2026-12-03 07:04
 
 ## Progress
 
@@ -51,17 +51,16 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| 0.2.0: pull request 8 to `main`, the tag `v0.2.0`, the release workflow, the draft | Claude (director) | M9 | 06:21 |
 
 ## Next
 
-1. 0.2.0: pull request 8 merged, the tag, the draft, and the owner's word to publish.
+1. Once 0.2.0 is published: `rokit update` in a scratch project, as for 0.1.0.
 2. The rest of `docs/14`'s order after matchmaking, each of which needs the definition format extended first: localization table entries, homepage-thumbnail uploads, asset history, config revisions, experiments. Live checks stay on the sandbox (decision 32).
 3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 
 ## Waiting on the project owner
 
-Nothing. The owner asked on 2026-12-03 that the director merge pull requests itself once CI passes ("idk why you keep asking me about prs when you can do them"): pull request 6 was merged that way at 00:57.
+**The owner's word to publish the draft release `v0.2.0`** (made by the release workflow at 07:03; its notes are `CHANGELOG.md`'s 0.2.0 section).
 
 Answered on 2026-12-02: the owner merged pull request 1 at 00:06; live checks stay on the sandbox for now, so an ad account, a group and a Creator Store listing are not asked for ("just sandbox for now, we can do more testing in the future if we want", decision 32); and data that changes while a game runs is not built, since configs cover what a running game reads ("no need to do datastores / messaging service", decision 33, open question 8).
 
@@ -118,6 +117,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 07:04 | Claude (director) | Pull request 8 merged at 06:39 after CI passed on every platform (`005af87`), by the director as the owner asked; the tag `v0.2.0` on it; the release workflow passed (06:39 to 07:03) and made the draft with five archives and `SHA256SUMS`. Checked: two archives against `SHA256SUMS`, the binary at each archive's root (Linux with its execute bits), the Windows binary prints `rollout 0.2.0` and the spec `92a113929b`. Notes from `CHANGELOG.md`, links absolute. `dev` fast-forwarded to `main`. | Publishing waits for the owner's word. |
 | 2026-12-03 06:21 | Claude (director) | Round 22 committed after the gate (3,609 tests), by a Claude Sonnet worker: the nineteenth reading's findings (`docs/09`). The 0.2.0 notes brought up to date. | Next: pull request 8 ready, CI, merge, the tag `v0.2.0`, and the draft; publishing waits for the owner's word. |
 | 2026-12-03 05:27 | Claude (director) | The nineteenth reading recorded (`docs/09`): round 21 fit to release as 0.2.0 once the notes are narrowed; three findings and documents for round 22, which started. CI passed on round 21 (`b7ef08f`) on every platform. The new `.env` reading checked against the sandbox. | A reviewer's binary runs inside the repository read its `.env` (nothing printed or sent): briefs must keep binary runs outside the repository, with a `.env` of made-up values. |
 | 2026-12-03 05:02 | Claude (director) | Round 21 committed after the gate (3,584 tests), by a Claude Sonnet worker: the eighteenth reading's four findings (`docs/09`). The 0.2.0 notes gained its changes, `.env` among them. The nineteenth reading started. | The round 21 worker replaced the director's `gate.sh` in the scratchpad with its own, which printed nothing; the director's gate is now `director-gate.sh`. `outputs` and `state unbind` still read the includes. |
