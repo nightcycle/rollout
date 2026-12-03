@@ -603,6 +603,19 @@ Its judgement: **the engine is still fit for projects that do not use `localizat
 
 Round 23, committed at 16:29 after the gate (3,752 tests), fixed all seven, each with a test seen to fail first where the code it tests existed: import gives a found item a project label only when that label's values make its ID (custom signals too); an ID with another number of pieces than the list's is refused, by `state bind`, the plan and apply, and a removal of such a kind reads its table first and is sent only for an entry the table lists; a create sends every part of the identifier, `""` for an empty one, and every call and the list say `entryFormat: Legacy`; a replacement removes the old entry only once the table lists the new and the old as two rows; a create with no part of the identifier is a skip; a table is a `uuid`, a new general type kept in lower case; one table that cannot be listed holds only its own entries. Not run live; not read by another reviewer.
 
+**The twenty-first reading** (received by 16:52 on 2026-12-03), of round 23 (`025e16c`) alone, by a fourteenth Claude Opus agent new to the code. It ran the twentieth reading's repros against round 23 (each harmful behaviour gone) and found, each reproduced but the third (which only shows the create is sent):
+
+| # | Finding |
+|---|---|
+| 1 | **A regression in custom signals:** a second environment's import no longer matches the shared labels (their values make the first environment's ID), so the signal found there gets a new label, the shared label stays unbound, and that environment's apply sends a create to the first environment's configuration. |
+| 2 | In a second environment, an entry can be bound to the first environment's table (inherited from the shared section), and once that environment gets its own table, its apply replaces each entry, deleting it from the first environment's table. Present since `5c1559f`. |
+| 3 | A create whose key differs only in case from a listed entry is sent; if Roblox matches keys without case, it overwrites that entry. |
+| 4 | Import does not put the project's table in lower case, so a table written in capitals is listed apart from state's, and every entry can be bound under two labels. |
+| 5 | A replacement left half done (the new entry not yet listed) is never finished, and its advice goes in a circle. |
+| 6 | A removal's read lists every page of its table, not "one request" as the decision row says. |
+
+Its judgement: `localizationEntries` **fit for a supervised live run on the sandbox** (one environment, a throwaway table in small letters, a hand-written project); **not yet for unattended use** (findings 3 and 4, and 2 in a project with two environments); **the engine fit for everything else, except** a second environment's import of custom signals at this commit. All six are in round 24.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
