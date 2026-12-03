@@ -14,13 +14,13 @@ The examples use an invented environment named `staging` and invented IDs. Subst
 
 ## What CI needs
 
-**The binary.** There are no release downloads yet. Build from source with `cargo` and Rust 1.90 or later, as in [Getting started](getting-started.md#1-build-rollout). In the rollout source checkout:
+**The binary.** Each release on GitHub has an archive for Windows, macOS and Linux and a `SHA256SUMS` file. A project that uses Rokit names the version in its `rokit.toml` (see [Getting started](getting-started.md#1-install-rollout)), and CI installs that version with `rokit install --no-trust-check`, since nobody is there to answer Rokit's trust prompt. The example below downloads the release a repository variable names and checks it against `SHA256SUMS`, with no setup action. To run a revision that has not been released, build it from source with `cargo` and Rust 1.90 or later, in the rollout source checkout:
 
 ```
 cargo build --locked --release -p rollout
 ```
 
-The binary is `target/release/rollout`, or `rollout.exe` on Windows. The repository has a [release workflow](../../.github/workflows/release.yml) for building archives and publishing a draft release from a version tag, but that workflow has not been run. Pin the source revision your CI builds so a tool update is a separate decision from a project change.
+The binary is `target/release/rollout`, or `rollout.exe` on Windows. Pin the version your CI installs, so that a tool update is a separate decision from a project change.
 
 **An API key.** Store it as a CI secret and pass it through the `ROLLOUT_API_KEY` environment variable. In the project folder, check what the environment needs:
 
@@ -253,7 +253,7 @@ It assumes:
 
 - Your imported project is at the repository root, keeps its state in a data store (`state: datastore`, or no `state` at all) and says `auth: key-only`, and has an environment called `staging`. Keep the imported resource sections and bindings.
 - Files referenced by the project are committed. If they are generated, add your game's build step before plan and apply.
-- The repository variable `ROLLOUT_SOURCE_REF` names a reviewed commit of the rollout source repository. Both jobs build that revision.
+- The repository variable `ROLLOUT_VERSION` names the rollout release both jobs install, such as `0.1.0`.
 - Repository secrets `ROLLOUT_PLAN_API_KEY` and `ROLLOUT_DEPLOY_API_KEY` hold the keys for this test experience. Give the plan key the required reads, including reading state, and the deploy key the apply and state scopes doctor lists.
 - Pull requests from this repository are trusted to use the plan key. The plan job below excludes forks; it uses `pull_request`, not `pull_request_target`.
 
@@ -279,30 +279,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Require a rollout source revision
+      - name: Install rollout
         shell: bash
         env:
-          SOURCE_REF: ${{ vars.ROLLOUT_SOURCE_REF }}
-        run: test -n "$SOURCE_REF"
-
-      - uses: actions/checkout@v4
-        with:
-          repository: nightcycle/rollout
-          ref: ${{ vars.ROLLOUT_SOURCE_REF }}
-          path: rollout-source
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rollout-source
-
-      - name: Build rollout
-        working-directory: rollout-source
-        shell: bash
+          GH_TOKEN: ${{ github.token }}
+          ROLLOUT_VERSION: ${{ vars.ROLLOUT_VERSION }}
         run: |
           set -euo pipefail
-          cargo build --locked --release -p rollout
-          printf '%s\n' "$GITHUB_WORKSPACE/rollout-source/target/release" >> "$GITHUB_PATH"
+          test -n "$ROLLOUT_VERSION"
+          archive="rollout-${ROLLOUT_VERSION}-linux-x86_64.zip"
+          mkdir -p "$RUNNER_TEMP/rollout"
+          cd "$RUNNER_TEMP/rollout"
+          gh release download "v${ROLLOUT_VERSION}" --repo nightcycle/rollout --pattern "$archive" --pattern SHA256SUMS
+          grep "  ${archive}\$" SHA256SUMS | sha256sum --check -
+          unzip -q "$archive"
+          chmod +x rollout
+          printf '%s\n' "$RUNNER_TEMP/rollout" >> "$GITHUB_PATH"
 
       - name: Plan
         shell: bash
@@ -345,30 +337,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Require a rollout source revision
+      - name: Install rollout
         shell: bash
         env:
-          SOURCE_REF: ${{ vars.ROLLOUT_SOURCE_REF }}
-        run: test -n "$SOURCE_REF"
-
-      - uses: actions/checkout@v4
-        with:
-          repository: nightcycle/rollout
-          ref: ${{ vars.ROLLOUT_SOURCE_REF }}
-          path: rollout-source
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rollout-source
-
-      - name: Build rollout
-        working-directory: rollout-source
-        shell: bash
+          GH_TOKEN: ${{ github.token }}
+          ROLLOUT_VERSION: ${{ vars.ROLLOUT_VERSION }}
         run: |
           set -euo pipefail
-          cargo build --locked --release -p rollout
-          printf '%s\n' "$GITHUB_WORKSPACE/rollout-source/target/release" >> "$GITHUB_PATH"
+          test -n "$ROLLOUT_VERSION"
+          archive="rollout-${ROLLOUT_VERSION}-linux-x86_64.zip"
+          mkdir -p "$RUNNER_TEMP/rollout"
+          cd "$RUNNER_TEMP/rollout"
+          gh release download "v${ROLLOUT_VERSION}" --repo nightcycle/rollout --pattern "$archive" --pattern SHA256SUMS
+          grep "  ${archive}\$" SHA256SUMS | sha256sum --check -
+          unzip -q "$archive"
+          chmod +x rollout
+          printf '%s\n' "$RUNNER_TEMP/rollout" >> "$GITHUB_PATH"
 
       - name: Save state before applying
         shell: bash

@@ -1183,7 +1183,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return self.lost_message();
         }
         // Only the call that makes a new item leaves a create to be settled by hand.
-        let create = call.id_pointer.is_some().then_some(Making {
+        let create = (call.id_pointer.is_some() || call.new_id.is_some()).then_some(Making {
             address: self.hand.address.as_str(),
             replaces: self.hand.replaces.as_deref(),
         });
@@ -1697,8 +1697,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             notes: Vec::new(),
             error: None,
         };
+        // The item is one this run has just created, so a `$property.<name>` in a call takes the
+        // project's value, which it was created with: Roblox's list may not show it yet, or may show
+        // it somewhere else ("A property's value in a parameter" in `docs/13`).
         let mut work = Work {
             desired: rp.desired.clone(),
+            created: true,
             ..Work::default()
         };
         let known = Known {
@@ -2141,10 +2145,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 result,
                 work,
                 RESOURCE_CREATE,
-                format!(
-                    "a {} cannot be created without it: Roblox's call takes it in a parameter; set {}.{missing}",
-                    definition.kind, rp.address
-                ),
+                crate::plan::missing_for_create_reason(definition, &rp.address, &missing),
             );
             return Ok(());
         }
@@ -2269,14 +2270,22 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 let replaces = (rp.action == Action::Replace)
                     .then_some(rp.id.as_deref())
                     .flatten();
-                let adopt = self.late_create_id.take().map_or_else(String::new, |id| {
+                // What the answer said the ID is; failing that, the ID the project's values give the item,
+                // when the create makes one that way.
+                let answered = self.late_create_id.take();
+                let (known, how) = match (answered, &call.new_id) {
+                    (Some(id), _) => (Some(id), "Roblox answered with the ID"),
+                    (None, Some(made)) => (Some(made.clone()), "The item would have the ID"),
+                    (None, None) => (None, ""),
+                };
+                let adopt = known.map_or_else(String::new, |id| {
                     match replaces {
                         None => format!(
-                            " Roblox answered with the ID {id}; if the item is there, adopt it with rollout state bind {} {id}.",
+                            " {how} {id}; if the item is there, adopt it with rollout state bind {} {id}.",
                             rp.address
                         ),
                         Some(old) => format!(
-                            " Roblox answered with the ID {id}; if the item is there, adopt it with rollout state bind {address} {id} --force: {address} is bound to {old}, the item it would replace, and {old} then stays on Roblox, unmanaged. If it is not, rollout state bind {address} {old} keeps the old item and clears the entry.",
+                            " {how} {id}; if the item is there, adopt it with rollout state bind {address} {id} --force: {address} is bound to {old}, the item it would replace, and {old} then stays on Roblox, unmanaged. If it is not, rollout state bind {address} {old} keeps the old item and clears the entry.",
                             address = rp.address
                         ),
                     }
@@ -2291,6 +2300,10 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         };
         let new_id = if definition.id_is_label() {
             named_id.map(str::to_owned)
+        } else if let Some(made) = &call.new_id {
+            // The ID the project's values give the item: what the list will call it, whatever the
+            // answer holds.
+            Some(made.clone())
         } else {
             match (&call.id_pointer, &outcome.json) {
                 (Some(pointer), Some(body)) => {
@@ -3869,6 +3882,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         // what it had: it stored the value in its own form.
                         (Some(stored), Some(before))
                             if !property.add_only
+                                && !property.merge
                                 && compare(
                                     property,
                                     before.as_ref().unwrap_or(&Value::Null),

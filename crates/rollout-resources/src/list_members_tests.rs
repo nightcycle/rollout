@@ -81,7 +81,7 @@ fn pairs(problems: Vec<ContractProblem>) -> Vec<(String, String)> {
 fn the_id_may_be_the_key_of_each_member() {
     let d = Definition::from_yaml_str(&signals("")).unwrap();
     let list = d.list.as_ref().unwrap();
-    assert!(list.id_is_key());
+    assert!(list.over_members());
     assert_eq!(list.id, "$key");
     assert_eq!(list.items, "/scoringConfiguration/customSignals");
     // The same definition with the ID read from a field is not one.
@@ -91,7 +91,7 @@ fn the_id_may_be_the_key_of_each_member() {
             .unwrap()
             .list
             .unwrap()
-            .id_is_key()
+            .over_members()
     );
 }
 
@@ -99,7 +99,7 @@ fn the_id_may_be_the_key_of_each_member() {
 fn the_members_may_be_the_items_of_each_group() {
     let d = Definition::from_yaml_str(&grouped("")).unwrap();
     let list = d.list.as_ref().unwrap();
-    assert!(list.id_is_key());
+    assert!(list.over_members());
     assert_eq!(list.groups.as_deref(), Some("/scoringConfigurations"));
     assert_eq!(list.items, "/customSignals");
     assert_eq!(

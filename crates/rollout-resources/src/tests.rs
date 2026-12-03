@@ -1461,7 +1461,7 @@ fn contract_list_pointers_and_item_source() {
     let mut def = badge();
     if let Some(list) = def.list.as_mut() {
         list.items = "/dat".to_owned();
-        list.id = "/idd".to_owned();
+        list.id = ListId::pointer("/idd");
         if let Some(page) = list.page.as_mut() {
             page.next = "/next".to_owned();
         }

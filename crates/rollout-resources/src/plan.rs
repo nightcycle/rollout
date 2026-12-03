@@ -30,6 +30,9 @@ pub struct WriteCall {
     /// ([`WriteCall::set_idempotency_key`]).
     pub idempotency: Option<String>,
     pub id_pointer: Option<String>,
+    /// The ID the new item has, when the create says it from the project's values (`id: [$property...]`):
+    /// those values joined by `/`, which the answer does not have to give.
+    pub new_id: Option<String>,
     pub identity_pointer: Option<String>,
     /// How to wait for the operation this call starts, with its parameters resolved.
     pub wait: Option<WaitCall>,
@@ -921,6 +924,21 @@ fn build_call(
             }
         }
     };
+    // The ID the new item will have, when the project's values say it ("A create the list shows under
+    // another ID" in `docs/13`): each piece is the value of a property of the kind, as a parameter
+    // takes it.
+    let new_id = if target.id_from.is_empty() {
+        None
+    } else {
+        let mut pieces: Vec<String> = Vec::with_capacity(target.id_from.len());
+        for property in &target.id_from {
+            pieces.push(
+                crate::helpers::property_text(context.context, property)
+                    .map_err(|e| format!("target `{name}`: the new item's ID: {e}"))?,
+            );
+        }
+        Some(pieces.join("/"))
+    };
     Ok(WriteCall {
         target: name.to_owned(),
         op: target.op.clone(),
@@ -932,6 +950,7 @@ fn build_call(
         spends_money: target.spends_money || entries.iter().any(|e| e.commits_money),
         idempotency,
         id_pointer: target.id.clone(),
+        new_id,
         identity_pointer: target.identity.clone(),
         wait: match &target.wait {
             Some(wait) => Some(resolve_wait(name, wait, context)?),
@@ -1131,6 +1150,7 @@ pub fn finish_then(
         spends_money: false,
         idempotency: None,
         id_pointer: None,
+        new_id: None,
         identity_pointer: None,
         wait: None,
         then: None,
@@ -1296,6 +1316,18 @@ pub fn plan_create(
     let entries = entries_for(definition, desired, "create");
     let writers = writer_paths(definition, "create");
     let mut call = build_call("create", create, (&entries, &writers), context)?;
+    // A property the create takes only in a parameter (a language, in its path) is carried by it as
+    // much as one in its body, money included: a create that carries a property marked `money` is
+    // held without `--allow-spending` whichever way the value reaches the call ("A guard on
+    // spending" in `docs/13`).
+    if definition.properties.iter().any(|(name, property)| {
+        property.in_create_params
+            && desired
+                .iter()
+                .any(|(n, value)| n == name && property.commits_money(value))
+    }) {
+        call.spends_money = true;
+    }
     // What the create carries in a parameter is carried by it, though no body field holds it.
     call.properties = definition
         .properties
@@ -1407,6 +1439,7 @@ pub fn plan_order(
         spends_money: false,
         idempotency: None,
         id_pointer: None,
+        new_id: None,
         identity_pointer: None,
         wait: None,
         then: None,

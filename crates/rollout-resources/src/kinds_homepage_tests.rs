@@ -384,6 +384,8 @@ fn the_definition_reads_every_field_of_a_listed_thumbnail() {
             .as_ref()
             .unwrap()
             .id
+            .as_pointer()
+            .unwrap()
             .trim_start_matches('/')
             .to_owned(),
     );
@@ -738,6 +740,8 @@ fn the_definition_reads_what_a_configuration_shows_and_leaves_out_what_is_not_a_
             .as_ref()
             .unwrap()
             .id
+            .as_pointer()
+            .unwrap()
             .trim_start_matches('/')
             .to_owned()])
         .collect();

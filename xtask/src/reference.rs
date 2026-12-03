@@ -431,6 +431,9 @@ fn notes(
     if property.add_only {
         notes.push("can only be added to: rollout adds the elements the project lists that Roblox lacks, and never removes one".to_owned());
     }
+    if property.merge {
+        notes.push("a map that Roblox merges into: rollout sets the entries the project lists and leaves every other entry as Roblox has it, so an update cannot take an entry away".to_owned());
+    }
     if property.text_elements {
         notes.push("a list of text: a whole number in it is written as its digits".to_owned());
     }
@@ -449,8 +452,9 @@ fn notes(
     if let Some(caution) = &property.caution {
         notes.push(format!("caution: {caution}"));
     }
-    // A list that can only be added to is compared as "contains", and has said so above.
-    if matches!(property.kind, PropertyKind::Json) && !property.add_only {
+    // A list that can only be added to is compared as "contains", and a map that Roblox merges into as
+    // "has every entry"; each has said so above.
+    if matches!(property.kind, PropertyKind::Json) && !property.add_only && !property.merge {
         notes
             .push("a whole value: lists and maps are compared and written as one piece".to_owned());
     }

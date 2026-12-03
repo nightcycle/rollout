@@ -5,8 +5,8 @@ use std::collections::{BTreeMap, BTreeSet};
 use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{
-    Definition, ListDef, Money, PROPERTY_PLACES, ParamValue, PropertyKind, ReadRef, context_name,
-    example_label_problem, money_name_problems,
+    Definition, IdPart, KEY_ID, ListDef, Money, PROPERTY_PLACES, ParamValue, PropertyKind, ReadRef,
+    context_name, example_label_problem, money_name_problems,
 };
 use crate::map_fields::{MEMBER, member_fields};
 use crate::member::{ID_SEGMENT, split_id_segment};
@@ -45,10 +45,10 @@ struct OpInfo {
 }
 
 /// The path of an item of the list in the response's field paths: the groups, when the list has
-/// them, then the items, which are the elements of an array or, with `id: $key`, the members of an
+/// them, then the items, which are the elements of an array or, with `$key` in `id`, the members of an
 /// object.
 fn item_prefix(list: &ListDef) -> String {
-    let element = if list.id_is_key() { MEMBER } else { "[]" };
+    let element = if list.over_members() { MEMBER } else { "[]" };
     match &list.groups {
         Some(groups) => format!(
             "{}/[]{}/{element}",
@@ -228,6 +228,11 @@ impl Checker<'_> {
                     clashes.push(name.clone());
                     continue;
                 }
+                // The key of the member the item is: text, whatever the member holds.
+                if pointer == KEY_ID {
+                    info.fields.insert(to, "string".to_owned());
+                    continue;
+                }
                 let from = format!("{group_prefix}{}", normalize_pointer(pointer));
                 let below = format!("{from}/");
                 let copies: Vec<(String, String)> = info
@@ -251,9 +256,9 @@ impl Checker<'_> {
         }
     }
 
-    /// The items are the members of an object exactly when the list says `id: $key`: where the spec
-    /// types what `items` names, the type agrees ("A list over a map's members" in `docs/13`). A
-    /// field the spec gives no type is not checked.
+    /// The items are the members of an object exactly when `id` uses `$key`: where the spec types what
+    /// `items` names, the type agrees ("A list over a map's members" in `docs/13`). A field the spec
+    /// gives no type is not checked.
     fn check_list_elements(&mut self, list: &ListDef) {
         let Some(info) = self.info(&list.op) else {
             return;
@@ -275,20 +280,20 @@ impl Checker<'_> {
         let array = kinds.contains(&"array");
         let items = &list.items;
         let op = &list.op;
-        if list.id_is_key() && !object {
+        if list.over_members() && !object {
             self.problem(
                 "bad-list",
                 "list.id",
                 format!(
-                    "`id: $key` lists the members of an object, and `{items}` is {kind} in the response of `{op}`"
+                    "`$key` in `id` lists the members of an object, and `{items}` is {kind} in the response of `{op}`"
                 ),
             );
-        } else if !list.id_is_key() && object && !array {
+        } else if !list.over_members() && object && !array {
             self.problem(
                 "bad-list",
                 "list.items",
                 format!(
-                    "`{items}` is an object in the response of `{op}`: its members are the items only with `id: $key`"
+                    "`{items}` is an object in the response of `{op}`: its members are the items only when `id` uses `$key`"
                 ),
             );
         }
@@ -309,6 +314,7 @@ impl Checker<'_> {
     fn run(&mut self) {
         let definition = self.definition;
         self.check_id();
+        self.check_create_id();
         if let Some(list) = &definition.list {
             self.check_op(&list.op, "list");
             self.check_params(&list.op, &list.params, "list", false);
@@ -321,15 +327,28 @@ impl Checker<'_> {
                     self.check_pointer(&list.op, "", groups, "list.groups", false);
                     self.check_pointer(&list.op, &group_prefix, &list.items, "list.items", false);
                     for (name, pointer) in &list.keep {
+                        // The key of a member is no field of the group, so there is no pointer to check.
+                        if pointer == KEY_ID {
+                            continue;
+                        }
                         let here = format!("list.keep.{name}");
                         self.check_pointer(&list.op, &group_prefix, pointer, &here, false);
                     }
                     self.add_kept_members(list, &group_prefix);
                 }
             }
-            // The key of a member is no field of it, so there is no pointer to check.
-            if !list.id_is_key() {
-                self.check_pointer(&list.op, &prefix, &list.id, "list.id", false);
+            // The key of a member is no field of it, so there is no pointer to check; every other piece
+            // of the ID is a pointer into the item, a kept member included.
+            let joined = list.id.parts().len() > 1;
+            for (index, part) in list.id.parts().iter().enumerate() {
+                if let IdPart::Pointer(pointer) = part {
+                    let here = if joined {
+                        format!("list.id[{index}]")
+                    } else {
+                        "list.id".to_owned()
+                    };
+                    self.check_pointer(&list.op, &prefix, pointer, &here, false);
+                }
             }
             self.check_list_elements(list);
             if let Some(page) = &list.page {
@@ -377,6 +396,7 @@ impl Checker<'_> {
             let loc = format!("properties.{name}");
             self.check_property_writes(name, property);
             self.check_add_only(name, property);
+            self.check_merge(name, property);
             self.check_text_elements(name, property);
             self.check_recreate(name, property);
             self.check_sealed(name, property);
@@ -566,13 +586,106 @@ impl Checker<'_> {
                 "a singleton has no label for its ID to be".to_owned(),
             );
         }
-        if id == "label" && definition.create.as_ref().is_some_and(|c| c.id.is_some()) {
+        if id == "label"
+            && definition
+                .create
+                .as_ref()
+                .is_some_and(|c| c.id.is_some() || !c.id_from.is_empty())
+        {
             self.problem(
                 "bad-id",
                 "create.id",
                 "with `id: label` the new item's ID is its label, so `create` has no `id` pointer"
                     .to_owned(),
             );
+        }
+    }
+
+    /// A create that makes the new item's ID of the project's values (`id: [$property.a, $property.b]`,
+    /// "A create the list shows under another ID" in `docs/13`): each piece is a property the project
+    /// can set and the create sends, and the pieces are the ones the list's `id` is made of, so that
+    /// the ID the create records is the ID the list gives the item.
+    fn check_create_id(&mut self) {
+        let definition = self.definition;
+        let Some(create) = &definition.create else {
+            return;
+        };
+        if create.id_from.is_empty() {
+            return;
+        }
+        let many = create.id_from.len() > 1;
+        let place = |index: usize| {
+            if many {
+                format!("create.id[{index}]")
+            } else {
+                "create.id".to_owned()
+            }
+        };
+        for (index, name) in create.id_from.iter().enumerate() {
+            let here = place(index);
+            self.check_property_param(name, "create", &here);
+            if let Some(property) = definition.property(name)
+                && !property.written_to_create()
+            {
+                self.problem(
+                    "bad-id",
+                    &here,
+                    format!(
+                        "`{name}` is not written to `create`, so the new item's ID would be made of a value the create does not send"
+                    ),
+                );
+            }
+        }
+        let Some(list) = &definition.list else {
+            return;
+        };
+        let parts = list.id.parts();
+        if parts.len() != create.id_from.len() {
+            self.problem(
+                "bad-id",
+                "create.id",
+                format!(
+                    "the new item's ID is made of {} properties and the list's `id` of {} pieces: they are one ID, so they have as many pieces",
+                    create.id_from.len(),
+                    parts.len()
+                ),
+            );
+            return;
+        }
+        for (index, (part, name)) in parts.iter().zip(&create.id_from).enumerate() {
+            let here = place(index);
+            let piece = match part {
+                IdPart::Pointer(pointer) => Some(pointer.clone()),
+                // The key is a field of the item only where the list keeps it.
+                IdPart::Key => list
+                    .keep
+                    .iter()
+                    .find(|(_, pointer)| pointer == KEY_ID)
+                    .map(|(kept, _)| format!("/{kept}")),
+            };
+            let Some(piece) = piece else {
+                self.problem(
+                    "bad-id",
+                    &here,
+                    "the list's `id` uses `$key` here, and the list keeps no field for the key, so no property reads it".to_owned(),
+                );
+                continue;
+            };
+            let reads_it = definition.property(name).is_some_and(|property| {
+                property
+                    .read
+                    .iter()
+                    .any(|r| r.source == "item" && r.pointer == piece)
+            });
+            if !reads_it {
+                self.problem(
+                    "bad-id",
+                    &here,
+                    format!(
+                        "`{name}` does not read `{piece}` from the item, which is the piece of the list's `id` at this place, so the ID the create records may not be the ID the list gives the item"
+                    ),
+                );
+            }
         }
     }
 
@@ -678,6 +791,65 @@ impl Checker<'_> {
             if !listy(kind) {
                 let message = format!(
                     "an add-only property is a list, and `{}` is {kind} in the request of `{op}`",
+                    reference.pointer
+                );
+                self.problem("bad-write", &here, message);
+            }
+        }
+    }
+
+    /// A property that Roblox merges into is a map: where the spec types what it reads and what it
+    /// writes, it types them as objects ("A map that Roblox merges into" in `docs/13`).
+    fn check_merge(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        if !property.merge {
+            return;
+        }
+        let loc = format!("properties.{name}");
+        let mappy = |kind: &str| {
+            kind.is_empty() || kind.split(" | ").any(|k| k == "object" || k == "unknown")
+        };
+        let many = property.read.len() > 1;
+        for (i, reference) in property.read.iter().enumerate() {
+            let here = if many {
+                format!("{loc}.read[{i}]")
+            } else {
+                format!("{loc}.read")
+            };
+            let Some((op, prefix)) = self.target_quiet(reference) else {
+                continue;
+            };
+            let Some(Some(kind)) = self.lookup(&op, &prefix, &reference.pointer) else {
+                continue;
+            };
+            // What is read is a map, or a list that `each` takes a map from.
+            let reads_a_list = property.each.is_some() && kind.split(" | ").any(|k| k == "array");
+            if !mappy(kind) && !reads_a_list {
+                let message = format!(
+                    "a property that is merged into is a map, and `{}` is {kind} in the response of `{op}`",
+                    reference.pointer
+                );
+                self.problem("bad-read", &here, message);
+            }
+        }
+        let many = property.write.len() > 1;
+        for (i, reference) in property.write.iter().enumerate() {
+            let here = if many {
+                format!("{loc}.write[{i}]")
+            } else {
+                format!("{loc}.write")
+            };
+            let Some(op) = self.target_def(&reference.target).map(|t| t.op.clone()) else {
+                continue;
+            };
+            let Some(kind) = self.info(&op).and_then(|info| {
+                info.request
+                    .get(&normalize_write_pointer(&reference.pointer))
+            }) else {
+                continue;
+            };
+            if !mappy(kind) {
+                let message = format!(
+                    "a property that is merged into is a map, and `{}` is {kind} in the request of `{op}`",
                     reference.pointer
                 );
                 self.problem("bad-write", &here, message);
@@ -1870,8 +2042,14 @@ impl Checker<'_> {
             );
             return;
         };
+        // The place is the call itself: `create`, `remove`, or `update.<target>` for a target the
+        // definition has. A place that only begins with `update.` is another thing of an update
+        // target (`update.main.then`, `update.main.wait`), and is not one of them.
         let is_create = location == "create";
-        if !is_create && location != "remove" && !location.starts_with("update.") {
+        let is_update = location
+            .strip_prefix("update.")
+            .is_some_and(|target| definition.update.iter().any(|(name, _)| name == target));
+        if !is_create && location != "remove" && !is_update {
             self.problem("bad-expression", here, PROPERTY_PLACES.to_owned());
             return;
         }

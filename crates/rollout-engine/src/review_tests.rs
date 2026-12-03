@@ -4789,6 +4789,63 @@ async fn a_create_that_returns_late_with_no_id_in_its_answer_says_what_it_always
     assert!(stored.is_pending("passes.vip"));
 }
 
+/// A create whose answer does not name the new item (a custom signal's create answers with the whole
+/// configuration) and that returns after the lease ended: the ID the item would have is made of the
+/// project's values, and the message gives it, as what the item would have and not as what Roblox
+/// answered.
+#[tokio::test]
+async fn a_create_that_makes_its_own_id_and_returns_late_says_what_the_item_would_have() {
+    let env = Env::new("late-create-made-id");
+    let defs = [definition("customSignal")];
+    let project = json!({"customSignals": {"skill": {
+        "name": "skill",
+        "scoringConfiguration": "cfg-0",
+        "description": "Ours"
+    }}});
+    env.route(
+        Method::Post,
+        "scoring-configuration/cfg-0/signals",
+        200,
+        json!({"scoringConfiguration": {"id": "cfg-0"}}),
+    );
+    let mut state = State::new();
+    let planned = env.plan(&defs, project.clone(), &state).await;
+    let clock = FakeClock::new();
+    let late = PostTakes {
+        inner: env.transport.clone(),
+        clock: clock.clone(),
+        by: Duration::from_secs(700),
+    };
+    let client = timing_client(late, clock.clone());
+    let store = ClockStore::on(clock);
+    let report = apply_plan(
+        &client,
+        &input(&env, &defs, &project),
+        &planned,
+        &mut state,
+        &mut None,
+        &store,
+    )
+    .await
+    .unwrap();
+    assert_eq!(report.resources[0].outcome, Outcome::Failed, "{report:?}");
+    assert_eq!(
+        report.resources[0].error.as_deref(),
+        Some(format!(
+            "{IN_FLIGHT} The item would have the ID cfg-0/skill; if the item is there, adopt it with rollout state bind customSignals.skill cfg-0/skill."
+        ).as_str())
+    );
+    // Not trusted, as any create that returns late: nothing is bound, and the entry stays.
+    assert!(state.resource("customSignals.skill").is_none());
+    let stored = store.inner.read().await.unwrap().unwrap().value;
+    assert!(stored.resource("customSignals.skill").is_none());
+    assert!(
+        stored.is_pending("customSignals.skill"),
+        "{:?}",
+        stored.pending
+    );
+}
+
 /// A transport over routes whose every GET of an operation takes `by` on the shared clock.
 #[derive(Clone)]
 struct OperationTakes {

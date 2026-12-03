@@ -12,26 +12,81 @@ fn spec(paths: Value) -> Spec {
     .expect("fixture should be a spec")
 }
 
+/// The path-item keys that are operations. Any other key is not one.
+const METHODS: [&str; 5] = ["get", "post", "put", "patch", "delete"];
+
+/// Every operation object under `paths`, as the document spells it. The embedded test below
+/// expects figures counted from this raw JSON, not from the index it tests and not from numbers
+/// remembered from one snapshot, so it holds whichever snapshot is pinned.
+fn raw_operations(document: &Value) -> Vec<&Value> {
+    document["paths"]
+        .as_object()
+        .expect("the document should have a paths object")
+        .values()
+        .filter_map(Value::as_object)
+        .flat_map(|item| METHODS.iter().filter_map(|method| item.get(*method)))
+        .collect()
+}
+
+/// Whether any requirement of the operation's `security` list names `scheme`.
+fn names_scheme(operation: &Value, scheme: &str) -> bool {
+    operation["security"]
+        .as_array()
+        .is_some_and(|requirements| {
+            requirements
+                .iter()
+                .any(|requirement| requirement.get(scheme).is_some())
+        })
+}
+
 #[test]
 fn embedded_counts_auth_aliases_and_load_time() {
     let start = Instant::now();
     let spec = Spec::embedded().expect("embedded spec should load");
     eprintln!("embedded parse + index: {:?}", start.elapsed());
-    assert_eq!(spec.raw_operation_count(), 1_029);
-    assert_eq!(spec.len(), 958);
     assert!(!spec.is_empty());
     assert_eq!(spec.warnings(), &[]);
+
+    // What the document holds, counted from the raw JSON.
+    let entries = raw_operations(spec.document());
+    let count = |wanted: &dyn Fn(&Value) -> bool| entries.iter().filter(|op| wanted(op)).count();
+    let with_key = count(&|op| names_scheme(op, "roblox-api-key"));
+    let cookie_only = count(&|op| {
+        names_scheme(op, "roblox-legacy-cookie")
+            && !names_scheme(op, "roblox-api-key")
+            && !names_scheme(op, "roblox-oauth2")
+    });
+    let public = count(&|op| {
+        ["roblox-api-key", "roblox-legacy-cookie", "roblox-oauth2"]
+            .iter()
+            .all(|scheme| !names_scheme(op, scheme))
+    });
+    let with_alias = count(&|op| op.get("operationId").is_some());
+    // The real document has operations of every kind, so each count below checks something.
+    assert!(with_key > 0 && cookie_only > 0 && public > 0 && with_alias > 0);
+
+    // The index agrees with the document: every method-on-path entry is one transport, and
+    // merging twins only groups the transports. The document lists some endpoints on two hosts,
+    // so there are fewer operations than entries.
+    assert_eq!(spec.raw_operation_count(), entries.len());
     let transports: Vec<_> = spec.operations().flat_map(|op| &op.transports).collect();
-    assert_eq!(transports.len(), 1_029);
-    assert_eq!(transports.iter().filter(|t| t.auth.api_key).count(), 468);
+    assert_eq!(transports.len(), entries.len());
+    assert!(spec.len() < entries.len());
+    assert_eq!(
+        transports.iter().filter(|t| t.auth.api_key).count(),
+        with_key
+    );
     assert_eq!(
         transports
             .iter()
             .filter(|t| t.auth.cookie && !t.auth.api_key && !t.auth.oauth2)
             .count(),
-        488
+        cookie_only
     );
-    assert_eq!(transports.iter().filter(|t| t.auth.is_public()).count(), 73);
+    assert_eq!(
+        transports.iter().filter(|t| t.auth.is_public()).count(),
+        public
+    );
     assert_eq!(
         transports
             .iter()
@@ -41,7 +96,7 @@ fn embedded_counts_auth_aliases_and_load_time() {
                 .get("operationId")
                 .is_some())
             .count(),
-        270
+        with_alias
     );
     let ids: Vec<_> = spec.operations().map(|op| op.id.as_str()).collect();
     assert!(ids.windows(2).all(|pair| pair[0] < pair[1]));

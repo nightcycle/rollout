@@ -271,7 +271,7 @@ fn each_filter_keeps_only_its_type_even_when_all_three_share_an_id() {
         assert!(kept.iter().all(|item| item["type"] == assignee_type));
         assert_eq!(
             kept.iter()
-                .map(|item| item.pointer(&list.id).unwrap().clone())
+                .map(|item| item.pointer(list.id.as_pointer().unwrap()).unwrap().clone())
                 .collect::<Vec<_>>(),
             ids.map(|id| json!(id))
         );

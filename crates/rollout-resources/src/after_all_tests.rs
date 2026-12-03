@@ -189,6 +189,7 @@ fn the_contract_says_it_of_a_definition_built_another_way() {
         body: BodyKind::Json,
         mask: None,
         id: Some("/id".to_owned()),
+        id_from: Vec::new(),
         identity: None,
         costs_robux: false,
         spends_money: false,

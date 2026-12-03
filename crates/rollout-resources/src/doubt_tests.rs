@@ -100,7 +100,7 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     let file = "Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.";
     // rollout's own write of the custom weights ran live on 2026-12-02: what is left is an entry for a
     // signal that does not exist yet.
-    let custom = "Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had, so leaving a signal out does not take its weight away (set it to 0 instead); not tried: an entry for a signal that does not exist yet.";
+    let custom = "Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had (a map of no entries, sent for a signal at weight 1, left it at 1; a map naming only a, sent to a configuration with signals a and b, left b's weight as it was), so rollout compares the map as a merge and sends the entries that differ; not tried: an entry for a signal that does not exist yet.";
     // The three after those are from Roblox's document alone, not from a live write.
     let experience = "Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience.";
     let published = "Roblox's document describes `published` as whether to publish the version a request creates, and says to set it to true when a Place's content is updated; it does not say that a request which changes no content publishes the current revision, or that false withdraws it.";

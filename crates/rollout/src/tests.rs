@@ -17,6 +17,10 @@ const KEY_PATCH: &str = "PATCH apis/ads-management/v1/campaigns/{id}";
 const COOKIE_ONLY: &str = "GET badges/v1/users/{userId}/badges";
 const PUBLIC: &str = "GET badges/v1/badges/metadata";
 
+/// The pin's own record of the snapshot, read here and not through the constant the command
+/// prints from, so the test also notices if that points at another file.
+const PIN_FILE: &str = include_str!(concat!(env!("CARGO_MANIFEST_DIR"), "/../../spec/pin.json"));
+
 struct Outcome {
     code: i32,
     out: Vec<u8>,
@@ -140,12 +144,23 @@ fn lines(text: &str) -> Vec<&str> {
     text.lines().collect()
 }
 
+/// How many operations the pinned document holds, which is how many `rollout api list` prints:
+/// the built-in overlays change what an operation accepts and never how many there are. The
+/// tests below count from the document and not from a figure, so they hold for whichever
+/// snapshot is pinned.
+fn document_operations() -> usize {
+    let total = Spec::embedded().unwrap().len();
+    assert!(total > 0);
+    total
+}
+
 #[test]
 fn list_prints_every_operation() {
+    let total = document_operations();
     let result = run_plain(&["api", "list"]);
     assert_eq!(result.code, 0);
-    assert_eq!(lines(&result.out()).len(), 958);
-    assert_eq!(result.err.trim(), "958 operations");
+    assert_eq!(lines(&result.out()).len(), total);
+    assert_eq!(result.err.trim(), format!("{total} operations"));
     let first = lines(&result.out())[0].to_owned();
     assert!(first.starts_with("key "), "{first}");
 }
@@ -163,9 +178,26 @@ fn list_auth_filters_add_up() {
         n
     };
     let (key, cookie, public) = (count("key"), count("cookie"), count("public"));
-    assert_eq!((key, cookie, public), (441, 438, 79));
     assert!(key > 0 && cookie > 0 && public > 0);
-    assert_eq!(key + cookie + public, 958);
+    // Every operation has exactly one best auth, so the three lists partition the whole one.
+    assert_eq!(key + cookie + public, document_operations());
+    // Each list holds what the rule says, counted from the spec the command loads and not from a
+    // figure: `key` if any transport accepts an API key, else `public` if any transport is
+    // public, else `cookie`.
+    let loaded = rollout_overlay::load_spec(None).unwrap().spec;
+    let accepts_key = |op: &rollout_spec::Operation| op.transports.iter().any(|t| t.auth.api_key);
+    let is_public = |op: &rollout_spec::Operation| op.transports.iter().any(|t| t.auth.is_public());
+    assert_eq!(
+        key,
+        loaded.operations().filter(|op| accepts_key(op)).count()
+    );
+    assert_eq!(
+        public,
+        loaded
+            .operations()
+            .filter(|op| !accepts_key(op) && is_public(op))
+            .count()
+    );
 }
 
 #[test]
@@ -173,7 +205,7 @@ fn list_filter_matches_text() {
     let result = run_plain(&["api", "list", "--filter", "BADGES"]);
     assert_eq!(result.code, 0);
     let found = lines(&result.out()).len();
-    assert!(found > 0 && found < 958);
+    assert!(found > 0 && found < document_operations());
     assert!(result.err.starts_with(&format!("{found} operations")));
     assert!(
         lines(&result.out())
@@ -189,7 +221,7 @@ fn list_filter_matches_text() {
 fn list_json_is_an_array_of_all_operations() {
     let result = run_plain(&["api", "list", "--json"]);
     let items: Vec<Value> = serde_json::from_str(&result.out()).unwrap();
-    assert_eq!(items.len(), 958);
+    assert_eq!(items.len(), document_operations());
     for key in [
         "id",
         "auth",
@@ -554,11 +586,15 @@ fn version_names_the_package_and_spec() {
     let result = run_plain(&["--version"]);
     assert_eq!(result.code, 0);
     assert!(result.out().contains(env!("CARGO_PKG_VERSION")));
-    assert!(result.out().contains("47ec857d6a"));
+    // The commit is whatever `spec/pin.json` records, shortened to its first ten characters.
+    let pin: Value = serde_json::from_str(PIN_FILE).unwrap();
+    let short: String = pin["commit"].as_str().unwrap().chars().take(10).collect();
+    assert!(short.len() >= 7 && short.bytes().all(|byte| byte.is_ascii_hexdigit()));
+    assert!(result.out().contains(&short));
     assert!(
         result
             .out()
-            .contains("spec: Roblox/creator-docs 47ec857d6a (CC-BY-4.0")
+            .contains(&format!("spec: Roblox/creator-docs {short} (CC-BY-4.0"))
     );
 }
 
@@ -714,8 +750,9 @@ fn list_public_contains_all_six_builtin_corrections() {
                     .any(|transport| transport.auth.is_public())
         })
         .count();
-    assert_eq!(previous_count, 73);
-    assert_eq!(operations.len(), previous_count + 6);
+    // The document's own public operations, and the six reads the built-in overlay adds to them.
+    // If Roblox made one of the six public itself, the overlay would add only five and this fails.
+    assert_eq!(operations.len(), previous_count + PATCHED_READS.len());
 }
 
 #[test]

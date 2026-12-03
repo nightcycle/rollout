@@ -16,7 +16,7 @@ use rollout_resources::{
     Definition, Difference, ImportSource, Observed, ParamContext, PropertyDef, PropertyKind,
     Sources, compare, context_sources, importing_uses_context, labelling_uses_context,
     listing_uses_context, normalize_desired, observe, observe_scheduled, reading_uses_context,
-    resolve_params, resolve_pointer, resolve_pointer_for, sources_needed, suggest_label,
+    resolve_params, resolve_pointer, resolve_pointer_for, sources_needed, suggest_label, value_eq,
 };
 use rollout_state::{FileBinding, State};
 use serde_json::{Map, Value};
@@ -700,8 +700,16 @@ async fn import_resource<T: Transport, C: Clock>(
                         continue;
                     }
                 };
+                // Roblox has the default when its value is that value. A map that Roblox merges into is
+                // compared as "has every entry", which the empty map is in any map, so what is asked
+                // here is equality, not that.
                 let is_default = property.default.as_ref().is_some_and(|d| {
-                    compare(property, d, &Observed::Known(canonical.clone())) == Difference::Same
+                    if property.merge {
+                        value_eq(d, &canonical)
+                    } else {
+                        compare(property, d, &Observed::Known(canonical.clone()))
+                            == Difference::Same
+                    }
                 });
                 if is_default {
                     None

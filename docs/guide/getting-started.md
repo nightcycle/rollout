@@ -8,9 +8,17 @@ Three terms first:
 - A **label** is the name your project file gives a resource, such as `vip` for a game pass. Roblox knows the pass by a number; the label is yours.
 - **State** is rollout's record of which Roblox ID each label stands for. It is described in [State](state.md).
 
-## 1. Build rollout
+## 1. Install rollout
 
-There are no release downloads yet. Build from source with `cargo` (Rust 1.90 or later):
+With [Rokit](https://github.com/rojo-rbx/rokit), the toolchain manager for Roblox projects, add rollout to your project. In the project's folder (make the folder now if you have none, and run `rokit init` in it if it has no `rokit.toml`):
+
+```
+rokit add nightcycle/rollout
+```
+
+Rokit asks once whether you trust the tool, installs the latest release, and adds `rollout = "nightcycle/rollout@<version>"` to `rokit.toml`, so that everyone who works on the project runs that version after `rokit install`. `rokit add --global nightcycle/rollout` installs it for every folder instead. Releases are built for Windows (x64), macOS (Intel and Apple silicon) and Linux (x64 and Arm64), and each release's `SHA256SUMS` lists the SHA-256 of its downloads.
+
+Or build it from source with `cargo` (Rust 1.90 or later):
 
 ```
 git clone https://github.com/nightcycle/rollout
@@ -34,7 +42,7 @@ rollout --version
 
 Create an Open Cloud API key for your experience by following [Roblox's guide](https://create.roblox.com/docs/cloud/auth/api-keys). The key needs access to your experience and the scopes for the things you manage. It also needs read and write on the experience's data stores, because rollout keeps its state there by default (see [State](state.md#where-it-is-kept)). You do not have to work out the scopes by hand. Once you have a key and a project, `rollout doctor` lists them (step 4).
 
-Make a folder for your project and put the key in a file called `.env` inside it:
+Make a folder for your project, if you did not in step 1, and put the key in a file called `.env` inside it:
 
 ```
 ROLLOUT_API_KEY=<your API key>

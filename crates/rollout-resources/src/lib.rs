@@ -20,20 +20,21 @@ mod writes;
 pub use builtin::{builtin, builtin_definition, builtin_with_patches};
 pub use contract::{ContractProblem, validate};
 pub use definition::{
-    Definition, DefinitionError, EnumValue, FixedLabel, Grade, ImportSource, LabelRule, ListDef,
-    Money, PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, SourceDef, Unlisted, Verified,
-    filtered_by_list, filters_the_project_sets, list_filters_resolve, list_item_matches,
-    unlisted_values,
+    Definition, DefinitionError, EnumValue, FixedLabel, Grade, IdPart, ImportSource, LabelRule,
+    ListDef, ListId, Money, PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, SourceDef,
+    Unlisted, Verified, filtered_by_list, filters_the_project_sets, list_filters_resolve,
+    list_item_matches, unlisted_values,
 };
 pub use desired::{
-    Difference, add_only_extra, compare, is_variable_name, normalize_desired, sealed_variable,
+    Difference, add_only_extra, compare, is_variable_name, merge_extra, normalize_desired,
+    sealed_variable, value_eq,
 };
 pub use helpers::{
-    ContextValues, FreshValue, ParamContext, context_sources, create_property_params,
-    importing_uses_context, item_property_params, labelling_uses_context, listing_uses_context,
-    param_properties, property_unavailable, property_value, read_failure, reading_uses_context,
-    reads_item, resolve_context, resolve_params, resolve_pointer, resolve_pointer_for,
-    sources_needed, suggest_label, to_label, writing_uses_context,
+    ContextValues, FreshValue, ParamContext, context_sources, create_names_in_params,
+    create_property_params, importing_uses_context, item_property_params, labelling_uses_context,
+    listing_uses_context, param_properties, property_unavailable, property_value, read_failure,
+    reading_uses_context, reads_item, resolve_context, resolve_params, resolve_pointer,
+    resolve_pointer_for, sources_needed, suggest_label, to_label, writing_uses_context,
 };
 pub use observe::{
     Observed, Scheduled, Sources, member_miss, observe, observe_property, observe_property_origin,
@@ -89,7 +90,11 @@ mod list_body_tests;
 #[cfg(test)]
 mod list_group_tests;
 #[cfg(test)]
+mod list_id_tests;
+#[cfg(test)]
 mod list_members_tests;
+#[cfg(test)]
+mod merge_tests;
 #[cfg(test)]
 mod omitted_at_tests;
 #[cfg(test)]

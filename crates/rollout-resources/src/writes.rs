@@ -39,6 +39,11 @@ pub struct TargetDef {
     pub mask: Option<String>,
     /// Pointer to the new resource's ID in the response (`create` only).
     pub id: Option<String>,
+    /// The properties whose values, joined by `/`, are the new item's ID, when the response does not
+    /// say it (`create` only, instead of `id`): the project's values of those properties, in order.
+    /// An item whose ID is its configuration's and its name together is made this way ("A create the
+    /// list shows under another ID" in `docs/13`).
+    pub id_from: Vec<String>,
     /// Pointer to the new identity of an uploaded file in the response.
     pub identity: Option<String>,
     pub costs_robux: bool,
@@ -423,8 +428,24 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         );
     }
     let id_loc = o.at("id");
-    let id = o.pointer("id")?;
-    if id.is_some() && !is_create {
+    // The new item's ID is at a pointer in the response, or the project's values of some properties
+    // joined: `id: [$property.scoringConfiguration, $property.name]`.
+    let made_of_properties = match o.map.get("id") {
+        Some(Value::Array(_)) => true,
+        Some(Value::String(text)) => text.starts_with("$property."),
+        _ => false,
+    };
+    let (id, id_from) = if made_of_properties {
+        let parts: Vec<Value> = match o.raw("id") {
+            Some(Value::Array(parts)) => parts.clone(),
+            Some(single) => vec![single.clone()],
+            None => Vec::new(),
+        };
+        (None, parse_id_properties(&parts, &id_loc)?)
+    } else {
+        (o.pointer("id")?, Vec::new())
+    };
+    if (id.is_some() || !id_from.is_empty()) && !is_create {
         return invalid(id_loc, "`id` is only allowed on `create`");
     }
     let identity = o.pointer("identity")?;
@@ -493,6 +514,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         body,
         mask,
         id,
+        id_from,
         identity,
         costs_robux,
         spends_money,
@@ -506,6 +528,47 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         caution,
         not_found_is_not_gone,
     })
+}
+
+/// `create.id` written as expressions: one or more `$property.<name>`, each the project's value of a
+/// property of the kind. The ID of the new item is those values joined by `/`.
+fn parse_id_properties(parts: &[Value], loc: &str) -> Parsed<Vec<String>> {
+    if parts.is_empty() {
+        return invalid(loc, "an `id` made of properties names at least one");
+    }
+    let mut names: Vec<String> = Vec::with_capacity(parts.len());
+    for (index, part) in parts.iter().enumerate() {
+        let here = if parts.len() > 1 {
+            format!("{loc}[{index}]")
+        } else {
+            loc.to_owned()
+        };
+        let parsed = match part {
+            Value::String(text) if text.starts_with("$property.") => {
+                parse_param_value_with(part, &here, WRITE)?
+            }
+            other => {
+                return invalid(
+                    here,
+                    format!(
+                        "expected `$property.<name>` (or a JSON pointer, written alone), found {}",
+                        describe(other)
+                    ),
+                );
+            }
+        };
+        let ParamValue::Property(name) = parsed else {
+            return invalid(here, "expected `$property.<name>`");
+        };
+        if names.contains(&name) {
+            return invalid(
+                here,
+                format!("`$property.{name}` is one piece of an `id` at most"),
+            );
+        }
+        names.push(name);
+    }
+    Ok(names)
 }
 
 /// The `then` key of `create` or an update target.

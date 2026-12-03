@@ -38,6 +38,18 @@ fn is_sealed(definition: &Definition, name: &str) -> bool {
         .is_some_and(|p| matches!(p.kind, PropertyKind::Sealed { .. }))
 }
 
+/// Whether `value` for the property `name` is a value being taken away by the call of its own that the
+/// property names (`unset`): the project sets the property to null, and the property has such a call
+/// ("Taking a value away with another call" in `docs/13`). That call is the whole of the change. It
+/// carries nothing, so it takes no companion along, and what the property lists under `sent-with`,
+/// or shares a target with, is written only by its own changes.
+pub(crate) fn is_taken_away(definition: &Definition, name: &str, value: &Value) -> bool {
+    value.is_null()
+        && definition
+            .property(name)
+            .is_some_and(|property| property.unset.is_some())
+}
+
 fn is_file(definition: &Definition, name: &str) -> bool {
     definition
         .property(name)
@@ -86,6 +98,9 @@ pub(crate) fn whole_companions(definition: &Definition, name: &str) -> Vec<Strin
 /// A property that shares a `whole` update target with another is sent whatever the project says
 /// of it: with the project's value, else its live value, else (when Roblox has none) its default,
 /// else left out, since the item does not have it. Under a `mask` the project must set it.
+///
+/// A value that is being taken away by the call of its own that its property names (`unset`) takes
+/// nothing along: the group is the property alone ([`is_taken_away`]).
 pub(crate) fn together(
     definition: &Definition,
     name: &str,
@@ -93,6 +108,10 @@ pub(crate) fn together(
     known: Known<'_>,
 ) -> Result<Vec<(String, Value)>, Refused> {
     let mut group: Vec<(String, Value)> = vec![(name.to_owned(), value.clone())];
+    // A value that is taken away is a call of its own, with nothing to carry.
+    if is_taken_away(definition, name, value) {
+        return Ok(group);
+    }
     let mut next = 0;
     while let Some((current, _)) = group.get(next).cloned() {
         next += 1;

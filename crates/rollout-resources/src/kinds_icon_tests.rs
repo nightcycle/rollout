@@ -199,7 +199,12 @@ fn the_list_uses_the_read_source_language_and_keeps_every_other_language() {
             .unwrap()
             .iter()
             .filter(|item| list_item_matches(list, item, &context).unwrap())
-            .map(|item| item.pointer(&list.id).unwrap().as_str().unwrap())
+            .map(|item| {
+                item.pointer(list.id.as_pointer().unwrap())
+                    .unwrap()
+                    .as_str()
+                    .unwrap()
+            })
             .collect();
         assert_eq!(codes, expected);
     }

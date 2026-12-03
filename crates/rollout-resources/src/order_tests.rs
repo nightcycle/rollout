@@ -129,8 +129,9 @@ fn a_definition_without_the_new_keys_has_none_of_them() {
     // No built-in kind is ordered: Roblox refuses the writes that thumbnails offered for the source
     // language, so that definition is read and import only (`resources/thumbnail.yml`), and the
     // order call of the thumbnails of other languages is made once for each language, which
-    // `order` cannot say (`resources/localized-thumbnail.yml`). The only kind that replaces is
-    // that one: Roblox has no call that changes a thumbnail's image or moves it to another language.
+    // `order` cannot say (`resources/localized-thumbnail.yml`). The kinds that replace are that one,
+    // since Roblox has no call that changes a thumbnail's image or moves it to another language, and
+    // the custom signal, since Roblox has no call that renames a signal.
     // The supported languages, the three kinds of translator and the events a group hosts are the
     // ones that filter their list with `where`.
     for definition in builtin().unwrap() {
@@ -144,10 +145,9 @@ fn a_definition_without_the_new_keys_has_none_of_them() {
             definition.kind
         );
         assert!(
-            definition
-                .properties
-                .iter()
-                .all(|(_, p)| !p.recreate || definition.kind == "localizedThumbnail"),
+            definition.properties.iter().all(|(_, p)| !p.recreate
+                || definition.kind == "localizedThumbnail"
+                || definition.kind == "customSignal"),
             "{}",
             definition.kind
         );

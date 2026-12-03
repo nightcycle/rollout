@@ -4,7 +4,17 @@ Infrastructure-as-code for Roblox experiences. You describe an experience in a f
 
 rollout is inspired by [Mantle](https://github.com/blake-mealey/mantle), which is no longer maintained.
 
-> **Status: early. Its writes were first run against Roblox on 2026-12-01**, under supervision, in one sandbox experience: experience and place settings, a place published, and passes, products, badges, notification strings, events, assets, configs, languages and translations each created, changed and removed. The table under [What rollout implements today](#what-rollout-implements-today) says how far each property has been proven: `verified` means it was written to Roblox and read back as written. The rest remain `documented` or `probed`. **Three things do not work, because Roblox refuses them**: uploading the experience's icon, and ordering, describing or deleting its thumbnails, for the experience's own language. Its documented calls answer "You can't update translations for source language". A few other writes are **in doubt**; the table marks each one and says why, and `rollout plan` says so under any change that would make one. **Run it from one job at a time.** Eight independent reviews of the write engine have each found faults. The eighth, on 2026-12-01, was the first to judge it fit to run unattended, and only in this arrangement: state kept in a data store, and your CI system running one rollout job at a time for an environment, with every writer in that one group (the deploy job, `rollout import`, the `rollout state` commands, and anyone running it by hand). It is not fit for jobs that overlap: rollout's lock is a backstop, and no lock can recall a request Roblox has already been sent. What that review found is being fixed; [verification](docs/09-verification.md) lists every finding of every review. What happened in the live run, step by step, is in [verification](docs/09-verification.md). To use rollout, start with the [user guide](docs/guide/README.md).
+> **Status: early.** rollout's writes have run against Roblox since 2026-12-01, under supervision, in one sandbox experience. The table under [What rollout implements today](#what-rollout-implements-today) says how far each property has been proven: `verified` means it was written to Roblox and read back as written; the rest are `documented` or `probed`. **Three things do not work, because Roblox refuses them**: uploading the experience's icon, and ordering, describing or deleting its thumbnails, for the experience's own language. Its documented calls answer "You can't update translations for source language". A few other writes are **in doubt**; the table marks each one and says why, and `rollout plan` says so under any change that would make one. Anything that can spend Robux or ad credit is held unless `rollout apply` is given the flag that allows it (`--allow-purchases`, `--allow-spending`), and ad campaigns have not been run against Roblox at all. **Run it from one job at a time.** Independent reviews of the write engine have each found faults, fixed in the rounds that followed. From the eighth, on 2026-12-01, each has judged `plan` and `apply` fit to run unattended in one arrangement only: state kept in a data store, and your CI system running one rollout job at a time for an environment, with every writer in that one group (the deploy job, `rollout import`, the `rollout state` commands, and anyone running it by hand). It is not fit for jobs that overlap: rollout's lock is a backstop, and no lock can recall a request Roblox has already been sent. [Verification](docs/09-verification.md) lists every finding of every review, the conditions each judgement was made on, and what happened in each live run. To use rollout, start with the [user guide](docs/guide/README.md).
+
+## Install
+
+With [Rokit](https://github.com/rojo-rbx/rokit), in a project that has a `rokit.toml` (`rokit init` makes one):
+
+```
+rokit add nightcycle/rollout
+```
+
+Releases are built for Windows (x64), macOS (Intel and Apple silicon) and Linux (x64 and Arm64). To build from source instead, with Rust 1.90 or later, see [Getting started](docs/guide/getting-started.md#1-install-rollout).
 
 ## How rollout differs from Mantle
 
@@ -43,7 +53,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-32 kinds, 263 properties: 171 documented, 24 probed, 68 verified, 19 in doubt.
+32 kinds, 264 properties: 171 documented, 24 probed, 69 verified, 19 in doubt.
 
 #### `experience`
 
@@ -249,6 +259,7 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
 | `scoringConfiguration` | string | ✅ | ✅ | ✅ (at creation) | verified |
+| `name` | string | ✅ | ✅ | ✅ (at creation) | verified |
 | `type` | enum | ✅ | ✅ | ✅ | verified, in doubt |
 | `weight` | number | ❌ | ✅ | ❌ | documented |
 | `description` | string | ✅ | ✅ | ✅ | verified |
@@ -537,7 +548,7 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 **In doubt.**
 
 - `places.scoringConfiguration`: Roblox's document gives the assign call a summary and no list of errors, marks the configuration's ID nullable without saying what null does, and does not say whether it replaces a configuration the place already has; rollout takes a configuration away with the unassign call, and never sends null.
-- `scoringConfigurations.customSignalWeights`: Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had, so leaving a signal out does not take its weight away (set it to 0 instead); not tried: an entry for a signal that does not exist yet.
+- `scoringConfigurations.customSignalWeights`: Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had (a map of no entries, sent for a signal at weight 1, left it at 1; a map naming only a, sent to a configuration with signals a and b, left b's weight as it was), so rollout compares the map as a merge and sends the entries that differ; not tried: an entry for a signal that does not exist yet.
 - `customSignals.type`: Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; seen live on 2026-12-02 only for a player-numerical signal, whose update took the whole signal, so a change of type and the fields of the other types have not been written, and neither has an update that leaves out a weight the scoring configuration set (rollout never sends the weight).
 - `assets.creator.experience`: Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience.
 - `assets.file`: Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.
@@ -802,7 +813,7 @@ These are not yet broken down by field. Each resource stays in one row; exceptio
 
 ### Not tracked here
 
-Roblox's document also covers accounts, avatars, trades, friends, inventory, groups and more: 958 distinct operations in all. `rollout api call` can call operations directly from the spec, subject to the credentials each needs, but they are not experience infrastructure, so they are not listed as properties.
+Roblox's document also covers accounts, avatars, trades, friends, inventory, groups and more: nearly a thousand distinct operations in all. `rollout api call` can call operations directly from the spec, subject to the credentials each needs, but they are not experience infrastructure, so they are not listed as properties.
 
 ## Documentation
 

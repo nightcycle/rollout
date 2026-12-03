@@ -1125,7 +1125,7 @@ mod doubt_tests {
 
     use super::*;
 
-    const CUSTOM: &str = "Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had, so leaving a signal out does not take its weight away (set it to 0 instead); not tried: an entry for a signal that does not exist yet.";
+    const CUSTOM: &str = "Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had (a map of no entries, sent for a signal at weight 1, left it at 1; a map naming only a, sent to a configuration with signals a and b, left b's weight as it was), so rollout compares the map as a merge and sends the entries that differ; not tried: an entry for a signal that does not exist yet.";
     const ALT: &str = "Roblox's document says this call refuses the source language (error 26, You can't update translations for source language).";
 
     fn definitions() -> Vec<Definition> {
@@ -1591,7 +1591,7 @@ mod sent_with_tests {
         value
     }
 
-    const CUSTOM_DOUBT: &str = "Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had, so leaving a signal out does not take its weight away (set it to 0 instead); not tried: an entry for a signal that does not exist yet.";
+    const CUSTOM_DOUBT: &str = "Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had (a map of no entries, sent for a signal at weight 1, left it at 1; a map naming only a, sent to a configuration with signals a and b, left b's weight as it was), so rollout compares the map as a merge and sends the entries that differ; not tried: an entry for a signal that does not exist yet.";
 
     fn casual() -> Plan {
         plan_of(vec![resource(
