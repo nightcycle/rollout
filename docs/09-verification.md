@@ -557,6 +557,17 @@ Its judgement: **for a project in one file, still fit** to run unattended on the
 
 Round 20, committed at 03:28 after the gate (3,549 tests), fixed all five, each with a test seen to fail first where the code it tests existed: an entry a walk cannot examine (a broken link, a name that is not text) is an error naming it; every name of a path is matched with its case against its folder's listing, on every system, and a name that differs only in case is no match, with a guess in the error; variables are looked up by their exact name, credentials included; import prints the resolution's notes and warns of each label it adds to a section whose optional include found nothing; `$include` is special only where an include can go. The guide warns of renaming a labelled fragment and of emptying a section fragment. The Unix-only tests (a symlink, a name that is not UTF-8) were not run on Windows; CI runs them.
 
+**The eighteenth reading** (received by 03:54 on 2026-12-03), of round 20 (`9b96274`) alone, by an eleventh Claude Opus agent new to the code. It ran the seventeenth reading's repros against round 20: the dangling link, the folder's case, `$include` inside a config's entries, and import without the variable are closed. It found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | An optional include that misses only by case (`SEASON=Winter` for the folder `winter`) still lets the plan remove everything it would have found, with only a note, though round 20 knows the near match; so does a value with a stray space or line break. |
+| 2 | Import's warning is given only when an optional include found nothing; with the variable set to another value than CI's, import writes a fragment's label into `rollout.yml` or an environment's overrides with no word. |
+| 3 | An entry no path could reach (an editor's lock file, a `result` link) stops every command that reads the project, `state unlock --force` included. |
+| 4 | On Windows, `.env` is not read for a name the shell holds in another case, since dotenvy's check ignores case and round 20's lookup does not: neither value is read. |
+
+Its judgement: **a project split into files is now fit to run `plan` and `apply` unattended**, on the earlier conditions and three more (the job stops on a plan with a note; import is run with CI's variables and its change read; no dangling links in folders an include passes through); **a project in one file is still fit**. All four are in round 21.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.

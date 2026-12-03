@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 03:28
+Last updated: 2026-12-03 03:56
 
 ## Progress
 
@@ -51,10 +51,11 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
+| Round 21, the eighteenth reading's findings in fragments: an optional include that misses by case or by a bad value stops the plan; import warns of labels an include's variables could hold; only an entry a path could reach stops the walk, and `state` commands that need no labels do not resolve includes; `.env` read into a map and looked up by exact name | Claude Sonnet | M9 | 03:56 |
 
 ## Next
 
-1. A reading of round 20; then 0.2.0: the version, `CHANGELOG.md`, a pull request to `main`, the tag, and the owner's word to publish.
+1. Round 21; then 0.2.0 (version and notes are on `dev` already, `25f2d29`): pull request 8 merged, the tag, and the owner's word to publish.
 2. The rest of `docs/14`'s order after matchmaking, each of which needs the definition format extended first: localization table entries, homepage-thumbnail uploads, asset history, config revisions, experiments. Live checks stay on the sandbox (decision 32).
 3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 
@@ -81,7 +82,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01.
 
 ## Known problems
 
-- **A project split into files** was judged not yet fit to run unattended by the seventeenth reading; round 20 (2026-12-03) fixed what it found, and no reviewer has read round 20 yet.
+- **A project split into files** is fit to run unattended by the eighteenth reading, on three conditions of its own (`docs/09`), until round 21.
 - **Fit for unattended use in one arrangement, by the eighth, ninth and tenth reviews: state in a data store, and one job at a time.** The CI system must run one rollout job at a time for an environment, with every writer in that one group (the deploy job, `rollout import`, the `state` commands, a person's own apply), and the machines' clocks must agree to within a minute. The tenth review (received by 22:47) found nothing that makes the engine send a write wrongly or twice on its own, and four things a person's action can turn into harm; the one to know until round 11 lands: **settle a create a run left pending (`rollout state bind` or `unbind`) before renaming or removing its label**, or the next apply can create it a second time. A killed job's lock holds the next job off for up to eleven minutes: queue jobs rather than cancel them. **Not fit for jobs that overlap**: no lease can recall a request Roblox has already been sent. **Local state** only on one machine with a state directory that persists.
 - **What the lease cannot bound.** Every write to Roblox, every renewal of the lock and every save of state to a data store carries the lease's end as its limit, on both clocks (round 9). Not bounded, and harmless by the ninth review: the first look at the lock, taking it, the state read before the first write, and the release; each is a read or a conditional write. A request already sent cannot be recalled.
 - **The source language's icon and thumbnails are read and import only.** Roblox refuses the documented calls that would write them (seen live), and the owner decided against undocumented ones. The built-in definitions no longer offer those writes. One thumbnail uploaded during the live run is still on the sandbox; it can be deleted in Creator Hub.
@@ -117,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 03:56 | Claude (director) | The eighteenth reading recorded (`docs/09`): round 20 closes the seventeenth reading's blockers; four findings for round 21. CI on pull request 8 failed on macOS: APFS refuses a folder whose name is not text, and round 20's test unwrapped that; the director's `b6bdbb2` makes the test skip there. 0.2.0's version and notes committed (`25f2d29`). | Round 21 started. |
 | 2026-12-03 03:28 | Claude (director) | Round 20 committed after the gate (3,549 tests), by a Claude Sonnet worker: the seventeenth reading's five findings in fragments (`docs/09`). | Variables, credentials included, are now looked up by their exact name on Windows too. A stray dangling link in a folder an include walks now stops the plan until it is removed. Unix-only tests run in CI only. |
 | 2026-12-03 02:27 | Claude (director) | The seventeenth reading recorded (`docs/09`): round 19 sound; fragments not yet fit for a split project run unattended (a folder skipped quietly, folder names matched by the file system's case rules), import with other variables, two smaller findings, and two risks of the design for the guide. Round 20 started. | Repros in `target/w-c/review/seventeenth/repro/`. 0.2.0 waits for round 20. |
 | 2026-12-03 02:04 | Claude (director) | Project fragments run against the sandbox, reads only (`docs/09`, "Project fragments"): a fragment under a label and an optional glob that found nothing planned with the note; import left the fragment's pass alone, wrote the rest and both `$include` entries back; the next plan had no changes. The seventeenth reading started at 02:03 on `1b42531`, building in `target/w-c`. | Import still downloads a file for a resource it leaves alone (an orphan in `assets/`); harmless, noted. |
