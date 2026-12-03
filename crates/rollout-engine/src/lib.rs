@@ -122,9 +122,9 @@ pub use doctor::{
     scopes_needed, write_operations_for, write_operations_used,
 };
 pub use import::{
-    Binding, ImportInput, ImportNote, ImportOptions, ImportResult, ImportedFile, SkippedImport,
-    apply_to_state, import, import_in_project, import_staged, merge_into_sections,
-    merge_into_sections_for,
+    Binding, ImportInput, ImportNote, ImportOptions, ImportResult, ImportedFile, LeftAlone, Merged,
+    SkippedImport, apply_to_state, import, import_in_project, import_staged, merge_into_sections,
+    merge_into_sections_for, merge_into_written_for,
 };
 pub use plan::{
     Action, LiveFile, LockSeen, MoneyChange, Note, OrderPlan, Plan, PlanInput, PlannedUpload,
@@ -132,9 +132,9 @@ pub use plan::{
     plan_for_apply, plan_guarded, plan_with, see_lock, spends_money,
 };
 pub use project::{
-    AuthMode, Environment, Head, Project, ProjectError, current_branch, get_path, git_head,
-    glob_match, leaves, leaves_for, merge, remove_path, select_environment,
-    select_environment_for_head, set_path,
+    AuthMode, DiskFiles, EntryKind, Environment, Head, INCLUDE_KEY, Origins, Project, ProjectError,
+    ProjectFiles, ResolvedProject, current_branch, get_path, git_head, glob_match, leaves,
+    leaves_for, merge, remove_path, select_environment, select_environment_for_head, set_path,
 };
 pub use reader::{
     ContextCache, ContextRead, EngineError, Gap, ItemRead, ListRead, Listing, LiveItem,

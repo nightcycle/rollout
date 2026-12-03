@@ -7,6 +7,9 @@ Everything in this file is **Proposed**. The file format in particular is **Open
 ```
 my-game/
 ├── rollout.yml          the project file
+├── maps/forest/         fragments of the project (optional), named <name>.<kind>.yml or <name>.<section>.yml
+│   ├── map.place.yml        a place's settings next to its map
+│   └── forest.rbxl
 ├── patches/             overlays for the spec or resource definitions (optional)
 ├── .rollout/            local state for each environment, with `state: local`; do not delete
 └── .env                 credentials; never committed
@@ -86,6 +89,7 @@ Points to note:
 - **Config repositories, languages and translations use their Roblox names as labels.** `configs.InExperienceConfig` names that repository; `languages.es` and `translations.es` name the language code; `translators.156` names a user by ID. The source language is `experience.sourceLanguage`, not an item under `languages` or `translations`.
 - **Unknown keys are an error**, to catch typos. An unknown top-level key is taken for a section and rejected when the project is planned. Inside a resource, a property rollout does not know is rejected too; a field Roblox added yesterday is added as a property in a project patch, see [05-resources.md](05-resources.md).
 - **`auth: key-only`** disables cookie requests. A cookie-only read is skipped with a reason; a change needing a cookie only to write stays in the plan with an `apply will skip this` note. Doctor exits 1 when the project needs a disabled cookie.
+- **A project can be split into files, as Rojo's are.** A section, or a label under one, takes what it holds from other files with `$include`: `places.start: { $include: "maps/${MAP}/map.place.yml" }`, `badges: { $include: "badges/*/*.badge.yml" }`, `experience: { $include: "game.experience.yml" }`. A fragment's name says what it holds: `<name>.<kind>.yml` is one resource (`vip.pass.yml`, whose label is `vip` under a section), `<name>.<section>.yml` is several (`shop.passes.yml`). A path is relative to the folder that holds `rollout.yml`, in `/` form, and may name environment variables, `${NAME}` and `${NAME:-text}`, and `*` and `?` within one name. A path that finds no file is an error, so that a fragment that goes missing does not read as its resources being taken out; `optional: true` allows an include under a section to find nothing, and the plan then prints a note every time. A `file` property in a fragment is relative to the fragment's folder. A label is defined in one file. `overrides` apply on top of the resolved project, by address. Every command reads the project resolved. `rollout import` writes only `rollout.yml`, with every `$include` as it was written, and leaves a resource that came from a fragment as it is, with a note. The rules are in "Splitting the project into files" in [the project file page of the user guide](guide/project-file.md#splitting-the-project-into-files).
 - **`state` selects the backend for every environment.** The data store is the default, and what leaving the key out means: state is kept in the environment's experience, and every command that reads it needs the API key. `state: local` keeps it in the project folder. The data store backend ran against Roblox on 2026-12-01 (`docs/09-verification.md`). `state push` and `pull` move an existing snapshot; changing the setting does not, and a project that has local state and none in its data store is stopped with instructions rather than switched.
 
 ## Commands

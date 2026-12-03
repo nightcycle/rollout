@@ -7,6 +7,9 @@ A project folder looks like this. Only `rollout.yml` is required.
 ```
 my-game/
 ├── rollout.yml       the project file
+├── maps/forest/      fragments of the project, if you split it into files (optional), such as
+│   ├── map.place.yml     a place's settings next to its map; see "Splitting the project into files"
+│   └── forest.rbxl
 ├── assets/           files that rollout.yml points at (import puts them here)
 ├── patches/          your own fixes for Roblox API changes (optional)
 ├── .rollout/state/   local state, if `state: local` is set; one folder per environment
@@ -49,6 +52,8 @@ passes:
 The top-level keys are `environments`, `auth`, `state`, and one key for each **section** (`experience`, `places`, `passes` and so on). The file is read as YAML. `environments` is required.
 
 A top-level key that is not `environments`, `auth`, `state` or a known section is an error when you run `plan` or `apply`: `unknown section; known sections: ...`.
+
+A section, or a label under it, can take what it holds from another file with `$include`: see [Splitting the project into files](#splitting-the-project-into-files).
 
 ## Environments
 
@@ -164,7 +169,7 @@ Rules that apply everywhere:
 
 ## File properties and paths
 
-A `file` property, such as a place's `file` or a pass's `icon`, is a path to a file on disk. Paths are relative to the project folder (the folder holding `rollout.yml`, or `--project`).
+A `file` property, such as a place's `file` or a pass's `icon`, is a path to a file on disk. Paths are relative to the project folder (the folder holding `rollout.yml`, or `--project`). In a fragment, they are relative to the fragment's own folder instead: see [Splitting the project into files](#splitting-the-project-into-files).
 
 ```yaml
 places:
@@ -186,6 +191,142 @@ A file that does not exist on disk stops the whole plan with an error that names
 `rollout import` writes downloaded files to `assets/<section>/<label>/<property>.<extension>`, for example `assets/passes/vip/icon.png`. It does not overwrite a file already at that path unless you pass `--overwrite-files`, and `--no-files` skips downloads. Place files are only uploaded by `apply --publish`.
 
 When the project already describes another environment, `rollout import` keeps each environment's files apart: it writes them to `assets/<environment>/<section>/<label>/<property>.<extension>`, for example `assets/staging/passes/vip/icon.png`, and the environment's `overrides` point at them. A downloaded file that is byte for byte the one the project already names for that property is not kept twice: there is no copy and no override, and the environment's state records the existing path. See [Importing a second environment](#importing-a-second-environment).
+
+## Splitting the project into files
+
+A project can be built from several files, as Rojo's `*.project.json`, `*.model.json` and `*.meta.json` are. A place's name and description can sit in a file next to its map, each badge can have a file of its own, and a folder of passes that only some environments want can be left out of the others. `rollout.yml` joins the files with `$include`:
+
+```yaml
+# rollout.yml
+places:
+  start:
+    $include: "maps/${MAP}/map.place.yml"
+badges:
+  $include: "badges/*/*.badge.yml"
+passes:
+  $include:
+    - "shop.passes.yml"
+    - { path: "seasonal/${SEASON:-none}/*.pass.yml", optional: true }
+experience:
+  $include: "game.experience.yml"
+```
+
+```yaml
+# maps/forest/map.place.yml, next to forest.rbxl
+name: Forest Run
+file: forest.rbxl        # relative to this file's folder
+```
+
+With `MAP=forest`, `places.start` is the place that `maps/forest/map.place.yml` describes. Each `*.badge.yml` one folder down under `badges/` is a badge. `shop.passes.yml` holds several passes, and each `seasonal/<SEASON>/*.pass.yml` one. The experience's settings are in `game.experience.yml`. A file that holds part of the project is a **fragment**.
+
+Everything else works as it does for a project in one file, and a project with no `$include` is read exactly as before.
+
+### What a fragment is called
+
+The name says what the file holds, as a Rojo file's does:
+
+| File | Holds |
+|---|---|
+| `<name>.<kind>.yml` | One resource of that kind: its properties, as they are written under a label in `rollout.yml`. `kind` is the name of the section in the singular: `place`, `pass`, `badge`, `customSignal`, and `experience` for the experience. It is the `kind` of the kind's file under `resources/`, and what `rollout plan --json` calls each resource's `kind`. |
+| `<name>.<section>.yml` | Several resources: a map from label to properties, as it is written under the section in `rollout.yml`. `section` is the key of the section, as the [resource reference](reference.md) names it: `places`, `passes`, `badges`, `customSignals`. |
+
+```yaml
+# vip.pass.yml                  # shop.passes.yml
+name: VIP                       vip:
+price: 499                        name: VIP
+icon: vip.png                     price: 499
+                                gold:
+                                  name: Gold
+                                  price: 999
+```
+
+`.yaml` works as `.yml` does. The kind and the section are written in the case the reference gives them. An empty file is a resource with no properties, or a section with no labels. A file whose name says neither is an error, even when a pattern finds it: no file is skipped quietly.
+
+### Where `$include` goes
+
+- **Under a label.** The label's resource is the file's, and the label is the one written in `rollout.yml`, whatever the file is called. `$include` is then the only key under the label. The file must be `<name>.<kind>.yml`, of the kind of that section.
+- **Under a section, beside its labels or alone.** Each file adds labels. A `<name>.<section>.yml` file adds the labels it holds. A `<name>.<kind>.yml` file adds one label, the part of its name before `.<kind>.yml`: `vip.pass.yml` is `passes.vip`. That part must be a label with no dot.
+- **Under `experience`** (or any section that is one resource and has no labels): a `<name>.experience.yml` file holds its properties, and `$include` is the only key.
+
+Nowhere else: not at the top of the file, not under `environments`, not in `overrides`, not inside a property, and not inside a fragment, which cannot include another. Each is an error that says where.
+
+Beside labels, the labels of an included file come where `$include` is written, so the section keeps the order of the file.
+
+### The value and the path
+
+The value of `$include` is a path, a map `{ path: <path>, optional: <true or false> }`, or a list of those. Under a label or under `experience` it names one file, so it cannot be a list.
+
+A path is:
+
+- **Relative to the folder that holds `rollout.yml`**, or `--project`, and written with `/` on every system. An absolute path, a `\`, an empty path and `**` are errors. A `..` goes up a folder, so a project can include a folder beside its own.
+- **Filled in from the environment.** `${NAME}` is the environment variable `NAME`, from the shell or from `.env`, which are read as [Authentication](authentication.md) says. `${NAME:-text}` is `text` when `NAME` is not set or is empty. A name is letters, digits and underscores, and does not start with a digit. A variable that is not set and has no default is an error that names the variable and the include, found before any file is read. An empty variable counts as not set for `${NAME}` too, so a stray `MAP=` cannot quietly turn `maps/${MAP}/map.place.yml` into `maps/map.place.yml`; write `${NAME:-}` for a value that may be nothing. What a variable holds is part of the path: a `/` in it makes folders, and a `*` in it is a star.
+- **A pattern, when it has a `*` or a `?`.** `*` matches any run of characters within one name and `?` matches one character; neither crosses a `/`, and there is no `**`. So `badges/*/*.badge.yml` finds the badges one folder down, and `badges/*/*/*.badge.yml` those two folders down. As in a shell, a `*` does not match a name that starts with a dot (`.git`, an editor's leftovers) unless the pattern starts with one too. Names are matched as written, with their case. `[abc]` and `{a,b}` are not patterns: they are those characters.
+- **Taken in the order of the paths.** The files a pattern finds come in the order of their paths, name by name, so the labels are in a fixed order whatever order the system lists a folder in.
+
+### When a path finds nothing
+
+A path with no pattern that names no file, a path that names a folder, and a pattern that finds no file are errors:
+
+```
+error: <project>/rollout.yml: invalid project: badges.$include: badges/*/*.badge.yml matched no files; if that is all right, write it as { path: ..., optional: true }
+```
+
+A fragment that goes missing must not read as its resources being taken out, which the plan would offer to remove. That holds for a folder that was renamed and for a variable that is wrong.
+
+`optional: true` lets an include under a section find nothing. It adds no labels then, and the plan prints a note every time it does, so that nobody takes the files that are missing for a project that is complete:
+
+```
+rollout plan: production (universe 100)
+
+note: badges/*/*.badge.yml (optional) matched no files
+
+Plan: no changes.
+```
+
+The note names the path as it was searched, with its variables filled in (`seasonal/none/*.pass.yml (optional) matched no files`), and `--json` has the same notes under `notes`. A path with no pattern may be optional too: it names at most one file. An include that finds files says nothing. A label or `experience` needs its properties, so `optional: true` under one is an error.
+
+### Paths inside a fragment
+
+A `file` property in a fragment, such as a place's `file` or a pass's `icon`, is relative to the fragment's own folder, so a place's settings can sit beside its map and move with it. Paths written in `rollout.yml` stay relative to the project folder. The plan shows a fragment's file as the project folder sees it (`maps/forest/forest.rbxl`). An absolute path is left as it is, and no other property is a path.
+
+### One file for each label
+
+A label is defined in one file. A label defined in two places, in `rollout.yml` and a fragment or in two fragments, is an error that names both files, and so is a file that is included twice:
+
+```
+error: <project>/rollout.yml: invalid project: passes.vip: this label is defined in rollout.yml and in shop.passes.yml; a label is defined in one file
+```
+
+Two files of one name in two folders (`a/vip.pass.yml` and `b/vip.pass.yml`) are both `passes.vip`, so name a file for its label. One fragment may be the resource of two labels. A fragment of the wrong type for where it is included, such as a place file under `passes` or a file of several passes under a label, is an error that says what that place takes.
+
+### Environments and overrides
+
+Environments are written in `rollout.yml`, and so are their `overrides`. An override is applied on top of the project once its fragments are in, by address (`places.start.name`), whichever file the resource came from, by the rules in [Overrides](#overrides). So production can change a place's name without a copy of its file.
+
+### Errors name the file
+
+An error about a value that came from a fragment (an unknown property, a value of the wrong type, a read-only property that is set) gives the address, then the fragment:
+
+```
+error: passes.vip.pric (from shop.passes.yml): unknown property; did you mean `price`?
+```
+
+A value that an override set came from `rollout.yml`, so its error names no fragment. A problem with a file itself (it is not YAML, it is not a map, a label has a dot in it) names the file and the `$include` that found it.
+
+### Import
+
+`rollout import` writes only `rollout.yml`. It writes every `$include` back as it was written. It never writes into a fragment and never copies a fragment's resource into `rollout.yml`. A resource that came from a fragment, and that import would have added something to, is left as it is, and import says so:
+
+```
+Notes: 1
+  places.start comes from maps/forest/map.place.yml; import left it as it is
+```
+
+A resource that is new, or that `rollout.yml` holds itself, is merged as it always was. [Importing a second environment](#importing-a-second-environment) writes that environment's differences into its `overrides` in `rollout.yml`, for a resource of a fragment too.
+
+### Every command
+
+`plan`, `apply`, `import`, `doctor`, `check --project`, `outputs` and `state` read the project with its fragments in, with the same variables, so a project that does not resolve is an error from each of them. `outputs` and `state` do not use the sections, and load the resource definitions only when the project has an `$include`.
 
 ## Labels
 

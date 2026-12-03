@@ -208,6 +208,7 @@ fn context_over<T: Transport>(dir: &Dir, transport: T) -> crate::context::Contex
             &dir.0,
             &project,
             environment,
+            &lookup,
             rollout_client::Credentials::from_lookup(lookup),
             transport,
             FakeClock::new(),

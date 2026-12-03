@@ -9,7 +9,7 @@ use rollout_client::Credentials;
 use rollout_engine::import::{AdditionalImport, import_overrides, is_additional_import};
 use rollout_engine::{
     AuthMode, Environment, ImportInput, ImportOptions, ImportResult, ImportedFile, LockSeen,
-    Placed, Project, Staging, apply_to_state, import_staged, leaves_for, merge_into_sections_for,
+    Placed, Project, Staging, apply_to_state, import_staged, leaves_for, merge_into_written_for,
     remove_stale_staging, see_lock,
 };
 use rollout_http::{Clock, Transport};
@@ -44,8 +44,10 @@ pub struct ImportArgs {
 /// state, which takes no time; the lock is released as soon as they are done.
 const LOCK_SECONDS: u64 = 600;
 
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn run<T: Transport, C: Clock>(
     args: ImportArgs,
+    lookup: &dyn Fn(&str) -> Option<String>,
     credentials: Credentials,
     transport: T,
     clock: C,
@@ -56,7 +58,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     if crate::bad_universe(args.universe.as_deref(), err) {
         return crate::EXIT_USAGE;
     }
-    match run_inner(args, credentials, transport, clock, now, out, err).await {
+    match run_inner(args, lookup, credentials, transport, clock, now, out, err).await {
         Ok(()) => 0,
         Err(message) => {
             let _ = writeln!(err, "error: {message}");
@@ -65,8 +67,10 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
 async fn run_inner<T: Transport, C: Clock>(
     args: ImportArgs,
+    lookup: &dyn Fn(&str) -> Option<String>,
     credentials: Credentials,
     transport: T,
     clock: C,
@@ -88,10 +92,14 @@ async fn run_inner<T: Transport, C: Clock>(
     let (mut project, environment, project_is_new, environment_is_new) =
         resolve_project(&args, yml_before.as_deref())?;
 
+    // `project` is `rollout.yml` as it is written, `$include`s and all, and is what import writes
+    // back. The context reads the fragments too, and holds the project as the commands see it:
+    // that is what import compares Roblox with, and what it must not copy into `rollout.yml`.
     let mut context = build_context(
         &args.project,
         &project,
         environment,
+        lookup,
         credentials,
         transport,
         clock,
@@ -143,25 +151,30 @@ async fn run_inner<T: Transport, C: Clock>(
     let owner = rollout_state::new_lock_owner(started);
     let staging = Staging::new(&context.dir, started, &owner);
     // An environment added to a project that already describes another is imported into its own
-    // overrides; the shared sections are left alone.
-    let additional = !project_is_new && is_additional_import(&project, &context.environment.name);
+    // overrides; the shared sections are left alone. What the project says is what it says with its
+    // fragments in (`context.sections`, and `context.resolved` before the overrides).
+    let additional =
+        !project_is_new && is_additional_import(&context.resolved, &context.environment.name);
+    // The resources of a fragment that import would have added something to, and left as they are.
+    let mut left_alone: Vec<String> = Vec::new();
     let (result, added) = if additional {
-        let resolved = project.resolved_sections(&context.environment);
         let result = import_staged(
             &context.client,
             &input,
-            Some(&resolved),
+            Some(&context.sections),
             Some(&AdditionalImport {
                 environment: &context.environment.name,
-                sections: &resolved,
+                sections: &context.sections,
             }),
             &staging,
         )
         .await
         .map_err(|error| error.to_string())?;
+        // What differs goes into the environment's overrides, in `rollout.yml`, which apply on top of
+        // a resource by its address whichever file it came from.
         let update = import_overrides(
             &context.definitions,
-            &project,
+            &context.resolved,
             &context.environment,
             &result,
         );
@@ -179,16 +192,37 @@ async fn run_inner<T: Transport, C: Clock>(
         let result = if project_is_new {
             import_staged(&context.client, &input, None, None, &staging).await
         } else {
-            let resolved = project.resolved_sections(&context.environment);
-            import_staged(&context.client, &input, Some(&resolved), None, &staging).await
+            import_staged(
+                &context.client,
+                &input,
+                Some(&context.sections),
+                None,
+                &staging,
+            )
+            .await
         }
         .map_err(|error| error.to_string())?;
-        let added = merge_into_sections_for(
+        // What goes into `rollout.yml` is what it holds itself: a resource that came from a
+        // fragment is left as it is, and said so. Import never writes into a fragment, and never
+        // copies one into `rollout.yml`, where it would be defined twice.
+        let merged = merge_into_written_for(
             &context.definitions,
             &mut project.sections,
+            &context.resolved.sections,
+            &context.origins,
             &result.sections,
         );
-        (result, added)
+        left_alone = merged
+            .left_alone
+            .iter()
+            .map(|left| {
+                format!(
+                    "{} comes from {}; import left it as it is",
+                    left.address, left.path
+                )
+            })
+            .collect();
+        (result, merged.added)
     };
     let write_yml = project_is_new || environment_is_new || !added.is_empty();
 
@@ -277,7 +311,7 @@ async fn run_inner<T: Transport, C: Clock>(
             added: added.len(),
             yml_written: write_yml,
         },
-        additional,
+        (additional, &left_alone),
         out,
     );
     print_warnings(&result.warnings, err);
@@ -670,12 +704,18 @@ fn plural(count: usize, one: &str, many: &str) -> String {
 /// The report of a first import.
 #[cfg(test)]
 fn print_report(report: &Report<'_>, out: &mut dyn Write) {
-    print_report_for(report, false, out);
+    print_report_for(report, (false, &[]), out);
 }
 
 /// The report. For an additional import (`additional`), the values went into the environment's
-/// overrides, and the closing line says so.
-fn print_report_for(report: &Report<'_>, additional: bool, out: &mut dyn Write) {
+/// overrides, and the closing line says so. `left_alone` says of each resource that came from a
+/// fragment that import left it as it is: they are notes, listed after the ones import made of
+/// Roblox's values.
+fn print_report_for(
+    report: &Report<'_>,
+    (additional, left_alone): (bool, &[String]),
+    out: &mut dyn Write,
+) {
     let result = report.result;
     let _ = writeln!(
         out,
@@ -784,10 +824,13 @@ fn print_report_for(report: &Report<'_>, additional: bool, out: &mut dyn Write) 
     }
     // What import wrote that is not what Roblox reports now. Each property is brought in, so these
     // are no skips: a value Roblox has queued is written instead of the one it has.
-    if !result.notes.is_empty() {
-        let _ = writeln!(out, "Notes: {}", result.notes.len());
+    if !result.notes.is_empty() || !left_alone.is_empty() {
+        let _ = writeln!(out, "Notes: {}", result.notes.len() + left_alone.len());
         for note in &result.notes {
             let _ = writeln!(out, "  {}.{}: {}", note.address, note.property, note.text);
+        }
+        for line in left_alone {
+            let _ = writeln!(out, "  {line}");
         }
         let _ = writeln!(out);
     }

@@ -845,6 +845,7 @@ fn context_reading(
             &dir.0,
             &project,
             environment,
+            &lookup,
             rollout_client::Credentials::from_lookup(lookup),
             router.clone(),
             FakeClock::new(),
@@ -3474,6 +3475,285 @@ fn with_key_only_localization_import_skips_cookie_reads_without_sending_them() {
             .iter()
             .all(|(k, _)| !k.eq_ignore_ascii_case("cookie"))
     }));
+}
+
+// ------------------------------------------------------------ project fragments (`$include`)
+
+/// Production imported into a folder, and then its project written by hand again with the pass
+/// `vip` in a fragment: the fragment is `shop/shop.passes.yml`, holds `vip` as import wrote it
+/// (with its icon path written from the fragment's folder), and `rollout.yml` says
+/// `$include: shop/shop.passes.yml` in its place. `leave_out` names properties the fragment does
+/// not hold, which import then has something to add to it.
+fn with_the_pass_in_a_fragment(leave_out: &[&str]) -> Dir {
+    let dir = with_production();
+    let mut project = project_of(&dir);
+    let mut vip = project.sections["passes"]["vip"].clone();
+    // The icon was written for the project folder; from `shop/` it is one folder up.
+    if let Some(icon) = vip["icon"].as_str().map(|icon| format!("../{icon}")) {
+        vip["icon"] = json!(icon);
+    }
+    for name in leave_out {
+        vip.as_object_mut().unwrap().shift_remove(*name);
+    }
+    let gold = project.sections["passes"]["gold"].clone();
+    dir.write_file(
+        "shop/shop.passes.yml",
+        &serde_yaml_ng::to_string(&json!({ "vip": vip })).unwrap(),
+    );
+    project.sections.insert(
+        "passes".to_owned(),
+        json!({"$include": "shop/shop.passes.yml", "gold": gold}),
+    );
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    dir
+}
+
+impl Dir {
+    fn write_file(&self, name: &str, text: &str) {
+        let path = self.path(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn read_bytes(&self, name: &str) -> Vec<u8> {
+        std::fs::read(self.path(name)).unwrap()
+    }
+}
+
+#[test]
+fn import_writes_an_include_back_as_it_was_and_leaves_a_resource_of_a_fragment_as_it_is() {
+    // The fragment holds `vip` without its price, which import would add to a resource written in
+    // `rollout.yml`.
+    let dir = with_the_pass_in_a_fragment(&["price", "description"]);
+    let yml_before = dir.yml().unwrap();
+    let fragment_before = dir.read_bytes("shop/shop.passes.yml");
+    assert!(
+        yml_before.contains("$include: shop/shop.passes.yml"),
+        "{yml_before}"
+    );
+    let result = dir.import(&["--env", "production"], &production_router());
+    ok(&result);
+    // Nothing was added to rollout.yml, so it is left as it is, byte for byte: every `$include` as
+    // it was written. And the fragment is untouched.
+    assert_eq!(dir.yml().unwrap(), yml_before);
+    assert_eq!(dir.read_bytes("shop/shop.passes.yml"), fragment_before);
+    assert!(
+        result
+            .out
+            .contains("rollout.yml was left untouched: nothing to add."),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains(
+            "Notes: 1\n  passes.vip comes from shop/shop.passes.yml; import left it as it is\n"
+        ),
+        "{}",
+        result.out
+    );
+    // The state was written all the same, with the binding the label already had.
+    assert_eq!(
+        dir.state("production")
+            .unwrap()
+            .resource("passes.vip")
+            .unwrap()
+            .id,
+        "555"
+    );
+}
+
+#[test]
+fn import_adds_a_new_label_beside_the_include_and_the_project_still_plans_clean() {
+    let dir = with_the_pass_in_a_fragment(&["price"]);
+    let fragment_before = dir.read_bytes("shop/shop.passes.yml");
+    let router = || {
+        scenario_with(
+            "100",
+            "PRIVATE",
+            &[
+                pass(555, "VIP", 499, Some(123)),
+                pass(556, "Gold", 999, None),
+                pass(557, "Fresh", 50, None),
+            ],
+        )
+    };
+    let result = dir.import(&["--env", "production"], &router());
+    ok(&result);
+    // The new pass is in rollout.yml, beside the include, which is as it was written.
+    let written = dir.yml().unwrap();
+    assert!(
+        written.contains("$include: shop/shop.passes.yml"),
+        "{written}"
+    );
+    let project = project_of(&dir);
+    let passes = &project.sections["passes"];
+    assert_eq!(passes["$include"], json!("shop/shop.passes.yml"));
+    assert_eq!(passes["fresh"]["name"], json!("Fresh"));
+    assert_eq!(passes["fresh"]["price"], json!(50));
+    // `vip` is not copied into rollout.yml, where it would be defined twice, and not touched in
+    // the fragment.
+    assert!(passes.get("vip").is_none(), "{passes}");
+    assert_eq!(dir.read_bytes("shop/shop.passes.yml"), fragment_before);
+    assert!(
+        result
+            .out
+            .contains("  passes.vip comes from shop/shop.passes.yml; import left it as it is\n"),
+        "{}",
+        result.out
+    );
+    // What the report counts is what went into rollout.yml: the new pass's four values.
+    assert!(
+        result.out.contains("Wrote rollout.yml (")
+            && !result.out.contains("passes.fresh comes from"),
+        "{}",
+        result.out
+    );
+    // And the project it wrote resolves, and plans with nothing to change but the price the
+    // fragment leaves out, which nothing manages.
+    let plan = plan_text(&dir, "production", &router());
+    assert!(plan.contains(NOTHING), "{plan}");
+}
+
+#[test]
+fn import_leaves_a_label_and_the_experience_that_come_from_files_as_they_are() {
+    let dir = with_production();
+    let mut project = project_of(&dir);
+    let gold = project.sections["passes"]["gold"].clone();
+    project.sections.insert(
+        "passes".to_owned(),
+        json!({"vip": {"$include": "vip.pass.yml"}, "gold": gold}),
+    );
+    project.sections.insert(
+        "experience".to_owned(),
+        json!({"$include": "game.experience.yml"}),
+    );
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    dir.write_file("vip.pass.yml", "name: VIP\n");
+    dir.write_file("game.experience.yml", "visibility: private\n");
+    let yml_before = dir.yml().unwrap();
+    let result = dir.import(&["--env", "production"], &production_router());
+    ok(&result);
+    assert_eq!(dir.yml().unwrap(), yml_before);
+    assert_eq!(dir.read_bytes("vip.pass.yml"), b"name: VIP\n");
+    assert_eq!(
+        dir.read_bytes("game.experience.yml"),
+        b"visibility: private\n"
+    );
+    // Said once for each, in the order of their addresses.
+    assert!(
+        result.out.contains(
+            "Notes: 2\n  experience comes from game.experience.yml; import left it as it is\n  passes.vip comes from vip.pass.yml; import left it as it is\n"
+        ),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn import_says_nothing_of_a_fragment_that_holds_everything_roblox_has() {
+    // A fragment with every property import reads is left as it is with nothing said: import had
+    // nothing to add to it.
+    let dir = with_the_pass_in_a_fragment(&[]);
+    let result = dir.import(&["--env", "production"], &production_router());
+    ok(&result);
+    assert!(!result.out.contains("comes from"), "{}", result.out);
+    assert!(!result.out.contains("Notes"), "{}", result.out);
+}
+
+#[test]
+fn a_second_environments_differences_go_into_rollout_ymls_overrides_for_a_resource_of_a_fragment() {
+    let dir = with_the_pass_in_a_fragment(&[]);
+    let fragment_before = dir.read_bytes("shop/shop.passes.yml");
+    let staging = || {
+        scenario_with(
+            "200",
+            "PUBLIC",
+            &[
+                pass(655, "VIP", 599, Some(123)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+    let result = dir.import(&["--env", "staging", "--universe", "200"], &staging());
+    ok(&result);
+    // The include is as written and the fragment is untouched; the difference is an override of the
+    // address, in rollout.yml, as it is for a resource written there.
+    assert_eq!(dir.read_bytes("shop/shop.passes.yml"), fragment_before);
+    let project = project_of(&dir);
+    assert_eq!(
+        project.sections["passes"]["$include"],
+        json!("shop/shop.passes.yml")
+    );
+    let overrides = overrides_of(&dir, "staging");
+    assert_eq!(overrides["passes"]["vip"], json!({"price": 599}));
+    assert_eq!(overrides["experience"], json!({"visibility": "public"}));
+    assert!(
+        project
+            .environment("production")
+            .unwrap()
+            .overrides
+            .is_none()
+    );
+    // The icon is the file production already names, from the fragment's folder: no second copy.
+    assert!(!dir.path("assets/staging").exists(), "{}", result.out);
+    assert!(
+        result.out.contains("identical to the file already"),
+        "{}",
+        result.out
+    );
+    // And no note of a fragment left as it is: its differences were written, as overrides.
+    assert!(!result.out.contains("comes from"), "{}", result.out);
+    // Staging's plan reads the fragment and the override, and finds nothing to change; so does
+    // production's, as before.
+    let plan = plan_text(&dir, "staging", &staging());
+    assert!(plan.contains(NOTHING), "{plan}");
+    let plan = plan_text(&dir, "production", &production_router());
+    assert!(plan.contains(NOTHING), "{plan}");
+}
+
+#[test]
+fn a_project_with_no_include_is_imported_as_before_whatever_files_lie_around_it() {
+    // Files named like fragments are nothing to a project that includes none, even when they could
+    // not be read as one: nothing is looked for, and nothing is said.
+    let text =
+        format!("{BASE}experience:\n  visibility: public\npasses:\n  vip:\n    price: 599\n");
+    let plain = Dir::with_yml(&text);
+    let expected = plain.import(&["--env", "production"], &scenario("100", "VIP"));
+    ok(&expected);
+    let crowded = Dir::with_yml(&text);
+    crowded.write_file("shop.passes.yml", "vip: [not even yaml\n");
+    crowded.write_file("badges/a/first.badge.yml", "- a list\n");
+    let result = crowded.import(&["--env", "production"], &scenario("100", "VIP"));
+    ok(&result);
+    assert_eq!(result.out, expected.out);
+    assert_eq!(crowded.yml(), plain.yml());
+    assert!(!result.out.contains("comes from"), "{}", result.out);
+    assert!(!result.out.contains("Notes"), "{}", result.out);
+}
+
+#[test]
+fn an_include_that_does_not_resolve_stops_an_import_before_it_reads_roblox() {
+    let dir = Dir::local();
+    let mut project = project_of(&dir);
+    project.sections.insert(
+        "passes".to_owned(),
+        json!({"$include": "shops/${SHOP}/*.passes.yml"}),
+    );
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    let before = dir.yml().unwrap();
+    let router = scenario("100", "VIP");
+    let result = dir.import(&["--env", "production"], &router);
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .err
+            .contains("the environment variable `SHOP` is not set"),
+        "{}",
+        result.err
+    );
+    assert!(router.requests().is_empty());
+    assert_eq!(dir.yml().unwrap(), before);
+    assert!(dir.state("production").is_none());
 }
 
 // ---------------------------------------------------------- saves that are sent again (round 15)

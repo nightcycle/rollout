@@ -8,6 +8,12 @@ use rollout_resources::{Definition, PropertyKind};
 use serde_json::{Map, Number as JsonNumber, Value};
 use serde_yaml_ng::{Mapping as YamlMapping, Number as YamlNumber, Value as YamlValue};
 
+mod include;
+
+pub use include::{DiskFiles, EntryKind, INCLUDE_KEY, Origins, ProjectFiles, ResolvedProject};
+
+#[cfg(test)]
+mod include_tests;
 #[cfg(test)]
 mod tests;
 
@@ -116,6 +122,12 @@ impl Project {
                         Some("datastore") => StateBackend::DataStore,
                         _ => return Err(invalid("state", "expected `local` or `datastore`")),
                     });
+                }
+                INCLUDE_KEY => {
+                    return Err(invalid(
+                        INCLUDE_KEY,
+                        "`$include` is not allowed at the top of the file; it goes under a section, or under a label in a section",
+                    ));
                 }
                 _ => {
                     let YamlValue::Mapping(mapping) = value else {
@@ -623,6 +635,12 @@ fn parse_environment(name: String, value: YamlValue) -> Result<Environment, Proj
             "overrides" => {
                 overrides = Some(parse_overrides(field_val, &field_loc)?);
             }
+            INCLUDE_KEY => {
+                return Err(invalid(
+                    &field_loc,
+                    "`$include` is not allowed under `environments`; an environment is written in rollout.yml",
+                ));
+            }
             _ => {
                 return Err(invalid(
                     &field_loc,
@@ -725,6 +743,14 @@ fn parse_overrides(value: YamlValue, location: &str) -> Result<Map<String, Value
         ));
     };
     let overrides = yaml_mapping_to_json_map(mapping, location)?;
+    // An override changes a value of the project by its address, whichever file the resource came
+    // from, so there is nothing in it for a fragment to be.
+    if let Some(found) = include::find_include_in(&overrides) {
+        return Err(invalid(
+            &join_location(location, &found),
+            "`$include` is not allowed in overrides; an override changes a value by its address, whichever file the resource came from",
+        ));
+    }
     check_labels(&overrides, location)?;
     Ok(overrides)
 }

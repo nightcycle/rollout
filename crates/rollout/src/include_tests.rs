@@ -1,0 +1,904 @@
+//! Project fragments (`$include`) through the binary's entry point: what each command does with a
+//! project that is split over files, and what it prints. The rules of finding, typing and joining
+//! the files are tested in `rollout-engine` (`project/include_tests.rs`), without a folder; these
+//! use folders, since reading them is what is in question. `import` is in `import_tests.rs`, which
+//! has the harness for it.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use std::path::{Path, PathBuf};
+
+use rollout_http::HttpRequest;
+use rollout_http::testing::{FakeClock, FakeTransport};
+use rollout_state::{FileStore, State, StateStore};
+use serde_json::{Value, json};
+
+use super::run_with_patches;
+
+const KEY: &str = "sk-test-key-123456";
+const COOKIE: &str = "_|WARNING:-DO-NOT-SHARE|_cookievalue987";
+
+const BASE: &str = "\
+environments:
+  production:
+    universe: 100
+    branches: [no-such-branch-xyz]
+  staging:
+    universe: 200
+    branches: [no-such-branch-abc]
+state: local
+";
+
+struct Outcome {
+    code: i32,
+    out: String,
+    err: String,
+    transport: FakeTransport,
+}
+
+impl Outcome {
+    fn requests(&self) -> Vec<HttpRequest> {
+        self.transport.requests()
+    }
+
+    fn urls(&self) -> Vec<String> {
+        self.requests().into_iter().map(|r| r.url).collect()
+    }
+}
+
+/// A fresh project folder under the target directory, removed on drop.
+struct Project(PathBuf);
+
+fn base() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/w-cli/test-scratch")
+}
+
+impl Project {
+    fn new() -> Self {
+        static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let stamp = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let path = base().join(format!(
+            "include-{}-{stamp}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+        ));
+        std::fs::create_dir_all(&path).unwrap();
+        Self(path)
+    }
+
+    /// A folder whose `rollout.yml` is the base, with `sections` after it.
+    fn with(sections: &str) -> Self {
+        let project = Self::new();
+        project.write("rollout.yml", &format!("{BASE}{sections}"));
+        project
+    }
+
+    fn write(&self, name: &str, text: &str) {
+        let path = self.0.join(name);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    }
+
+    fn read(&self, name: &str) -> String {
+        std::fs::read_to_string(self.0.join(name)).unwrap()
+    }
+
+    fn write_state(&self, environment: &str, bindings: &[(&str, &str)]) {
+        let mut state = State::new();
+        for (label, id) in bindings {
+            state.bind(label, id);
+        }
+        let store = FileStore::new(self.0.join(".rollout").join("state").join(environment));
+        runtime().block_on(store.write(&state, None)).unwrap();
+    }
+
+    /// Runs `rollout <args> --project <this folder>` with credentials and these variables.
+    fn run(&self, args: &[&str], transport: FakeTransport, variables: &[(&str, &str)]) -> Outcome {
+        let lookup = |name: &str| -> Option<String> {
+            match name {
+                "ROLLOUT_API_KEY" => Some(KEY.to_owned()),
+                "ROBLOSECURITY" => Some(COOKIE.to_owned()),
+                other => variables
+                    .iter()
+                    .find(|(known, _)| *known == other)
+                    .map(|(_, value)| (*value).to_owned()),
+            }
+        };
+        let mut argv = vec!["rollout"];
+        argv.extend_from_slice(args);
+        argv.extend_from_slice(&["--project", self.0.to_str().unwrap()]);
+        let mut out = Vec::new();
+        let mut err = Vec::new();
+        let clock = FakeClock::new();
+        clock.set_wall(1_800_000_000);
+        let code = runtime().block_on(run_with_patches(
+            argv.into_iter().map(str::to_owned),
+            &lookup,
+            transport.clone(),
+            clock,
+            &mut out,
+            &mut err,
+            None,
+        ));
+        let outcome = Outcome {
+            code,
+            out: String::from_utf8_lossy(&out).into_owned(),
+            err: String::from_utf8_lossy(&err).into_owned(),
+            transport,
+        };
+        for secret in [KEY, COOKIE] {
+            assert!(!outcome.out.contains(secret), "credential on stdout");
+            assert!(!outcome.err.contains(secret), "credential on stderr");
+        }
+        outcome
+    }
+
+    fn plan(&self, args: &[&str], transport: FakeTransport) -> Outcome {
+        let mut argv = vec!["plan"];
+        argv.extend_from_slice(args);
+        self.run(&argv, transport, &[])
+    }
+}
+
+impl Drop for Project {
+    fn drop(&mut self) {
+        if self.0.starts_with(base()) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+}
+
+fn runtime() -> tokio::runtime::Runtime {
+    tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .unwrap()
+}
+
+fn cloud_body() -> Value {
+    json!({
+        "path": "universes/100",
+        "displayName": "My Game",
+        "visibility": "PRIVATE",
+        "desktopEnabled": true,
+        "mobileEnabled": true,
+        "tabletEnabled": false,
+        "consoleEnabled": false,
+        "vrEnabled": false,
+        "voiceChatEnabled": false
+    })
+}
+
+fn pass_body(price: i64) -> Value {
+    json!({
+        "gamePassId": 555,
+        "name": "VIP",
+        "isForSale": true,
+        "priceInformation": {"defaultPriceInRobux": price},
+        "iconAssetId": 123
+    })
+}
+
+fn one_pass_transport(price: i64) -> FakeTransport {
+    let transport = FakeTransport::new();
+    transport.push_json(200, pass_body(price));
+    transport
+}
+
+// ---------------------------------------------------------------- plan
+
+#[test]
+fn a_pass_from_a_fragment_is_planned_exactly_as_if_it_were_written_in_rollout_yml() {
+    let split = Project::with("passes:\n  vip:\n    $include: shop/vip.pass.yml\n");
+    split.write("shop/vip.pass.yml", "price: 599\n");
+    split.write_state("production", &[("passes.vip", "555")]);
+    let inline = Project::with("passes:\n  vip:\n    price: 599\n");
+    inline.write_state("production", &[("passes.vip", "555")]);
+
+    let from_fragment = split.plan(&["--env", "production"], one_pass_transport(499));
+    let from_rollout_yml = inline.plan(&["--env", "production"], one_pass_transport(499));
+    assert_eq!(from_fragment.code, 0, "{}", from_fragment.err);
+    assert_eq!(
+        from_fragment.out,
+        "rollout plan: production (universe 100)\n\n~ passes.vip\n    price: 499 \u{2192} 599\n\nPlan: 1 to update.\n"
+    );
+    assert_eq!(from_fragment.out, from_rollout_yml.out);
+    assert_eq!(from_fragment.urls(), from_rollout_yml.urls());
+    // Standard error is the same too, but for the line that says where the state is kept, which
+    // names each project's own folder.
+    let without_state_line = |err: &str| -> Vec<String> {
+        err.lines()
+            .filter(|line| !line.starts_with("state: local"))
+            .map(str::to_owned)
+            .collect()
+    };
+    assert_eq!(
+        without_state_line(&from_fragment.err),
+        without_state_line(&from_rollout_yml.err)
+    );
+}
+
+/// The line of standard error that is the command's error: what follows `error: `. Standard error
+/// begins with the line that says where state is kept.
+fn error_line(err: &str) -> &str {
+    err.lines()
+        .find_map(|line| line.strip_prefix("error: "))
+        .unwrap_or_else(|| panic!("no error line in {err:?}"))
+}
+
+#[test]
+fn every_position_and_form_of_include_reaches_the_plan() {
+    let project = Project::with(
+        "\
+experience:
+  $include: game.experience.yml
+places:
+  start:
+    $include: maps/forest/map.place.yml
+passes:
+  $include:
+    - shop.passes.yml
+    - { path: 'seasonal/*/*.pass.yml', optional: true }
+badges:
+  $include: badges/*/*.badge.yml
+",
+    );
+    project.write("game.experience.yml", "visibility: private\n");
+    project.write("maps/forest/map.place.yml", "name: Forest\n");
+    project.write("shop.passes.yml", "vip:\n  name: VIP\n  price: 499\n");
+    project.write("badges/a/first.badge.yml", "name: First\n");
+    project.write("badges/b/second.badge.yml", "name: Second\n");
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = project.plan(&["--env", "production", "--json"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let plan: Value = serde_json::from_str(&result.out).unwrap();
+    let addresses: Vec<&str> = plan["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|resource| resource["address"].as_str().unwrap())
+        .collect();
+    // The kinds in their order, and in a section the labels in the order of the files' paths.
+    for address in [
+        "places.start",
+        "passes.vip",
+        "badges.first",
+        "badges.second",
+    ] {
+        assert!(addresses.contains(&address), "{address}: {addresses:?}");
+    }
+    let first = addresses.iter().position(|a| *a == "badges.first").unwrap();
+    let second = addresses
+        .iter()
+        .position(|a| *a == "badges.second")
+        .unwrap();
+    assert!(first < second, "{addresses:?}");
+    // The optional pattern found nothing, and the plan says so.
+    assert_eq!(
+        plan["notes"],
+        json!(["seasonal/*/*.pass.yml (optional) matched no files"])
+    );
+}
+
+#[test]
+fn a_project_with_no_include_prints_what_it_always_did_and_reads_no_fragment_looking_file() {
+    let project = Project::with("experience:\n  visibility: private\n");
+    // Files named like fragments are nothing to a project that includes none.
+    project.write("badges/a/first.badge.yml", "this: [is not\n");
+    project.write("shop.passes.yml", "vip: 5\n");
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\nPlan: no changes.\n"
+    );
+    assert_eq!(result.requests().len(), 1);
+    // And its JSON has no key that a project with no include did not have.
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let result = project.plan(&["--env", "production", "--json"], transport);
+    let plan: Value = serde_json::from_str(&result.out).unwrap();
+    let mut keys: Vec<&str> = plan
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        [
+            "environment",
+            "orders",
+            "resources",
+            "summary",
+            "universe",
+            "unsettledCreates",
+            "warnings"
+        ]
+    );
+}
+
+#[test]
+fn an_optional_include_that_finds_nothing_is_a_note_in_every_plan_and_in_apply() {
+    let project =
+        Project::with("badges:\n  $include:\n    path: badges/*/*.badge.yml\n    optional: true\n");
+    let note = "note: badges/*/*.badge.yml (optional) matched no files\n";
+    let expected =
+        format!("rollout plan: production (universe 100)\n\n{note}\nPlan: no changes.\n");
+    for _ in 0..2 {
+        let result = project.plan(&["--env", "production"], FakeTransport::new());
+        assert_eq!(result.code, 0, "{}", result.err);
+        assert_eq!(result.out, expected);
+        assert!(result.requests().is_empty());
+    }
+    // Apply prints the plan it would apply, and so says it too; with nothing to do it exits 0.
+    let result = project.run(
+        &["apply", "--env", "production", "--yes"],
+        FakeTransport::new(),
+        &[],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.out.contains(note), "{}", result.out);
+    assert!(result.requests().is_empty());
+    // In JSON it is in `notes`, in the plan and in apply's copy of it.
+    let result = project.plan(&["--env", "production", "--json"], FakeTransport::new());
+    let plan: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(
+        plan["notes"],
+        json!(["badges/*/*.badge.yml (optional) matched no files"])
+    );
+    let result = project.run(
+        &["apply", "--env", "production", "--yes", "--json"],
+        FakeTransport::new(),
+        &[],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    let applied: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(
+        applied["plan"]["notes"],
+        json!(["badges/*/*.badge.yml (optional) matched no files"])
+    );
+}
+
+#[test]
+fn a_root_and_two_fragments_print_the_note_and_the_change_in_one_plan() {
+    // The shape of the live check on the sandbox: a pass whose resource is a fragment under its
+    // label, and a glob of badges under a section that may find nothing.
+    let project = Project::with(
+        "passes:\n  vip:\n    $include: passes/vip.pass.yml\nbadges:\n  $include: { path: 'badges/*/*.badge.yml', optional: true }\n",
+    );
+    project.write("passes/vip.pass.yml", "price: 599\n");
+    project.write_state("production", &[("passes.vip", "555")]);
+    let result = project.plan(&["--env", "production"], one_pass_transport(499));
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\nnote: badges/*/*.badge.yml (optional) matched no files\n\n~ passes.vip\n    price: 499 \u{2192} 599\n\nPlan: 1 to update.\n"
+    );
+    // With a badge file there, the note is gone: the include found something.
+    project.write("badges/a/first.badge.yml", "name: First\n");
+    let result = project.plan(&["--env", "production"], one_pass_transport(499));
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(!result.out.contains("note:"), "{}", result.out);
+    assert!(result.out.contains("badges.first"), "{}", result.out);
+    assert!(result.out.contains("~ passes.vip"), "{}", result.out);
+}
+
+#[test]
+fn an_optional_include_that_finds_files_prints_no_note() {
+    let project =
+        Project::with("badges:\n  $include: { path: 'badges/*/*.badge.yml', optional: true }\n");
+    project.write("badges/a/first.badge.yml", "name: First\n");
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(!result.out.contains("note:"), "{}", result.out);
+    assert!(
+        result.out.contains("+ badges.first (create)"),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn a_missing_fragment_a_glob_that_finds_nothing_and_a_missing_variable_stop_the_plan_before_any_request()
+ {
+    let missing = Project::with("passes:\n  vip:\n    $include: shop/vip.pass.yml\n");
+    let result = missing.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(result.out.is_empty(), "{}", result.out);
+    assert!(result.requests().is_empty());
+    // It names rollout.yml, the include and the file.
+    assert!(
+        result.err.starts_with("error: ") && result.err.contains("rollout.yml: invalid project: "),
+        "{}",
+        result.err
+    );
+    assert!(
+        result
+            .err
+            .contains("passes.vip.$include: shop/vip.pass.yml: no such file"),
+        "{}",
+        result.err
+    );
+
+    let glob = Project::with("badges:\n  $include: badges/*/*.badge.yml\n");
+    let result = glob.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains(
+            "badges.$include: badges/*/*.badge.yml matched no files; if that is all right, write it as { path: ..., optional: true }"
+        ),
+        "{}",
+        result.err
+    );
+    assert!(result.requests().is_empty());
+
+    let unset = Project::with("places:\n  start:\n    $include: maps/${MAP}/map.place.yml\n");
+    unset.write("maps/forest/map.place.yml", "name: Forest\n");
+    let result = unset.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains(
+            "places.start.$include: maps/${MAP}/map.place.yml: the environment variable `MAP` is not set, or is empty"
+        ),
+        "{}",
+        result.err
+    );
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn a_variable_from_the_environment_picks_the_file_and_a_default_is_used_when_it_is_not_set() {
+    let project =
+        Project::with("experience:\n  $include: maps/${MAP:-forest}/game.experience.yml\n");
+    project.write("maps/forest/game.experience.yml", "visibility: private\n");
+    project.write("maps/desert/game.experience.yml", "visibility: public\n");
+    let plan = |variables: &[(&str, &str)]| {
+        let transport = FakeTransport::new();
+        transport.push_json(200, cloud_body());
+        project.run(&["plan", "--env", "production"], transport, variables)
+    };
+    // The default: forest, which is what Roblox has.
+    let result = plan(&[]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.ends_with("Plan: no changes.\n"),
+        "{}",
+        result.out
+    );
+    // The environment: desert, which changes the visibility.
+    let result = plan(&[("MAP", "desert")]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains("visibility: private \u{2192} public"),
+        "{}",
+        result.out
+    );
+    // The project's own text is as written: nothing in the folder changed.
+    assert!(
+        project
+            .read("rollout.yml")
+            .contains("maps/${MAP:-forest}/game.experience.yml")
+    );
+}
+
+#[test]
+fn a_file_property_in_a_fragment_is_found_from_the_fragments_folder_and_planned_from_the_project() {
+    let project = Project::with("passes:\n  vip:\n    $include: passes/vip.pass.yml\n");
+    project.write(
+        "passes/vip.pass.yml",
+        "name: VIP\nprice: 499\nicon: vip.png\n",
+    );
+    project.write("passes/vip.png", "not really a png");
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\n+ passes.vip (create)\n    name: VIP\n    price: 499\n    icon: passes/vip.png  (not uploaded by rollout yet)\n\nPlan: 1 to create.\n"
+    );
+    // A file that is not where the fragment says, but where the project folder would look, is
+    // not found: the path is the fragment's own.
+    let elsewhere = Project::with("passes:\n  vip:\n    $include: passes/vip.pass.yml\n");
+    elsewhere.write(
+        "passes/vip.pass.yml",
+        "name: VIP\nprice: 499\nicon: vip.png\n",
+    );
+    elsewhere.write("vip.png", "in the project folder");
+    let result = elsewhere.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(result.err.contains("passes"), "{}", result.err);
+    assert!(result.err.contains("vip.png"), "{}", result.err);
+}
+
+#[test]
+fn a_path_in_rollout_yml_stays_relative_to_the_project_folder() {
+    let project = Project::with(
+        "passes:\n  inline:\n    name: Inline\n    price: 1\n    icon: art/inline.png\n  vip:\n    $include: passes/vip.pass.yml\n",
+    );
+    project.write(
+        "passes/vip.pass.yml",
+        "name: VIP\nprice: 499\nicon: vip.png\n",
+    );
+    project.write("passes/vip.png", "a");
+    project.write("art/inline.png", "b");
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains("icon: art/inline.png"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains("icon: passes/vip.png"),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn overrides_apply_to_a_resource_from_a_fragment_by_its_address() {
+    let text = "\
+environments:
+  production:
+    universe: 100
+    overrides:
+      experience:
+        visibility: private
+  staging:
+    universe: 200
+state: local
+experience:
+  $include: game.experience.yml
+";
+    let project = Project::new();
+    project.write("rollout.yml", text);
+    project.write("game.experience.yml", "visibility: public\n");
+    // Production's override puts it back to what Roblox has: nothing to change.
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let production = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(production.code, 0, "{}", production.err);
+    assert!(
+        production.out.ends_with("Plan: no changes.\n"),
+        "{}",
+        production.out
+    );
+    // Staging has none, so the fragment's own value is planned.
+    let transport = FakeTransport::new();
+    transport.push_json(200, cloud_body());
+    let staging = project.plan(&["--env", "staging", "--detailed-exitcode"], transport);
+    assert_eq!(staging.code, 2, "{}", staging.err);
+    assert!(
+        staging.out.contains("visibility: private \u{2192} public"),
+        "{}",
+        staging.out
+    );
+}
+
+// --------------------------------------------------- errors that name the fragment
+
+#[test]
+fn an_unknown_property_in_a_fragment_names_the_address_and_the_fragment() {
+    let project = Project::with("passes:\n  $include: shop.passes.yml\n");
+    project.write("shop.passes.yml", "vip:\n  pric: 5\n");
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert_eq!(
+        error_line(&result.err),
+        "passes.vip.pric (from shop.passes.yml): unknown property; did you mean `price`?"
+    );
+    assert!(result.out.is_empty());
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn a_value_of_the_wrong_type_in_a_fragment_names_the_fragment_in_its_folder() {
+    let project = Project::with("passes:\n  vip:\n    $include: shop/vip.pass.yml\n");
+    project.write("shop/vip.pass.yml", "price: abc\n");
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        error_line(&result.err).starts_with("passes.vip.price (from shop/vip.pass.yml): "),
+        "{}",
+        result.err
+    );
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn a_read_only_property_set_in_a_fragment_names_the_fragment() {
+    let project = Project::with("experience:\n  $include: game.experience.yml\n");
+    project.write("game.experience.yml", "name: Renamed\n");
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        error_line(&result.err).starts_with(
+            "experience.name (from game.experience.yml): rollout cannot write this property: it is read-only"
+        ),
+        "{}",
+        result.err
+    );
+}
+
+#[test]
+fn apply_names_the_fragment_too() {
+    let project = Project::with("passes:\n  $include: shop.passes.yml\n");
+    project.write("shop.passes.yml", "vip:\n  pric: 5\n");
+    let result = project.run(
+        &["apply", "--env", "production", "--yes"],
+        FakeTransport::new(),
+        &[],
+    );
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains(
+            "error: passes.vip.pric (from shop.passes.yml): unknown property; did you mean `price`?"
+        ),
+        "{}",
+        result.err
+    );
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn an_error_about_a_value_written_in_rollout_yml_names_no_fragment() {
+    // A neighbour of a resource from a fragment, written in rollout.yml itself.
+    let project =
+        Project::with("passes:\n  vip:\n    $include: vip.pass.yml\n  gold:\n    pric: 1\n");
+    project.write("vip.pass.yml", "price: 1\n");
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        error_line(&result.err).starts_with("passes.gold.pric: unknown property"),
+        "{}",
+        result.err
+    );
+    assert!(!result.err.contains("(from"), "{}", result.err);
+}
+
+#[test]
+fn an_error_about_a_value_an_override_set_names_no_fragment() {
+    let text = "\
+environments:
+  production:
+    universe: 100
+    overrides:
+      passes:
+        vip:
+          pric: 1
+state: local
+passes:
+  vip:
+    $include: vip.pass.yml
+";
+    let project = Project::new();
+    project.write("rollout.yml", text);
+    project.write("vip.pass.yml", "price: 1\n");
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        error_line(&result.err).starts_with("passes.vip.pric: unknown property"),
+        "{}",
+        result.err
+    );
+    assert!(!result.err.contains("(from"), "{}", result.err);
+}
+
+#[test]
+fn a_fragment_that_is_not_yaml_a_label_in_two_files_and_a_wrong_type_say_where() {
+    let broken = Project::with("passes:\n  $include: shop.passes.yml\n");
+    broken.write("shop.passes.yml", "vip: [1, 2\n");
+    let result = broken.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .err
+            .contains("passes.$include: shop.passes.yml: invalid YAML"),
+        "{}",
+        result.err
+    );
+
+    let twice = Project::with("passes:\n  vip:\n    price: 1\n  $include: shop.passes.yml\n");
+    twice.write("shop.passes.yml", "vip:\n  price: 2\n");
+    let result = twice.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains(
+            "passes.vip: this label is defined in rollout.yml and in shop.passes.yml; a label is defined in one file"
+        ),
+        "{}",
+        result.err
+    );
+
+    let wrong = Project::with("passes:\n  $include: map.place.yml\n");
+    wrong.write("map.place.yml", "name: Forest\n");
+    let result = wrong.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .err
+            .contains("map.place.yml: it is a `place` fragment, and `passes` takes"),
+        "{}",
+        result.err
+    );
+}
+
+#[test]
+fn an_include_where_it_is_not_allowed_is_an_error_from_the_file_the_command_reads() {
+    for (text, wanted) in [
+        (
+            format!("{BASE}$include: more.yml\n"),
+            "$include: `$include` is not allowed at the top of the file",
+        ),
+        (
+            "environments:\n  production:\n    universe: 100\n    overrides:\n      passes:\n        $include: a.passes.yml\nstate: local\n"
+                .to_owned(),
+            "environments.production.overrides.passes.$include: `$include` is not allowed in overrides",
+        ),
+        (
+            format!("{BASE}passes:\n  vip:\n    socialLinks:\n      $include: x.yml\n"),
+            "passes.vip.socialLinks.$include: `$include` is not allowed here",
+        ),
+    ] {
+        let project = Project::new();
+        project.write("rollout.yml", &text);
+        let result = project.plan(&["--env", "production"], FakeTransport::new());
+        assert_eq!(result.code, 1, "{text}");
+        assert!(result.err.contains("rollout.yml: invalid project: "), "{}", result.err);
+        assert!(result.err.contains(wanted), "{}", result.err);
+        assert!(result.requests().is_empty());
+    }
+}
+
+// ------------------------------------------------------- every other command
+
+#[test]
+fn doctor_reads_the_project_with_its_fragments_in_and_says_what_an_inline_project_says() {
+    let split = Project::with("experience:\n  $include: game.experience.yml\n");
+    split.write(
+        "game.experience.yml",
+        "visibility: private\ngenre: adventure\n",
+    );
+    let inline = Project::with("experience:\n  visibility: private\n  genre: adventure\n");
+    let args = ["doctor", "--env", "production", "--offline", "--json"];
+    let from_fragment = split.run(&args, FakeTransport::new(), &[]);
+    let from_rollout_yml = inline.run(&args, FakeTransport::new(), &[]);
+    assert_eq!(
+        from_fragment.code, from_rollout_yml.code,
+        "{}",
+        from_fragment.err
+    );
+    assert_eq!(from_fragment.out, from_rollout_yml.out);
+    // Genre is a cookie-only write, and it is in the fragment: doctor sees it.
+    let report: Value = serde_json::from_str(&from_fragment.out).unwrap();
+    assert!(
+        !report["cookieWrites"].as_array().unwrap().is_empty(),
+        "{report}"
+    );
+    // A project that does not resolve is an error from doctor too.
+    let unset = Project::with("experience:\n  $include: ${WHERE}/game.experience.yml\n");
+    let result = unset.run(&args, FakeTransport::new(), &[]);
+    assert_eq!(result.code, 1);
+    assert!(result.err.contains("`WHERE`"), "{}", result.err);
+    let result = unset.run(&args, FakeTransport::new(), &[("WHERE", "elsewhere")]);
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .err
+            .contains("(as elsewhere/game.experience.yml): no such file"),
+        "{}",
+        result.err
+    );
+}
+
+#[test]
+fn check_with_a_project_reads_the_items_a_fragment_names() {
+    // A config repository is named by the project: the label is its name.
+    let split = Project::with("configs:\n  $include: configs/*.config.yml\n");
+    split.write(
+        "configs/InExperienceConfig.config.yml",
+        "entries: { enabled: true }\n",
+    );
+    let inline = Project::with("configs:\n  InExperienceConfig:\n    entries: { enabled: true }\n");
+    let args = ["check", "--env", "production", "--kind", "config", "--json"];
+    let from_fragment = split.run(&args, FakeTransport::new(), &[]);
+    let from_rollout_yml = inline.run(&args, FakeTransport::new(), &[]);
+    assert_eq!(
+        from_fragment.code, from_rollout_yml.code,
+        "{}",
+        from_fragment.err
+    );
+    let urls = from_fragment.urls();
+    assert!(
+        urls.iter().any(|url| url.contains("InExperienceConfig")),
+        "{urls:?}"
+    );
+    assert_eq!(urls, from_rollout_yml.urls());
+    // An unresolved project is an error, not a check of less.
+    let missing = Project::with("configs:\n  $include: configs/*.config.yml\n");
+    let result = missing.run(&args, FakeTransport::new(), &[]);
+    assert_eq!(result.code, 1);
+    assert!(result.err.contains("configs.$include"), "{}", result.err);
+    assert!(result.err.contains("matched no files"), "{}", result.err);
+    assert!(result.requests().is_empty());
+    // Without --project nothing of the sections is read, and nothing is resolved.
+}
+
+#[test]
+fn outputs_and_state_read_the_project_resolved_too() {
+    let project = Project::with("passes:\n  $include: ${WHERE}/shop.passes.yml\n");
+    project.write("here/shop.passes.yml", "vip:\n  price: 1\n");
+    project.write_state("production", &[("passes.vip", "555")]);
+    for args in [
+        &["outputs", "--env", "production"][..],
+        &["state", "show", "--env", "production"],
+        &["state", "history", "--env", "production"],
+    ] {
+        // Not resolved: the variable is not set.
+        let result = project.run(args, FakeTransport::new(), &[]);
+        assert_eq!(result.code, 1, "{args:?}: {}", result.out);
+        assert!(result.err.contains("`WHERE`"), "{args:?}: {}", result.err);
+        // Not resolved: the file is not there.
+        let result = project.run(args, FakeTransport::new(), &[("WHERE", "there")]);
+        assert_eq!(result.code, 1, "{args:?}: {}", result.out);
+        assert!(
+            result
+                .err
+                .contains("(as there/shop.passes.yml): no such file"),
+            "{args:?}: {}",
+            result.err
+        );
+        assert!(result.requests().is_empty());
+    }
+    // Resolved: they work as for any project.
+    let result = project.run(
+        &["outputs", "--env", "production"],
+        FakeTransport::new(),
+        &[("WHERE", "here")],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.out).unwrap(),
+        json!({"passes": {"vip": "555"}})
+    );
+    let result = project.run(
+        &["state", "show", "--env", "production"],
+        FakeTransport::new(),
+        &[("WHERE", "here")],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(result.out.contains("passes.vip"), "{}", result.out);
+}
+
+#[test]
+fn a_project_with_no_include_has_outputs_and_state_read_no_definition() {
+    // The overlays of a project are loaded for a state command only to resolve fragments. With none,
+    // a patch file that cannot be read is not noticed by `outputs`, as it never was.
+    let project = Project::with("passes:\n  vip:\n    price: 1\n");
+    project.write("patches/broken.yml", "this: [is not\n");
+    project.write_state("production", &[("passes.vip", "555")]);
+    let result = project.run(
+        &["outputs", "--env", "production"],
+        FakeTransport::new(),
+        &[],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    // With an include, the definitions are needed, and the broken patch is an error as it is for
+    // `plan`.
+    let split = Project::with("passes:\n  $include: shop.passes.yml\n");
+    split.write("shop.passes.yml", "vip:\n  price: 1\n");
+    split.write("patches/broken.yml", "this: [is not\n");
+    let result = split.run(
+        &["outputs", "--env", "production"],
+        FakeTransport::new(),
+        &[],
+    );
+    assert_eq!(result.code, 1, "{}", result.out);
+}

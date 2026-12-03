@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 01:08
+Last updated: 2026-12-03 02:02
 
 ## Progress
 
@@ -51,11 +51,10 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Project fragments for 0.2.0: `$include` of typed files (`<name>.<kind>.yml`, `<name>.<section>.yml`), `${NAME}` and `${NAME:-default}` in paths, globs with `optional`, paths in a fragment from its own folder, import writing `$include` back unchanged | Claude Sonnet | M9 | 01:08 |
 
 ## Next
 
-1. Project fragments, as the owner asked at 16:05: a project built from several files, Rojo-style, such as a place's settings in `forest.place.yml` next to its map, joined by `$include` paths that can name environment variables (`maps/${MAP}/...`). The owner agreed the design ("makes sense to me!"), with an `optional` include for a glob that may find nothing; it is 0.2.0, after round 19.
+1. Project fragments live, on the sandbox (plan and an import into a throwaway project with local state); then the seventeenth reading, of round 19 and the fragments together; then 0.2.0.
 2. The rest of `docs/14`'s order after matchmaking, each of which needs the definition format extended first: localization table entries, homepage-thumbnail uploads, asset history, config revisions, experiments. Live checks stay on the sandbox (decision 32).
 3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 
@@ -117,6 +116,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 02:02 | Claude (director) | Project fragments committed after the gate (3,512 tests), by a Claude Sonnet worker, as designed with the owner: `$include` under a label, a section or a singleton; `<name>.<kind>.yml` and `<name>.<section>.yml`; `${NAME}` and `${NAME:-default}` (an unset or empty variable is an error before any file is read); `*` and `?` within a segment; `optional` under a section, with a note in every plan; paths in a fragment from its own folder; a label in one file only; errors that name the fragment; import that writes only `rollout.yml`, with every `$include` as written. Its own decisions are Proposed rows in `docs/11`. | `optional` also covers a plain path under a section (a file only one environment has), not only a glob: the worker's choice, kept, to be told to the owner. `state` and `outputs` stop on a project that does not resolve, `state unlock --force` included. Not run live, not reviewed. |
 | 2026-12-03 01:07 | Claude (director) | Round 19 run live on the sandbox (`docs/09`, "Removals children first"): two signals, their configuration and the attribute they use removed in one apply, children first, with no warning; a signal Roblox lists with no label skipped at plan time with the bind that adopts it. `dev` holds `main`'s new pin (`dc24bb6`); the gate passed on the merge (3,399 tests). | Next is project fragments (0.2.0). Round 19 has not been read by a reviewer: read it with the fragments, before 0.2.0. |
 | 2026-12-03 01:00 | Claude (director) | Round 19 committed after the gate (3,399 tests), by a Claude Sonnet worker. Removals run after every create, update and replacement, in reverse order (children first), and the plan, `--json` and apply's report list them so. A create whose ID the project's values make (custom signals) is looked up at plan time: a skip, not a call, when another label holds the ID, when two labels make it, when Roblox lists it unmanaged (with the `state bind` that adopts it), or when the list cannot tell. A bound item of a list with a gap says it could not tell. A create's ID pieces are checked when definitions load. Pull request 6 (the pin moved to creator-docs `92a1139`) merged at 00:57 after its branch was updated and CI passed; issues 3 and 5 closed. A test of `live.yml`'s first line, broken by the director's `689eb23`, fixed by the worker. | Not run live, not read by a reviewer. A plan with an unbound custom-signal label now reads the kind's list, so a list that fails holds the create ("could not tell") where it used to be sent. |
 | 2026-12-02 23:54 | Claude (director) | **0.1.0 published** at 23:53, on the owner's word ("publish it"); GitHub's latest release is `v0.1.0`, with its six assets. `rokit add nightcycle/rollout` in a scratch project took the Windows archive, wrote `rollout = "nightcycle/rollout@0.1.0"` to its `rokit.toml`, and `rollout --version` through Rokit printed `rollout 0.1.0`. M9 to 85%: the release and the install through Rokit are done; the watcher's drafting job and a new user's run through the guide are not. | Rokit now trusts `nightcycle/rollout` on the owner's machine (the test passed `--force`). |

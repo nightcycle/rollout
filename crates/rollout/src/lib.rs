@@ -291,6 +291,7 @@ async fn run_command<T: Transport, C: Clock>(
         Some(Command::Doctor(args)) if !version => {
             return doctor::run(
                 args,
+                env,
                 Credentials::from_lookup(env),
                 transport,
                 clock,
@@ -302,6 +303,7 @@ async fn run_command<T: Transport, C: Clock>(
         Some(Command::Check(args)) if !version => {
             return check::run(
                 args,
+                env,
                 Credentials::from_lookup(env),
                 transport,
                 clock,
@@ -325,6 +327,7 @@ async fn run_command<T: Transport, C: Clock>(
         Some(Command::Import(args)) if !version => {
             return import::run(
                 args,
+                env,
                 Credentials::from_lookup(env),
                 transport,
                 clock,
@@ -390,6 +393,9 @@ async fn run_command<T: Transport, C: Clock>(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod include_tests;
 
 #[cfg(test)]
 mod plan_tests;

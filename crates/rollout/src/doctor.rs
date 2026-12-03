@@ -21,7 +21,7 @@ use rollout_resources::Definition;
 use rollout_state::DataStoreNames;
 use serde_json::{Value, json};
 
-use crate::context::{definitions, read_project};
+use crate::context::{definitions, read_project, resolve_fragments};
 use crate::patch::{OverlayStatus, overlay_statuses};
 
 #[derive(Debug, Args)]
@@ -45,6 +45,7 @@ pub struct DoctorArgs {
 
 pub(crate) async fn run<T: Transport, C: Clock>(
     args: DoctorArgs,
+    lookup: &dyn Fn(&str) -> Option<String>,
     credentials: Credentials,
     transport: T,
     clock: C,
@@ -54,7 +55,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
     if crate::bad_universe(args.universe.as_deref(), err) {
         return crate::EXIT_USAGE;
     }
-    match diagnose(&args, credentials, transport, clock).await {
+    match diagnose(&args, lookup, credentials, transport, clock).await {
         Ok(report) => {
             let printed = if args.json {
                 print_json(&report, out)
@@ -143,6 +144,7 @@ impl Report {
 
 async fn diagnose<T: Transport, C: Clock>(
     args: &DoctorArgs,
+    lookup: &dyn Fn(&str) -> Option<String>,
     credentials: Credentials,
     transport: T,
     clock: C,
@@ -168,10 +170,6 @@ async fn diagnose<T: Transport, C: Clock>(
         .universe
         .clone()
         .or_else(|| environment.map(|environment| environment.universe.clone()));
-    let sections = project.as_ref().map(|project| match environment {
-        Some(environment) => project.resolved_sections(environment),
-        None => project.sections.clone(),
-    });
     let policy = if project
         .as_ref()
         .is_some_and(|project| project.auth == AuthMode::KeyOnly)
@@ -186,6 +184,21 @@ async fn diagnose<T: Transport, C: Clock>(
         .map_err(|error| error.to_string())?;
     let definitions = definitions(&loaded.overlays)?;
     let overlays = overlay_statuses(&loaded)?;
+    // The sections are what the project says with its fragments in, as `plan` reads them: the
+    // properties it sets are what decide the scopes and the cookie it needs.
+    let resolved = match &project {
+        Some(project) => Some(resolve_fragments(
+            &args.project,
+            project,
+            &definitions,
+            lookup,
+        )?),
+        None => None,
+    };
+    let sections = resolved.as_ref().map(|resolved| match environment {
+        Some(environment) => resolved.project.resolved_sections(environment),
+        None => resolved.project.sections.clone(),
+    });
     // No project means no state to check: it is `Local`, which says nothing here.
     let state = project
         .as_ref()

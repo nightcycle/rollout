@@ -24,7 +24,7 @@ use sha2::{Digest, Sha256};
 
 use crate::apply::show_value;
 use crate::plan::identifying_source;
-use crate::project::{Environment, Project, get_path, leaves_for, remove_path, set_path};
+use crate::project::{Environment, Origins, Project, get_path, leaves_for, remove_path, set_path};
 use crate::reader::{
     ContextRead, EngineError, LiveItem, ReadContext, list_items, read_context_full, read_sources,
     read_sources_status, unread_reason,
@@ -1017,6 +1017,71 @@ pub fn merge_into_sections_for(
     let mut added = Vec::new();
     merge_map(sections, imported, "", &whole, &mut added);
     added
+}
+
+/// A resource that came from a fragment, and that import would have added something to if the
+/// project were one file. It is left as it is: import never writes into a fragment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct LeftAlone {
+    /// `places.start`, or `experience`.
+    pub address: String,
+    /// The fragment the resource came from, from the project folder.
+    pub path: String,
+}
+
+/// What [`merge_into_written_for`] did.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Merged {
+    /// The dotted paths added to the sections as written, as [`merge_into_sections_for`] gives
+    /// them.
+    pub added: Vec<String>,
+    /// The resources of fragments that import left as they are, in the order of their addresses.
+    pub left_alone: Vec<LeftAlone>,
+}
+
+/// As [`merge_into_sections_for`], into the sections of a project as they are written in
+/// `rollout.yml`, when the project has fragments. `resolved` is the same project with each
+/// `$include` replaced by what it names (see [`crate::Project::resolve_includes`]) and `origins` says
+/// which of its resources came from a fragment.
+///
+/// What import adds goes into `written` only where it is `rollout.yml`'s to change: a resource
+/// that came from a fragment is left as it is, and is not copied into `rollout.yml` either, which
+/// would define it twice. A resource that is new, or that `rollout.yml` itself holds, is merged as
+/// usual. `left_alone` names each resource of a fragment that import would have added something
+/// to, which is what the person is told. With no fragments this is [`merge_into_sections_for`].
+pub fn merge_into_written_for(
+    definitions: &[Definition],
+    written: &mut Map<String, Value>,
+    resolved: &Map<String, Value>,
+    origins: &Origins,
+    imported: &Map<String, Value>,
+) -> Merged {
+    if origins.is_empty() {
+        return Merged {
+            added: merge_into_sections_for(definitions, written, imported),
+            left_alone: Vec::new(),
+        };
+    }
+    // What import would add if the project were one file: the resources of fragments among them
+    // are the ones it leaves alone.
+    let mut whole = resolved.clone();
+    let would_add = merge_into_sections_for(definitions, &mut whole, imported);
+    let mut left_alone: Vec<LeftAlone> = Vec::new();
+    for path in &would_add {
+        let Some((address, from)) = origins.containing(path) else {
+            continue;
+        };
+        if !left_alone.iter().any(|left| left.address == address) {
+            left_alone.push(LeftAlone {
+                address: address.to_owned(),
+                path: from.to_owned(),
+            });
+        }
+    }
+    left_alone.sort_by(|a, b| a.address.cmp(&b.address));
+    let kept = origins.without(imported);
+    let added = merge_into_sections_for(definitions, written, &kept);
+    Merged { added, left_alone }
 }
 
 /// Whether a dotted path from the project's root, such as `thumbnails.hero.filters`, names a

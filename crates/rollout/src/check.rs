@@ -24,7 +24,7 @@ use rollout_resources::{
 use rollout_state::{State, StateError, StateStore, StoreError};
 use serde_json::{Map, Value, json};
 
-use crate::context::{definitions, open_state, read_project, require_state_key};
+use crate::context::{definitions, open_state, read_project, require_state_key, resolve_fragments};
 
 const MISSING_HINT: &str =
     "mark it omitted-when-unset, or point the read at the field's new name: rollout patch new";
@@ -393,6 +393,7 @@ impl Report {
 
 pub(crate) async fn run<T: Transport, C: Clock>(
     args: CheckArgs,
+    lookup: &dyn Fn(&str) -> Option<String>,
     credentials: Credentials,
     transport: T,
     clock: C,
@@ -411,7 +412,16 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         .collect();
     let mut buffer = Vec::new();
     let mut diagnostics = Vec::new();
-    let outcome = match check(&args, credentials, transport, clock, &mut diagnostics).await {
+    let outcome = match check(
+        &args,
+        lookup,
+        credentials,
+        transport,
+        clock,
+        &mut diagnostics,
+    )
+    .await
+    {
         Ok(report) => {
             let printed = if args.json {
                 serde_json::to_writer_pretty(&mut buffer, &report.to_json())
@@ -450,6 +460,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
 
 async fn check<T: Transport, C: Clock>(
     args: &CheckArgs,
+    lookup: &dyn Fn(&str) -> Option<String>,
     credentials: Credentials,
     transport: T,
     clock: C,
@@ -500,6 +511,12 @@ async fn check<T: Transport, C: Clock>(
     let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
         .map_err(|error| error.to_string())?;
     let definitions = definitions(&loaded.overlays)?;
+    // With `--project`, the project's names are read from it as the other commands read it, with
+    // its fragments in: a project that does not resolve is an error, not a check of less.
+    let resolved = match project.as_ref().filter(|_| args.project.is_some()) {
+        Some(project) => Some(resolve_fragments(dir, project, &definitions, lookup)?),
+        None => None,
+    };
     for kind in &args.kind {
         if !definitions
             .iter()
@@ -534,10 +551,10 @@ async fn check<T: Transport, C: Clock>(
         )
         .with_cookie_policy(policy),
     );
-    let project_reads = match project.as_ref().filter(|_| args.project.is_some()) {
-        Some(project) => Some(ProjectReads {
+    let project_reads = match project.as_ref().zip(resolved.as_ref()) {
+        Some((project, resolved)) => Some(ProjectReads {
             sections: environment
-                .map(|environment| project.resolved_sections(environment))
+                .map(|environment| resolved.project.resolved_sections(environment))
                 .ok_or_else(|| "no project environment selected; pass --env".to_owned()),
             state: if definitions
                 .iter()

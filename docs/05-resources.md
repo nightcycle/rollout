@@ -101,10 +101,11 @@ For each resource it:
 3. Downloads each file property, trying the sources in the definition's `import` list in order.
 4. Records the bindings in state: the label it chose, the Roblox ID, and for each file the downloaded file's hash next to the ID it came from.
 
-Two rules keep import safe:
+Three rules keep import safe:
 
 - **Bind the copy to what is live.** Without step 4, the next `apply` would see a "new" local file and upload a thumbnail over the original.
 - **Mark lossy files.** When a file came from a thumbnail, import says so in its output and in a comment beside the property. The documented caps are 150×150 for badge and game pass icons, 420×420 for developer product icons, 512×512 for the experience icon and 768×432 for experience thumbnails.
+- **Write only `rollout.yml`, as it is written.** A project split into files with `$include` is imported into as it stands: every `$include` is written back as it was, a resource that came from a fragment is left as it is with a note (`places.start comes from maps/forest/map.place.yml; import left it as it is`), and nothing is written into a fragment or copied out of one, since a label is defined in one file. A second environment's differences go into `overrides`, as for any project.
 
 Asset delivery is the better source because it serves the asset itself. It is marked EXPERIMENTAL and has not been tested.
 

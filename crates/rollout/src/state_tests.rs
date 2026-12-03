@@ -2182,6 +2182,47 @@ fn the_refusal_for_a_waiting_label_that_is_still_in_the_project_says_to_take_it_
 }
 
 #[test]
+fn a_label_that_a_fragment_holds_is_a_label_of_the_project_for_a_bind() {
+    // Fragments: `founder` is in a file that rollout.yml includes, not in rollout.yml. It is in the
+    // project all the same, and the refusal says to take it out of the file first, as it does for
+    // a label written in rollout.yml.
+    let project = Project::with_yml(&format!(
+        "{BASE}passes:\n  vip:\n    name: VIP\n  $include: shop/founder.pass.yml\n"
+    ));
+    project.write("shop/founder.pass.yml", "name: Founder\n");
+    let mut state = sample_state();
+    state.add_pending("passes.founder", "2026-12-01T11:00:00Z");
+    runtime()
+        .block_on(project.store("production").write(&state, None))
+        .unwrap();
+    assert_refused(
+        &project,
+        "bind",
+        &["passes.founder", "123456", "--env", "production"],
+        REFUSED_FOR_A_WAITING_LABEL_IN_THE_PROJECT,
+    );
+    // And a label that no file has is not in the project, so the other refusal is the one given.
+    let without = Project::with_yml(&format!(
+        "{BASE}passes:\n  vip:\n    name: VIP\n  $include: shop/other.pass.yml\n"
+    ));
+    without.write("shop/other.pass.yml", "name: Other\n");
+    runtime()
+        .block_on(without.store("production").write(&state, None))
+        .unwrap();
+    let result = without.state_at(
+        "bind",
+        &["passes.founder", "123456", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 1, "{}", result.err);
+    assert!(
+        !result.problems().contains("is still in rollout.yml"),
+        "{}",
+        result.problems()
+    );
+}
+
+#[test]
 fn the_label_is_in_the_project_for_the_environment_that_names_it_and_not_for_another() {
     // The environment's own overrides count, as they do for every other command: `founder` is in
     // production's project and not in staging's.

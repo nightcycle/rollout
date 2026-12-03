@@ -8,7 +8,10 @@ use std::sync::Arc;
 
 use rollout_client::{Client, CookiePolicy, Credentials};
 use rollout_engine::project::StateBackend;
-use rollout_engine::{AuthMode, Environment, Head, Project, git_head, select_environment_for_head};
+use rollout_engine::{
+    AuthMode, DiskFiles, Environment, Head, Origins, Project, ResolvedProject, git_head,
+    select_environment_for_head,
+};
 use rollout_http::{Clock, RetryPolicy, Sender, Transport};
 use rollout_resources::Definition;
 use rollout_state::{DataStoreBackend, DataStoreNames, FileStore, State, StateStore};
@@ -22,8 +25,17 @@ pub(crate) const DATA_STORE_KEY_ERROR: &str = "this project keeps its state in a
 pub(crate) struct Context<T: Transport, C: Clock> {
     pub(crate) dir: PathBuf,
     pub(crate) environment: Environment,
-    /// The project's sections with the environment's overrides applied.
+    /// The project's sections with every `$include` read and the environment's overrides applied:
+    /// what is planned, applied and compared with.
     pub(crate) sections: Map<String, Value>,
+    /// The project with every `$include` read, and no overrides applied. `rollout.yml` as written
+    /// is the caller's own `Project`; this is the same project as the commands read it.
+    pub(crate) resolved: Project,
+    /// Which resources came from a fragment, for the messages that name it and for import.
+    pub(crate) origins: Origins,
+    /// What reading the fragments has to say that is no error: an `optional` include that found no
+    /// file. The plan prints each.
+    pub(crate) notes: Vec<String>,
     pub(crate) definitions: Vec<Definition>,
     pub(crate) client: Arc<Client<T, C>>,
     pub(crate) state: State,
@@ -51,6 +63,7 @@ pub(crate) enum Loaded<T: Transport, C: Clock> {
 pub(crate) async fn load_context<T: Transport, C: Clock>(
     dir: &Path,
     env: Option<&str>,
+    lookup: &dyn Fn(&str) -> Option<String>,
     credentials: Credentials,
     transport: T,
     clock: C,
@@ -85,6 +98,7 @@ pub(crate) async fn load_context<T: Transport, C: Clock>(
         dir,
         &project,
         environment,
+        lookup,
         credentials,
         transport,
         clock,
@@ -95,12 +109,16 @@ pub(crate) async fn load_context<T: Transport, C: Clock>(
 }
 
 /// Builds the context for a project and environment already in hand: loads the
-/// spec and definitions with the project's overlays, builds the client and
-/// reads the environment's state. Reads only; writes nothing.
+/// spec and definitions with the project's overlays, reads the project's fragments, builds the
+/// client and reads the environment's state. `project` is `rollout.yml` as it is written, and
+/// `lookup` gives the environment variables that the paths of its `$include`s name. Reads only;
+/// writes nothing.
+#[allow(clippy::too_many_arguments)]
 pub(crate) async fn build_context<T: Transport, C: Clock>(
     dir: &Path,
     project: &Project,
     environment: Environment,
+    lookup: &dyn Fn(&str) -> Option<String>,
     credentials: Credentials,
     transport: T,
     clock: C,
@@ -108,12 +126,19 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
 ) -> Result<Context<T, C>, String> {
     let backend = project.state_backend();
     require_state_key(backend, &credentials)?;
-    let sections = project.resolved_sections(&environment);
 
     let patches = dir.join("patches");
     let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
         .map_err(|error| error.to_string())?;
     let definitions = definitions(&loaded.overlays)?;
+    // The fragments are read before anything is asked of Roblox or of the state store: a project
+    // that does not resolve is not planned.
+    let ResolvedProject {
+        project: resolved,
+        origins,
+        notes,
+    } = resolve_fragments(dir, project, &definitions, lookup)?;
+    let sections = resolved.resolved_sections(&environment);
 
     let spec = Arc::new(loaded.spec);
     let sender = Sender::new(transport, clock, RetryPolicy::default());
@@ -142,6 +167,9 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
         dir: dir.to_path_buf(),
         environment,
         sections,
+        resolved,
+        origins,
+        notes,
         definitions,
         client,
         state,
@@ -182,6 +210,54 @@ pub(crate) fn load_project(dir: &Path) -> Result<Project, String> {
             dir.display()
         )
     })
+}
+
+/// Reads the fragments the project's `$include`s name, and makes the project they make: the
+/// project as the commands read it. `lookup` gives the environment variables the paths name. The
+/// error is the text to print after `error: `, and names `rollout.yml`.
+pub(crate) fn resolve_fragments(
+    dir: &Path,
+    project: &Project,
+    definitions: &[Definition],
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<ResolvedProject, String> {
+    project
+        .resolve_includes(definitions, &DiskFiles::new(dir), lookup)
+        .map_err(|error| format!("{}: {error}", dir.join("rollout.yml").display()))
+}
+
+/// As [`resolve_fragments`], for a command that has not loaded the definitions: they are loaded
+/// only when the project has an `$include`, since they say which files a fragment may be. A project
+/// with none is read as it is, with no overlay read for it.
+pub(crate) fn resolve_fragments_lazily(
+    dir: &Path,
+    project: &Project,
+    lookup: &dyn Fn(&str) -> Option<String>,
+) -> Result<ResolvedProject, String> {
+    if !project.has_includes() {
+        return resolve_fragments(dir, project, &[], lookup);
+    }
+    let patches = dir.join("patches");
+    let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
+        .map_err(|error| error.to_string())?;
+    let definitions = definitions(&loaded.overlays)?;
+    resolve_fragments(dir, project, &definitions, lookup)
+}
+
+/// What the plan says of a value that came from a fragment when it is an error: the address, then
+/// the fragment, then the reason (`passes.vip.pric (from shop.passes.yml): unknown property; ...`).
+/// A value that an environment's overrides set came from `rollout.yml`, so it names no fragment.
+pub(crate) fn name_the_fragment(
+    location: &str,
+    message: &str,
+    origins: &Origins,
+    environment: &Environment,
+) -> Option<String> {
+    let (_, path) = origins.containing(location)?;
+    let overridden = environment.overrides.as_ref().is_some_and(|overrides| {
+        rollout_engine::get_path(&Value::Object(overrides.clone()), location).is_some()
+    });
+    (!overridden).then(|| format!("{location} (from {path}): {message}"))
 }
 
 /// The built-in definitions with every overlay's resource patches applied.
