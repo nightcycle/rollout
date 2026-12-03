@@ -11,9 +11,9 @@ use rollout_lenient::Warnings;
 use rollout_resources::{
     ContextValues, Definition, Difference, Observed, ParamContext, PropertyDef, PropertyKind,
     Sources, add_only_extra, compare, create_property_params, filters_the_project_sets,
-    listing_uses_context, merge_extra, missing_required, normalize_desired, observe_property,
-    observe_scheduled, property_value, reading_uses_context, reads_item, sealed_variable,
-    sources_needed, unlisted_values,
+    listing_uses_context, merge_extra, missing_required, new_item_id, normalize_desired,
+    observe_property, observe_scheduled, property_value, reading_uses_context, reads_item,
+    sealed_variable, sources_needed, unlisted_values,
 };
 use rollout_state::{ResourceState, State, StateStore, StoreError};
 use serde_json::{Map, Value, json};
@@ -42,6 +42,9 @@ pub struct PlanInput<'a> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Plan {
     pub universe: String,
+    /// In the order apply works through them: every create, update and replacement first, in the order of
+    /// the kinds and of the project, then every removal, in the reverse (the last kind first, and within a
+    /// kind the item planned last first). See [`removals_last`].
     pub resources: Vec<ResourcePlan>,
     /// One entry for each section of a kind with `order` whose items are to be put in order, or
     /// whose order could not be compared. After `resources`, in definition order.
@@ -1683,6 +1686,257 @@ async fn refuse_unlisted<T: Transport, C: Clock>(
     plan
 }
 
+/// The reason a skip gives when nothing says whether an item exists: `what` is the item (an address, or
+/// the kind and the ID) and `reason` why not, the list that failed or the gap in the one that was read.
+fn could_not_tell(what: &str, reason: &str) -> String {
+    format!("could not tell whether {what} exists: {reason}")
+}
+
+/// Says once for the kind, in a warning, that the response of its list lacked a list of items there.
+fn warn_of_gap_once(
+    definition: &Definition,
+    gap: &Gap,
+    listed: &mut Option<Listed>,
+    warnings: &mut Warnings,
+) {
+    if let Some(listed) = listed.as_mut()
+        && !listed.warned
+    {
+        listed.warned = true;
+        warnings.push(gap_warning(definition, gap));
+    }
+}
+
+/// What a plan says of an item that the kind's list does not show when the response of the list lacked
+/// its list of items ("A list in groups" in `docs/13`): the item may be in the part that was not there, so
+/// nothing says it does not exist, and the plan says it could not tell, with the missing field named once
+/// for the kind. A kind named by the project, and a bound item, are told the same way. `None` when the
+/// list has no gap: the caller then knows what it knew. It is for an item the list was read for and does
+/// not show.
+fn unknown_for_a_gap(
+    definition: &Definition,
+    address: &str,
+    (listed, warnings): (&mut Option<Listed>, &mut Warnings),
+) -> Option<String> {
+    let gap = listed.as_ref().and_then(|l| l.gap.clone())?;
+    warn_of_gap_once(definition, &gap, listed, warnings);
+    Some(could_not_tell(address, &gap_reason(&gap)))
+}
+
+/// The names as a list that ends in "or": `a`, `a or b`, `a, b or c`.
+fn or_list<S: AsRef<str>>(names: &[S]) -> String {
+    match names.split_last() {
+        Some((last, [])) => last.as_ref().to_owned(),
+        Some((last, rest)) => format!(
+            "{} or {}",
+            rest.iter()
+                .map(AsRef::as_ref)
+                .collect::<Vec<_>>()
+                .join(", "),
+            last.as_ref()
+        ),
+        None => String::new(),
+    }
+}
+
+/// What the labels of one section make of the ID of the item a create gives from the project's values:
+/// each label's address and that ID ([`new_item_id`]). Empty for a kind whose create does not say its ID so,
+/// and a label that sets no value for a piece makes none.
+type MadeIds = Vec<(String, String)>;
+
+fn made_ids(definition: &Definition, parsed: &[(String, String, Desired)]) -> MadeIds {
+    parsed
+        .iter()
+        .filter_map(
+            |(_, address, desired)| match new_item_id(definition, desired) {
+                Some(Ok(id)) => Some((address.clone(), id)),
+                _ => None,
+            },
+        )
+        .collect()
+}
+
+/// The label of a section that holds `id` in state, other than `address`: the item the label stands for is
+/// that item.
+fn holder_of<'s>(state: &'s State, section_key: &str, id: &str, address: &str) -> Option<&'s str> {
+    let prefix = format!("{section_key}.");
+    state
+        .resources
+        .iter()
+        .find(|(held, bound)| {
+            held.starts_with(&prefix) && held.as_str() != address && bound.id == id
+        })
+        .map(|(held, _)| held.as_str())
+}
+
+/// The section a create's new ID is looked up in: its key, what each of its labels would make of the ID,
+/// and the labels the project has.
+struct Section<'s> {
+    key: &'s str,
+    made: &'s [(String, String)],
+    labels: &'s [(String, String, Desired)],
+}
+
+/// What a plan says of a create, or a replacement, whose new item's ID is made of the project's values
+/// ("A create whose ID the plan looks up" in `docs/13`): the ID is known before anything is sent, so the plan
+/// looks it up, and makes no create for an ID that is not free. It is not free when another label of the
+/// section holds it in state (a label this plan removes or replaces included), when two labels of the
+/// project make it, or when the kind's list shows it and no label holds it. A list that cannot tell (it
+/// failed, or its response lacked its list of items) holds the create as well: nothing says the item is not
+/// there. A replacement is skipped whole, and its old item stays. The skip says what to do, and nothing is
+/// adopted on its own: a label is bound by import or by `rollout state bind`. The check at apply, a create
+/// answered with an ID another label holds, stays as the backstop.
+async fn refuse_known_id<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    plan: ResourcePlan,
+    section: &Section<'_>,
+    (cache, listed, warnings): (&mut ContextCache, &mut Option<Listed>, &mut Warnings),
+    input: &PlanInput<'_>,
+) -> ResourcePlan {
+    if !matches!(plan.action, Action::Create | Action::Replace) {
+        return plan;
+    }
+    // A piece the project does not set is a skip already.
+    let Some(Ok(id)) = new_item_id(definition, &plan.desired) else {
+        return plan;
+    };
+    let pieces: &[String] = definition
+        .create
+        .as_ref()
+        .map_or(&[], |create| create.id_from.as_slice());
+    let replacing = plan.action == Action::Replace;
+    let address = plan.address.clone();
+    let kind = definition.kind.as_str();
+    let skip = |mut plan: ResourcePlan, name: &str, reason: String| {
+        plan.action = Action::None;
+        plan.changes.clear();
+        plan.skipped.push(Skipped {
+            name: name.to_owned(),
+            reason,
+        });
+        plan
+    };
+    let ids = IdPieces::of(pieces);
+    // A replacement whose new values give the ID its own label is bound to would make a second item
+    // under one ID, which Roblox refuses: nothing says it is an item no label stands for.
+    if replacing && plan.id.as_deref() == Some(id.as_str()) {
+        let reason = format!(
+            "{address} is bound to the {kind} {id} already, which is the ID its new values would give: a replacement makes a new item, and Roblox refuses a second one under one ID, so nothing is replaced."
+        );
+        return skip(plan, CREATE_SKIP, reason);
+    }
+    // Another label holds the ID: the item is managed under it, and two labels cannot stand for one.
+    if let Some(holder) = holder_of(input.state, section.key, &id, &address) {
+        let in_project = section.labels.iter().any(|(_, label, _)| label == holder);
+        let reason =
+            held_by_another_label((kind, &id), (&address, holder, in_project), replacing, &ids);
+        return skip(plan, CREATE_SKIP, reason);
+    }
+    // Two labels of the project make the ID, and neither holds it: neither is made.
+    let makers: Vec<&str> = section
+        .made
+        .iter()
+        .filter(|(_, made)| *made == id)
+        .map(|(label, _)| label.as_str())
+        .collect();
+    if makers.len() > 1 && makers.contains(&address.as_str()) {
+        let (neither, take_out, change) = if makers.len() == 2 {
+            ("either", "Take one of the two labels", "one of them")
+        } else {
+            ("any of them", "Take all but one of them", "the others")
+        };
+        let reason = format!(
+            "{} make the same ID, {id}, from their {}, and two labels cannot stand for one {kind}, so nothing is created or replaced for {neither}. {take_out} out of rollout.yml, or change {} of {change}.",
+            name_list(&makers),
+            ids.and,
+            ids.or,
+        );
+        return skip(plan, CREATE_SKIP, reason);
+    }
+    // The list shows the ID, or cannot say whether it does.
+    if definition.list.is_none() {
+        return plan;
+    }
+    let listing = list_once(client, definition, input, cache, warnings, listed).await;
+    let shown = matches!(listing, Ok(items) if items.iter().any(|item| item.id == id));
+    let failure = listing.as_ref().err().cloned();
+    if shown {
+        let reason = if replacing {
+            let old = plan.id.clone().unwrap_or_default();
+            format!(
+                "Roblox has the {kind} {id} already and no label stands for it, so {address} is not replaced and the {kind} it is bound to stays: rollout state bind {address} {id} --force makes the label stand for it ({old}, which the label is bound to now, then stays on Roblox, unmanaged), or change what makes the ID ({}) to make another one.",
+                ids.the_and
+            )
+        } else {
+            format!(
+                "Roblox has the {kind} {id} already and no label stands for it, so nothing is created: adopt it with rollout state bind {address} {id}, or change what makes the ID ({}) to make another one.",
+                ids.the_and
+            )
+        };
+        return skip(plan, CREATE_SKIP, reason);
+    }
+    let what = format!("the {kind} {id}");
+    if let Some(reason) = failure {
+        return skip(plan, "(list)", could_not_tell(&what, &reason));
+    }
+    if let Some(gap) = listed.as_ref().and_then(|l| l.gap.clone()) {
+        warn_of_gap_once(definition, &gap, listed, warnings);
+        return skip(plan, "(list)", could_not_tell(&what, &gap_reason(&gap)));
+    }
+    plan
+}
+
+/// What the pieces of a create's ID are called in a sentence: the properties, as a plain list, as a list of
+/// "the" and the property joined by "and", and joined by "or".
+struct IdPieces {
+    and: String,
+    the_and: String,
+    or: String,
+}
+
+impl IdPieces {
+    fn of(pieces: &[String]) -> Self {
+        let the: Vec<String> = pieces.iter().map(|piece| format!("the {piece}")).collect();
+        Self {
+            and: name_list(pieces),
+            the_and: name_list(&the),
+            or: or_list(&the),
+        }
+    }
+}
+
+/// What a plan says of a create, or a replacement, whose ID another label holds in state: `(kind, id)` is
+/// the item, `(address, holder, in_project)` the label that would make it, the label that holds it, and
+/// whether the project still has that one.
+fn held_by_another_label(
+    (kind, id): (&str, &str),
+    (address, holder, in_project): (&str, &str, bool),
+    replacing: bool,
+    ids: &IdPieces,
+) -> String {
+    let because = format!(
+        "{holder} holds the ID {id}, which this label would make from its {}",
+        ids.and
+    );
+    match (replacing, in_project) {
+        (false, true) => format!(
+            "{because}, and two labels cannot stand for one {kind}, so nothing is created. If this label is {holder} under a new name, move the binding with rollout state mv {holder} {address} and take {holder} out of rollout.yml; otherwise take one of the two labels out of rollout.yml, or change {} of one of them.",
+            ids.or
+        ),
+        (false, false) => format!(
+            "{because}, and {holder} is no longer in rollout.yml, so this plan removes it. Nothing is created for this label yet: if it is {holder} under a new name, move the binding first with rollout state mv {holder} {address}; otherwise apply this plan, which removes {holder}, and the next plan makes it."
+        ),
+        (true, true) => format!(
+            "{because}, and two labels cannot stand for one {kind}, so this label is not replaced and the {kind} it is bound to stays. Take one of the two labels out of rollout.yml, or change {} of one of them.",
+            ids.or
+        ),
+        (true, false) => format!(
+            "{because}, and {holder} is no longer in rollout.yml, so this plan removes it. This label is not replaced yet, and the {kind} it is bound to stays: apply this plan, which removes {holder}, and the next plan replaces it."
+        ),
+    }
+}
+
 /// What a plan says of a create or a replacement whose address has a pending create: a previous
 /// run started it and never recorded the outcome, so the item may exist. Not a change.
 fn hold_for_pending(state: &State, mut plan: ResourcePlan) -> ResourcePlan {
@@ -2042,6 +2296,14 @@ pub async fn plan_with<T: Transport, C: Clock>(
         // its resources needs it.
         let first = resources.len();
         let mut listed: Option<Listed> = None;
+        // What each label would make of the ID of a new item, for a kind whose create says its ID
+        // from the project's values: a create or a replacement is looked up by it.
+        let made = made_ids(definition, parsed);
+        let section = Section {
+            key: section_key,
+            made: &made,
+            labels: parsed,
+        };
         for (label, address, desired) in parsed {
             match input.state.resource(address) {
                 // A kind that names its items: the label is the ID and Roblox says whether the item
@@ -2072,11 +2334,20 @@ pub async fn plan_with<T: Transport, C: Clock>(
                 None => {
                     let created =
                         plan_create(client, definition, address, desired, input, None, &seals)?;
+                    let known = refuse_known_id(
+                        client,
+                        definition,
+                        hold_for_pending(input.state, created),
+                        &section,
+                        (&mut cache, &mut listed, &mut warnings),
+                        input,
+                    )
+                    .await;
                     resources.push(
                         refuse_unlisted(
                             client,
                             definition,
-                            hold_for_pending(input.state, created),
+                            known,
                             (&mut cache, input),
                             &mut warnings,
                         )
@@ -2085,7 +2356,7 @@ pub async fn plan_with<T: Transport, C: Clock>(
                 }
                 Some(bound) => {
                     let names: Vec<&str> = desired.iter().map(|(n, _)| n.as_str()).collect();
-                    let item = if reads_item(definition, Some(&names)) {
+                    let (mut item, absent) = if reads_item(definition, Some(&names)) {
                         let listing = list_once(
                             client,
                             definition,
@@ -2095,10 +2366,39 @@ pub async fn plan_with<T: Transport, C: Clock>(
                             &mut listed,
                         )
                         .await;
-                        ItemRead::from_list(listing, &bound.id)
+                        let absent = matches!(
+                            listing,
+                            Ok(items) if !items.iter().any(|i| i.id == bound.id)
+                        );
+                        (ItemRead::from_list(listing, &bound.id), absent)
                     } else {
-                        ItemRead::NotNeeded
+                        (ItemRead::NotNeeded, false)
                     };
+                    // An item the list does not show, in a list whose response lacked its list of
+                    // items, may be in the part that was not there: nothing says it is gone, so the
+                    // plan says it could not tell, as it does for an item the project names, and the
+                    // item is neither forgotten nor removed on that evidence.
+                    if absent
+                        && let Some(why) =
+                            unknown_for_a_gap(definition, address, (&mut listed, &mut warnings))
+                    {
+                        // When every value the project sets is read from the list there is nothing
+                        // else to plan; what is read from a source of its own is planned as it was.
+                        if sources_needed(definition, Some(&names)).is_empty() {
+                            resources.push(skipped_resource(
+                                definition,
+                                address,
+                                Some(&bound.id),
+                                desired,
+                                vec![Skipped {
+                                    name: "(list)".to_owned(),
+                                    reason: why,
+                                }],
+                            ));
+                            continue;
+                        }
+                        item = ItemRead::Missing(why);
+                    }
                     let existing = plan_existing(
                         client,
                         definition,
@@ -2115,11 +2415,21 @@ pub async fn plan_with<T: Transport, C: Clock>(
                     )
                     .await?
                     .plan;
+                    // A replacement makes a new item, so its ID is looked up as a create's is.
+                    let known = refuse_known_id(
+                        client,
+                        definition,
+                        hold_for_pending(input.state, existing),
+                        &section,
+                        (&mut cache, &mut listed, &mut warnings),
+                        input,
+                    )
+                    .await;
                     resources.push(
                         refuse_unlisted(
                             client,
                             definition,
-                            hold_for_pending(input.state, existing),
+                            known,
                             (&mut cache, input),
                             &mut warnings,
                         )
@@ -2198,13 +2508,33 @@ pub async fn plan_with<T: Transport, C: Clock>(
     let unsettled = unsettled_creates(input.state, &resources, &checked);
     Ok(Plan {
         universe: input.universe.to_owned(),
-        resources,
+        resources: removals_last(resources),
         orders,
         warnings,
         contexts,
         lock: None,
         unsettled,
     })
+}
+
+/// The resources in the order apply works through them ("The order apply works in" in `docs/13`):
+/// every create, update and replacement first, in the order they were planned (the order of the kinds
+/// and, within a kind, of the project), and then every removal, in the reverse of the order creates run
+/// in: the last kind first and, within a kind, the item planned last first.
+///
+/// A kind's items come before the items of the kinds after it because they are what those need: a
+/// custom signal needs its scoring configuration, and a scoring configuration is made before it. A
+/// removal is the same turned round. Roblox refuses to delete a player attribute that a signal still
+/// uses, and deletes a configuration's signals with it, so a removal that comes before the removal of
+/// what depends on it is refused, or finds its item gone (seen live on 2026-12-02). A replacement is
+/// not a removal: it makes the new item, records it and removes the old one, in its place.
+fn removals_last(resources: Vec<ResourcePlan>) -> Vec<ResourcePlan> {
+    let (mut removals, mut ordered): (Vec<ResourcePlan>, Vec<ResourcePlan>) = resources
+        .into_iter()
+        .partition(|resource| resource.action == Action::Remove);
+    removals.reverse();
+    ordered.extend(removals);
+    ordered
 }
 
 /// Plan an item named by the project. Its ID is its label, so the plan reads it by that and lets
@@ -2251,13 +2581,9 @@ async fn plan_named<T: Transport, C: Clock>(
     // An item the list does not show, in a list whose response lacked its list of items (a page, or
     // a group), may be in the part that was not there: nothing says it does not exist, so no create
     // is planned for it ("A list in groups" in `docs/13`). The gap is said once for the kind.
-    if absent_from_list && let Some(gap) = listed.as_ref().and_then(|l| l.gap.clone()) {
-        if let Some(listed) = listed.as_mut()
-            && !listed.warned
-        {
-            listed.warned = true;
-            warnings.push(gap_warning(definition, &gap));
-        }
+    if absent_from_list
+        && let Some(why) = unknown_for_a_gap(definition, address, (listed, warnings))
+    {
         return Ok(skipped_resource(
             definition,
             address,
@@ -2265,10 +2591,7 @@ async fn plan_named<T: Transport, C: Clock>(
             desired,
             vec![Skipped {
                 name: "(list)".to_owned(),
-                reason: format!(
-                    "could not tell whether {address} exists: {}",
-                    gap_reason(&gap)
-                ),
+                reason: why,
             }],
         ));
     }

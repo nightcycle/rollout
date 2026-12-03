@@ -646,14 +646,25 @@ async fn a_plan_and_an_apply_create_a_custom_signal_in_its_configuration() {
     assert!(planned.changes.iter().all(|c| c.name != "weight"));
     assert!(planned.skipped.is_empty(), "{:?}", planned.skipped);
     assert!(planning.writes().is_empty());
-    // A label that is bound to nothing is a signal to make, and nothing needs the list to say so.
-    assert!(planning.transport.requests().is_empty());
+    // A label that is bound to nothing is a signal to make once the plan has looked up the ID the create
+    // would give it (`cfg-1/skill`): the one request is the read of the list, which has no such signal.
+    let reads: Vec<String> = planning
+        .transport
+        .requests()
+        .iter()
+        .map(|r| format!("{} {}", r.method, r.url))
+        .collect();
+    assert_eq!(reads.len(), 1, "{reads:?}");
+    assert!(
+        reads[0].starts_with("GET ") && reads[0].contains(CONFIGURATIONS),
+        "{reads:?}"
+    );
     let env = Env::new();
-    // The only read of the list is the one that confirms the create. Roblox lists the new signal at
-    // weight 0.0, as it did live on 2026-12-02: the create takes none.
-    env.route(
-        Method::Get,
+    // The plan reads the list and finds no such signal; the read that confirms the create finds it.
+    // Roblox lists the new signal at weight 0.0, as it did live on 2026-12-02: the create takes none.
+    env.then(
         CONFIGURATIONS,
+        listed(vec![configuration("cfg-1", "Casual", json!({}))]),
         listed(vec![configuration(
             "cfg-1",
             "Casual",

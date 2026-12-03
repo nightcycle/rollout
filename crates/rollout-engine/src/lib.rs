@@ -74,6 +74,8 @@ mod people_plugin_tests;
 #[cfg(test)]
 mod property_param_tests;
 #[cfg(test)]
+mod removal_order_tests;
+#[cfg(test)]
 mod report_fields_tests;
 #[cfg(test)]
 mod required_tests;
@@ -89,6 +91,8 @@ mod secret_tests;
 mod settle_tests;
 #[cfg(test)]
 mod shared_source_tests;
+#[cfg(test)]
+mod signal_id_tests;
 #[cfg(test)]
 mod spending_tests;
 #[cfg(test)]

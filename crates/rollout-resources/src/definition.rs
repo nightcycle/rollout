@@ -641,6 +641,91 @@ fn parse_money(value: Option<&Value>, location: &str) -> Parsed<Money> {
     }
 }
 
+/// One thing wrong with how a create makes the new item's ID, set against the list's `id`: where it is
+/// (`create.id`, or `create.id[<i>]` when the ID has several pieces) and why.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct CreateIdProblem {
+    pub(crate) location: String,
+    pub(crate) message: String,
+}
+
+/// What is wrong with a create that makes the new item's ID of the project's values (`id:
+/// [$property.a, $property.b]`, "A create the list shows under another ID" in `docs/13`) when the kind has a
+/// `list`: the ID the create records must be the ID the list gives the item, or every create binds an ID that
+/// no list ever shows. The two are made of the same pieces, in the same number and order: at each place the
+/// create names the property that reads the field the list's piece is, and for the key of a member that field
+/// is the one the list keeps it as. `create_id` is the properties the create's `id` names. Nothing when it
+/// names none.
+///
+/// The contract check says each of these of a definition that was built another way, and loading a
+/// definition says the first of them before the definition is used, patch files applied: only the contract
+/// check looked before, which `plan` and `apply` do not run, so a project patch that changed one side loaded.
+pub(crate) fn create_id_problems(
+    create_id: &[String],
+    list: &ListDef,
+    properties: &[(String, PropertyDef)],
+) -> Vec<CreateIdProblem> {
+    if create_id.is_empty() {
+        return Vec::new();
+    }
+    let parts = list.id.parts();
+    if parts.len() != create_id.len() {
+        return vec![CreateIdProblem {
+            location: "create.id".to_owned(),
+            message: format!(
+                "the new item's ID is made of {} properties and the list's `id` of {} pieces: they are one ID, so they have as many pieces",
+                create_id.len(),
+                parts.len()
+            ),
+        }];
+    }
+    let place = |index: usize| {
+        if create_id.len() > 1 {
+            format!("create.id[{index}]")
+        } else {
+            "create.id".to_owned()
+        }
+    };
+    let mut problems = Vec::new();
+    for (index, (part, name)) in parts.iter().zip(create_id).enumerate() {
+        let location = place(index);
+        let piece = match part {
+            IdPart::Pointer(pointer) => Some(pointer.clone()),
+            // The key is a field of the item only where the list keeps it.
+            IdPart::Key => list
+                .keep
+                .iter()
+                .find(|(_, pointer)| pointer == KEY_ID)
+                .map(|(kept, _)| format!("/{kept}")),
+        };
+        let Some(piece) = piece else {
+            problems.push(CreateIdProblem {
+                location,
+                message: "the list's `id` uses `$key` here, and the list keeps no field for the key, so no property reads it".to_owned(),
+            });
+            continue;
+        };
+        let message = match properties.iter().find(|(n, _)| n == name) {
+            None => format!(
+                "`{name}` is not a property of the kind, so nothing reads `{piece}` from the item, which is the piece of the list's `id` at this place, and the ID the create records may not be the ID the list gives the item"
+            ),
+            Some((_, property))
+                if !property
+                    .read
+                    .iter()
+                    .any(|r| r.source == "item" && r.pointer == piece) =>
+            {
+                format!(
+                    "`{name}` does not read `{piece}` from the item, which is the piece of the list's `id` at this place, so the ID the create records may not be the ID the list gives the item"
+                )
+            }
+            Some(_) => continue,
+        };
+        problems.push(CreateIdProblem { location, message });
+    }
+    problems
+}
+
 /// What is wrong with the names a property's `money` list gives, one message for each wrong name,
 /// or nothing when every name is a value of the property ("A guard on spending" in `docs/13`). A
 /// list of names is about the values of an `enum`: on any other kind of property it has none to
@@ -1168,6 +1253,15 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         )?,
     };
     check_sent_with(&properties)?;
+    // A create that makes the new item's ID of the project's values makes the ID the list gives it, or
+    // every create would bind an ID that no list shows.
+    if let (Some(create), Some(list)) = (&create, &list)
+        && let Some(problem) = create_id_problems(&create.id_from, list, &properties)
+            .into_iter()
+            .next()
+    {
+        return invalid(problem.location, problem.message);
+    }
     let remove = match remove_value {
         None => RemoveDef::None,
         Some(v) => parse_remove(v, &properties)?,

@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 23:56
+Last updated: 2026-12-03 01:00
 
 ## Progress
 
@@ -51,18 +51,17 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 19: removals run last and children first; a custom signal's create checked at plan time against state and Roblox's list; a bound item of an incomplete list said to be unknown; a create's ID pieces checked when definitions load | Claude Sonnet | M8 | 23:56 |
 
 ## Next
 
-1. Round 19: removals ordered children first, so that one apply can remove a scoring configuration with its signals, or a player attribute and the signals that use it (seen live at 16:31); and the sixteenth reading's finding 2 (a custom signal's create refused at plan time when its ID is bound to another label, and said plainly when Roblox lists it unmanaged), 3a and 3c.
+1. Round 19 live, on the sandbox: a configuration with two signals and the attribute they use, removed in one apply, children first; and a create of a signal whose ID Roblox lists, skipped at plan time.
 2. Project fragments, as the owner asked at 16:05: a project built from several files, Rojo-style, such as a place's settings in `forest.place.yml` next to its map, joined by `$include` paths that can name environment variables (`maps/${MAP}/...`). The owner agreed the design ("makes sense to me!"), with an `optional` include for a glob that may find nothing; it is 0.2.0, after round 19.
 3. The rest of `docs/14`'s order after matchmaking, each of which needs the definition format extended first: localization table entries, homepage-thumbnail uploads, asset history, config revisions, experiments. Live checks stay on the sandbox (decision 32).
 4. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 
 ## Waiting on the project owner
 
-**Pull request 6** (the pin moved to creator-docs `92a1139`): update its branch from `main` and let CI run again before merging it; its failure was the tests that pinned the old snapshot, fixed on `main`.
+Nothing. The owner asked on 2026-12-03 that the director merge pull requests itself once CI passes ("idk why you keep asking me about prs when you can do them"): pull request 6 was merged that way at 00:57.
 
 Answered on 2026-12-02: the owner merged pull request 1 at 00:06; live checks stay on the sandbox for now, so an ad account, a group and a Creator Store listing are not asked for ("just sandbox for now, we can do more testing in the future if we want", decision 32); and data that changes while a game runs is not built, since configs cover what a running game reads ("no need to do datastores / messaging service", decision 33, open question 8).
 
@@ -83,7 +82,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01.
 
 ## Known problems
 
-- **Removals are not ordered children first.** Apply removes in the order of the kinds, parents first. Live on 2026-12-02 a player attribute's delete was refused while signals still used it (`HTTP 412`), and two configurations were deleted before their signals, whose removals then found them gone and were forgotten. Nothing was lost, but removing such a set takes two applies.
+- **Removals ran parents first until round 19** (2026-12-03), which makes them run last and children first; not run live yet.
 - **Fit for unattended use in one arrangement, by the eighth, ninth and tenth reviews: state in a data store, and one job at a time.** The CI system must run one rollout job at a time for an environment, with every writer in that one group (the deploy job, `rollout import`, the `state` commands, a person's own apply), and the machines' clocks must agree to within a minute. The tenth review (received by 22:47) found nothing that makes the engine send a write wrongly or twice on its own, and four things a person's action can turn into harm; the one to know until round 11 lands: **settle a create a run left pending (`rollout state bind` or `unbind`) before renaming or removing its label**, or the next apply can create it a second time. A killed job's lock holds the next job off for up to eleven minutes: queue jobs rather than cancel them. **Not fit for jobs that overlap**: no lease can recall a request Roblox has already been sent. **Local state** only on one machine with a state directory that persists.
 - **What the lease cannot bound.** Every write to Roblox, every renewal of the lock and every save of state to a data store carries the lease's end as its limit, on both clocks (round 9). Not bounded, and harmless by the ninth review: the first look at the lock, taking it, the state read before the first write, and the release; each is a read or a conditional write. A request already sent cannot be recalled.
 - **The source language's icon and thumbnails are read and import only.** Roblox refuses the documented calls that would write them (seen live), and the owner decided against undocumented ones. The built-in definitions no longer offer those writes. One thumbnail uploaded during the live run is still on the sandbox; it can be deleted in Creator Hub.
@@ -119,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 01:00 | Claude (director) | Round 19 committed after the gate (3,399 tests), by a Claude Sonnet worker. Removals run after every create, update and replacement, in reverse order (children first), and the plan, `--json` and apply's report list them so. A create whose ID the project's values make (custom signals) is looked up at plan time: a skip, not a call, when another label holds the ID, when two labels make it, when Roblox lists it unmanaged (with the `state bind` that adopts it), or when the list cannot tell. A bound item of a list with a gap says it could not tell. A create's ID pieces are checked when definitions load. Pull request 6 (the pin moved to creator-docs `92a1139`) merged at 00:57 after its branch was updated and CI passed; issues 3 and 5 closed. A test of `live.yml`'s first line, broken by the director's `689eb23`, fixed by the worker. | Not run live, not read by a reviewer. A plan with an unbound custom-signal label now reads the kind's list, so a list that fails holds the create ("could not tell") where it used to be sent. |
 | 2026-12-02 23:54 | Claude (director) | **0.1.0 published** at 23:53, on the owner's word ("publish it"); GitHub's latest release is `v0.1.0`, with its six assets. `rokit add nightcycle/rollout` in a scratch project took the Windows archive, wrote `rollout = "nightcycle/rollout@0.1.0"` to its `rokit.toml`, and `rollout --version` through Rokit printed `rollout 0.1.0`. M9 to 85%: the release and the install through Rokit are done; the watcher's drafting job and a new user's run through the guide are not. | Rokit now trusts `nightcycle/rollout` on the owner's machine (the test passed `--force`). |
 | 2026-12-02 20:03 | Claude (director) | The owner merged pull request 7 (`dc307a0`, 19:43); the tag `v0.1.0` pushed on it; the release workflow's first run passed (19:43 to 20:02: checks, five builds, a draft release). Checked: the checksums of two archives match `SHA256SUMS`; each archive holds the binary at its root, the Linux one with its execute bits; the Windows binary prints `rollout 0.1.0` and its help. The draft's notes are `CHANGELOG.md`'s 0.1.0 section with absolute links. `dev` fast-forwarded to `main`. | The owner publishes the draft. A later release: bump the workspace version, add a `CHANGELOG.md` section, merge to `main`, tag `v<version>` on the merge; the workflow refuses a tag that does not match the version. |
 | 2026-12-02 16:58 | Claude (director) | The sixteenth reading recorded (`docs/09`): round 18 fit; still fit on the fourteenth reading's conditions; its two conditions about custom signals settled live within the hour (Roblox merges a partial weights map; it refuses a create under a name the configuration has, `HTTP 400: Key already exists in map`, and changes nothing). The weights' doubt and the guide say so; the guide's line on moving a signal corrected (3b). | Round 19's scope is under Next. Ad creatives were never listed live: if Roblox leaves an empty list's `creatives` out, a first creative would be skipped every run (no ad account to check, decision 32). |

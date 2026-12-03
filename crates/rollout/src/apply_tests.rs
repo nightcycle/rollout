@@ -1137,6 +1137,153 @@ fn an_unrelated_create_in_another_section_goes_on_while_a_section_waits() {
     assert!(state.is_pending("passes.vip"));
 }
 
+// ----------- removals last (round 19)
+
+const CONFIGURATION_CREATE: &str =
+    "https://apis.roblox.com/matchmaking-api/v1/matchmaking/scoring-configuration";
+const ATTRIBUTE_DELETE: &str =
+    "https://apis.roblox.com/matchmaking-api/v1/matchmaking/player-attribute/attr-old";
+
+/// Roblox as a run that makes the scoring configuration `fresh` and deletes the player attribute `old` sees it.
+fn making_a_configuration_and_deleting_an_attribute() -> RoutedTransport {
+    let t = RoutedTransport::new();
+    t.route_json(
+        Method::Post,
+        CONFIGURATION_CREATE,
+        200,
+        json!({"scoringConfiguration": {"id": "cfg-9"}}),
+    );
+    t.route_json(
+        Method::Get,
+        "matchmaking/scoring-configuration/cfg-9",
+        200,
+        json!({"scoringConfiguration": {
+            "id": "cfg-9", "name": "Fresh", "signalWeights": {}, "customSignals": {},
+            "createdTime": "2026-12-01T00:00:00Z", "updatedTime": "2026-12-01T00:00:00Z"
+        }}),
+    );
+    t.route_json(Method::Delete, ATTRIBUTE_DELETE, 200, json!({}));
+    t
+}
+
+#[test]
+fn the_plan_and_the_report_list_the_removal_last_and_apply_makes_it_last() {
+    // The player attribute's kind comes before the scoring configuration's, and its removal still goes
+    // after the create: the plan lists it so, apply does it so, and the JSON says the same twice.
+    let p = Project::with("scoringConfigurations:\n  fresh:\n    name: Fresh\n");
+    p.bind(&[("playerAttributes.old", "attr-old")]);
+    let t = making_a_configuration_and_deleting_an_attribute();
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &t,
+        &[
+            (Method::Post, CONFIGURATION_CREATE),
+            (Method::Delete, ATTRIBUTE_DELETE),
+        ],
+    );
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    // The experience is in every plan and every report, with nothing done to it: leave it out.
+    let changed = |resources: &Value, key: &str, nothing: &str| -> Vec<(String, String)> {
+        resources
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|r| r[key] != nothing)
+            .map(|r| {
+                (
+                    r["address"].as_str().unwrap().to_owned(),
+                    r[key].as_str().unwrap().to_owned(),
+                )
+            })
+            .collect()
+    };
+    let planned = changed(&value["plan"]["resources"], "action", "none");
+    let done = changed(&value["apply"]["resources"], "outcome", "unchanged");
+    assert_eq!(
+        planned,
+        [
+            (
+                "scoringConfigurations.fresh".to_owned(),
+                "create".to_owned()
+            ),
+            ("playerAttributes.old".to_owned(), "remove".to_owned()),
+        ]
+    );
+    assert_eq!(
+        done,
+        [
+            (
+                "scoringConfigurations.fresh".to_owned(),
+                "created".to_owned()
+            ),
+            ("playerAttributes.old".to_owned(), "removed".to_owned()),
+        ]
+    );
+    assert_eq!(value["apply"]["succeeded"], true);
+    // The text that went to standard error lists them in that order too.
+    let create = result
+        .err
+        .find("+ scoringConfigurations.fresh (create)")
+        .unwrap();
+    let remove = result.err.find("- playerAttributes.old (remove)").unwrap();
+    assert!(create < remove, "{}", result.err);
+    let made = result
+        .err
+        .find("scoringConfigurations.fresh: created")
+        .unwrap();
+    let removed = result.err.find("playerAttributes.old: removed").unwrap();
+    assert!(made < removed, "{}", result.err);
+}
+
+#[test]
+fn a_run_that_goes_on_after_a_create_an_earlier_run_started_removes_last_and_still_exits_one() {
+    // An earlier run started creating `passes.vip` and never recorded it, and the label left the project:
+    // that section waits. The create in another section goes on, and so does the removal, which is the
+    // last thing done; the run still ends in failure for the entry that needs settling.
+    let p = with_a_started_create_and(
+        "scoringConfigurations:\n  fresh:\n    name: Fresh\n",
+        &[("playerAttributes.old", "attr-old")],
+    );
+    let t = making_a_configuration_and_deleting_an_attribute();
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[
+            (Method::Post, CONFIGURATION_CREATE),
+            (Method::Delete, ATTRIBUTE_DELETE),
+        ],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    let create = result
+        .out
+        .find("+ scoringConfigurations.fresh (create)")
+        .unwrap();
+    let remove = result.out.find("- playerAttributes.old (remove)").unwrap();
+    let entry = result.out.find(GONE_HEADING).unwrap();
+    assert!(create < remove && remove < entry, "{}", result.out);
+    assert!(
+        result.out.contains("scoringConfigurations.fresh: created"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains("playerAttributes.old: removed"),
+        "{}",
+        result.out
+    );
+    assert!(result.out.ends_with(SETTLING), "{}", result.out);
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert_eq!(
+        state.resource("scoringConfigurations.fresh").unwrap().id,
+        "cfg-9"
+    );
+    assert!(state.resource("playerAttributes.old").is_none());
+    assert!(state.is_pending("passes.vip"));
+}
+
 #[test]
 fn an_update_in_a_section_that_waits_goes_on_and_a_create_beside_it_does_not() {
     // `plus` is bound and its price changes: that is an update, and it is made. `fresh` is a label

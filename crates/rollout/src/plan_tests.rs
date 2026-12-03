@@ -477,6 +477,46 @@ fn full_plan_text_and_exit_codes() {
     assert_eq!(detailed.out, FULL_TEXT);
 }
 
+/// Removals are the last changes the plan lists, in the text and in the JSON alike, because they are the
+/// last that `rollout apply` makes: a removal of a kind that comes before another's create is still listed
+/// after it. The player attribute's kind comes before the scoring configuration's.
+#[test]
+fn removals_are_listed_after_every_other_change_in_the_text_and_in_json() {
+    let project = Project::with_yml(&project_text(
+        "scoringConfigurations:\n  fresh:\n    name: Fresh\n",
+    ));
+    project.write_state("production", &[("playerAttributes.old", "attr-old")]);
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "rollout plan: production (universe 100)\n\n+ scoringConfigurations.fresh (create)\n    name: Fresh\n\n- playerAttributes.old (remove)\n\nPlan: 1 to create, 1 to remove.\n"
+    );
+    let json = project.plan(&["--env", "production", "--json"], FakeTransport::new());
+    assert_eq!(json.code, 0, "{}", json.err);
+    let value: Value = serde_json::from_str(&json.out).unwrap();
+    // The experience is in every plan, with nothing to do: leave it out of the comparison.
+    let changes: Vec<(&str, &str)> = value["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|r| r["action"] != "none")
+        .map(|r| {
+            (
+                r["address"].as_str().unwrap(),
+                r["action"].as_str().unwrap(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        changes,
+        [
+            ("scoringConfigurations.fresh", "create"),
+            ("playerAttributes.old", "remove")
+        ]
+    );
+}
+
 #[test]
 fn skipped_only_resource_is_listed_with_no_changes_and_exits_zero() {
     let project = Project::with_yml(&project_text("experience:\n  active: true\n"));
@@ -733,6 +773,34 @@ fn broken_project_overlay_is_an_error_before_any_request() {
     assert_eq!(result.code, 1);
     assert!(result.err.contains("broken.yml"), "{}", result.err);
     assert!(result.requests().is_empty());
+}
+
+/// A project patch that puts the custom signal list's `id` back to the key alone leaves a create that makes
+/// its ID of two properties against a list that gives it of one piece: every create would bind an ID the
+/// list never gives. `plan` and `apply` do not run the contract check, so the definition's own load refuses
+/// it, with the location and the reason, before any request.
+#[test]
+fn a_project_patch_that_breaks_a_creates_id_pieces_is_refused_before_any_request() {
+    let project = Project::with_yml(&project_text("experience:\n  active: true\n"));
+    project.write(
+        "patches/signal-id.yml",
+        "rollout-patch: {reason: The older form of the list's id}\nresources:\n  customSignal:\n    list:\n      id: $key\n",
+    );
+    for args in [
+        &["--env", "production"][..],
+        &["--env", "production", "--json"][..],
+    ] {
+        let result = project.plan(args, FakeTransport::new());
+        assert_eq!(result.code, 1, "{}", result.out);
+        assert!(
+            result.err.contains(
+                "create.id: the new item's ID is made of 2 properties and the list's `id` of 1 pieces: they are one ID, so they have as many pieces"
+            ),
+            "{}",
+            result.err
+        );
+        assert!(result.requests().is_empty());
+    }
 }
 
 // ------------------------------------------------------------ state
