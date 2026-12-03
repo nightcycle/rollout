@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-02 23:54
+Last updated: 2026-12-02 23:56
 
 ## Progress
 
@@ -51,6 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
+| Round 19: removals run last and children first; a custom signal's create checked at plan time against state and Roblox's list; a bound item of an incomplete list said to be unknown; a create's ID pieces checked when definitions load | Claude Sonnet | M8 | 23:56 |
 
 ## Next
 
