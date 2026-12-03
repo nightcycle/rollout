@@ -570,6 +570,21 @@ Its judgement: **a project split into files is now fit to run `plan` and `apply`
 
 Round 21, committed at 05:02 after the gate (3,584 tests), fixed all four, each with a test seen to fail first or, where the test needed code the fix added, with the old rule put back to see it fail: an optional include that misses a name only by its case, and a variable whose value has white space at an end or a control character, stop the plan (the value is never printed); import warns of each label it adds beside an include whose path names a variable; an entry a walk cannot examine stops it only where its name could be the one looked for, and the `state` commands that name no label do not read the includes; `.env` is read into a map of its own and every variable is looked up by its exact name, the shell first. A setting another library reads from the environment (`HTTPS_PROXY`) now has to be in the shell.
 
+**The nineteenth reading** (received by 05:23 on 2026-12-03), of round 21 (`b7ef08f`) alone, by a twelfth Claude Opus agent new to the code, ran the eighteenth reading's repros (all closed) and the real binary offline on scratch projects, for `.env` and credentials: found where it was before, a shell variable of the exact name winning, a stale name in another case no longer hiding `.env`'s value, no value printed, and every variable read through one function. It found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | A miss only by case at a level with a pattern (`seasonal/${SEASON}*/...` with `SEASON=Winter`) is still a note under `optional`, and the plan removes what the files hold; round 21 found the near match only at a plain name. |
+| 2 | A format character nobody can see (a zero-width space, a byte order mark) in a variable's value passes the new check. |
+| 3 | An additional import with another value of a variable writes the fragment's values into that environment's overrides with no warning, which holds the environment to them. |
+| 4 | Documents: the worked deploy job does not stop on a plan with a note; the authentication page leaves secrets out of what `.env` is read for; the notes for 0.2.0 overstated round 21's fix. |
+
+Its judgement: **fit to release as 0.2.0** once the notes are narrowed or finding 1 is fixed; a project in one file fit to run unattended on the earlier conditions, and a project split into files on two more: the job stops on a plan with a note, and import is run with CI's values and its change read. All four are in round 22, before the release.
+
+While checking `.env`, three of its binary runs started in scratch folders inside the repository with no `.env` of their own, and so found and read the repository's `.env` above them; it never opened the file, nothing was printed, and each run stopped offline before any request. Briefs now say to run the binary only outside the repository, with a `.env` of made-up values.
+
+The director checked the new `.env` reading against the sandbox at 05:02, with a binary built from `b7ef08f`: from a folder inside the repository's `target/`, with no credential in the shell, `rollout plan` found the repository's `.env` two folders up, read the key and the cookie from it, and planned the sandbox with no changes.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.

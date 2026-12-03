@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 05:02
+Last updated: 2026-12-03 05:27
 
 ## Progress
 
@@ -51,11 +51,11 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The nineteenth reading, of round 21, which decides 0.2.0 | Claude Opus | M9 | 05:02 |
+| Round 22, the nineteenth reading's findings before 0.2.0: a miss by case at a pattern's level, format characters in a value, a warning for an override a variable chose, the deploy job's stop on a note | Claude Sonnet | M9 | 05:27 |
 
 ## Next
 
-1. The nineteenth reading; then 0.2.0 (version and notes are on `dev`): pull request 8 merged, the tag, and the owner's word to publish.
+1. Round 22; then 0.2.0 (version and notes are on `dev`): pull request 8 merged, the tag, and the owner's word to publish.
 2. The rest of `docs/14`'s order after matchmaking, each of which needs the definition format extended first: localization table entries, homepage-thumbnail uploads, asset history, config revisions, experiments. Live checks stay on the sandbox (decision 32).
 3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 05:27 | Claude (director) | The nineteenth reading recorded (`docs/09`): round 21 fit to release as 0.2.0 once the notes are narrowed; three findings and documents for round 22, which started. CI passed on round 21 (`b7ef08f`) on every platform. The new `.env` reading checked against the sandbox. | A reviewer's binary runs inside the repository read its `.env` (nothing printed or sent): briefs must keep binary runs outside the repository, with a `.env` of made-up values. |
 | 2026-12-03 05:02 | Claude (director) | Round 21 committed after the gate (3,584 tests), by a Claude Sonnet worker: the eighteenth reading's four findings (`docs/09`). The 0.2.0 notes gained its changes, `.env` among them. The nineteenth reading started. | The round 21 worker replaced the director's `gate.sh` in the scratchpad with its own, which printed nothing; the director's gate is now `director-gate.sh`. `outputs` and `state unbind` still read the includes. |
 | 2026-12-03 03:56 | Claude (director) | The eighteenth reading recorded (`docs/09`): round 20 closes the seventeenth reading's blockers; four findings for round 21. CI on pull request 8 failed on macOS: APFS refuses a folder whose name is not text, and round 20's test unwrapped that; the director's `b6bdbb2` makes the test skip there. 0.2.0's version and notes committed (`25f2d29`). | Round 21 started. |
 | 2026-12-03 03:28 | Claude (director) | Round 20 committed after the gate (3,549 tests), by a Claude Sonnet worker: the seventeenth reading's five findings in fragments (`docs/09`). | Variables, credentials included, are now looked up by their exact name on Windows too. A stray dangling link in a folder an include walks now stops the plan until it is removed. Unix-only tests run in CI only. |
