@@ -491,7 +491,7 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
     assert!(block.contains(
-        "32 kinds, 264 properties: 171 documented, 24 probed, 69 verified, 19 in doubt."
+        "33 kinds, 270 properties: 177 documented, 24 probed, 69 verified, 23 in doubt."
     ));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
@@ -520,10 +520,14 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
             "creatorStoreProducts.basePrice.quantity.significand",
             "creatorStoreProducts.basePrice.quantity.exponent",
             "localizedThumbnails.language",
-            "localizedThumbnails.altText"
+            "localizedThumbnails.altText",
+            "localizationEntries.table",
+            "localizationEntries.key",
+            "localizationEntries.example",
+            "localizationEntries.translations"
         ]
     );
-    assert_eq!(block.matches(", in doubt |").count(), 19);
+    assert_eq!(block.matches(", in doubt |").count(), 23);
 }
 
 #[test]
@@ -573,6 +577,41 @@ fn a_signals_weight_is_reported_and_the_configurations_custom_weights_are_writte
         places.contains("| `scoringConfiguration` | string | ✅ | ✅ | ✅ | verified, in doubt |"),
         "{places}"
     );
+}
+
+#[test]
+fn localization_entries_are_read_for_the_tables_the_project_names_and_need_no_cookie() {
+    let block = builtin_block().unwrap();
+    let after = block.split("#### `localizationEntries`").nth(1).unwrap();
+    let table: String = after
+        .split("\n#### ")
+        .next()
+        .unwrap()
+        .split("\n**")
+        .next()
+        .unwrap()
+        .to_owned();
+    // Roblox lists an entry's table's entries a table at a time, and has no list of the tables.
+    assert!(
+        table.contains("Can be listed, created and updated. Roblox lists these a table at a time, so rollout reads the ones the project names. Removing one calls Roblox, then drops it from state."),
+        "{table}"
+    );
+    // Nothing has run against Roblox, and every write takes a key: no property needs the cookie. The
+    // table and the identifier are set when an entry is made, since Roblox has no call that changes them.
+    for line in [
+        "| `table` | string | ✅ | ✅ | ✅ (at creation) | documented, in doubt |",
+        "| `key` | string | ✅ | ✅ | ✅ (at creation) | documented, in doubt |",
+        "| `context` | string | ✅ | ✅ | ✅ (at creation) | documented |",
+        "| `source` | string | ✅ | ✅ | ✅ (at creation) | documented |",
+        "| `example` | string | ✅ | ✅ | ✅ | documented, in doubt |",
+        "| `translations` | json | ✅ | ✅ | ✅ | documented, in doubt |",
+    ] {
+        assert!(table.contains(line), "{line}: {table}");
+    }
+    assert!(!table.contains('🍪'), "{table}");
+    // A kind whose list is made once says nothing of tables.
+    assert!(!block.contains("Roblox lists these a pass at a time"));
+    assert_eq!(block.matches("at a time, so rollout reads").count(), 1);
 }
 
 #[test]

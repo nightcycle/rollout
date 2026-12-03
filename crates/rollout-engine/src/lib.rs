@@ -58,6 +58,8 @@ mod list_group_tests;
 #[cfg(test)]
 mod list_members_tests;
 #[cfg(test)]
+mod localization_entry_tests;
+#[cfg(test)]
 mod localized_thumbnail_tests;
 #[cfg(test)]
 mod matchmaking_tests;
@@ -124,7 +126,7 @@ pub use doctor::{
 pub use import::{
     Binding, ImportInput, ImportNote, ImportOptions, ImportResult, ImportedFile, LeftAlone, Merged,
     SkippedImport, apply_to_state, import, import_in_project, import_staged, merge_into_sections,
-    merge_into_sections_for, merge_into_written_for,
+    merge_into_sections_for, merge_into_written_for, unnamed_scope_reason,
 };
 pub use plan::{
     Action, LiveFile, LockSeen, MoneyChange, Note, OrderPlan, Plan, PlanInput, PlannedUpload,

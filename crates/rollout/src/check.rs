@@ -19,7 +19,7 @@ use rollout_lenient::{Presence, Warnings};
 use rollout_resources::{
     ContextValues, Definition, Observed, PropertyDef, PropertyKind, ReadRef, Sources,
     context_sources, labelling_uses_context, listing_uses_context, observe_property,
-    reading_uses_context, sources_needed,
+    reading_uses_context, scope_values, sources_needed,
 };
 use rollout_state::{State, StateError, StateStore, StoreError};
 use serde_json::{Map, Value, json};
@@ -673,7 +673,7 @@ async fn check_kind<T: Transport, C: Clock>(
     let reads_context = reading_uses_context(definition, None)
         || listing_uses_context(definition)
         || labelling_uses_context(definition);
-    let ctx = if reads_context {
+    let mut ctx = if reads_context {
         read_context_full(
             client,
             definition,
@@ -790,6 +790,49 @@ async fn check_kind<T: Transport, C: Clock>(
             }
         }
         return report;
+    }
+    // A list made for each value is made for the values the project names and the ones state's items
+    // carry, which check knows only with a project ("A list made for each value" in `docs/13`).
+    if let Some(list) = &definition.list
+        && let Some(scope) = &list.scope
+    {
+        let Some(project) = project else {
+            report.status = "unavailable";
+            report.reason = Some(format!(
+                "Roblox lists these a {name} at a time and offers no list of them, so there is nothing to read without a project; pass --project to read the ones it names",
+                name = scope.property
+            ));
+            return report;
+        };
+        let items = match &project.sections {
+            Ok(sections) => sections.get(&report.section).and_then(Value::as_object),
+            Err(reason) => {
+                report.status = "unavailable";
+                report.reason = Some(reason.clone());
+                return report;
+            }
+        };
+        let named: Vec<&Value> = items
+            .into_iter()
+            .flat_map(|items| items.values())
+            .filter_map(|item| item.get(&scope.property))
+            .collect();
+        let prefix = format!("{}.", report.section);
+        let ids: Vec<&str> = project
+            .state
+            .as_ref()
+            .ok()
+            .into_iter()
+            .flat_map(|state| state.resources.iter())
+            .filter(|(address, _)| address.starts_with(&prefix))
+            .map(|(_, resource)| resource.id.as_str())
+            .collect();
+        let values = scope_values(list, named, ids);
+        if values.is_empty() {
+            report.status = "none named in the project";
+            return report;
+        }
+        ctx.scope = Some(values);
     }
     let items = match list_items(client, definition, &context, &ctx, &mut warnings).await {
         Ok(items) => items,

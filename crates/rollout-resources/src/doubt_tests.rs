@@ -127,6 +127,13 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     // the weight), and tried neither assigning over a configuration the place has nor a change of type.
     let assign = "Roblox's document gives the assign call a summary and no list of errors, marks the configuration's ID nullable without saying what null does, and does not say whether it replaces a configuration the place already has; rollout takes a configuration away with the unassign call, and never sends null.";
     let signal_type = "Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; seen live on 2026-12-02 only for a player-numerical signal, whose update took the whole signal, so a change of type and the fields of the other types have not been written, and neither has an update that leaves out a weight the scoring configuration set (rollout never sends the weight).";
+    // The four of a localization entry are from the document alone: nothing about it has been run
+    // against Roblox.
+    let table = "Roblox's document says that creating a table does not give any experience access to it and that more setup is needed, lists errors 3 (the table ID is invalid), 4 (the table does not exist) and 14 (the game ID is invalid) for the calls that name one, and a refusal for a caller without permission, and has no call that reads which tables an experience uses, so whether this experience may use this table is known only when a call is made.";
+    let entry_key = "Roblox's document does not say whether an entry may have an empty key, context or source, whether a part that a create leaves out and the same part sent empty by an update or a removal name the same entry (rollout's create sends only the parts the project sets, and its update and removal send all three), or whether the list shows entries of every format: the identifier has a format as well as the three, which rollout leaves out, and the list takes one format and defaults to Legacy, so an entry in another format may not be listed.";
+    let example =
+        "Roblox's document does not say what an empty example does, or whether it clears one.";
+    let translations = "Roblox's document does not say what an update does to a translation it leaves out, what the deletion flag does to a translation the entry does not have, or whether a translation's text may be empty. Its answer lists the entries and translations that failed, each with an error code and a message, and rollout reports any as a failure of the entry.";
     let expected = [
         ("asset", "file", file),
         ("scoringConfiguration", "customSignalWeights", custom),
@@ -155,6 +162,10 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
         ("localizedThumbnail", "altText", alt),
         ("place", "scoringConfiguration", assign),
         ("customSignal", "type", signal_type),
+        ("localizationEntry", "table", table),
+        ("localizationEntry", "key", entry_key),
+        ("localizationEntry", "example", example),
+        ("localizationEntry", "translations", translations),
     ];
     for (kind, property, sentence) in expected {
         let definition = builtin_definition(kind).unwrap().unwrap();
@@ -198,11 +209,13 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     // configuration (assigning over one it has was not tried) and a custom signal's type (a change of
     // type was not tried). A custom signal's configuration and weight have none: the first was settled,
     // and the second has no write. A secret's domain has a caution instead: it is sent with the value.
+    // And four that the document alone puts in doubt for a localization entry: its table, its key (which
+    // stands for the three parts of its identifier), its example and its translations.
     let count: usize = builtin()
         .unwrap()
         .iter()
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    assert_eq!(count, 19);
+    assert_eq!(count, 23);
 }

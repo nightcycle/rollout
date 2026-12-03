@@ -3,7 +3,7 @@
 use rollout_lenient::{Lookup, Reader, Warnings};
 use serde_json::{Map, Value};
 
-use crate::definition::{Definition, ParamValue, PropertyDef, PropertyKind, ReadRef};
+use crate::definition::{AsList, Definition, ParamValue, PropertyDef, PropertyKind, ReadRef};
 use crate::helpers::{FreshValue, ParamContext, fresh_value, resolve_params};
 use crate::writes::{
     BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WHOLE_BODY, WaitDef, WriteRef,
@@ -153,6 +153,42 @@ pub fn wire_value(property: &PropertyDef, canonical: &Value) -> Value {
         return Value::String(found.wire.clone());
     }
     canonical.clone()
+}
+
+/// The value as a body takes it: `wire_value`, and a map that Roblox keeps as a list of objects
+/// (`as-list`, "A map kept as a list" in `docs/13`) written as that list. `create` says the call makes
+/// a new item, which has nothing to take away: an entry set to `null` is left out of it.
+fn body_value(property: &PropertyDef, canonical: &Value, create: bool) -> Value {
+    if let (Some(form), Value::Object(map)) = (&property.as_list, canonical) {
+        return list_of_entries(form, map, create);
+    }
+    wire_value(property, canonical)
+}
+
+/// A map as a list of objects: for each entry an object with the key and the text at the pointers
+/// `form` gives, in the order of the map. An entry set to `null` is an object with the key and the flag
+/// that takes the entry away, and is left out when the call is a create or the property has no flag.
+fn list_of_entries(form: &AsList, map: &Map<String, Value>, create: bool) -> Value {
+    let mut items = Vec::with_capacity(map.len());
+    for (key, entry) in map {
+        let mut object = Doc::new();
+        let put = |object: &mut Doc, pointer: &str, value: Value| object.set_named(pointer, value);
+        let written = match (entry, &form.delete) {
+            (Value::Null, _) if create => continue,
+            (Value::Null, None) => continue,
+            (Value::Null, Some(flag)) => put(&mut object, &form.key, Value::String(key.clone()))
+                .and_then(|()| put(&mut object, flag, Value::Bool(true))),
+            (text, _) => put(&mut object, &form.key, Value::String(key.clone()))
+                .and_then(|()| put(&mut object, &form.value, text.clone())),
+        };
+        // The pointers were checked when the definition was loaded, so they do not clash.
+        if written.is_ok()
+            && let Ok(done) = object.finish()
+        {
+            items.push(done);
+        }
+    }
+    Value::Array(items)
 }
 
 /// One value to put in a body.
@@ -646,7 +682,7 @@ fn entries_for<'a>(
                     property: property_name,
                     definition: property,
                     pointer: &reference.pointer,
-                    value: wire_value(property, desired),
+                    value: body_value(property, desired, name == "create"),
                     commits_money: property.commits_money(desired),
                 });
             }
@@ -715,6 +751,7 @@ fn build_call(
     target: &TargetDef,
     (entries, writers): (&[Entry<'_>], &[Vec<String>]),
     context: &ParamContext<'_>,
+    escape_id: bool,
 ) -> Result<WriteCall, String> {
     let mut params =
         resolve_params(&target.params, context).map_err(|e| format!("target `{name}`: {e}"))?;
@@ -937,7 +974,7 @@ fn build_call(
                     .map_err(|e| format!("target `{name}`: the new item's ID: {e}"))?,
             );
         }
-        Some(pieces.join("/"))
+        Some(crate::id_pieces::join_pieces(&pieces, escape_id))
     };
     Ok(WriteCall {
         target: name.to_owned(),
@@ -1315,7 +1352,13 @@ pub fn plan_create(
     check_names(definition, desired)?;
     let entries = entries_for(definition, desired, "create");
     let writers = writer_paths(definition, "create");
-    let mut call = build_call("create", create, (&entries, &writers), context)?;
+    let mut call = build_call(
+        "create",
+        create,
+        (&entries, &writers),
+        context,
+        definition.id_is_pieces(),
+    )?;
     // A property the create takes only in a parameter (a language, in its path) is carried by it as
     // much as one in its body, money included: a create that carries a property marked `money` is
     // held without `--allow-spending` whichever way the value reaches the call ("A guard on
@@ -1382,7 +1425,14 @@ pub fn plan_remove(
     context: &ParamContext<'_>,
 ) -> Result<Option<WriteCall>, String> {
     match &definition.remove {
-        RemoveDef::Call(target) => build_call("remove", target, (&[], &[]), context).map(Some),
+        RemoveDef::Call(target) => build_call(
+            "remove",
+            target,
+            (&[], &[]),
+            context,
+            definition.id_is_pieces(),
+        )
+        .map(Some),
         RemoveDef::None | RemoveDef::Set(_) => Ok(None),
     }
 }
@@ -1613,7 +1663,13 @@ pub fn plan_update_target(
         ..*context
     };
     let writers = writer_paths(definition, name);
-    let mut call = build_call(name, target, (&entries, &writers), &call_context)?;
+    let mut call = build_call(
+        name,
+        target,
+        (&entries, &writers),
+        &call_context,
+        definition.id_is_pieces(),
+    )?;
     for (property_name, property) in &definition.properties {
         let Some((_, desired)) = changed.iter().find(|(n, _)| n == property_name) else {
             continue;

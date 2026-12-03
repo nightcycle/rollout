@@ -1,0 +1,132 @@
+# An entry of a localization table: a piece of text the game shows, with its translations.
+# The format is documented in docs/13-resource-definitions.md.
+#
+# A project names the table of each entry by its ID (`table`). Roblox's document has no call that reads which
+# tables an experience uses, and no call that reads one entry, so rollout lists the tables the project names, one
+# at a time, and finds an entry in what it lists. The ID of an entry is its table and the three parts of its
+# identifier (key, context, source), each written with `%` as `%25` and `/` as `%2F` and joined by `/`, so that
+# two entries are never taken for one and an ID can be taken apart again (`id: pieces`).
+#
+# Left out, and why:
+# - Creating a table, and giving an experience access to one, which Roblox's document says is another step: the
+#   calls need a cookie, and the project names a table that exists.
+# - The experience's automatic table, which has no safe read (the only call that returns its ID is a POST whose
+#   effects the document does not say).
+# - The entry's format (Legacy or Icu). The list asks for the document's default, and no entry is sent with a format.
+# - Where in the game an entry is used (`gameLocations`), and who made a translation and when (`translator`,
+#   `updatedTime`, `feedbackCount`, `createdTime`): reports, not settings.
+# - Entries of images (`asset-entries`), which the document gives a read for and no write.
+# - The number of entries and the limits (`entry-count`, `limits`), which are reports.
+# - The order of entries: Roblox has no order to set.
+kind: localizationEntry
+section: localizationEntries
+parent: experience
+id: pieces
+
+# The entry's key names it. An entry with no key (the text itself is its identity) is named like the kind.
+label:
+  from: item:/identifier/key
+
+# The list is made once for each table the project names and each table state's entries are in. The document
+# gives the entries of a table a page at a time (`/data`, with the next page's cursor in `/nextPageCursor`) and
+# has no call that reads one entry, so an entry is found in a table's list.
+list:
+  op: GET localizationtables/v1/localization-table/tables/{tableId}/entries
+  params: { gameId: $experience.id }
+  scope: { param: tableId, property: table }
+  items: /data
+  id: [/table, /identifier/key, /identifier/context, /identifier/source]
+  page: { param: cursor, next: /nextPageCursor }
+
+# One call makes an entry, changes one and takes one away: the table's update names the entries to change. It
+# names each entry by its identifier, and each translation by its locale. Its answer lists the entries and
+# translations that failed, and `failed` reads any of them as a failure of the entry (one entry is sent in a
+# call, so a failed entry is this one).
+create:
+  op: PATCH localizationtables/v1/localization-table/tables/{tableId}
+  params: { tableId: $property.table, gameId: $experience.id }
+  body: json
+  id: [$property.table, $property.key, $property.context, $property.source]
+  failed: /failedEntriesAndTranslations
+
+# An update names the entry by the pieces of its ID, and carries the example and the translations that changed:
+# a translation the project leaves out is not sent, and Roblox keeps it.
+update:
+  main:
+    op: PATCH localizationtables/v1/localization-table/tables/{tableId}
+    params: { tableId: $id.0, gameId: $experience.id }
+    body: json
+    failed: /failedEntriesAndTranslations
+    fixed:
+      /entries/0/identifier/key: $id.1
+      /entries/0/identifier/context: $id.2
+      /entries/0/identifier/source: $id.3
+
+# A removal names the entry the same way, with its deletion flag.
+remove:
+  op: PATCH localizationtables/v1/localization-table/tables/{tableId}
+  params: { tableId: $id.0, gameId: $experience.id }
+  body: json
+  failed: /failedEntriesAndTranslations
+  caution: "Roblox's document does not say whether a deleted entry can be recovered, or whether its translations go with it."
+  fixed:
+    /entries/0/identifier/key: $id.1
+    /entries/0/identifier/context: $id.2
+    /entries/0/identifier/source: $id.3
+    /entries/0/delete: true
+
+properties:
+  # The table's ID: in the path of every call about the entry, and the first piece of its ID. Roblox has no call
+  # that changes the table an entry is in, so a change makes the entry in the new table and takes the old one away.
+  table:
+    type: string
+    read: item:/table
+    recreate: true
+    doubt: "Roblox's document says that creating a table does not give any experience access to it and that more setup is needed, lists errors 3 (the table ID is invalid), 4 (the table does not exist) and 14 (the game ID is invalid) for the calls that name one, and a refusal for a caller without permission, and has no call that reads which tables an experience uses, so whether this experience may use this table is known only when a call is made."
+  # The key, the context and the source make an entry's identifier, with the table they make its ID, and any of
+  # them may be empty: an entry the game scraped has no key, and most entries have no context. Roblox has no call
+  # that changes one, so a change makes the entry again under the new identifier and takes the old one away, with
+  # the translations the project lists and none of the others.
+  key:
+    type: string
+    read: item:/identifier/key
+    omitted-when-unset: true
+    default: ""
+    recreate: true
+    write: create:/entries/0/identifier/key
+    doubt: "Roblox's document does not say whether an entry may have an empty key, context or source, whether a part that a create leaves out and the same part sent empty by an update or a removal name the same entry (rollout's create sends only the parts the project sets, and its update and removal send all three), or whether the list shows entries of every format: the identifier has a format as well as the three, which rollout leaves out, and the list takes one format and defaults to Legacy, so an entry in another format may not be listed."
+  context:
+    type: string
+    read: item:/identifier/context
+    omitted-when-unset: true
+    default: ""
+    recreate: true
+    write: create:/entries/0/identifier/context
+  source:
+    type: string
+    read: item:/identifier/source
+    omitted-when-unset: true
+    default: ""
+    recreate: true
+    write: create:/entries/0/identifier/source
+  # What the translator is shown beside the text.
+  example:
+    type: string
+    read: item:/metadata/example
+    omitted-when-unset: true
+    default: ""
+    write: [create:/entries/0/metadata/example, main:/entries/0/metadata/example]
+    doubt: "Roblox's document does not say what an empty example does, or whether it clears one."
+  # The translations as a map from locale to text. Roblox lists them as a list of objects, each with a locale
+  # and its text (and who wrote it and when, which is left out), and takes the changes the same way: a locale the
+  # project names is set, a locale it leaves out is kept as Roblox has it (a translation made in Creator Hub or
+  # by the automatic translation stays), and a locale set to null is taken away, with the flag `delete`.
+  translations:
+    type: json
+    merge: true
+    as-list: { key: /locale, value: /translationText, delete: /delete }
+    read: item:/translations
+    omitted-when-unset: true
+    default: {}
+    write: [create:/entries/0/translations, main:/entries/0/translations]
+    doubt: "Roblox's document does not say what an update does to a translation it leaves out, what the deletion flag does to a translation the entry does not have, or whether a translation's text may be empty. Its answer lists the entries and translations that failed, each with an error code and a message, and rollout reports any as a failure of the entry."

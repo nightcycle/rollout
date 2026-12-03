@@ -2,7 +2,7 @@
 
 use serde_json::{Map, Number, Value};
 
-use crate::definition::{PropertyDef, PropertyKind};
+use crate::definition::{AsList, PropertyDef, PropertyKind};
 use crate::instant::parse_instant;
 use crate::observe::Observed;
 
@@ -120,6 +120,9 @@ pub fn normalize_desired(
             "expected a map, which Roblox merges an update into; found {}",
             found(value)
         )),
+        PropertyKind::Json if property.merge && property.as_list.is_some() => {
+            normalize_keyed_map(property, value)
+        }
         PropertyKind::Json if property.text_elements => normalize_text_list(value),
         PropertyKind::Json => Ok(canonical_json(value)),
         PropertyKind::Sealed { .. } => normalize_sealed(value),
@@ -214,6 +217,40 @@ fn normalize_text_list(value: &Value) -> Result<Value, String> {
         out.push(Value::String(text));
     }
     Ok(Value::Array(out))
+}
+
+/// A map Roblox keeps as a list of objects ("A map kept as a list" in `docs/13`) as the project writes
+/// it: each key is text that is not empty, and each value is text, or `null` when the property takes an
+/// entry away that way. Anything else is refused, with the key it was written under.
+fn normalize_keyed_map(property: &PropertyDef, value: &Value) -> Result<Value, String> {
+    let Value::Object(map) = value else {
+        return Err(format!(
+            "expected a map, which Roblox merges an update into; found {}",
+            found(value)
+        ));
+    };
+    let deletes = property.as_list.as_ref().is_some_and(AsList::deletes);
+    for (key, entry) in map {
+        if key.is_empty() {
+            return Err("an entry's key cannot be empty".to_owned());
+        }
+        match entry {
+            Value::String(_) => {}
+            Value::Null if deletes => {}
+            other => {
+                return Err(format!(
+                    "`{key}`: expected text{}; found {}",
+                    if deletes {
+                        ", or null to take the entry away"
+                    } else {
+                        ""
+                    },
+                    found(other)
+                ));
+            }
+        }
+    }
+    Ok(value.clone())
 }
 
 /// What the project says for a sealed value: `{ env: NAME }`. A literal is refused, and what it
@@ -313,7 +350,11 @@ pub fn merge_extra(desired: &Value, observed: &Observed) -> usize {
 /// there at another value), in the project's order: the ones a write sends. `from` shows what the live
 /// map has for them. A map Roblox leaves out reads as empty; one it cannot read, or that is not a
 /// map, is unknown.
-fn compare_merge(wanted: &Map<String, Value>, observed: &Observed) -> Difference {
+///
+/// With `deletes` (a map kept as a list that has a flag to take an entry away, "A map kept as a list" in
+/// `docs/13`), an entry the project sets to `null` says the entry is to be gone: it is the same when
+/// the live map has no such entry, and otherwise a change to `null`, which a write sends as the flag.
+fn compare_merge(wanted: &Map<String, Value>, observed: &Observed, deletes: bool) -> Difference {
     let live: Option<&Map<String, Value>> = match observed {
         Observed::Unknown => return Difference::Unknown,
         Observed::Absent | Observed::Known(Value::Null) => None,
@@ -323,7 +364,15 @@ fn compare_merge(wanted: &Map<String, Value>, observed: &Observed) -> Difference
     let mut from = Map::new();
     let mut to = Map::new();
     for (key, value) in wanted {
-        match live.and_then(|map| map.get(key)) {
+        let held = live.and_then(|map| map.get(key));
+        if deletes && value.is_null() {
+            if let Some(held) = held.filter(|held| !held.is_null()) {
+                from.insert(key.clone(), held.clone());
+                to.insert(key.clone(), Value::Null);
+            }
+            continue;
+        }
+        match held {
             Some(held) if value_eq(held, value) => {}
             Some(held) => {
                 from.insert(key.clone(), held.clone());
@@ -397,7 +446,8 @@ pub fn compare(property: &PropertyDef, desired: &Value, observed: &Observed) -> 
     if property.merge
         && let Value::Object(wanted) = desired
     {
-        return compare_merge(wanted, observed);
+        let deletes = property.as_list.as_ref().is_some_and(AsList::deletes);
+        return compare_merge(wanted, observed, deletes);
     }
     let live = match observed {
         Observed::Unknown => return Difference::Unknown,

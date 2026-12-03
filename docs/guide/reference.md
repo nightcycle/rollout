@@ -1116,6 +1116,37 @@ localizedThumbnails:
 | `altText` | string |  | `""` | needs a cookie to read; in doubt: Roblox's document lists errors 19 (New name is null or whitespaces or new name/description is too long) and 20 (New name or description is moderated) for this call, and does not say what an empty text does or how long the text may be. |
 | `moderation` | enum | `approved`, `pendingReview`, `unavailable`, `rejected`, `error` |  | read-only; needs a cookie to read |
 
+## `localizationEntries`
+
+An entry of a localization table: a piece of text the game shows, with its translations.
+
+The label is your choice. `rollout import` derives a label from `item` at `/identifier/key`, in lower camel case.
+
+Roblox lists these a table at a time and has no list of the tables, so `rollout import` reads the items of each table the project names, and of each one state's items are in.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`PATCH localizationtables/v1/localization-table/tables/{tableId}`), then drops it from state. Roblox's document does not say whether a deleted entry can be recovered, or whether its translations go with it.
+rollout does not manage the order of items.
+
+```yaml
+localizationEntries:
+  example:
+    table: "..."
+    key: "..."
+    context: "..."
+    source: "..."
+    example: "..."
+    translations: {}
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `table` | string |  |  | set at creation only; changing it replaces the item; in doubt: Roblox's document says that creating a table does not give any experience access to it and that more setup is needed, lists errors 3 (the table ID is invalid), 4 (the table does not exist) and 14 (the game ID is invalid) for the calls that name one, and a refusal for a caller without permission, and has no call that reads which tables an experience uses, so whether this experience may use this table is known only when a call is made. |
+| `key` | string |  | `""` | set at creation only; changing it replaces the item; Roblox leaves it out while unset; in doubt: Roblox's document does not say whether an entry may have an empty key, context or source, whether a part that a create leaves out and the same part sent empty by an update or a removal name the same entry (rollout's create sends only the parts the project sets, and its update and removal send all three), or whether the list shows entries of every format: the identifier has a format as well as the three, which rollout leaves out, and the list takes one format and defaults to Legacy, so an entry in another format may not be listed. |
+| `context` | string |  | `""` | set at creation only; changing it replaces the item; Roblox leaves it out while unset |
+| `source` | string |  | `""` | set at creation only; changing it replaces the item; Roblox leaves it out while unset |
+| `example` | string |  | `""` | Roblox leaves it out while unset; in doubt: Roblox's document does not say what an empty example does, or whether it clears one. |
+| `translations` | json |  | `{}` | a map that Roblox keeps as a list: rollout sets the entries the project lists, leaves every other entry as Roblox has it, and takes away an entry the project sets to `null`; Roblox leaves it out while unset; in doubt: Roblox's document does not say what an update does to a translation it leaves out, what the deletion flag does to a translation the entry does not have, or whether a translation's text may be empty. Its answer lists the entries and translations that failed, each with an error code and a message, and rollout reports any as a failure of the entry. |
+
 ## Not in this page
 
 What has been proven live is in the [README coverage table](../../README.md#what-rollout-implements-today).

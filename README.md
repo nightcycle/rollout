@@ -53,7 +53,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-32 kinds, 264 properties: 171 documented, 24 probed, 69 verified, 19 in doubt.
+33 kinds, 270 properties: 177 documented, 24 probed, 69 verified, 23 in doubt.
 
 #### `experience`
 
@@ -543,6 +543,19 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 | `altText` | string | 🍪 | 🍪 | ✅ | verified, in doubt |
 | `moderation` | enum | ❌ | 🍪 | ❌ | documented |
 
+#### `localizationEntries`
+
+Can be listed, created and updated. Roblox lists these a table at a time, so rollout reads the ones the project names. Removing one calls Roblox, then drops it from state.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `table` | string | ✅ | ✅ | ✅ (at creation) | documented, in doubt |
+| `key` | string | ✅ | ✅ | ✅ (at creation) | documented, in doubt |
+| `context` | string | ✅ | ✅ | ✅ (at creation) | documented |
+| `source` | string | ✅ | ✅ | ✅ (at creation) | documented |
+| `example` | string | ✅ | ✅ | ✅ | documented, in doubt |
+| `translations` | json | ✅ | ✅ | ✅ | documented, in doubt |
+
 **Write-only.** `secrets.value` is sealed: Roblox never returns the value, so it is never read, compared or imported. It is encrypted with the experience's public key and sent when the item is created, and afterwards only when `--rewrite` names it.
 
 **In doubt.**
@@ -566,6 +579,10 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 - `creatorStoreProducts.basePrice.quantity.exponent`: Roblox's document says the exponent must be -9, but its example of a free product uses an exponent of 0.
 - `localizedThumbnails.language`: Roblox's document lists error 53, Language is not supported for the game, for each call that names a language, and does not say what makes a language supported, or that a thumbnail's ID is unique across languages, which the list needs to tell which language a thumbnail is in.
 - `localizedThumbnails.altText`: Roblox's document lists errors 19 (New name is null or whitespaces or new name/description is too long) and 20 (New name or description is moderated) for this call, and does not say what an empty text does or how long the text may be.
+- `localizationEntries.table`: Roblox's document says that creating a table does not give any experience access to it and that more setup is needed, lists errors 3 (the table ID is invalid), 4 (the table does not exist) and 14 (the game ID is invalid) for the calls that name one, and a refusal for a caller without permission, and has no call that reads which tables an experience uses, so whether this experience may use this table is known only when a call is made.
+- `localizationEntries.key`: Roblox's document does not say whether an entry may have an empty key, context or source, whether a part that a create leaves out and the same part sent empty by an update or a removal name the same entry (rollout's create sends only the parts the project sets, and its update and removal send all three), or whether the list shows entries of every format: the identifier has a format as well as the three, which rollout leaves out, and the list takes one format and defaults to Legacy, so an entry in another format may not be listed.
+- `localizationEntries.example`: Roblox's document does not say what an empty example does, or whether it clears one.
+- `localizationEntries.translations`: Roblox's document does not say what an update does to a translation it leaves out, what the deletion flag does to a translation the entry does not have, or whether a translation's text may be empty. Its answer lists the entries and translations that failed, each with an error code and a message, and rollout reports any as a failure of the entry.
 
 <!-- coverage:end -->
 

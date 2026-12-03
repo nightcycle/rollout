@@ -562,6 +562,12 @@ fn new_report() -> String {
                 empty.push_str(&format!(
                     "{section}: none in state (Roblox cannot list these; adopt one with rollout state bind)\n"
                 ));
+            } else if let Some(scope) = definition.list.as_ref().and_then(|l| l.scope.as_ref()) {
+                // A list made for each value the project names has nothing to read until it names one.
+                let property = &scope.property;
+                empty.push_str(&format!(
+                    "{section}: none named (Roblox lists these a {property} at a time; name a {property} in rollout.yml)\n"
+                ));
             } else {
                 empty.push_str(&format!("{section}: none\n"));
             }
@@ -2373,6 +2379,85 @@ fn a_repository_the_project_names_is_read_and_written_into_the_project_and_state
             .unwrap()
             .id,
         "Main"
+    );
+}
+
+#[test]
+fn the_entries_of_a_table_the_project_names_are_written_into_the_project_and_state() {
+    // A first import of a table names it through a stand-in entry, which import leaves as it is.
+    let table = "3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10";
+    let dir = Dir::with_yml(&format!(
+        "{BASE}localizationEntries:\n  seed:\n    table: \"{table}\"\n"
+    ));
+    let router = scenario("100", "VIP");
+    router.json_first(
+        &format!("tables/{table}/entries"),
+        json!({
+            "previousPageCursor": null,
+            "nextPageCursor": null,
+            "data": [
+                {
+                    "identifier": {"key": "Play", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
+                    "metadata": {"example": "", "gameLocations": [], "entryFormat": "Legacy"},
+                    "translations": [{"locale": "es", "translationText": "Jugar", "translator": {"id": 1, "agentType": "User"}, "updatedTime": "2026-12-01T00:00:00Z", "feedbackCount": 0}],
+                    "createdTime": "2026-12-01T00:00:00Z"
+                },
+                {
+                    "identifier": {"key": "menu/quit", "context": "", "source": "Quit", "entryFormat": "Legacy"},
+                    "metadata": {"example": "", "gameLocations": [], "entryFormat": "Legacy"},
+                    "translations": [],
+                    "createdTime": "2026-12-01T00:00:00Z"
+                }
+            ]
+        }),
+    );
+    let result = dir.import(&["--env", "production"], &router);
+    ok(&result);
+    assert!(
+        result
+            .out
+            .contains("localizationEntries: 2 (play, menuQuit)"),
+        "{}",
+        result.out
+    );
+    let project = rollout_engine::Project::from_yaml_str(&dir.yml().unwrap()).unwrap();
+    let sections = Value::Object(project.sections);
+    let entries = &sections["localizationEntries"];
+    assert_eq!(entries["seed"], json!({"table": table}));
+    assert_eq!(
+        entries["play"],
+        json!({
+            "table": table,
+            "key": "Play",
+            "context": "Menu",
+            "source": "Play",
+            "translations": {"es": "Jugar"}
+        })
+    );
+    assert_eq!(
+        entries["menuQuit"],
+        json!({"table": table, "key": "menu/quit", "source": "Quit"})
+    );
+    let state = dir.state("production").unwrap();
+    assert_eq!(
+        state.resource("localizationEntries.play").unwrap().id,
+        format!("{table}/Play/Menu/Play")
+    );
+    assert_eq!(
+        state.resource("localizationEntries.menuQuit").unwrap().id,
+        format!("{table}/menu%2Fquit//Quit")
+    );
+    assert!(state.resource("localizationEntries.seed").is_none());
+    // The one list call that was made is the table the project names, with the experience in the query.
+    let reads: Vec<String> = router
+        .urls()
+        .into_iter()
+        .filter(|url| url.contains("/entries"))
+        .collect();
+    assert_eq!(reads.len(), 1, "{reads:?}");
+    assert!(
+        reads[0].contains(table) && reads[0].contains("gameId=100"),
+        "{reads:?}"
     );
 }
 

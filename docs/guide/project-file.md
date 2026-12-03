@@ -130,7 +130,7 @@ Changing the setting does not move existing state. Run `rollout state push --env
 
 ## Sections and properties
 
-Each section holds one kind of resource. There are thirty-two built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip in the sandbox on 2026-12-01 as `verified`; the rest remain `documented` or `probed`.
+Each section holds one kind of resource. There are thirty-three built-in kinds. The [resource reference](reference.md) lists every built-in section and property, its type, allowed values, default, cookie requirements and lifecycle, with YAML examples. It is generated from the definitions in `resources/`. The [README coverage table](../../README.md#what-rollout-implements-today) marks the properties that completed a write/read-back round trip in the sandbox on 2026-12-01 as `verified`; the rest remain `documented` or `probed`.
 
 There are two shapes of section.
 
@@ -424,6 +424,43 @@ localizedThumbnails:
 - **The order is not managed.** Roblox orders each language's thumbnails with one call for each language, which a definition cannot say yet: a new thumbnail is shown where Roblox puts it. Order them in Creator Hub.
 - **Removing a label from the file deletes the thumbnail.** The language is read from Roblox for the call, and a thumbnail that is no longer listed is forgotten.
 
+## Localization table entries
+
+**Nothing in this section has been run against Roblox.** The calls take an API key with the scope `legacy-universe:manage`, or a cookie, and none here needs the cookie. Roblox's document does not say which tables a key can reach: it lists the errors 3 (the table ID is invalid), 4 (the table does not exist) and 14 (the game ID is invalid), and a refusal for a caller without permission, so what a key can reach is known only when a call is made.
+
+`localizationEntries` are the entries of the localization tables an experience uses: a piece of text the game shows, with its translations. An entry names its table by the table's ID, and itself by three parts, as Roblox does:
+
+```yaml
+localizationEntries:
+  playButton:                                    # the label is your choice
+    table: "3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10"
+    key: Menu.Play
+    context: Main menu
+    source: Play
+    example: The button that starts a round
+    translations:
+      es: Jugar
+      fr: Jouer
+      de: null                                   # taken away, when Roblox has it
+```
+
+- **The table is yours to name.** Roblox's document has no call that reads which tables an experience uses, and none that reads one entry, so rollout cannot find the table for you: you write its ID (a UUID) under each entry's `table`, and rollout lists the tables the project names, one at a time, and finds an entry in what it lists. The document has a call that makes a table (it needs a cookie, answers with the table's ID and its asset's ID, and says it does not give any experience access to the table), a call that gives an experience access (also a cookie), and a call that reads a table by its asset's ID (`rollout api call "GET localizationtables/v1/localization-table/tables/{assetId}" --param assetId=<the asset's ID>`); none lists tables. Whether an experience may use a table is known only when a call is made, so the plan marks `table` in doubt.
+- **Importing.** `rollout import` reads the tables the project names, and the tables of the entries state already holds. For a first import, name one table through an entry, `localizationEntries: { seed: { table: "<the table's ID>" } }`, run `rollout import`, and take `seed` out of the file: import adds an entry for each one in the table, labelled from its key, and leaves `seed` as it is, and a `seed` with no key and no source is an entry with nothing in it, which the next plan offers to create. A project that names no table says so: `localizationEntries: none named (Roblox lists these a table at a time; name a table in rollout.yml)`.
+- **An entry is its table, its key, its context and its source.** Any of the last three may be empty, and an entry that has none is left out of the file (`key: ""` is the same as leaving `key` out): an entry the game scraped has no key, and most have no context. Roblox's identifier also has a format (Legacy or Icu), which rollout leaves out: the list asks for the document's default, Legacy, so an entry in another format may not be listed.
+- **The ID is those four.** `<table>/<key>/<context>/<source>`, with each of the last three written with `%` as `%25` and `/` as `%2F`, so that a key that holds a `/` is one part and two entries are never taken for one: `3f2c.../Menu.Play/Main menu/Play`, and `3f2c.../menu%2Fplay//Play` for the key `menu/play` and no context. `rollout outputs` and `rollout state show` give it so, and `rollout state bind localizationEntries.playButton <the ID>` takes it so.
+- **An entry that is in the table already is not made again.** A label that state does not know is a create only when the table does not list the ID its values make. When the table has it, because it was made in Creator Hub or by another project, the plan skips the create and gives the command that adopts it (`rollout state bind localizationEntries.playButton <the ID>`, or `rollout import`), and the next plan compares it with the file. A label whose parts make the ID another label holds, or two labels that make one ID, is skipped too, as for a custom signal.
+- **Translations are a map from locale to text.** A locale the file leaves out is left as Roblox has it: a translation made in Creator Hub, or by the automatic translation, stays, so adding a translation to the file never removes another, and the plan says once how many translations Roblox holds that the file does not set. A translation is taken away only when the file says so with `null`; a `null` for a locale Roblox does not have is no change. (In an environment's `overrides`, `null` removes the key from that environment, as everywhere there, so a translation to take away is written in the shared section.) `rollout import` writes every translation Roblox lists, the automatic ones too: delete the lines you do not want managed. The `example` is the text the translator is shown.
+- **What each change sends** goes through the one call Roblox has, the table's update, `PATCH .../localization-table/tables/{tableId}?gameId=<the experience>`, one call for each entry, with one entry in its body:
+  - **a new entry:** `{"entries": [{"identifier": {"key": ..., "context": ..., "source": ...}, "metadata": {"example": ...}, "translations": [{"locale": "es", "translationText": "Jugar"}]}]}`, with only what the file sets. A translation set to `null` is left out of it.
+  - **a change:** the identifier, which is the ID's three parts taken apart again (nothing is read from Roblox first; a part that is empty is sent as empty text, where a new entry leaves it out, and the plan marks `key` in doubt for that), the example if it changed, and only the translations that differ: `{"locale": "es", "translationText": "Juega"}`, and for one taken away `{"locale": "fr", "delete": true}`. A translation the file leaves out is not sent.
+  - **a removal:** `{"entries": [{"identifier": {...}, "delete": true}]}`.
+  After each write rollout lists the tables again to confirm it. A table of many entries with many changes makes many requests, and Roblox's document gives these calls 100 a minute.
+- **A failed entry is a failed resource.** Roblox answers 200 and lists the entries and translations that failed, each with an error code and a message. rollout reports the entry as failed, with that list (cut to 200 characters), and a create binds nothing. The next plan compares the entry again, so a translation that was refused is offered again.
+- **Changing the table, the key, the context or the source replaces the entry.** Roblox has no call that changes them. rollout makes the entry under the new ones, with the translations the file lists and only those, then deletes the old entry with everything it had, as the plan shows `-/+`: list the translations in the file before you change a key, or the ones Roblox has and the file leaves out are lost with the old entry.
+- **Removing a label deletes the entry,** from the table its ID names, with its translations. Roblox's document does not say that a deleted entry can be recovered, and the plan says so under the removal. The removal is made from the ID alone, so an entry that is no longer in Roblox's list is not found out first: Roblox's answer is read as for any call, and a failed entry leaves the label in state, so the next run asks again (`rollout state unbind localizationEntries.<label>` forgets it without touching Roblox). A table is read for as long as the file or state names it: taking out the last entry of a table removes it, and then nothing names the table.
+- **Not built, and why.** Making a table, and giving an experience access to one (Roblox's document says that is another step, and the calls need a cookie); the experience's automatic table (the one call that returns its ID is a POST whose effects the document does not say); where in the game an entry is used, who made a translation and when (reports, not settings); entries of images (the document has a read for them and no write); the number of entries and the limits; and the order of entries.
+- **In doubt, and why.** The plan marks `table`, `key`, `example` and `translations` in doubt, with Roblox's own words: what an update does to a translation it leaves out, what the deletion flag does to one the entry does not have, whether a translation's text may be empty, whether an entry may have an empty key, context or source, whether a part that a create leaves out and the same part sent empty by an update or a removal name the same entry, and whether the list shows entries of every format.
+
 ## Homepage thumbnails
 
 **Nothing in this section has been run against Roblox.** It needs an API key with the scopes `universe.thumbnail:read` and `universe.thumbnail:write`, or a cookie. The spec marks both scopes `firstPartyOAuthOnly`. Scopes with that mark (notification strings, matchmaking) were used with a key live, so it does not by itself keep a key out, but whether a key can have these two is untested.
@@ -625,6 +662,7 @@ What removal does depends on the kind. This is taken from the `remove` key of ea
 | `homepageThumbnails` | Nothing on Roblox: rollout does not delete a thumbnail (the document does not say a deletion can be undone, and rollout cannot upload the image again), so it forgets the label and Roblox still has the thumbnail. |
 | `homepagePersonalizations` | Drops the label from state. The configuration stays on Roblox: the spec has no call that deletes one. |
 | `creatorStoreProducts` | Sets `published` to `false`, then drops the label from state. Roblox has no call that deletes a product, and setting `published: true` again publishes it. |
+| `localizationEntries` | Calls Roblox to delete the entry (the table's update, with the entry's deletion flag), then drops it from state. Roblox's document does not say that a deleted entry can be recovered, or that its translations stay. |
 
 Where it says delete, the item is gone from Roblox. Read the plan's `-` lines before you answer `yes`.
 

@@ -74,7 +74,7 @@ properties:
 | `properties` | yes | The properties, in the order they are written to `rollout.yml`. |
 | `create`, `update`, `remove` | no | How the resource is written. See "Writes". |
 | `order` | no | How the order of the kind's items is written. See "Order". |
-| `id` | no | `label` when an item's Roblox ID is the name it has in the project. See "Items named by the project". |
+| `id` | no | `label` when an item's Roblox ID is the name it has in the project. See "Items named by the project". `pieces` when the ID is made of several texts, each of which may hold a `/` or be empty, and is taken apart again by the calls on the item. See "An ID made of pieces". |
 | `example-label` | no | For a kind named by the project: a label that is valid for it, such as `es` for a language or `156` for a translator. The generated reference uses it in the kind's example. It changes nothing rollout does. |
 
 Unknown keys anywhere in a definition are an error, so a typo is caught. So are a `default` that does not fit its property's type, a `default` on a `file` property, and an empty list where one or more entries are needed.
@@ -192,6 +192,7 @@ properties:
 | `keep` | Optional, and only with `groups`. A map from a name to a pointer inside the group: each item keeps that field of its group, as a member of the name. Or `$key`, when `items` names an object: the item keeps the key of the member it is. See "A list in groups". |
 | `id` | Pointer, within one item, to its Roblox ID. Or `$key`, when `items` names an object: the key of each member is its ID. Or a list of two or more of those, joined by `/`: an ID made of several pieces. See "A list over a map's members". |
 | `page` | Optional. `param` is the request parameter that carries the cursor; `next` is the pointer to the next cursor in the response. A list ends at a missing, null or empty cursor. It also ends at a cursor that was already used or returned in this read, but only when two things are true: the page that brought it lists nothing that was not already listed, and the pages read since that cursor was first followed include one with no rows (a page with no list field counts, since Roblox leaves an empty list out). That is a list that has come round through its end. Roblox's list of secrets does this (seen live on 2026-12-01): with one secret, the secret and a cursor, then an empty page and another cursor, then the first page again; with none, every page is empty and has the same cursor. A server that ignores the cursor and answers with the first page again comes round with no empty page on the way: what is on the pages it never gives is not known, so that list fails (`the page cursor came back with nothing new and the list never reached an empty page; it does not end`), as does a list whose cursor comes back with rows not listed before (`the page cursor came back with rows not listed before; the list does not end`). An unreadable list is safe, and a short one called whole is not. A page that lists nothing new with a cursor not seen before is followed. A row is the row already listed when it has the same ID and the same values at the list's `where` and `except` pointers, which are what tell two rows with one ID apart (a user and a group among the translators): it is listed once, as first read, even if some other field of it changed between two pages of one read. A row with no usable ID is compared whole. A cursor that is there and is not text fails the list too (`could not list <kind>: the next-page cursor could not be read (<what was found>)`): ending there would call a short list whole. No list is followed for more than 1,000 pages. There is no per-list key for any of this, and `last` under `page` is an unknown key. `rollout check` lists through the same pager. |
+| `scope` | Optional. `{ param, property }`: the list is made once for each value of a property of the kind, with the value in the request parameter `param`, and each item keeps the value as a member named like the property. For a kind whose list needs a value that Roblox gives no list of (a localization table's ID), the project names the values. See "A list made for each value". |
 | `where` | Optional. A map from pointer to value. Only items whose field at each pointer equals the value, compared as text, are items of this kind. Use it when one list mixes kinds, as the experience's media list mixes images and videos. A missing field does not match. A value may be `$context.<name>`. |
 | `except` | Optional. A map from pointer to value, written as `where` is. An item whose field at any of these pointers equals the value, compared as text, is not an item of this kind. A missing or null field does not match, so the item stays. A value may be `$context.<name>`: Roblox lists an experience's source language among its translations, and `except: { /languageCode: $context.language }` leaves it out. When a context value a filter uses cannot be read, the list fails with the reason: no item is taken to be there or not there. |
 
@@ -292,6 +293,59 @@ A skip is no change (`rollout plan --detailed-exitcode` does not count it), and 
 
 **The check at apply stays.** A create answered with an ID that another label of the section is bound to still binds nothing and fails the resource ("Creates that were started" under "What `apply` does with them"): a plan cannot see a binding made after it.
 
+### An ID made of pieces
+
+Status: **Proposed**, written 2026-12-03 (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+An entry of a localization table is identified by its table and the three texts of its identifier: key, context and source. Any of them may hold a `/`, and any may be empty (an entry the game scraped has no key, and most entries have no context). Joined by `/` as they are, two entries could make one ID (`a/b` and `c`, against `a` and `b/c`), which a list in groups fails and any other list would take for one row, and an empty text is a piece that "A list over a map's members" calls unusable. A kind says `id: pieces`, and its ID is made so that neither happens:
+
+```yaml
+kind: localizationEntry
+id: pieces
+list:
+  id: [/table, /identifier/key, /identifier/context, /identifier/source]
+create:
+  id: [$property.table, $property.key, $property.context, $property.source]
+update:
+  main:
+    params: { tableId: $id.0 }
+    fixed:
+      /entries/0/identifier/key: $id.1
+      /entries/0/identifier/context: $id.2
+      /entries/0/identifier/source: $id.3
+```
+
+- **The ID.** The pieces of the list's `id` (two or more, each a pointer into the item, a kept member included, or `$key`), in order, each written with `%` as `%25` and `/` as `%2F`, joined by `/`. `T/a%2Fb/c` is the entry of table `T` with the key `a/b` and the context `c`. Two different sets of pieces never make one ID, and an ID is taken apart again by splitting it at each `/` and writing `%25` as `%` and `%2F` as `/`. A `%` that does not begin either is itself, so an ID typed by hand with a stray `%` still gives its piece. A kind that does not say `id: pieces` joins its pieces as they are, and keeps what "A list over a map's members" says of two sets that make one text.
+- **An empty piece is a piece.** With `id: pieces` a piece is any text, the empty text and a text of white space included (`T/k//s` has an empty third piece), and so is the key of a member. A pointer's field that is null, or missing from an object that is there, is the empty text: Roblox leaves out what an entry has none of. A field whose parent is missing, or is not an object (a row with no `identifier`), is no piece: the row has no usable ID, and the list cannot be read in full (see "A list in groups"). A field that is there and is neither text nor a whole number is no piece either, with a warning that names the pointer. A whole number is its digits.
+- **A create's pieces.** `create.id` names the properties, as before ("A create the list shows under another ID"), and the project must set each. With `id: pieces`, a piece the project leaves out whose property has a `default` is that default: an entry with no context has an empty one. The plan, the look-up of the new ID and the call take the default, and the create's body carries only what the project sets. A property the create takes in a parameter (the table) is still the project's to set, whatever its default. The contract check allows a default on a property that is a piece of the ID and nothing else.
+- **`$id.<n>`.** In the `params` and the `fixed` of an update target and of `remove`, the n-th piece of the item's ID, counted from 0 and taken apart as above, as text. A call on an item that exists is then built from the ID alone and reads nothing from Roblox first: `$property.<name>`, which reads the item afresh, would list the whole table for each call. If the ID has fewer pieces (a binding made by hand), the call is not made and the resource fails with the reason, `the ID `lonely` has 1 piece and `$id.1` needs at least 2 (parameter `x`)`. `$id.<n>` is refused where there is no item yet (in a create, a source, the list, a follow-up call: ``` `$id.<n>` is only allowed in the `params` and `fixed` of a call on an existing item: an update target and `remove` ```), and so is `$id.` followed by anything but digits, a sign, or a leading zero (`$id.01`).
+- **Loading refuses what would not work.** `id: pieces` needs a `list` whose `id` has two or more pieces (`list.id`, or `id` for a kind with no list), a `create` whose `id` is made of properties (`create.id`), and is not for a singleton (`id`). A `$id.<n>` in a kind without `id: pieces` is refused at the expression, and so is one beyond the ID's pieces (`` `$id.4` is the piece at position 4, and the ID has 4 pieces (the first is `$id.0`) ``), and one in a create. The contract check says the same of a definition built another way (`bad-id`, and `bad-expression` at the call), and checks a `$id.<n>` in a `fixed` against the request schema as it checks `$id`: a field typed as an integer needs `type: integer`.
+- **What a person types.** `rollout state bind` takes the ID as it is written above, and `rollout state show` and `rollout outputs` give it so. A person who binds an entry by hand writes `%2F` for a `/` and `%25` for a `%` in a part.
+
+### A list made for each value
+
+Status: **Proposed**, written 2026-12-03 (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+Roblox lists a localization table's entries one table at a time (`GET .../tables/{tableId}/entries`), has no call that reads which tables an experience uses, and none that reads one entry. The list needs a value that nothing rollout reads supplies, so the project supplies it: the table an entry is in is a property of the entry. A list may say `scope`, and it is made once for each value the project gives that property:
+
+```yaml
+list:
+  op: GET localizationtables/v1/localization-table/tables/{tableId}/entries
+  params: { gameId: $experience.id }
+  scope: { param: tableId, property: table }
+  items: /data
+  id: [/table, /identifier/key, /identifier/context, /identifier/source]
+  page: { param: cursor, next: /nextPageCursor }
+```
+
+- **The values.** The text the project sets for `property` in each item of the section (not empty), then the scope of each ID that state binds under the section: the piece of the ID at the place the list keeps the value (`/table` is the first piece of `[/table, ...]`), taken apart as "An ID made of pieces" says. Each value once, in that order. So the tables read are the project's and the ones state's entries are in: an entry taken out of the project, whose table nothing else names, is still found and removed.
+- **The calls.** One call for each value (none for none: the list is then a complete list of nothing), with the value as the request parameter `param` and the rest of `params` as for any list. The pages of each call are followed with the cursor it gave (`page`), from its own first page, and a cursor of one call is never mixed up with another's, which the pager's rules for a list that comes round need. What the calls list is one list, in the order of the values and, within one, of the pages. It is complete only when every call's was (a page with no list of items proves nothing: "A list in groups").
+- **What each item keeps.** The value, as a member of the item named like the property (`/table`): a field of the item, as a kept member of a list in groups is, so `id`, `where`, `except`, a property's `read: item:/table` and the label's `from: item:` can all read it. An item is in the call that listed it, so its ID has the value as a piece, and the same entry in two tables is two IDs.
+- **When a call fails.** The list fails, with the value named (``could not list localizationEntry: table `3f2c0a52-...`: HTTP 403: ...``): a list cannot be partial, so no table's items are taken for the whole when another's could not be read.
+- **Who gives the values.** `plan` gives the project's items and state's bindings, and `apply` the plan's resources (each with the value the project set and the ID it carries, so that the apply lists the tables the plan did, and the read that confirms a write lists them again). `import` gives the project's sections and state, and for a project that names none it says `<section>: none named (Roblox lists these a table at a time; name a table in rollout.yml)` and reads nothing, where listing nothing would be taken for a whole list. `rollout check` gives the project and its state with `--project`, and without it reports the kind unavailable. A read that was not given its values fails (``this list is made for each `table` the project names, and this read was not given them``): a list of no values is never made by leaving them out.
+- **Loading refuses.** `scope` in a kind without `id: pieces` (`list.scope`), with `groups` (`list.scope`), with `param` among the list's `params` (`list.params.<param>`); a `property` that is not a property of the kind, is not text, does not `read: item:/<property>`, or whose `/<property>` is not a piece of `id` (`list.scope.property`); a property name that is not letters, digits, `_` and `-`, starting with a letter; and any key but `param` and `property`.
+- **The contract.** `param` is a parameter of the list's operation (`unknown-parameter` at `list.scope.param`), the kept member is a text field of the item that the response does not already have (`bad-list` at `list.scope.property`), and every pointer into an item is checked in an item that has it, as for a kept member.
+
 ## Parameter values
 
 | Form | Meaning |
@@ -302,6 +356,7 @@ A skip is no change (`rollout plan --detailed-exitcode` does not count it), and 
 | `$parent.id` | The parent resource's Roblox ID. |
 | `$value` | In a file property's `import` entry: the identity value the property read. In an update target with `body: none`: the value of the one property written to it. See "A value in a parameter". |
 | `$context.<name>` | A context value. See "Context values". |
+| `$id.<n>` | In the `params` and `fixed` of an update target and `remove`, for a kind with `id: pieces`: the n-th piece of the item's ID, counted from 0, as it was before it was escaped. See "An ID made of pieces". |
 | `$property.<name>` | In the `params` of `create`, an update target and `remove`, and in the `fixed` of an update target: the value of one of the kind's properties. See "A property's value in a parameter". |
 | `$read.<source>:/pointer` | In a write target: a value read from one of the item's own sources just before the write. See "A fresh value in a write". |
 | `$response:/pointer` | In a `then` call: a value from the response of the call it follows. See "A follow-up call". |
@@ -333,6 +388,7 @@ A property name may contain dots. `socialLinks.discord.title` appears in `rollou
 | `money` | all with a `write`, or that the create names in a parameter | `true` when a change to this property commits money (a budget, an automatic reload of credit, when a campaign starts and how long it runs, an ad added to it), whichever way the change goes, or, on an `enum`, a list of its value names (`money: [active]`) when only a change **to** one of them does: a campaign's `status` spends when it is set to `active` and saves money when it is set to `paused`. The names must be values of the property: loading the definition says which is not, with the values it may name, once any patch file is applied. A change is judged by what it would send: it commits money when its wire value is the wire value of a value the list names, whatever name the project gave it. The call that carries it is skipped unless `--allow-spending` is given, and the plan says so under the change. A property marked `money` that the project sets and whose live value cannot be read fails the resource. See "A guard on spending". |
 | `add-only` | `json` with a `write` | `true` when the value is a list that Roblox can only add to. It is compared as "the live list contains every element the project lists", and a write sends only the elements the live list lacks. It cannot have a `default`. See "A list that can only be added to". |
 | `merge` | `json` with a write | `true` when the value is a map that Roblox merges an update into: it sets the entries the update names and keeps every other entry, as a scoring configuration's custom signal weights are (seen live on 2026-12-02). The project's map is compared as "the live map has every entry the project sets, at that value", and a write sends the entries that differ. It may have a `default`, which is a map, and not `add-only` or `text-elements`. See "A map that Roblox merges into". |
+| `as-list` | `json` with `merge` | `{ key, value, delete }`: Roblox keeps the map as a list of objects, one for each entry, and the project writes it as a map. `key` and `value` are pointers inside one object to the entry's key and its text, and `delete` (optional) is the pointer to the flag that takes an entry away when it is `true`: a `null` in the project's map is then an entry taken away. A localization entry's translations are one, with the locale as the key. See "A map kept as a list". |
 | `text-elements` | `json` | `true` when the value is a list of text, such as asset IDs, which Roblox types as text and YAML reads as numbers when they are written without quotes. A whole number in the project's list is turned into its decimal text when the project is loaded, anything else that is not text is refused with its location, and the text is what is compared with what Roblox returns (read the same way) and what is sent. See "A list of text". |
 | `scheduled` | all with a `read`, except `file` | `source:pointer`: where Roblox reports the value this property is queued to take, when it applies a change later. A live value that differs from the project's, while the value here equals it, is no change. The source is one the property reads from. See "A change Roblox applies later". |
 | `scheduled-at` | with `scheduled` | `source:pointer`: where Roblox reports when the queued value takes effect, read as text, from a source the property reads from. |
@@ -428,6 +484,43 @@ properties:
 - **What it needs.** The project gives a map (anything else is an error at its location, before anything is read: `expected a map, which Roblox merges an update into; found ["skill"]`). A live value that cannot be read, or is not a map, is unknown, and the property is skipped; a map Roblox leaves out, or gives as null, reads as empty. The property has a `write`, and is not `add-only` or `text-elements` (each is for a list). Its `default`, if it has one, is a map (`a map that Roblox merges into has a map for its default`); a scoring configuration's has one, `{}`, so that its update carries the map Roblox refuses it without. Import writes the live map as it is, and leaves out a map that is empty.
 - **An entry Roblox cannot set.** An entry for a signal Roblox does not list is a change on every run: the live map never has it. Whether Roblox refuses it or ignores it was not tried, and the plan's `doubt` says so.
 - **The contract.** What the property reads and what it writes is a map where the spec types the field (`bad-read` at `properties.<p>.read`, `bad-write` at `properties.<p>.write`); a property read with `each` may read a list, which `each` turns into a map. A field the spec gives no type is not checked.
+- **A map Roblox keeps as a list.** The same, with `as-list` ([below](#a-map-kept-as-a-list)): Roblox reads and takes the entries as a list of objects, an entry set to `null` is taken away, and the contract expects a list on the wire.
+
+### A map kept as a list
+
+Status: **Proposed**, written 2026-12-03 (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+Roblox lists an entry's translations as a list of objects, `[{ "locale": "es", "translationText": "Jugar", "translator": { ... }, "updatedTime": "..." }]`, and takes changes as a list of the same kind, each object naming a locale and either its text or `delete: true`. A project writes them as a map from locale to text. A `json` property that is merged into (`merge: true`) says `as-list`, how the list and the map correspond:
+
+```yaml
+translations:
+  type: json
+  merge: true
+  as-list: { key: /locale, value: /translationText, delete: /delete }
+  read: item:/translations
+  omitted-when-unset: true
+  default: {}
+  write: [create:/entries/0/translations, main:/entries/0/translations]
+```
+
+```yaml
+# rollout.yml
+localizationEntries:
+  play:
+    translations:
+      es: Jugar       # set
+      fr: null        # taken away, when Roblox has it
+      # a locale left out stays as Roblox has it
+```
+
+- **Read.** The list is read as the map of its keys and texts, in the order of the list: the key is the text at `key` (not empty) and the text is the one at `value`. An object with no text (missing or null) is a translation that is not there. A list Roblox leaves out or gives as null reads as the map of no entries (the property says `omitted-when-unset`, and a `default`). A value that is not a list, an element that is not an object, a key that is empty or not text, a text that is not text, and a key listed twice make the property unknown, with a warning that names the pointer (`/translations/1/locale`, `one entry for each key`, `` `es` is listed twice ``): nothing is guessed.
+- **What the project writes.** A map from text to text, or to `null` when the property has `delete`. A key that is empty, and a value that is neither, is refused with its key before anything is read (`` `es`: expected text, or null to take the entry away; found 5 ``). Without `delete` a `null` is refused too (`` `es`: expected text; found null ``): nothing could take the entry away.
+- **Compared as a merge** ("A map that Roblox merges into"): it is the same when the live map has every entry the project sets at that text, whatever else it holds. A locale the project leaves out is left as Roblox has it (a translation made in Creator Hub, or by the automatic translation), and the plan says once how many entries Roblox holds that the project does not set. With `delete`, an entry the project sets to `null` says it is to be gone: no change when the live map has none, and otherwise a change to `null`. The plan's note for the change says so (`sets these entries on Roblox and takes away the ones set to null; it keeps every other entry`).
+- **Written.** An update sends the entries that differ, as the list, in the order the project lists them: an entry with a text as an object with the key and the text at the pointers the property gives, and an entry set to `null` as an object with the key and the flag set to `true`. A create sends the entries that have a text and leaves out those set to `null`, since a new item has nothing to take away; the list it sends is empty when none has. A replacement's create is a create. An entry the project does not name is not sent, so Roblox keeps it.
+- **Confirmed.** After the write the live map must have every entry that was sent, at that text, and none that was taken away.
+- **Import** writes the live map as it is, every locale Roblox lists, and leaves out an empty one.
+- **Loading refuses** `as-list` on a property that is not `json`, without `merge: true`, with `each`, with a `key` or a `value` missing, with a pointer that is empty, with one that names a field another names or one inside it, and with a key it does not know.
+- **The contract.** What the property reads and writes is a list where the spec types it (`bad-read` and `bad-write`: ``a property that is merged into is a map kept as a list by Roblox, and `/x` is object in the response of `op` ``). The `key` and `value` pointers are fields of an element of the list the property reads and of the list it writes (`unknown-pointer` and `unknown-write-pointer`, at `properties.<p>.as-list.key` and `.value`), and the `delete` pointer is a field of an element of the list it writes (`unknown-write-pointer` at `properties.<p>.as-list.delete`), each said once however many places read or write the property.
 
 ### A list of text
 
@@ -627,7 +720,7 @@ properties:
 | `whole` | Update targets only. `true` when the call replaces everything it can write, as overwriting a config's draft does: a field left out is cleared. Every property written to the target is then sent on every call to it: the project's value, else the live value, else the `default`, else left out when the item has none. Not allowed with `mask`. |
 | `after-all` | Update targets only. Text: one sentence saying what making the call before the others would do (`resuming first would spend on the old values`). Its presence says that the call goes after every other call the resource makes in the run, wherever the target is written under `update`, and is made only if each of them was made: a call that was refused, held or not sent holds it back, and the report says which change was not made, with the sentence. See "A call that goes last". |
 | `even-if-unsaved` | Update targets only. `true` when the call is still sent to a new item whose ID the run could not save, before the run stops. Roblox cannot create a campaign paused, so its pause is an update straight after the create, and a run that stopped between the two left the campaign running, with the entry that holds its address keeping every later run from pausing it. Only a call that commits no money, and that does not go after every other call (`after-all`), is one. See "A call that is sent when the ID of a new item could not be saved". |
-| `fixed` | Optional. Body fields sent on every call to this target, as pointer to value. A value is a constant, or `$id`, `$experience.id` or `$parent.id` as in `params`. An ID is sent as text; written as `{ value: $experience.id, type: integer }` it is sent as a JSON number, for a field the spec types as an integer. On an update target a value may also be `$property.<name>`, the value the item has ("A property's value in a parameter"). On `create` a value may also be `$idempotency`, a key made from the request ("A key bound to the request"). |
+| `fixed` | Optional. Body fields sent on every call to this target, as pointer to value. A value is a constant, or `$id`, `$experience.id` or `$parent.id` as in `params`, and on an update target and `remove` also `$id.<n>`, a piece of an ID made of pieces ("An ID made of pieces"). An ID is sent as text; written as `{ value: $experience.id, type: integer }` it is sent as a JSON number, for a field the spec types as an integer. On an update target a value may also be `$property.<name>`, the value the item has ("A property's value in a parameter"). On `create` a value may also be `$idempotency`, a key made from the request ("A key bound to the request"). |
 | `not-found-is-not-gone` | `remove` calls only. Text: one sentence, from Roblox's document, saying what a 404 answer means for this kind and that the item was not removed. Its presence says that a 404 to the removal does not mean the item is gone: apply then fails the removal, with that sentence, and keeps the item in state. Without it a 404 is taken as the item already gone. It is not allowed on `create`, on an update target or in a `then` call (`` `not-found-is-not-gone` is only allowed on `remove` ``, when the definition is loaded). See "Remove". |
 
 Body kinds:
@@ -1144,7 +1237,7 @@ The rules behind all three:
 - a `wait`'s `op` is a GET that exists, its `param` is one of its parameters, and its `done` and `failed` pointers are in its response schema; with `wait`, the target's `id` and `identity` are checked against that response;
 - in a `multipart` target no form field is written both as a plain field and as a document;
 - a kind with a `section` and no `list` is valid; it has no read from `item` and no `order`;
-- `id` is `label` or absent; a kind with `id: label` is not a singleton, and its `create`, if it has one, has no `id` pointer;
+- `id` is `label`, `pieces` or absent; a kind with `id: label` is not a singleton, and its `create`, if it has one, has no `id` pointer; what `id: pieces`, a `scope` and `$id.<n>` need is under "An ID made of pieces" and "A list made for each value";
 - a `then` call's `op`, `params` and `fixed` exist in the spec as for any target; its `body` is `json` or `none`; every `$response` pointer is in the response schema of the call it follows; `$response` appears nowhere else;
 - every `$read` names a source of the kind and a pointer in its response schema, and appears only where it is allowed;
 - a position in a write pointer applies to a field the request schema types as a list, and what follows it is checked against the list's elements;
@@ -1177,3 +1270,6 @@ The rules behind all three:
 - `unset` names an update target with `body: none` (`unknown-target`, or `bad-write` for `create`, a target with a body, a property that is `read-only`, one of a kind that cannot be null, or one with no `write`; `bad-read` for one with no `read`, at `properties.<p>.unset`); loading checks the same, so only a definition built another way can break these here;
 - a `read-only` property is written only to a `whole` update target (`bad-write` at `properties.<p>.write`, or the entry of a list of writes); loading checks the same, and refuses a `write-when` entry and a flag member's write too;
 - a target whose `params` use `$value` has `body: none` and is written by exactly one property, with the pointer `/`; no `write-when` selects it. `$value` in the `params` of `create`, of `remove`, or of a target that sends a body is an unknown expression.
+- a list with a `scope` has its `param` among the parameters of the list's operation (`unknown-parameter` at `list.scope.param`), a kept member that the item does not already have (`bad-list` at `list.scope.property`), and a property that is text, reads `item:/<property>` and is a piece of the list's `id` (`bad-list` at `list.scope.property`); loading checks the same of the property and the piece, patch files applied, so only a definition built another way can break them here;
+- `id: pieces` has a `list` whose `id` has two or more pieces and, if the kind has a `create`, a create whose `id` is made of properties (`bad-id` at `list.id` and `create.id`), and a `$id.<n>` appears only in a call on an existing item of such a kind, at a position the ID has (`bad-expression` at `<call>.params.<name>` or `<call>.fixed.<pointer>`), and its type is checked in a `fixed` as `$id` is (`bad-write`);
+- an `as-list` property reads and writes a list where the spec types the field, and its `key` and `value` pointers are fields of an element of the list it reads and of the list it writes, and its `delete` pointer of an element of the list it writes (`bad-read`, `bad-write`, `unknown-pointer` and `unknown-write-pointer`, at `properties.<p>.as-list.<key>`); loading checks that the property is `json`, has `merge: true` and no `each`, and that the three pointers are three fields of an object.

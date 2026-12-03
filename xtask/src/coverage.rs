@@ -86,6 +86,16 @@ fn lifecycle(definition: &Definition) -> String {
     if !actions.is_empty() {
         sentences.push(format!("Can be {}.", join_words(&actions)));
     }
+    if let Some(scope) = definition
+        .list
+        .as_ref()
+        .and_then(|list| list.scope.as_ref())
+    {
+        sentences.push(format!(
+            "Roblox lists these a {property} at a time, so rollout reads the ones the project names.",
+            property = scope.property
+        ));
+    }
     if definition.list.is_none() {
         sentences.push("rollout cannot list this kind.".to_owned());
     }

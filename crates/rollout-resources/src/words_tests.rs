@@ -240,7 +240,7 @@ fn a_patch_can_add_and_remove_a_caution_on_a_property_and_a_remove_call() {
 }
 
 #[test]
-fn the_sixteen_built_in_cautions_carry_their_sentences() {
+fn the_seventeen_built_in_cautions_carry_their_sentences() {
     let price = "Roblox's document says changing the price cancels all private server subscriptions, and unsetting it disables all active private servers.";
     let avatar = "Roblox's document lists, among this change's errors, a failure to shut down all instances of the game after changing the avatar type, which suggests the change shuts its servers down.";
     let language = "Roblox's document lists, among this change's errors, a failure to disable automatic translation status for languages, which suggests the change turns automatic translation off.";
@@ -258,6 +258,8 @@ fn the_sixteen_built_in_cautions_carry_their_sentences() {
     let thumbnail = "Roblox's document does not say whether a deleted thumbnail can be recovered.";
     // Nor about getting a deleted custom signal back.
     let signal = "Roblox's document does not say whether a deleted custom signal can be recovered.";
+    // Nor about getting a deleted localization entry back, or its translations.
+    let entry = "Roblox's document does not say whether a deleted entry can be recovered, or whether its translations go with it.";
     let expected = [
         ("adCampaign", "budget.amountMicros", budget),
         ("adCampaign", "autoReloadAdCreditEnabled", reload),
@@ -292,13 +294,14 @@ fn the_sixteen_built_in_cautions_carry_their_sentences() {
         ("adCreative", archive),
         ("localizedThumbnail", thumbnail),
         ("customSignal", signal),
+        ("localizationEntry", entry),
     ] {
         let RemoveDef::Call(target) = &kind(kind_name).remove else {
             panic!("expected a remove call");
         };
         assert_eq!(target.caution.as_deref(), Some(sentence), "{kind_name}");
     }
-    // Only these sixteen.
+    // Only these seventeen.
     let count: usize = builtin()
         .unwrap()
         .iter()
@@ -310,7 +313,7 @@ fn the_sixteen_built_in_cautions_carry_their_sentences() {
                 + usize::from(matches!(&d.remove, RemoveDef::Call(t) if t.caution.is_some()))
         })
         .sum();
-    assert_eq!(count, 16);
+    assert_eq!(count, 17);
 }
 
 // ------------------------------------------------------------------------------- part 2

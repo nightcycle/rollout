@@ -1727,3 +1727,99 @@ fn what_can_be_judged_or_commits_no_money_is_as_clean_for_detailed_exitcode_as_i
     assert_eq!(pause.code, 2, "{}\n{}", pause.out, pause.err);
     assert!(!pause.out.contains("could not be judged"), "{}", pause.out);
 }
+
+/// A localization entry as the plan prints it: a create, a change to the translations (one changed, one
+/// added, one taken away) and a removal. The plan reads the table the project names once, and the
+/// entry that state holds in a table nothing else names is removed from its ID alone.
+#[test]
+fn a_plan_of_localization_entries_prints_the_translations_and_what_roblox_keeps() {
+    let table = "3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10";
+    let other = "9a8b7c6d-1111-2222-3333-444455556666";
+    let project = Project::with_yml(&format!(
+        "{BASE}localizationEntries:
+  play:
+    table: \"{table}\"
+    key: Play
+    context: Menu
+    source: Play
+    translations:
+      es: Juega
+      de: Spielen
+      fr: null
+  fresh:
+    table: \"{table}\"
+    key: Fresh
+    source: A new text
+    translations:
+      es: Texto nuevo
+"
+    ));
+    project.write_state(
+        "production",
+        &[
+            (
+                "localizationEntries.play",
+                &format!("{table}/Play/Menu/Play"),
+            ),
+            ("localizationEntries.old", &format!("{other}/Old//Old")),
+        ],
+    );
+    let transport = FakeTransport::new();
+    let listing = |entries: Value| json!({"previousPageCursor": null, "nextPageCursor": null, "data": entries});
+    let entry = |key: &str, context: &str, source: &str, translations: Value| {
+        json!({
+            "identifier": {"key": key, "context": context, "source": source, "entryFormat": "Legacy"},
+            "metadata": {"example": "", "gameLocations": [], "entryFormat": "Legacy"},
+            "translations": translations,
+            "createdTime": "2026-12-01T00:00:00Z"
+        })
+    };
+    let translation = |locale: &str, text: &str| json!({"locale": locale, "translationText": text, "translator": {"id": 1, "agentType": "User"}, "updatedTime": "2026-12-01T00:00:00Z", "feedbackCount": 0});
+    // The project's table first, then the table state's entry is in.
+    transport.push_json(
+        200,
+        listing(json!([entry(
+            "Play",
+            "Menu",
+            "Play",
+            json!([
+                translation("es", "Jugar"),
+                translation("fr", "Jouer"),
+                translation("it", "Giocare")
+            ])
+        )])),
+    );
+    transport.push_json(200, listing(json!([entry("Old", "", "Old", json!([]))])));
+    let outcome = project.plan(&["--env", "production"], transport);
+    assert_eq!(outcome.code, 0, "{}{}", outcome.out, outcome.err);
+    let requests = outcome.requests();
+    assert_eq!(requests.len(), 2, "{requests:?}");
+    assert!(requests[0].url.contains(table) && requests[1].url.contains(other));
+    // Only the reads: the plan sends nothing.
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.method == rollout_http::Method::Get)
+    );
+    for line in [
+        "~ localizationEntries.play\n",
+        "    translations: {\"es\":\"Jugar\",\"fr\":\"Jouer\"} → {\"es\":\"Juega\",\"de\":\"Spielen\",\"fr\":null}  (sets these entries on Roblox and takes away the ones set to null; it keeps every other entry)\n",
+        "    note: translations: 1 on Roblox not in the project; Roblox keeps them\n",
+        "+ localizationEntries.fresh (create)\n",
+        "    table: 3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10\n",
+        "    source: \"A new text\"\n",
+        "- localizationEntries.old (remove)\n",
+        "    caution: Roblox's document does not say whether a deleted entry can be recovered, or whether its translations go with it.\n",
+        "Plan: 1 to create, 1 to update, 1 to remove.\n",
+    ] {
+        assert!(outcome.out.contains(line), "{line}: {}", outcome.out);
+    }
+    // The context the project leaves out is not a change and not shown, and every property that is in
+    // doubt says so under its line.
+    assert!(!outcome.out.contains("context:"), "{}", outcome.out);
+    assert!(
+        outcome
+            .out
+            .contains("in doubt: Roblox's document says that creating a table")
+    );
+}

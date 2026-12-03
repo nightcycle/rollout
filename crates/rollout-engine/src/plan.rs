@@ -9,11 +9,11 @@ use rollout_client::{CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
 use rollout_lenient::Warnings;
 use rollout_resources::{
-    ContextValues, Definition, Difference, Observed, ParamContext, PropertyDef, PropertyKind,
-    Sources, add_only_extra, compare, create_property_params, filters_the_project_sets,
-    listing_uses_context, merge_extra, missing_required, new_item_id, normalize_desired,
-    observe_property, observe_scheduled, property_value, reading_uses_context, reads_item,
-    sealed_variable, sources_needed, unlisted_values,
+    AsList, ContextValues, Definition, Difference, Observed, ParamContext, PropertyDef,
+    PropertyKind, Sources, add_only_extra, compare, create_params_unset, create_property_values,
+    filters_the_project_sets, listing_uses_context, merge_extra, missing_required, new_item_id,
+    normalize_desired, observe_property, observe_scheduled, reading_uses_context, reads_item,
+    scope_values, sealed_variable, sources_needed, unlisted_values,
 };
 use rollout_state::{ResourceState, State, StateStore, StoreError};
 use serde_json::{Map, Value, json};
@@ -552,6 +552,11 @@ const ADD_ONLY_NOTE: &str = "adds these to the list on Roblox; it cannot remove 
 const MERGE_NOTE: &str =
     "sets these entries on Roblox; it keeps every other entry and cannot take one away";
 
+/// The same, for a map kept as a list that has a flag to take an entry away: an entry the project sets
+/// to null is taken away, and every other entry is kept ("A map kept as a list" in `docs/13`).
+const MERGE_DELETES_NOTE: &str =
+    "sets these entries on Roblox and takes away the ones set to null; it keeps every other entry";
+
 /// What a project file that sets `extra` is told.
 const EXTRA_MESSAGE: &str = "rollout has no pass-through fields. To use a field rollout does not know, add it as a property in a patch file under patches/ (see docs/guide/when-roblox-changes.md).";
 
@@ -1007,6 +1012,8 @@ async fn plan_existing<T: Transport, C: Clock>(
                         to,
                         note: if property.add_only {
                             Some(ADD_ONLY_NOTE.to_owned())
+                        } else if property.as_list.as_ref().is_some_and(AsList::deletes) {
+                            Some(MERGE_DELETES_NOTE.to_owned())
                         } else {
                             property.merge.then(|| MERGE_NOTE.to_owned())
                         },
@@ -1284,17 +1291,9 @@ fn missing_for_create<T: Transport, C: Clock>(
         .iter()
         .map(|(name, _)| (name.clone(), Ok("0".to_owned())))
         .collect();
-    // What the create takes from the project's own values, in its parameters.
-    stand_ins.extend(
-        create_property_params(definition)
-            .iter()
-            .filter_map(|name| {
-                desired
-                    .iter()
-                    .find(|(n, _)| n == name)
-                    .map(|(n, value)| property_value(definition, n, value))
-            }),
-    );
+    // What the create takes from the project's own values, in its parameters and in the pieces of the
+    // ID it makes.
+    stand_ins.extend(create_property_values(definition, desired));
     let context = ParamContext {
         id: Some(id.unwrap_or("0")),
         experience_id: Some(input.universe),
@@ -1593,9 +1592,8 @@ impl Plan {
 /// that says what to set ("A property's value in a parameter" in `docs/13`): the call cannot be
 /// made without them.
 fn unset_create_params(definition: &Definition, address: &str, desired: &Desired) -> Vec<Skipped> {
-    create_property_params(definition)
+    create_params_unset(definition, desired)
         .into_iter()
-        .filter(|name| !desired.iter().any(|(n, _)| n == name))
         .map(|name| Skipped {
             reason: missing_for_create_reason(definition, address, &name),
             name,
@@ -2292,6 +2290,11 @@ pub async fn plan_with<T: Transport, C: Clock>(
             continue;
         }
 
+        // A list made for each value is made for the tables, say, the project names and the ones state's
+        // items are in ("A list made for each value" in `docs/13`).
+        if let Some(scope) = scope_for(definition, section_key, parsed, input.state) {
+            cache.set_scope(scope);
+        }
         // A kind whose properties read from the list is listed once, the first time one of
         // its resources needs it.
         let first = resources.len();
@@ -2739,6 +2742,32 @@ fn resolve_rewrites(
         }
     }
     Ok(out)
+}
+
+/// The values a kind's list is made for, when it is made for each value ("A list made for each value"
+/// in `docs/13`): the project's value of the scope's property for each of its items, then the scope of each
+/// ID state holds under the section. `None` for a list that is made once.
+fn scope_for(
+    definition: &Definition,
+    section_key: &str,
+    parsed: &[(String, String, Desired)],
+    state: &State,
+) -> Option<Vec<String>> {
+    let list = definition.list.as_ref()?;
+    let scope = list.scope.as_ref()?;
+    let prefix = format!("{section_key}.");
+    let values = parsed.iter().filter_map(|(_, _, desired)| {
+        desired
+            .iter()
+            .find(|(name, _)| *name == scope.property)
+            .map(|(_, value)| value)
+    });
+    let ids = state
+        .resources
+        .iter()
+        .filter(|(address, _)| address.starts_with(&prefix))
+        .map(|(_, bound)| bound.id.as_str());
+    Some(scope_values(list, values, ids))
 }
 
 /// A kind's live items as a plan read them, once: the items, or why they could not be listed, and where

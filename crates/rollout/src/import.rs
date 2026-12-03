@@ -976,8 +976,28 @@ fn print_report_for(
             .skipped
             .iter()
             .any(|skipped| skipped.property.is_none() && skipped.address == section);
+        // A kind whose list is made for each value the project names (a table, for a localization
+        // entry) has nothing to read until the project names one: said here, not among the skips.
+        let unnamed = definition
+            .list
+            .as_ref()
+            .and_then(|list| list.scope.as_ref())
+            .filter(|scope| {
+                let reason = rollout_engine::unnamed_scope_reason(section, &scope.property);
+                result.skipped.iter().any(|skipped| {
+                    skipped.property.is_none()
+                        && skipped.address == section
+                        && skipped.reason == reason
+                })
+            });
         if !labels.is_empty() {
             let _ = writeln!(out, "{section}: {} ({})", labels.len(), labels.join(", "));
+        } else if let Some(scope) = unnamed {
+            let _ = writeln!(
+                out,
+                "{section}: none named (Roblox lists these a {property} at a time; name a {property} in rollout.yml)",
+                property = scope.property
+            );
         } else if definition.list.is_none() && definition.id_is_label() {
             let _ = writeln!(
                 out,
@@ -1028,11 +1048,30 @@ fn print_report_for(
         .filter(|definition| !definition.singleton && definition.list.is_none())
         .map(|definition| definition.section.as_deref().unwrap_or(&definition.kind))
         .collect();
+    // Nor is a kind whose list is made for each value the project names, when it names none.
+    let unnamed: Vec<(String, String)> = report
+        .definitions
+        .iter()
+        .filter_map(|definition| {
+            let scope = definition.list.as_ref()?.scope.as_ref()?;
+            let section = definition.section.as_deref().unwrap_or(&definition.kind);
+            Some((
+                section.to_owned(),
+                rollout_engine::unnamed_scope_reason(section, &scope.property),
+            ))
+        })
+        .collect();
     let skipped: Vec<_> = result
         .skipped
         .iter()
         .filter(|skipped| {
-            !(skipped.property.is_none() && unlistable.contains(&skipped.address.as_str()))
+            // A skip that concerns a whole kind is reported on the kind's own line when the kind has
+            // none to list, or no value to list for.
+            skipped.property.is_some()
+                || !(unlistable.contains(&skipped.address.as_str())
+                    || unnamed.iter().any(|(section, reason)| {
+                        *section == skipped.address && *reason == skipped.reason
+                    }))
         })
         .collect();
     if !skipped.is_empty() {

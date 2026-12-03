@@ -219,13 +219,16 @@ const PLAIN: Expressions = Expressions {
     read: false,
     idempotency: false,
     property: false,
+    id_piece: false,
 };
-/// The calls a definition writes with: `$read` too, and `$property.<name>` in their `params`.
+/// The calls a definition writes with: `$read` too, `$property.<name>` in their `params`, and `$id.<n>`,
+/// which the contract check allows in a call on an existing item alone (not in a create).
 const WRITE: Expressions = Expressions {
     response: false,
     read: true,
     idempotency: false,
     property: true,
+    id_piece: true,
 };
 /// The `fixed` fields of a write call: `$read`, and `$idempotency`, which the contract check
 /// allows in a create's alone, so that it can say where one is not allowed.
@@ -234,6 +237,7 @@ const WRITE_FIXED: Expressions = Expressions {
     read: true,
     idempotency: true,
     property: false,
+    id_piece: true,
 };
 /// The `fixed` fields of an update target: the same, and `$property.<name>`, the value the item has.
 /// A create is given the value the project sets, and `write` already carries that, so neither a
@@ -248,6 +252,7 @@ const THEN: Expressions = Expressions {
     read: true,
     idempotency: false,
     property: false,
+    id_piece: false,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]

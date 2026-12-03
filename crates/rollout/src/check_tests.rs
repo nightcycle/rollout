@@ -1120,6 +1120,81 @@ fn mixed_unavailable_and_missing_items_keep_the_full_denominator_and_fail_health
     assert!(result.out.ends_with("1 kind could not be checked.\n"));
 }
 
+const ENTRY_TABLE: &str = "3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10";
+
+fn table_with(entries: Value) -> RoutedTransport {
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        &format!("tables/{ENTRY_TABLE}/entries"),
+        200,
+        json!({"previousPageCursor": null, "nextPageCursor": null, "data": entries}),
+    );
+    transport
+}
+
+fn listed_entry(key: &str, source: &str) -> Value {
+    json!({
+        "identifier": {"key": key, "context": "", "source": source, "entryFormat": "Legacy"},
+        "metadata": {"example": "", "gameLocations": [], "entryFormat": "Legacy"},
+        "translations": [{"locale": "es", "translationText": "Jugar", "translator": {"id": 1, "agentType": "User"}, "updatedTime": "2026-12-01T00:00:00Z", "feedbackCount": 0}],
+        "createdTime": "2026-12-01T00:00:00Z"
+    })
+}
+
+#[test]
+fn a_kind_listed_for_each_value_reads_the_tables_the_project_names() {
+    let project = Project::with_project();
+    project.write(
+        "rollout.yml",
+        &format!(
+            "{BASE}state: local\nlocalizationEntries:\n  play:\n    table: \"{ENTRY_TABLE}\"\n    key: Play\n    source: Play\n"
+        ),
+    );
+    let result = project.run(
+        &[
+            "--env",
+            "production",
+            "--kind",
+            "localizationEntries",
+            "--json",
+        ],
+        table_with(json!([
+            listed_entry("Play", "Play"),
+            listed_entry("Quit", "Quit")
+        ])),
+    );
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    let report = result.json();
+    let kind = &report["kinds"][0];
+    assert_eq!(kind["section"], "localizationEntries");
+    assert_eq!(kind["listed"], 2, "{kind}");
+    assert_eq!(kind["read"], 2, "{kind}");
+    // One request: the table the project names, with the experience in the query.
+    assert_eq!(result.requests.len(), 1, "{:?}", result.requests);
+    assert!(result.requests[0].url.contains(ENTRY_TABLE));
+    assert!(result.requests[0].url.contains("gameId=100"));
+}
+
+#[test]
+fn a_kind_listed_for_each_value_with_no_value_named_reads_nothing() {
+    let project = Project::with_project();
+    let result = project.run(
+        &[
+            "--env",
+            "production",
+            "--kind",
+            "localizationEntries",
+            "--json",
+        ],
+        RoutedTransport::new(),
+    );
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    let kind = &result.json()["kinds"][0];
+    assert_eq!(kind["status"], "none named in the project", "{kind}");
+    assert!(result.requests.is_empty(), "{:?}", result.requests);
+}
+
 #[test]
 fn project_without_a_git_branch_needs_an_environment_unless_universe_is_explicit() {
     let project = Project::with_project();

@@ -6,7 +6,9 @@ use std::collections::BTreeSet;
 use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use serde_json::{Map, Value};
 
-use crate::definition::{Definition, ParamValue, PropertyDef, PropertyKind, ReadRef, context_name};
+use crate::definition::{
+    Definition, ListDef, ParamValue, PropertyDef, PropertyKind, ReadRef, context_name,
+};
 use crate::desired::value_eq;
 use crate::member::split_id_segment;
 use crate::observe::Sources;
@@ -47,6 +49,17 @@ pub fn resolve_params(
         let resolved = match param {
             ParamValue::Literal(v) => v.clone(),
             ParamValue::Id => text(context.id, "$id", name)?,
+            ParamValue::IdPiece(index) => {
+                let id = context.id.ok_or_else(|| {
+                    format!(
+                        "`$id.{index}` needs the item's ID, and the item has none yet (parameter `{name}`)"
+                    )
+                })?;
+                Value::String(
+                    crate::id_pieces::id_piece(id, *index)
+                        .map_err(|e| format!("{e} (parameter `{name}`)"))?,
+                )
+            }
             ParamValue::ExperienceId => text(context.experience_id, "$experience.id", name)?,
             ParamValue::ParentId => text(context.parent_id, "$parent.id", name)?,
             ParamValue::Value => context
@@ -201,16 +214,7 @@ pub fn new_item_id(
         .create
         .as_ref()
         .filter(|create| !create.id_from.is_empty())?;
-    let held: ContextValues = create
-        .id_from
-        .iter()
-        .filter_map(|name| {
-            desired
-                .iter()
-                .find(|(n, _)| n == name)
-                .map(|(n, value)| property_value(definition, n, value))
-        })
-        .collect();
+    let held = create_property_values(definition, desired);
     let mut pieces = Vec::with_capacity(create.id_from.len());
     for name in &create.id_from {
         match property_text(&held, name) {
@@ -218,7 +222,84 @@ pub fn new_item_id(
             Err(reason) => return Some(Err(reason)),
         }
     }
-    Some(Ok(pieces.join("/")))
+    Some(Ok(crate::id_pieces::join_pieces(
+        &pieces,
+        definition.id_is_pieces(),
+    )))
+}
+
+/// What a create takes of the project for each property it names, in its parameters or in the pieces of
+/// the ID it makes (`$context` entries `property.<name>`, see [`property_value`]): the project's value;
+/// and, for a piece of the ID of a kind with `id: pieces` that the project leaves out, the property's
+/// default (an entry with no context has an empty one). A property the project does not set and that
+/// nothing stands in for has no entry.
+pub fn create_property_values(
+    definition: &Definition,
+    desired: &[(String, Value)],
+) -> ContextValues {
+    create_property_params(definition)
+        .iter()
+        .filter_map(|name| {
+            desired
+                .iter()
+                .find(|(n, _)| n == name)
+                .map(|(n, value)| property_value(definition, n, value))
+                .or_else(|| piece_stand_in(definition, name))
+        })
+        .collect()
+}
+
+/// The properties a create names that the project does not set and nothing stands in for: the call
+/// cannot be made without them ([`create_property_values`]).
+pub fn create_params_unset(definition: &Definition, desired: &[(String, Value)]) -> Vec<String> {
+    create_property_params(definition)
+        .into_iter()
+        .filter(|name| {
+            !desired.iter().any(|(n, _)| n == name) && piece_stand_in(definition, name).is_none()
+        })
+        .collect()
+}
+
+/// The value that stands in for a piece of the ID that the project does not set: the property's default,
+/// for a kind with `id: pieces` (an entry with no context has an empty one). A property the create takes in
+/// a parameter is the project's to set, and nothing stands in for it.
+fn piece_stand_in(definition: &Definition, name: &str) -> Option<(String, Result<String, String>)> {
+    if !definition.id_is_pieces() {
+        return None;
+    }
+    let create = definition.create.as_ref()?;
+    if !create.id_from.iter().any(|n| n == name) || create_names_in_params(definition, name) {
+        return None;
+    }
+    let default = definition.property(name)?.default.as_ref()?;
+    Some(property_value(definition, name, default))
+}
+
+/// The values a list made for each value is made for ("A list made for each value" in `docs/13`): the
+/// value the project gives the scope's property for each item that sets it (`values`), then the scope
+/// each ID state holds carries (`ids`, each taken apart as the kind's `id: pieces` says), each value
+/// once, in that order. A value that is not text, and an empty one, is left out: no call is made for it.
+/// Empty for a list that has no scope.
+pub fn scope_values<'a>(
+    list: &ListDef,
+    values: impl IntoIterator<Item = &'a Value>,
+    ids: impl IntoIterator<Item = &'a str>,
+) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    if list.scope.is_none() {
+        return out;
+    }
+    let from_project = values.into_iter().filter_map(|value| match value {
+        Value::String(text) => Some(text.clone()),
+        _ => None,
+    });
+    let from_state = ids.into_iter().filter_map(|id| list.scope_of_id(id));
+    for value in from_project.chain(from_state) {
+        if !value.is_empty() && !out.contains(&value) {
+            out.push(value);
+        }
+    }
+    out
 }
 
 /// Whether the create takes the property's value in a parameter, as opposed to only making the new

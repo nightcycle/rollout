@@ -16,7 +16,8 @@ use rollout_resources::{
     Definition, Difference, ImportSource, Observed, ParamContext, PropertyDef, PropertyKind,
     Sources, compare, context_sources, importing_uses_context, labelling_uses_context,
     listing_uses_context, normalize_desired, observe, observe_scheduled, reading_uses_context,
-    resolve_params, resolve_pointer, resolve_pointer_for, sources_needed, suggest_label, value_eq,
+    resolve_params, resolve_pointer, resolve_pointer_for, scope_values, sources_needed,
+    suggest_label, value_eq,
 };
 use rollout_state::{FileBinding, State};
 use serde_json::{Map, Value};
@@ -35,6 +36,16 @@ use crate::staging::Staging;
 
 /// Why import finds nothing of a kind that has no `list`.
 const CANNOT_LIST_REASON: &str = "Roblox cannot list these; rollout knows only the ones in its state. Adopt one with rollout state bind.";
+
+/// Why import finds nothing of a kind whose list is made for each value the project names (`list.scope`,
+/// "A list made for each value" in `docs/13`) when the project names none: Roblox offers no list of the
+/// values to discover. `property` is the property whose values the list is made for. The report of
+/// `rollout import` says this as a line of its own, not among the skips.
+pub fn unnamed_scope_reason(section: &str, property: &str) -> String {
+    format!(
+        "Roblox lists these a {property} at a time and offers no list of them: name a {property} in rollout.yml (an item of `{section}` that sets `{property}`), and rollout import reads its items"
+    )
+}
 
 /// The same, for a kind whose items the project names: naming one is enough.
 const CANNOT_LIST_NAMED_REASON: &str =
@@ -324,11 +335,42 @@ async fn import_with<T: Transport, C: Clock>(
         };
         // A kind that cannot be listed is left out, with the reason: a key without that scope
         // should not stop everything else from being imported.
-        let ctx = if needs_context(definition) {
+        let mut ctx = if needs_context(definition) {
             read_context_full(client, definition, None, &context, &mut result.warnings).await
         } else {
             ContextRead::default()
         };
+        // A list made for each value is made for the values the project names and the ones state's
+        // items carry: Roblox offers no list of them to discover ("A list made for each value" in
+        // `docs/13`).
+        if let Some(list) = &definition.list
+            && let Some(scope) = &list.scope
+        {
+            let prefix = format!("{section}.");
+            let named = match project_sections.and_then(|sections| sections.get(section)) {
+                Some(Value::Object(items)) => items
+                    .values()
+                    .filter_map(|item| item.get(&scope.property))
+                    .collect::<Vec<_>>(),
+                _ => Vec::new(),
+            };
+            let ids = input
+                .state
+                .resources
+                .iter()
+                .filter(|(address, _)| address.starts_with(&prefix))
+                .map(|(_, bound)| bound.id.as_str());
+            let values = scope_values(list, named, ids);
+            if values.is_empty() {
+                result.skipped.push(SkippedImport {
+                    address: section.to_owned(),
+                    property: None,
+                    reason: unnamed_scope_reason(section, &scope.property),
+                });
+                continue;
+            }
+            ctx.scope = Some(values);
+        }
         // Each item with the label it must keep, when state already gives it one.
         let mut found: Vec<(Option<String>, LiveItem)> = Vec::new();
         if definition.list.is_none() {

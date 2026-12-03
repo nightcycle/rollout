@@ -15,12 +15,12 @@ use rollout_lenient::{Presence, Reader, Warning, Warnings};
 use rollout_resources::{
     ContextValues, Definition, Difference, FreshValue, Observed, ParamContext, PropertyKind,
     ReadRef, RemoveDef, Sources, WaitCall, WriteBody, WriteCall, compare, create_carries_nothing,
-    create_property_params, filters_the_project_sets, finish_then, fresh_reads, goes_out_unsaved,
-    item_property_params, listing_uses_context, missing_required, observe_property,
-    observe_scheduled, plan_create, plan_order, plan_remove, plan_update_target,
+    create_params_unset, create_property_values, filters_the_project_sets, finish_then,
+    fresh_reads, goes_out_unsaved, item_property_params, listing_uses_context, missing_required,
+    observe_property, observe_scheduled, plan_create, plan_order, plan_remove, plan_update_target,
     property_unavailable, property_value, reading_uses_context, reads_item, reported_failure,
-    resolve_params, sealed_variable, sent_with, sources_needed, then_reads, unlisted_values,
-    update_targets, writing_uses_context,
+    resolve_params, scope_values, sealed_variable, sent_with, sources_needed, then_reads,
+    unlisted_values, update_targets, writing_uses_context,
 };
 use rollout_state::{
     FileBinding, SeenLock, SendLimit, State, StateStore, StoreError, acquire_lock_over,
@@ -574,6 +574,17 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
         pending_dirty: false,
         created: BTreeSet::new(),
     };
+    // A list made for each value is made for the values the plan was: the project's, and those of the
+    // IDs state holds, which the plan's resources carry ("A list made for each value" in `docs/13`).
+    for definition in input.definitions {
+        if let Some(scope) = plan_scope(definition, planned) {
+            applier
+                .caches
+                .entry(definition.kind.clone())
+                .or_default()
+                .set_scope(scope);
+        }
+    }
     let result = applier.run(planned).await;
     let Applier {
         mut warnings,
@@ -1875,6 +1886,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
         let ctx = if needs_context(definition, rp) {
             self.context_for(definition, rp).await
+        } else if definition
+            .list
+            .as_ref()
+            .is_some_and(|list| list.scope.is_some())
+        {
+            // A list made for each value is made for the values the plan was, whatever else the calls
+            // of this resource need: the read that confirms a write lists them again.
+            self.caches
+                .get(&definition.kind)
+                .map_or_else(ContextRead::default, ContextCache::without_context)
         } else {
             ContextRead::default()
         };
@@ -2140,10 +2161,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         work.values = desired.clone();
         // What the create names in its parameters is the project's to set: a call cannot be made
         // without it.
-        if let Some(missing) = create_property_params(definition)
-            .into_iter()
-            .find(|name| !desired.iter().any(|(n, _)| n == name))
-        {
+        if let Some(missing) = create_params_unset(definition, &desired).into_iter().next() {
             skip(
                 result,
                 work,
@@ -2176,16 +2194,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         };
         // The values the create's parameters take from the project, beside the kind's context.
         let mut call_context: ContextValues = ctx.values.clone();
-        call_context.extend(
-            create_property_params(definition)
-                .iter()
-                .filter_map(|name| {
-                    desired
-                        .iter()
-                        .find(|(n, _)| n == name)
-                        .map(|(n, value)| property_value(definition, n, value))
-                }),
-        );
+        call_context.extend(create_property_values(definition, &desired));
         let context = ParamContext {
             id: named_id,
             experience_id: Some(self.input.universe),
@@ -2911,19 +2920,24 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             parent_id: parent_id(definition, self.input.universe),
         };
         let mut gone = false;
-        let item = if reads_item(definition, Some(names)) {
-            let listed =
-                match list_read(self.client, definition, &context, ctx, &mut self.warnings).await {
-                    Ok(read) => {
-                        gone = read.shows_absent(id);
-                        Ok(read.items)
-                    }
-                    Err(error) => Err(error.to_string()),
-                };
-            ItemRead::from_list(&listed, id)
-        } else {
-            ItemRead::NotNeeded
-        };
+        // Only the table the item is in, for a list made for each value.
+        let own = ctx.for_item(definition, id);
+        let item =
+            if reads_item(definition, Some(names)) {
+                let listed =
+                    match list_read(self.client, definition, &context, &own, &mut self.warnings)
+                        .await
+                    {
+                        Ok(read) => {
+                            gone = read.shows_absent(id);
+                            Ok(read.items)
+                        }
+                        Err(error) => Err(error.to_string()),
+                    };
+                ItemRead::from_list(&listed, id)
+            } else {
+                ItemRead::NotNeeded
+            };
         let fresh = ContextRead {
             values: ctx.values.clone(),
             ..ContextRead::default()
@@ -3796,9 +3810,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             experience_id: self.input.universe,
             parent_id: parent_id(definition, self.input.universe),
         };
-        // A kind read from its list is listed again, to see what the write left behind.
+        // A kind read from its list is listed again, to see what the write left behind: for a list made
+        // for each value, the table the item is in.
+        let own = ctx.for_item(definition, id);
         let item = if reads_item(definition, Some(&names)) {
-            let read = list_read(self.client, definition, &context, ctx, &mut self.warnings)
+            let read = list_read(self.client, definition, &context, &own, &mut self.warnings)
                 .await
                 .map_err(|e| e.to_string());
             // A removal made by setting values is confirmed when the list, as Roblox returned it,
@@ -3996,6 +4012,29 @@ fn text_of(value: &Value) -> String {
         Value::String(text) => text.clone(),
         other => other.to_string(),
     }
+}
+
+/// The values a kind's list is made for, when it is made for each value, as the plan made it: the
+/// value each of the kind's resources has for the scope's property, and the scope of each ID they
+/// carry (a resource that is removed carries the ID of the item it removes, and one that is replaced
+/// that of the old item). `None` for a list that is made once.
+fn plan_scope(definition: &Definition, planned: &Plan) -> Option<Vec<String>> {
+    let list = definition.list.as_ref()?;
+    let scope = list.scope.as_ref()?;
+    let mine = || {
+        planned
+            .resources
+            .iter()
+            .filter(|rp| rp.kind == definition.kind)
+    };
+    let values = mine().filter_map(|rp| {
+        rp.desired
+            .iter()
+            .find(|(name, _)| *name == scope.property)
+            .map(|(_, value)| value)
+    });
+    let ids = mine().filter_map(|rp| rp.id.as_deref());
+    Some(scope_values(list, values, ids))
 }
 
 fn parent_id<'u>(definition: &Definition, universe: &'u str) -> Option<&'u str> {

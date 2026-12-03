@@ -3,7 +3,7 @@
 use crate::definition::{Definition, DefinitionError};
 
 /// Each built-in file as `(kind, text)`, in the order `builtin` returns them.
-const FILES: [(&str, &str); 32] = [
+const FILES: [(&str, &str); 33] = [
     (
         "experience",
         include_str!(concat!(
@@ -231,6 +231,15 @@ const FILES: [(&str, &str); 32] = [
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../resources/localized-thumbnail.yml"
+        )),
+    ),
+    // After the supported languages: an entry's translation is for a language the experience supports,
+    // and removals run in the reverse of this order, so an entry is taken away before its language.
+    (
+        "localizationEntry",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/localization-entry.yml"
         )),
     ),
 ];

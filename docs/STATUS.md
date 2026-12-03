@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 13:58
+Last updated: 2026-12-03 15:31
 
 ## Progress
 
@@ -51,7 +51,8 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Localization table entries (`docs/14` §18): the design within the definition format, its extensions, the definition, tests and documents | Claude Sonnet | M8 | 13:58 |
+| The twentieth reading, of localization table entries | Claude Opus | M8 | 15:31 |
+| Localization table entries live on the sandbox: a table made for the run and given to the sandbox, then an entry made, changed, a translation taken away, the entry removed | Claude (director) | M8 | 15:31 |
 
 ## Next
 
@@ -117,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 15:31 | Claude (director) | Localization table entries committed after the gate (3,730 tests; 33 kinds, 270 properties), by a Claude Sonnet worker: a kind `localizationEntries` whose entries name their table by ID, with three general format extensions (an ID made of escaped pieces with `$id.<n>`, a list made for each value the project and state name with `list.scope`, and a merged map Roblox keeps as a list with `as-list`, whose `null` takes an entry away). Four Proposed rows in `docs/11`. Nothing run live, nothing `verified`. | The twentieth reading and a live run on the sandbox started. The table for the run is made with a documented call and given to the sandbox with the cookie-only association call. |
 | 2026-12-03 13:58 | Claude (director) | **0.2.0 published** at 13:57 on the owner's "go and stop asking me"; GitHub's latest release is `v0.2.0`, and `rokit add nightcycle/rollout` in a scratch project installed it and ran it (`rollout 0.2.0`, spec `92a113929b`). Localization table entries started, the next item of `docs/14`'s order. | Do not end a report by asking the owner for a go-ahead on routine steps (merges, releases, the next item). |
 | 2026-12-03 07:04 | Claude (director) | Pull request 8 merged at 06:39 after CI passed on every platform (`005af87`), by the director as the owner asked; the tag `v0.2.0` on it; the release workflow passed (06:39 to 07:03) and made the draft with five archives and `SHA256SUMS`. Checked: two archives against `SHA256SUMS`, the binary at each archive's root (Linux with its execute bits), the Windows binary prints `rollout 0.2.0` and the spec `92a113929b`. Notes from `CHANGELOG.md`, links absolute. `dev` fast-forwarded to `main`. | Publishing waits for the owner's word. |
 | 2026-12-03 06:21 | Claude (director) | Round 22 committed after the gate (3,609 tests), by a Claude Sonnet worker: the nineteenth reading's findings (`docs/09`). The 0.2.0 notes brought up to date. | Next: pull request 8 ready, CI, merge, the tag `v0.2.0`, and the draft; publishing waits for the owner's word. |
