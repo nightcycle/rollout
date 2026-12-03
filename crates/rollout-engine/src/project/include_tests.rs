@@ -2386,8 +2386,11 @@ fn an_entry_that_cannot_be_examined_stops_the_walk_whether_or_not_its_name_would
 /// it did: macOS's refuses a name that is not valid text.
 #[cfg(any(windows, unix))]
 fn write_named(parent: &Path, name: &std::ffi::OsStr, contents: &str) -> bool {
-    std::fs::create_dir_all(parent).unwrap();
-    match std::fs::write(parent.join(name), contents) {
+    // The name that is not text may be the folder's, which macOS refuses to make (seen in CI:
+    // `Illegal byte sequence`), or the file's.
+    let made =
+        std::fs::create_dir_all(parent).and_then(|()| std::fs::write(parent.join(name), contents));
+    match made {
         Ok(()) => true,
         Err(error) => {
             eprintln!("this file system refuses a name that is not text ({error}); not tested");
