@@ -541,6 +541,20 @@ And an open risk: ad creatives were never listed live, and if Roblox leaves an e
 
 Its judgement: **still fit**, `plan` and `apply` unattended and `import` by a person, with state in a data store and one job at a time, on the fourteenth reading's conditions, and two about custom signals while findings 1 and 2 stand. **Both were settled live the same hour** ("Custom signals by configuration and name", the probes): Roblox merged `{"a": 5}` into a configuration with signals `a` and `b` and left `b`'s weight as it was, so the write is right; and Roblox refused a create under a name the configuration already had (`HTTP 400: Key already exists in map`) and changed nothing, so a duplicate create fails with the advice to bind, and overwrites nothing. 3b is corrected in the guide. Finding 2's earlier refusal at plan time, 3a and 3c, and the order of removals, are for round 19.
 
+**The seventeenth reading** (received by 02:26 on 2026-12-03), of round 19 (`2cd9504`) and project fragments (`1b42531`), by a tenth Claude Opus agent new to the code. It found no defect in round 19 (within a kind, creates already came before removals, so no older kind changed; no create across kinds needs an earlier kind's removal first; the plan-time look-up reads only the list the kind already reads), and that a project with no `$include` takes the old path unchanged. In fragments it found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | **A folder a pattern walks that cannot be read is skipped without a word**: a link or junction whose target is gone (a sparse checkout), or a name that is not UTF-8. The pattern finds the rest, so a resource under the skipped folder reads as taken out; `apply` took a pass off sale. |
+| 2 | **A folder name is matched by the file system**, without its case on Windows and macOS and with it on Linux, so one path can find a fragment on a person's machine and nothing in CI; with `optional`, CI's apply removes it. Variable names also ignore case on Windows. |
+| 3 | Import run with other variables than CI's can write a resource a fragment defines into `rollout.yml` (later plans then fail, "defined in two files") or into a second environment's overrides (where it silently stops following the fragment), and it never prints the optional include's note. |
+| 4 | The guide still said one apply removes a language before its localized thumbnails; removals now run the other way. |
+| 5 | A key named `$include` inside a property's value (a config's entries) or deep in `overrides` stops the plan; it used to be data. |
+
+And two risks of the design, which the guide does not warn of: renaming a fragment that a glob labels by its name renames the label (a removal and a create), and a section fragment emptied of its labels removes them all.
+
+Its judgement: **for a project in one file, still fit** to run unattended on the earlier conditions; **for a project split into files, not yet**, until findings 1 to 3 are fixed. All five, and the guide's warnings, are in round 20.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
