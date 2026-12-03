@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 01:07
+Last updated: 2026-12-03 01:08
 
 ## Progress
 
@@ -51,6 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
+| Project fragments for 0.2.0: `$include` of typed files (`<name>.<kind>.yml`, `<name>.<section>.yml`), `${NAME}` and `${NAME:-default}` in paths, globs with `optional`, paths in a fragment from its own folder, import writing `$include` back unchanged | Claude Sonnet | M9 | 01:08 |
 
 ## Next
 
