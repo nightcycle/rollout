@@ -289,21 +289,27 @@ pub fn scope_values<'a>(
     if list.scope.is_none() {
         return out;
     }
-    let from_project = values.into_iter().filter_map(|value| match value {
-        Value::String(text) => Some(text.clone()),
-        _ => None,
-    });
+    // A `uuid` scope is kept in one form (lower case) wherever its values come from, the project's included:
+    // a table the project writes in capitals is the table state holds in small letters.
     let uuid = list.scope.as_ref().is_some_and(|scope| scope.uuid);
+    let one_form = |value: String| {
+        if uuid {
+            crate::desired::canonical_uuid(&value).unwrap_or(value)
+        } else {
+            value
+        }
+    };
+    let from_project = values
+        .into_iter()
+        .filter_map(|value| match value {
+            Value::String(text) => Some(text.clone()),
+            _ => None,
+        })
+        .map(one_form);
     let from_state = ids
         .into_iter()
         .filter_map(|id| list.scope_of_id(id))
-        .map(|value| {
-            if uuid {
-                crate::desired::canonical_uuid(&value).unwrap_or(value)
-            } else {
-                value
-            }
-        });
+        .map(one_form);
     for value in from_project.chain(from_state) {
         if !value.is_empty() && !out.contains(&value) {
             out.push(value);

@@ -35,8 +35,8 @@ use crate::plan::{
     Skipped, name_list, plan_for_apply, scheduled_text,
 };
 use crate::reader::{
-    ContextCache, ContextRead, EngineError, ItemRead, LIST_LACKS_ITEM, LiveItem, ReadContext,
-    list_items, list_read, read_fresh, read_sources, unread_reason,
+    ContextCache, ContextRead, EngineError, ItemRead, LIST_LACKS_ITEM, ListRead, LiveItem,
+    ReadContext, list_items, list_read, read_fresh, read_sources, unread_reason,
 };
 use crate::seal::{Sealing, not_set_reason, seal};
 
@@ -132,6 +132,9 @@ pub struct ApplyInput<'a> {
     pub sections: &'a Map<String, Value>,
     pub universe: &'a str,
     pub project_dir: &'a Path,
+    /// The tables other environments of the project name, each with the environment: see
+    /// [`crate::plan::PlanInput::other_tables`].
+    pub other_tables: &'a [(String, String)],
     pub options: ApplyOptions<'a>,
 }
 
@@ -400,6 +403,7 @@ pub async fn apply_with<T: Transport, C: Clock, S: StateStore>(
             state,
             universe: input.universe,
             project_dir: input.project_dir,
+            other_tables: input.other_tables,
         },
         store,
         sealing,
@@ -547,6 +551,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
             .iter()
             .map(|(kind, values)| (kind.clone(), ContextCache::seeded(values.clone())))
             .collect(),
+        table_reads: BTreeMap::new(),
         deleted: BTreeSet::new(),
         changed: BTreeSet::new(),
         locked_at,
@@ -1043,6 +1048,11 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     unknown_outcome: BTreeSet<String>,
     /// An entry of the pending creates was removed and no save has stored that yet.
     pending_dirty: bool,
+    /// The tables this run has listed in full for a removal, by kind and table, each as it was read: the next
+    /// removal in the table asks this and not Roblox ("What a removal reads" in `docs/13`). Any write
+    /// empties it (a create, an update, a removal that failed), except a removal that succeeded, which only takes
+    /// its own entry out: that does not change whether another entry is listed.
+    table_reads: BTreeMap<(String, String), ListRead>,
     /// The addresses of the items whose create succeeded in this run.
     created: BTreeSet<String>,
 }
@@ -2534,11 +2544,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .both_rows_shown(definition, &new_id, &old_id, ctx)
                 .await
             {
+                // The old entry is recorded under an address of its own, so that the next plan has something to
+                // finish: it removes the entry once the table lists the new one, and says which is left until then.
+                let leftover = crate::leftover::leftover_address(self.state, &rp.address);
+                self.state.bind(&leftover, &old_id);
+                work.unsaved = true;
                 fail(
                     result,
                     work,
                     format!(
-                        "the replacement is not finished: the new entry (ID {new_id}) is recorded, and the old entry (ID {old_id}) was not removed, because {why}. Check the table in Creator Hub; rollout state bind {} {old_id} --force binds the label to the old entry again.",
+                        "the replacement is not finished: the new entry (ID {new_id}) is recorded and {} is bound to it, and the old entry (ID {old_id}) was not removed, because {why}. The old entry is recorded as {leftover}: the next plan removes it once the table lists the new entry, and says which entry is left until then. To keep the old entry instead, forget the record with rollout state unbind {leftover}: the entry then stays on Roblox, unmanaged.",
                         rp.address
                     ),
                 );
@@ -3120,12 +3135,35 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             parent_id: parent_id(definition, self.input.universe),
         };
         let own = ctx.for_item(definition, id);
-        match list_read(self.client, definition, &context, &own, &mut self.warnings).await {
-            Ok(read) if read.items.iter().any(|item| item.id == id) => Shown::Yes,
-            Ok(read) if read.shows_absent(id) => Shown::No,
-            Ok(_) => Shown::Unknown("the list could not be read in full".to_owned()),
-            Err(error) => Shown::Unknown(error.to_string()),
+        // The table was listed in full earlier in this run, and nothing was written since but removals of other
+        // entries: the listing is still the one to trust.
+        let key = definition
+            .list
+            .as_ref()
+            .and_then(|list| list.scope_of_id(id))
+            .map(|table| (definition.kind.clone(), table));
+        let read = match key.as_ref().and_then(|key| self.table_reads.remove(key)) {
+            Some(read) => read,
+            None => {
+                match list_read(self.client, definition, &context, &own, &mut self.warnings).await {
+                    Ok(read) => read,
+                    Err(error) => return Shown::Unknown(error.to_string()),
+                }
+            }
+        };
+        let shown = if read.items.iter().any(|item| item.id == id) {
+            Shown::Yes
+        } else if read.shows_absent(id) {
+            Shown::No
+        } else {
+            Shown::Unknown("the list could not be read in full".to_owned())
+        };
+        if read.complete
+            && let Some(key) = key
+        {
+            self.table_reads.insert(key, read);
         }
+        shown
     }
 
     /// Read the tables of the new and the old entry of a replacement, and say why not, when the list does not
@@ -3260,8 +3298,17 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 return;
             }
         };
+        // A removal that succeeds leaves the other entries of the tables listed as they were.
+        let listed_before = std::mem::take(&mut self.table_reads);
         match self.send(&call).await {
             Sent::Made(..) => {
+                self.table_reads = listed_before;
+                for ((kind, _), read) in &mut self.table_reads {
+                    if *kind == definition.kind {
+                        read.items.retain(|item| item.id != id);
+                        read.row_ids.retain(|row| row != id);
+                    }
+                }
                 work.made += 1;
                 self.deleted
                     .insert((definition.kind.clone(), id.to_owned()));
@@ -3430,6 +3477,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// Make one write call, unless a rule says it must not be made.
     async fn send(&mut self, call: &WriteCall) -> Sent {
         self.late_create_id = None;
+        // A write may change what a table lists, so a listing made before it is no longer the one to trust.
+        self.table_reads.clear();
         let options = &self.input.options;
         if matches!(call.body, WriteBody::Raw { .. }) && !options.publish {
             return Sent::NotMade(PUBLISH_REASON.to_owned());

@@ -151,6 +151,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
             state: &context.state,
             universe: &context.environment.universe,
             project_dir: &context.dir,
+            other_tables: &context.other_tables,
         },
         &context.store,
         &sealing,
@@ -269,6 +270,7 @@ pub(crate) async fn run<T: Transport, C: Clock>(
         sections: &context.sections,
         universe: &context.environment.universe,
         project_dir: &context.dir,
+        other_tables: &context.other_tables,
         options: ApplyOptions {
             allow_purchases: args.allow_purchases,
             allow_spending: args.allow_spending,

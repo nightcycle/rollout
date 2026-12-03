@@ -210,6 +210,7 @@ async fn apply_with_definitions<T: Transport>(
             sections: &sections,
             universe: "100",
             project_dir: Path::new("unused"),
+            other_tables: &[],
             options: options(allow_spending),
         },
         &mut state,
@@ -640,6 +641,7 @@ async fn a_new_campaign_that_is_active_is_created_and_then_resumed() {
             sections: &sections,
             universe: "100",
             project_dir: Path::new("unused"),
+            other_tables: &[],
             options: options(true),
         },
         &mut state,
@@ -1260,6 +1262,7 @@ async fn a_second_name_for_active_does_not_resume_a_campaign_without_the_flag() 
             state: &state,
             universe: "100",
             project_dir: Path::new("unused"),
+            other_tables: &[],
         },
     )
     .await
@@ -1305,6 +1308,7 @@ async fn plan_of(
             state: &state,
             universe: "100",
             project_dir: Path::new("unused"),
+            other_tables: &[],
         },
     )
     .await
@@ -1535,6 +1539,7 @@ async fn a_follow_up_that_cannot_be_completed_holds_the_call_that_goes_last() {
             sections: &sections,
             universe: "100",
             project_dir: Path::new("unused"),
+            other_tables: &[],
             options: options(false),
         },
         &mut state,

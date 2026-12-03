@@ -185,6 +185,7 @@ async fn run_plan(env: &Env, project: Value, state: &State) -> Plan {
             state,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
         },
     )
     .await
@@ -203,6 +204,7 @@ async fn run_apply(env: &Env, project: Value, state: State) -> Applied {
         sections: &sections,
         universe: "100",
         project_dir: &env.dir,
+        other_tables: &[],
         options: ApplyOptions {
             allow_purchases: false,
             allow_spending: false,
@@ -230,6 +232,7 @@ async fn run_import(env: &Env, state: &State) -> ImportResult {
             definitions: &dashboards(),
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
             state,
             options: ImportOptions {
                 download_files: false,

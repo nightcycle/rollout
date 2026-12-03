@@ -199,6 +199,7 @@ async fn run<T: Transport, S: StateStore>(
             sections: project.as_object().unwrap(),
             universe: "100",
             project_dir: Path::new("unused"),
+            other_tables: &[],
             options: options(allow_spending),
         },
         state,
@@ -824,6 +825,7 @@ async fn a_renewal_that_cannot_be_confirmed_while_an_upload_is_waited_for_is_not
             sections: project.as_object().unwrap(),
             universe: "100",
             project_dir: &dir,
+            other_tables: &[],
             options: ApplyOptions {
                 allow_purchases: true,
                 ..options(false)

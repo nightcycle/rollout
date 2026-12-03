@@ -254,6 +254,7 @@ async fn run_plan(env: &Env, project: Value, state: &State) -> Plan {
             state,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
         },
     )
     .await
@@ -281,6 +282,7 @@ async fn run_apply_of(
         sections: &sections,
         universe: "100",
         project_dir: &env.dir,
+        other_tables: &[],
         options: ApplyOptions {
             allow_purchases: false,
             allow_spending: false,

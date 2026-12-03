@@ -194,6 +194,7 @@ async fn run_plan(
             state: &State::new(),
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
         },
         &Sealing {
             env: lookup,
@@ -214,6 +215,7 @@ fn apply_input<'a>(env: &'a Env, sections: &'a Map<String, Value>) -> ApplyInput
         sections,
         universe: "100",
         project_dir: &env.dir,
+        other_tables: &[],
         options: ApplyOptions {
             allow_purchases: false,
             allow_spending: false,
@@ -824,6 +826,7 @@ async fn import_secrets(env: &Env) -> ImportResult {
             definitions: std::slice::from_ref(&env.secret),
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
             state: &State::new(),
             options: ImportOptions {
                 download_files: false,

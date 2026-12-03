@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 17:27
+Last updated: 2026-12-03 17:59
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 24, the twenty-first reading's findings: a second environment's import of custom signals (a regression), one environment changing another's localization table, a create that differs only in case, import keeping the table in lower case, a replacement left half done, a removal's read | Claude Sonnet | M8 | 16:52 |
+| Round 25, what the live run found in localization entries: a translation's deletion sends its text; a create whose translation is refused binds the entry and reports the translation; what passed marked `verified`; how to find an experience's table | Claude Sonnet | M8 | 17:59 |
 
 ## Next
 
@@ -81,7 +81,6 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01.
 
 ## Known problems
 
-- **Do not run `rollout import --env <second environment>` on a project with custom signals at `025e16c`** (round 23's regression, the twenty-first reading's finding 1): that environment's apply would send a create to the first environment's configuration. Round 24 fixes it; 0.2.0 does not have round 23.
 - **`localizationEntries` has not run live**, and round 23 (which fixed the twentieth reading's findings) has not been read by a reviewer yet: do not use the kind unattended.
 - **A project split into files** is fit to run unattended, by the nineteenth reading, on the earlier conditions and two more: the job stops on a plan that has a note (the deploy example does), and import is run with CI's values of the variables and its change read.
 - **Fit for unattended use in one arrangement, by the eighth, ninth and tenth reviews: state in a data store, and one job at a time.** The CI system must run one rollout job at a time for an environment, with every writer in that one group (the deploy job, `rollout import`, the `state` commands, a person's own apply), and the machines' clocks must agree to within a minute. The tenth review (received by 22:47) found nothing that makes the engine send a write wrongly or twice on its own, and four things a person's action can turn into harm; the one to know until round 11 lands: **settle a create a run left pending (`rollout state bind` or `unbind`) before renaming or removing its label**, or the next apply can create it a second time. A killed job's lock holds the next job off for up to eleven minutes: queue jobs rather than cancel them. **Not fit for jobs that overlap**: no lease can recall a request Roblox has already been sent. **Local state** only on one machine with a state directory that persists.
@@ -119,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 17:59 | Claude (director) | Round 24 committed after the gate (3,773 tests), by a Claude Sonnet worker (stopped once by the move to a terminal, and resumed): the twenty-first reading's six findings (`docs/09`), the custom-signal regression among them. Round 25 started. | `rollout check` is not given the other environments' tables. A project that shares one table across environments on purpose is held for the later ones. Read rounds 24 and 25 together before the kind is used unattended. |
 | 2026-12-03 17:27 | Claude (director) | Localization entries run live on the sandbox (`docs/09`, "Localization table entries"), on the owner's "create a test table": a standalone table cannot be made (`503 Feature is disabled`); the sandbox's automatic table was found with `POST .../autolocalizationtable`; an entry made, changed and removed. Two faults found: a translation's deletion needs its text (without it `HTTP 500`), and a create whose translation is refused makes the entry but is reported failed. | After round 24: fix both, mark what passed `verified` in `resources/localization-entry.yml`, and say in the guide how to find the experience's table. |
 | 2026-12-03 16:52 | Claude (director) | The twenty-first reading recorded (`docs/09`): round 23's fixes hold; six findings, one a regression in custom signals' second-environment import. Round 24 started. | The live run still waits for a table. |
 | 2026-12-03 16:29 | Claude (director) | Round 23 committed after the gate (3,752 tests), by a Claude Sonnet worker: the twentieth reading's seven findings (`docs/09`). New general property type `uuid`. The twenty-first reading started. | Import still fails the whole kind when one table cannot be read (the plan judges each table). The live run still waits for a table. |

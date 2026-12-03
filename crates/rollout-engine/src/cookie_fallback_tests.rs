@@ -92,6 +92,7 @@ async fn run_import(policy: CookiePolicy) -> (ImportResult, KeyRefusingTransport
             definitions: &definitions,
             universe: "100",
             project_dir: &dir,
+            other_tables: &[],
             state: &state,
             options: ImportOptions {
                 download_files: false,

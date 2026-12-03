@@ -325,6 +325,7 @@ async fn run_plan<T: Transport>(
             state,
             universe: "100",
             project_dir: project_dir(),
+            other_tables: &[],
         },
     )
     .await
@@ -351,6 +352,7 @@ async fn run_apply<T: Transport>(
             sections: &sections(project),
             universe: "100",
             project_dir: project_dir(),
+            other_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,

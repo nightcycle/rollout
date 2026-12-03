@@ -88,6 +88,8 @@ properties:
   # that changes the table an entry is in, so a change makes the entry in the new table and takes the old one away.
   # The document types the table as a UUID, so it is a `uuid` here: kept in lower case wherever it is written, so that
   # a table spelled two ways is one table to list and one piece of an ID, and refused where it is not a UUID.
+  # Each environment needs a table of its own, given as an override: an entry of a table that an earlier environment names
+  # is held (docs/13, "One environment never changes another's table").
   table:
     type: uuid
     read: item:/table
@@ -104,7 +106,7 @@ properties:
     default: ""
     recreate: true
     write: create:/entries/0/identifier/key
-    doubt: "Roblox's document does not say whether an entry may have an empty key, context or source, whether an entry whose context is empty is the one that has none, which rollout sends as \"\" in a create, an update and a removal alike (none has run), or whether the list shows entries of every format: every call says the format Legacy, which the list takes as its default, and none has been run, so whether an entry in another format is listed, or is named by a call that says Legacy, is not known."
+    doubt: "Roblox's document does not say whether an entry may have an empty key, context or source, whether an entry whose context is empty is the one that has none, which rollout sends as \"\" in a create, an update and a removal alike (none has run), or whether the list shows entries of every format: every call says the format Legacy, which the list takes as its default, and none has been run, so whether an entry in another format is listed, or is named by a call that says Legacy, is not known. It does not say whether Roblox compares the parts of an identifier without case, so a create whose ID differs from a listed entry's only in case (`play` beside `Play`) is held until a live run shows how Roblox compares keys."
   context:
     type: string
     read: item:/identifier/context

@@ -228,6 +228,7 @@ async fn run_plan(env: &Env, definition: &Definition, project: Value, state: &St
             state,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
         },
     )
     .await
@@ -246,6 +247,7 @@ async fn run_apply(env: &Env, definition: &Definition, project: Value, state: St
         sections: &sections,
         universe: "100",
         project_dir: &env.dir,
+        other_tables: &[],
         options: ApplyOptions {
             allow_purchases: false,
             allow_spending: false,
@@ -948,6 +950,7 @@ async fn import_with_a_list_uses_each_id_as_the_label_verbatim() {
             definitions: &definitions,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
             state: &state,
             options: ImportOptions {
                 download_files: false,
@@ -988,6 +991,7 @@ async fn import_without_a_list_reads_the_items_state_already_binds() {
             definitions: &definitions,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
             state: &state,
             options: ImportOptions {
                 download_files: false,
@@ -1145,6 +1149,7 @@ async fn import_reads_a_bound_config_by_its_label_whatever_state_holds() {
             definitions: &definitions,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
             state: &state,
             options: ImportOptions {
                 download_files: false,
@@ -1230,6 +1235,7 @@ async fn import_in(
             definitions,
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
             state,
             options: ImportOptions {
                 download_files: false,

@@ -350,6 +350,7 @@ impl Harness {
             sections: &sections,
             universe: "100",
             project_dir: &self.dir,
+            other_tables: &[],
             options: ApplyOptions {
                 allow_purchases,
                 allow_spending: false,
@@ -388,6 +389,7 @@ impl Harness {
             sections: &sections,
             universe: "100",
             project_dir: &self.dir,
+            other_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,
@@ -874,6 +876,7 @@ async fn apply_still_skips_a_create_of_a_kind_that_has_none_when_the_plan_asks_f
             sections: &sections,
             universe: "100",
             project_dir: &h.dir,
+            other_tables: &[],
             options: ApplyOptions {
                 allow_purchases: true,
                 allow_spending: false,
@@ -1674,6 +1677,7 @@ async fn apply_plan_carries_out_the_plan_it_is_given_without_reading_again() {
             state: &h.state,
             universe: "100",
             project_dir: &h.dir,
+            other_tables: &[],
         },
     )
     .await
@@ -1687,6 +1691,7 @@ async fn apply_plan_carries_out_the_plan_it_is_given_without_reading_again() {
         sections: &sections,
         universe: "100",
         project_dir: &h.dir,
+        other_tables: &[],
         options: ApplyOptions {
             allow_purchases: false,
             allow_spending: false,

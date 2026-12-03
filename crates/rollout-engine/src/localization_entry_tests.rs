@@ -142,6 +142,7 @@ async fn run_plan(env: &Env, project: Value, state: &State) -> Plan {
             state,
             universe: "100",
             project_dir: project_dir(),
+            other_tables: &[],
         },
     )
     .await
@@ -163,6 +164,7 @@ async fn run_apply(env: &Env, project: Value, state: State) -> Applied {
             sections: &sections(project),
             universe: "100",
             project_dir: project_dir(),
+            other_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,
@@ -1341,6 +1343,7 @@ async fn a_plan_carried_out_reads_the_tables_it_was_made_for() {
             state: &state,
             universe: "100",
             project_dir: project_dir(),
+            other_tables: &[],
         },
         &store,
         &Sealing::none(),
@@ -1354,6 +1357,7 @@ async fn a_plan_carried_out_reads_the_tables_it_was_made_for() {
             sections: &sections,
             universe: "100",
             project_dir: project_dir(),
+            other_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,
@@ -1436,6 +1440,7 @@ async fn run_import(env: &Env, project: &Value, state: &State) -> ImportResult {
             definitions: &[kind()],
             universe: "100",
             project_dir: project_dir(),
+            other_tables: &[],
             state,
             options: ImportOptions {
                 download_files: false,
@@ -1815,12 +1820,13 @@ async fn every_call_names_an_entry_by_three_parts_and_its_format() {
 }
 
 /// `f4a` (R5): the list after the create shows neither entry. The old entry is not deleted, the
-/// replacement is reported as not finished, and the message says why.
+/// replacement is reported as not finished, and the message says why. (The key changes by more than case: a
+/// key changed only in case is held by the plan, before any create.)
 #[tokio::test]
 async fn a_replacement_that_the_list_does_not_show_keeps_the_old_entry() {
     let state = state_with(&[("localizationEntries.play", &format!("{TABLE}/Play//Play"))]);
     let project = json!({"localizationEntries": {"play": {
-        "table": TABLE, "key": "play", "source": "Play", "translations": {"es": "Jugar"}
+        "table": TABLE, "key": "Menu.Play", "source": "Play", "translations": {"es": "Jugar"}
     }}});
     let env = Env::new();
     env.list_then(
@@ -1846,14 +1852,14 @@ async fn a_replacement_that_the_list_does_not_show_keeps_the_old_entry() {
 async fn a_replacement_whose_list_shows_one_row_deletes_nothing() {
     let state = state_with(&[("localizationEntries.play", &format!("{TABLE}/Play//Play"))]);
     let project = json!({"localizationEntries": {"play": {
-        "table": TABLE, "key": "play", "source": "Play", "translations": {"es": "Jugar"}
+        "table": TABLE, "key": "Menu.Play", "source": "Play", "translations": {"es": "Jugar"}
     }}});
     let env = Env::new();
     env.list_then(
         TABLE,
         1,
         vec![entry("Play", "", "Play", &[("es", "Jugar")])],
-        vec![entry("play", "", "Play", &[("es", "Jugar")])],
+        vec![entry("Menu.Play", "", "Play", &[("es", "Jugar")])],
     );
     env.accepts(TABLE);
     let applied = run_apply(&env, project, state).await;
@@ -1949,6 +1955,7 @@ async fn a_table_that_is_not_a_uuid_is_refused_with_its_location() {
             state: &State::new(),
             universe: "100",
             project_dir: project_dir(),
+            other_tables: &[],
         },
     )
     .await

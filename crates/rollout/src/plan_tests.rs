@@ -1823,3 +1823,51 @@ fn a_plan_of_localization_entries_prints_the_translations_and_what_roblox_keeps(
             .contains("in doubt: Roblox's document says that creating a table")
     );
 }
+
+// ---------------------------------------------------------- one environment's table
+
+const SHARED_TABLE: &str = "aaaaaaaa-0000-4000-8000-000000000001";
+
+fn entry_page() -> Value {
+    json!({"previousPageCursor": null, "nextPageCursor": null, "data": [{
+        "identifier": {"key": "Play", "context": "", "source": "Play", "entryFormat": "Legacy"},
+        "metadata": {"example": "", "gameLocations": [], "entryFormat": "Legacy"},
+        "translations": [{"locale": "es", "translationText": "Jugar", "translator": {"id": 1, "agentType": "User"}, "updatedTime": "2026-12-01T00:00:00Z", "feedbackCount": 0}],
+        "createdTime": "2026-12-01T00:00:00Z"
+    }]})
+}
+
+/// A table that the shared section names is the first environment's: a plan for the second holds its entries
+/// and says it needs a table of its own, while the first environment's plan is what it was.
+#[test]
+fn a_second_environment_does_not_plan_changes_in_the_first_ones_table() {
+    let project = Project::with_yml(&project_text(&format!(
+        "localizationEntries:\n  play:\n    table: {SHARED_TABLE}\n    key: Play\n    source: Play\n    translations: {{ es: Jugar ya }}\n"
+    )));
+    let id = format!("{SHARED_TABLE}/Play//Play");
+    project.write_state("production", &[("localizationEntries.play", &id)]);
+    project.write_state("staging", &[("localizationEntries.play", &id)]);
+
+    let transport = FakeTransport::new();
+    transport.push_json(200, entry_page());
+    let staging = project.plan(&["--env", "staging", "--detailed-exitcode"], transport);
+    assert_eq!(staging.code, 0, "{}{}", staging.out, staging.err);
+    assert!(
+        staging
+            .out
+            .contains("which the environment production names too"),
+        "{}",
+        staging.out
+    );
+    assert!(
+        staging
+            .out
+            .contains("Each environment needs a table of its own")
+    );
+
+    let transport = FakeTransport::new();
+    transport.push_json(200, entry_page());
+    let production = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(production.code, 2, "{}{}", production.out, production.err);
+    assert!(production.out.contains("Jugar ya"), "{}", production.out);
+}

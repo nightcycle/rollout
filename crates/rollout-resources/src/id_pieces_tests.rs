@@ -740,6 +740,24 @@ fn the_ids_of_state_give_one_value_for_a_table_written_two_ways() {
 }
 
 #[test]
+fn the_projects_table_written_in_capitals_is_the_table_in_small_letters() {
+    let kind = entries();
+    let list = kind.list.as_ref().unwrap();
+    let upper = TABLE_ID.to_ascii_uppercase();
+    // The project's values are put in one form as state's are, so import, check and the plan list one table.
+    let project = [json!(upper), json!(TABLE_ID)];
+    assert_eq!(
+        scope_values(list, project.iter(), std::iter::empty::<&str>()),
+        [TABLE_ID]
+    );
+    // A project value that is not a UUID is left as it is: the definition refuses it where it is parsed.
+    let odd = [json!("Not-A-Uuid")];
+    assert_eq!(
+        scope_values(list, odd.iter(), std::iter::empty::<&str>()),
+        ["Not-A-Uuid"]
+    );
+}
+#[test]
 fn a_scope_that_is_text_may_be_a_string_or_a_uuid_and_nothing_else() {
     let (location, message) = parse_err(&with(
         "  table:\n    type: uuid",

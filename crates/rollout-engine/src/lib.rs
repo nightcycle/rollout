@@ -7,6 +7,8 @@ pub mod companions;
 pub mod doctor;
 mod idempotency;
 pub mod import;
+mod leftover;
+mod other_tables;
 pub mod plan;
 pub mod project;
 pub mod reader;
@@ -88,6 +90,8 @@ mod review_tests;
 #[cfg(test)]
 mod scheduled_tests;
 #[cfg(test)]
+mod second_environment_tests;
+#[cfg(test)]
 mod secret_tests;
 #[cfg(test)]
 mod settle_tests;
@@ -128,6 +132,7 @@ pub use import::{
     SkippedImport, apply_to_state, import, import_in_project, import_staged, merge_into_sections,
     merge_into_sections_for, merge_into_written_for, unnamed_scope_reason,
 };
+pub use other_tables::tables_of_earlier_environments;
 pub use plan::{
     Action, LiveFile, LockSeen, MoneyChange, Note, OrderPlan, Plan, PlanInput, PlannedUpload,
     PropertyChange, ResourcePlan, Skipped, UnsettledCreate, file_sha256, money_changes, plan,

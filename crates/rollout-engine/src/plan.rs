@@ -36,6 +36,9 @@ pub struct PlanInput<'a> {
     pub universe: &'a str,
     /// File paths in the project are relative to this directory.
     pub project_dir: &'a Path,
+    /// The tables other environments of the project name, each with the environment: an entry of another
+    /// environment's table is held ("One environment never changes another's table" in `docs/13`).
+    pub other_tables: &'a [(String, String)],
 }
 
 /// The result of planning.
@@ -1923,11 +1926,25 @@ async fn refuse_known_id<T: Transport, C: Clock>(
     let listing = list_once(client, definition, input, cache, warnings, listed).await;
     let shown = matches!(listing, Ok(items) if items.iter().any(|item| item.id == id));
     let failure = listing.as_ref().err().cloned();
+    // An entry the list shows whose ID differs from the new one only in case: whether Roblox compares keys without
+    // case is not known, and if it does, the create is written into that entry.
+    let twin = if definition.id_is_pieces() {
+        listing.as_ref().ok().and_then(|items| {
+            let lower = id.to_lowercase();
+            items
+                .iter()
+                .find(|item| item.id != id && item.id.to_lowercase() == lower)
+                .map(|item| item.id.clone())
+        })
+    } else {
+        None
+    };
     if shown {
         let reason = if replacing {
             let old = plan.id.clone().unwrap_or_default();
+            let leftover = crate::leftover::leftover_address(input.state, &address);
             format!(
-                "Roblox has the {kind} {id} already and no label stands for it, so {address} is not replaced and the {kind} it is bound to stays: rollout state bind {address} {id} --force makes the label stand for it ({old}, which the label is bound to now, then stays on Roblox, unmanaged), or change what makes the ID ({}) to make another one.",
+                "Roblox has the {kind} {id} already and no label stands for it, so {address} is not replaced and the {kind} it is bound to stays. To finish the replacement with it, run rollout state bind {address} {id} --force, which makes the label stand for it, and then rollout state bind {leftover} {old}, which records {old}, the {kind} the label is bound to now, as one no label stands for: the next apply removes it, once the list shows {id} (to keep {old} on Roblox unmanaged, leave the second command out). Or change what makes the ID ({}) to make another one.",
                 ids.the_and
             )
         } else {
@@ -1936,6 +1953,21 @@ async fn refuse_known_id<T: Transport, C: Clock>(
                 ids.the_and
             )
         };
+        return skip(plan, CREATE_SKIP, reason);
+    }
+    if let Some(twin) = twin {
+        let (this, stays) = if replacing {
+            (
+                format!("{address} is not replaced"),
+                format!(" and the {kind} it is bound to stays"),
+            )
+        } else {
+            (format!("nothing is created for {address}"), String::new())
+        };
+        let reason = format!(
+            "Roblox lists the {kind} {twin}, which differs from {id} only in case. It is not known whether Roblox compares the parts of an identifier without case, and if it does the create would be written into {twin}, which nobody asked to change: {this}{stays}. It is held until it is known how Roblox compares keys. Change what makes the ID ({}) so that it differs by more than case.",
+            ids.the_and
+        );
         return skip(plan, CREATE_SKIP, reason);
     }
     let what = format!("the {kind} {id}");
@@ -2029,6 +2061,19 @@ fn hold_for_pending(state: &State, mut plan: ResourcePlan) -> ResourcePlan {
         reason,
     });
     plan
+}
+
+/// The label a record of a half-done replacement belongs to (`address` is that record, see [`crate::leftover`])
+/// and the ID that label is bound to, when the project still has the label: the new entry the old one waits for.
+fn leftover_new_entry(
+    state: &State,
+    parsed: &[(String, String, Desired)],
+    address: &str,
+) -> Option<(String, String)> {
+    let base = crate::leftover::leftover_of(address)?;
+    parsed.iter().find(|(_, label, _)| label == base)?;
+    let new = state.resource(base)?;
+    Some((base.to_owned(), new.id.clone()))
 }
 
 /// Whether the project has a label for `address` in the section of that name.
@@ -2248,6 +2293,7 @@ pub async fn plan_with<T: Transport, C: Clock>(
             state: &state,
             universe: input.universe,
             project_dir: input.project_dir,
+            other_tables: input.other_tables,
         };
         return plan_checked(client, &canonical, sealing).await;
     }
@@ -2622,7 +2668,7 @@ async fn plan_checked<T: Transport, C: Clock>(
                 .as_ref()
                 .is_some_and(|list| list.pieces && list.scope.is_some())
             {
-                list_once(
+                let shown_new = match list_once(
                     client,
                     definition,
                     input,
@@ -2630,7 +2676,12 @@ async fn plan_checked<T: Transport, C: Clock>(
                     &mut warnings,
                     &mut listed,
                 )
-                .await;
+                .await
+                {
+                    Ok(items) => leftover_new_entry(input.state, parsed, address)
+                        .map(|new| (items.iter().any(|item| item.id == new.1), new)),
+                    Err(_) => None,
+                };
                 if let Some(why) = unlisted_reason(definition, &listed, &bound.id) {
                     resources.push(skipped_resource(
                         definition,
@@ -2642,6 +2693,23 @@ async fn plan_checked<T: Transport, C: Clock>(
                             reason: format!(
                                 "{why}, so {address} ({}) is not removed. If the table is gone for good, forget the entry with rollout state unbind {address}.",
                                 bound.id
+                            ),
+                        }],
+                    ));
+                    continue;
+                }
+                // What a half-done replacement left is removed once the table lists the new entry, and not before.
+                if let Some((false, (base, new))) = shown_new {
+                    resources.push(skipped_resource(
+                        definition,
+                        address,
+                        Some(&bound.id),
+                        &Vec::new(),
+                        vec![Skipped {
+                            name: "(remove)".to_owned(),
+                            reason: format!(
+                                "{address} records the entry {old}, which is left from replacing {base}, and it is not removed yet: the table does not list the new entry {new}, which {base} is bound to, so nothing says the old entry is a row of its own. Once the table lists {new} the next plan removes {old}. If the new entry was never made, bind the label to the old one again with rollout state bind {base} {old} --force and forget this record with rollout state unbind {address}; if {old} should stay on Roblox unmanaged, forget the record with rollout state unbind {address}.",
+                                old = bound.id
                             ),
                         }],
                     ));
@@ -2681,6 +2749,18 @@ async fn plan_checked<T: Transport, C: Clock>(
                 if matches!(resource.action, Action::Create | Action::Replace) {
                     hold_for_unsettled_label(resource, &waiting);
                 }
+            }
+        }
+
+        // An entry of a table another environment names is that environment's: nothing is done with it here.
+        if crate::other_tables::is_tabled(definition) && !input.other_tables.is_empty() {
+            for resource in &mut resources[first..] {
+                crate::other_tables::hold_for_other_environment(
+                    definition,
+                    section_key,
+                    resource,
+                    input.other_tables,
+                );
             }
         }
 

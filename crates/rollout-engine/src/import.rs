@@ -69,6 +69,9 @@ pub struct ImportInput<'a> {
     pub definitions: &'a [Definition],
     pub universe: &'a str,
     pub project_dir: &'a Path,
+    /// The tables other environments of the project name, each with the environment: import binds no
+    /// entry of such a table ("One environment never changes another's table" in `docs/13`).
+    pub other_tables: &'a [(String, String)],
     /// Existing state. A resource already bound to a label keeps that label.
     pub state: &'a State,
     pub options: ImportOptions,
@@ -263,6 +266,7 @@ async fn import_with<T: Transport, C: Clock>(
             definitions: input.definitions,
             universe: input.universe,
             project_dir: input.project_dir,
+            other_tables: input.other_tables,
             state: &state,
             options: input.options,
         };
@@ -382,7 +386,36 @@ async fn import_checked<T: Transport, C: Clock>(
                 .iter()
                 .filter(|(address, _)| address.starts_with(&prefix))
                 .map(|(_, bound)| bound.id.as_str());
-            let values = scope_values(list, named, ids);
+            let mut values = scope_values(list, named, ids);
+            // A table another environment names is not listed here, and none of its entries is bound: an
+            // environment never changes another's table ("One environment never changes another's table"
+            // in `docs/13`).
+            let mut held_any = false;
+            if crate::other_tables::is_tabled(definition) {
+                values.retain(|table| {
+                    let Some(owner) = crate::other_tables::owner_of(input.other_tables, table)
+                    else {
+                        return true;
+                    };
+                    held_any = true;
+                    result.skipped.push(SkippedImport {
+                        address: section.to_owned(),
+                        property: None,
+                        reason: crate::other_tables::held_reason(
+                            section,
+                            &scope.property,
+                            &format!(
+                                "Import does not list the table {table} or bind any of its entries"
+                            ),
+                            owner,
+                        ),
+                    });
+                    false
+                });
+            }
+            if values.is_empty() && held_any {
+                continue;
+            }
             if values.is_empty() {
                 result.skipped.push(SkippedImport {
                     address: section.to_owned(),
@@ -537,6 +570,21 @@ async fn import_checked<T: Transport, C: Clock>(
                     bound_label(input.state, &prefix, &id)
                         .filter(|label| !labelled.contains_key(label))
                 });
+                // The old entry of a replacement left half done is recorded under an address of its own
+                // ("A replacement left half done" in `docs/13`): it is not an item of the project, so it
+                // is left as it is and given no label there.
+                if let Some(label) = &known
+                    && crate::leftover::leftover_of(&format!("{prefix}{label}")).is_some()
+                {
+                    result.skipped.push(SkippedImport {
+                        address: format!("{prefix}{label}"),
+                        property: None,
+                        reason: format!(
+                            "{id} is the old entry of a replacement that was left half done: it stays recorded as {prefix}{label}, is not written to rollout.yml, and the next plan removes it once the table lists the new entry"
+                        ),
+                    });
+                    continue;
+                }
                 match known {
                     Some(label) => label,
                     // A new item, which state gives no label. Binding one ends the pending create of
@@ -549,13 +597,18 @@ async fn import_checked<T: Transport, C: Clock>(
                         left_out.push((id, item_name(definition, &sources)));
                         continue;
                     }
-                    None => match unbound.iter().find(|(label, made)| {
-                        made.as_deref() == Some(id.as_str()) && !labelled.contains_key(label)
+                    None => match unbound.iter().find(|candidate| {
+                        !labelled.contains_key(&candidate.label)
+                            && candidate.stands_for(
+                                definition,
+                                &id,
+                                additional.is_some().then_some(&sources),
+                            )
                     }) {
-                        Some((label, _)) => label.clone(),
+                        Some(candidate) => candidate.label.clone(),
                         None => {
                             let mut avoid = taken.clone();
-                            avoid.extend(unbound.iter().map(|(label, _)| label.clone()));
+                            avoid.extend(unbound.iter().map(|candidate| candidate.label.clone()));
                             suggest_label(definition, &sources, &avoid)
                         }
                     },
@@ -599,6 +652,77 @@ async fn import_checked<T: Transport, C: Clock>(
     Ok(result)
 }
 
+/// A label of the project that state does not bind, with the values the project sets for it and the ID those
+/// make of the item (`new_item_id`), for a kind whose create says its ID so.
+struct UnboundLabel {
+    label: String,
+    desired: Option<Vec<(String, Value)>>,
+    made: Option<String>,
+}
+
+impl UnboundLabel {
+    /// Whether the label is the item found, whose ID is `id`: the project's values make that ID. In an
+    /// additional import (`found` is the item's sources) a label is the item's too when its values make the
+    /// ID once the item's own values are put in for the pieces that say where the item is, which the import
+    /// writes into the environment's overrides (a second environment's own table or scoring
+    /// configuration): the shared label then stands for each environment's item, and no other piece may
+    /// differ ("A label import never takes for another item" in `docs/13`).
+    fn stands_for(&self, definition: &Definition, id: &str, found: Option<&Sources>) -> bool {
+        if self.made.as_deref() == Some(id) {
+            return true;
+        }
+        let (Some(sources), Some(desired)) = (found, &self.desired) else {
+            return false;
+        };
+        let places = place_pieces(definition);
+        if places.is_empty() {
+            return false;
+        }
+        let observed = observe(definition, sources, &self.label, &mut Warnings::new());
+        let mut desired = desired.clone();
+        for place in &places {
+            if let Some((_, Observed::Known(value))) =
+                observed.iter().find(|(name, _)| name == place)
+            {
+                match desired.iter_mut().find(|(name, _)| name == place) {
+                    Some((_, held)) => *held = value.clone(),
+                    None => desired.push((place.clone(), value.clone())),
+                }
+            }
+        }
+        rollout_resources::new_item_id(definition, &desired)
+            .and_then(Result::ok)
+            .as_deref()
+            == Some(id)
+    }
+}
+
+/// The properties that make a piece of a create's ID and say where the item is, as opposed to which item it
+/// is: the property a list made for each value is made for (a table), and a value the list keeps from the
+/// group the item sits in (a scoring configuration). These differ between environments that each have their
+/// own; the others (a key, a name) are the item's own.
+fn place_pieces(definition: &Definition) -> Vec<String> {
+    let (Some(list), Some(create)) = (&definition.list, &definition.create) else {
+        return Vec::new();
+    };
+    let place = |pointer: &str| {
+        let name = pointer.trim_start_matches('/');
+        list.scope
+            .as_ref()
+            .is_some_and(|scope| scope.property == name)
+            || list.keep.iter().any(|(kept, _)| kept == name)
+    };
+    list.id
+        .parts()
+        .iter()
+        .zip(&create.id_from)
+        .filter_map(|(part, property)| match part {
+            rollout_resources::IdPart::Pointer(pointer) if place(pointer) => Some(property.clone()),
+            _ => None,
+        })
+        .collect()
+}
+
 /// The labels of the project in one section that state does not bind, each with the ID the project's values
 /// make of the item (`new_item_id`), for a kind whose create says its ID so. Nothing for any other kind: a
 /// found item is labelled as it always was.
@@ -608,7 +732,7 @@ fn project_labels_unbound(
     prefix: &str,
     project_sections: Option<&Map<String, Value>>,
     bound: &BTreeSet<String>,
-) -> Vec<(String, Option<String>)> {
+) -> Vec<UnboundLabel> {
     if definition
         .create
         .as_ref()
@@ -624,11 +748,17 @@ fn project_labels_unbound(
         .iter()
         .filter(|(label, _)| !bound.contains(*label))
         .map(|(label, value)| {
-            let made = crate::plan::parse_desired(definition, &format!("{prefix}{label}"), value)
-                .ok()
-                .and_then(|desired| rollout_resources::new_item_id(definition, &desired))
+            let desired =
+                crate::plan::parse_desired(definition, &format!("{prefix}{label}"), value).ok();
+            let made = desired
+                .as_ref()
+                .and_then(|desired| rollout_resources::new_item_id(definition, desired))
                 .and_then(Result::ok);
-            (label.clone(), made)
+            UnboundLabel {
+                label: label.clone(),
+                desired,
+                made,
+            }
         })
         .collect()
 }

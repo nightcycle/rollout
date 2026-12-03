@@ -98,6 +98,7 @@ async fn send(name: &str, definition: Definition, old: Value, value: Value) -> (
             sections: &sections,
             universe: "100",
             project_dir: &dir,
+            other_tables: &[],
             options: ApplyOptions {
                 allow_purchases: false,
                 allow_spending: false,

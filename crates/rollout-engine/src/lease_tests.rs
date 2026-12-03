@@ -160,6 +160,7 @@ fn input<'a>(
         sections: project.as_object().unwrap(),
         universe: "100",
         project_dir: &env.dir,
+        other_tables: &[],
         options: options(now, lock_seconds),
     }
 }
@@ -176,6 +177,7 @@ fn plan_input<'a>(
         state,
         universe: "100",
         project_dir: &env.dir,
+        other_tables: &[],
     }
 }
 
@@ -725,6 +727,7 @@ impl StateStore for GapStore<'_> {
                                             state: &snapshot.value,
                                             universe: "100",
                                             project_dir: &self.env.dir,
+                                            other_tables: &[],
                                         },
                                         &self.inner,
                                         &Sealing::none(),
@@ -792,6 +795,7 @@ impl<'a> RunA<'a> {
                 sections: self.project.as_object().unwrap(),
                 universe: "100",
                 project_dir: &self.env.dir,
+                other_tables: &[],
                 options: options_of("A", 1000),
             },
             &mut state,
@@ -1035,6 +1039,7 @@ async fn run_a_over_a_limit_store(name: &str) -> (LimitStore, crate::apply::Appl
             sections: a.project.as_object().unwrap(),
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
             options: options_of("A", 1000),
         },
         &mut state,
@@ -1287,6 +1292,7 @@ async fn a_plan_made_in_the_gap_of_a_late_renewal_is_not_carried_out() {
             sections: b_project.as_object().unwrap(),
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
             options: options_of("B", env.clock.wall_secs().unwrap()),
         },
         &planned_b,
@@ -1478,6 +1484,7 @@ async fn a_lease_that_ends_between_a_budget_cut_and_the_resume_stops_the_run_bef
             sections: project.as_object().unwrap(),
             universe: "100",
             project_dir: &env.dir,
+            other_tables: &[],
             options: ApplyOptions {
                 allow_spending: true,
                 ..options_of("A", 1000)

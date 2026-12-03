@@ -38,6 +38,7 @@ async fn run<T: Transport>(
             definitions: &definitions,
             universe: "100",
             project_dir,
+            other_tables: &[],
             state,
             options,
         },
@@ -933,6 +934,7 @@ async fn import_then_plan_reports_no_changes() {
             state: &state,
             universe: "100",
             project_dir: &directory,
+            other_tables: &[],
         },
     )
     .await
@@ -1323,6 +1325,7 @@ async fn an_additional_import_downloads_under_the_environment_and_keeps_no_secon
             definitions: &definitions,
             universe: "100",
             project_dir: &project_dir,
+            other_tables: &[],
             state: &state,
             options: OPTIONS,
         },
