@@ -132,9 +132,10 @@ pub use plan::{
     plan_for_apply, plan_guarded, plan_with, see_lock, spends_money,
 };
 pub use project::{
-    AuthMode, DiskFiles, EntryKind, Environment, Head, INCLUDE_KEY, Origins, Project, ProjectError,
-    ProjectFiles, ResolvedProject, current_branch, get_path, git_head, glob_match, leaves,
-    leaves_for, merge, remove_path, select_environment, select_environment_for_head, set_path,
+    AuthMode, DiskFiles, EmptyInclude, EntryKind, Environment, Head, INCLUDE_KEY, Origins, Project,
+    ProjectError, ProjectFiles, ResolvedProject, current_branch, get_path, git_head, glob_match,
+    leaves, leaves_for, merge, remove_path, select_environment, select_environment_for_head,
+    set_path,
 };
 pub use reader::{
     ContextCache, ContextRead, EngineError, Gap, ItemRead, ListRead, Listing, LiveItem,

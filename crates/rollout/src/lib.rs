@@ -18,6 +18,9 @@ mod plan;
 mod spec;
 mod state;
 mod state_store;
+mod variables;
+
+pub use variables::process_variable;
 
 use std::io::{BufRead, Write};
 
@@ -113,6 +116,9 @@ pub(crate) fn bad_universe(universe: Option<&str>, err: &mut dyn Write) -> bool 
 /// Runs the command line and returns the process exit code: 0 for success,
 /// 1 when the command ran and failed, 64 for a usage error. 2 is used only by
 /// `plan --detailed-exitcode`, when the plan has changes.
+///
+/// `env` gives the value of the variable called exactly the name it is asked, with its case, on
+/// every system: [`process_variable`] is that for the process's own environment.
 pub async fn run<T: Transport, C: Clock>(
     args: impl IntoIterator<Item = String>,
     env: &dyn Fn(&str) -> Option<String>,

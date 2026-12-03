@@ -8,7 +8,7 @@ use rollout_http::{HttpRequest, HttpResponse, Method, Transport, TransportError}
 use rollout_state::{FileStore, State, StateStore};
 use serde_json::{Value, json};
 
-use super::rfc3339_utc;
+use super::{EmptyInclude, Wrote, held_back, rfc3339_utc};
 use crate::run_with_patches;
 
 const KEY: &str = "sk-test-key-123456";
@@ -410,14 +410,34 @@ impl Dir {
     /// Runs a command through the binary's entry point, checks every request
     /// was a GET, and that no credential was printed.
     fn run(&self, command: &str, args: &[&str], router: &Router) -> Outcome {
+        self.run_with(command, args, router, &[])
+    }
+
+    /// As `run`, with these environment variables beside the credentials: what `${NAME}` in an
+    /// `$include` reads.
+    fn run_with(
+        &self,
+        command: &str,
+        args: &[&str],
+        router: &Router,
+        variables: &[(&str, &str)],
+    ) -> Outcome {
         let dir = self.0.to_str().unwrap();
         let mut argv = vec!["rollout", command, "--project", dir];
         argv.extend_from_slice(args);
         let mut out = Vec::new();
         let mut err = Vec::new();
+        let with_variables = |name: &str| -> Option<String> {
+            lookup(name).or_else(|| {
+                variables
+                    .iter()
+                    .find(|(known, _)| *known == name)
+                    .map(|(_, value)| (*value).to_owned())
+            })
+        };
         let code = runtime().block_on(run_with_patches(
             argv.into_iter().map(str::to_owned),
-            &lookup,
+            &with_variables,
             router.clone(),
             FakeClock::new(),
             &mut out,
@@ -3754,6 +3774,336 @@ fn an_include_that_does_not_resolve_stops_an_import_before_it_reads_roblox() {
     assert!(router.requests().is_empty());
     assert_eq!(dir.yml().unwrap(), before);
     assert!(dir.state("production").is_none());
+}
+
+// ------------------------- import run with other variables than the plan's (round 20)
+
+/// The include that finds `gold`'s fragment under `SEASON=winter`, and nothing without it.
+const SEASONAL: &str = "seasonal/${SEASON:-none}/*.pass.yml";
+
+/// What CI runs with: the variable that makes `SEASONAL` find the fragment.
+const WINTER: [(&str, &str); 1] = [("SEASON", "winter")];
+
+/// `gold` taken out of `rollout.yml` of a project that has been imported, into
+/// `seasonal/winter/gold.pass.yml`, and `passes` given an `optional` include of `SEASONAL`: the
+/// project of the seventeenth reading's third finding. CI plans and applies it with
+/// `SEASON=winter`.
+fn move_gold_to_a_seasonal_fragment(dir: &Dir) {
+    let mut project = project_of(dir);
+    let vip = project.sections["passes"]["vip"].clone();
+    let gold = project.sections["passes"]["gold"].clone();
+    dir.write_file(
+        "seasonal/winter/gold.pass.yml",
+        &serde_yaml_ng::to_string(&gold).unwrap(),
+    );
+    project.sections.insert(
+        "passes".to_owned(),
+        json!({"vip": vip, "$include": [{"path": SEASONAL, "optional": true}]}),
+    );
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+}
+
+fn with_gold_in_a_seasonal_fragment() -> Dir {
+    let dir = with_production();
+    move_gold_to_a_seasonal_fragment(&dir);
+    dir
+}
+
+#[test]
+fn import_prints_each_note_the_reading_of_the_project_made_as_a_plan_does() {
+    // Both passes stay in rollout.yml and the include finds nothing, so import adds nothing and the
+    // note is all there is to say.
+    let dir = with_production();
+    let mut project = project_of(&dir);
+    let mut passes = project.sections["passes"].clone();
+    passes.as_object_mut().unwrap().insert(
+        "$include".to_owned(),
+        json!([{"path": SEASONAL, "optional": true}]),
+    );
+    project.sections.insert("passes".to_owned(), passes);
+    dir.write_file("rollout.yml", &project.to_yaml_string().unwrap());
+    let note = "note: seasonal/none/*.pass.yml (optional) matched no files\n";
+    assert!(
+        plan_text(&dir, "production", &production_router()).contains(note),
+        "the plan says it"
+    );
+    let result = dir.import(&["--env", "production"], &production_router());
+    ok(&result);
+    // As the plan puts it: under the heading, then a blank line.
+    assert!(
+        result.out.starts_with(&format!(
+            "rollout import: production (universe 100)\n\n{note}\n"
+        )),
+        "{}",
+        result.out
+    );
+    // Nothing was added, so there is no label to warn of.
+    assert!(!result.err.contains("optional include"), "{}", result.err);
+}
+
+#[test]
+fn import_without_the_variable_warns_of_each_label_a_fragment_may_hold_and_still_writes_it() {
+    let dir = with_gold_in_a_seasonal_fragment();
+    // With the variable CI uses, the include finds gold's fragment and the plan is clean.
+    let plan = dir.run_with(
+        "plan",
+        &["--env", "production"],
+        &production_router(),
+        &WINTER,
+    );
+    assert_eq!(plan.code, 0, "{}", plan.err);
+    assert!(plan.out.contains(NOTHING), "{}", plan.out);
+
+    // A person's import, without it.
+    let result = dir.import(&["--env", "production"], &production_router());
+    ok(&result);
+    assert!(
+        result
+            .out
+            .contains("note: seasonal/none/*.pass.yml (optional) matched no files\n"),
+        "{}",
+        result.out
+    );
+    // The warning names the label, the include as written and as searched, and says what may
+    // happen under other variables, and what to do.
+    let warning = format!(
+        "warning: passes.gold was added to rollout.yml, and `passes` has an optional include that found no file in this run: {SEASONAL} (as seasonal/none/*.pass.yml). A plan run with other variables may find passes.gold in a fragment"
+    );
+    assert!(result.err.contains(&warning), "{}", result.err);
+    assert!(
+        result
+            .err
+            .contains("Run rollout import with the variables the plan uses."),
+        "{}",
+        result.err
+    );
+    // Import did not refuse, and did not leave the label out: a label that is left out while its
+    // item is bound would be planned as a removal. It is in rollout.yml.
+    let written = project_of(&dir);
+    assert_eq!(written.sections["passes"]["gold"]["name"], json!("Gold"));
+    // And that is what the warning is about: a plan that finds the fragment now stops.
+    let after = dir.run_with(
+        "plan",
+        &["--env", "production"],
+        &production_router(),
+        &WINTER,
+    );
+    assert_eq!(after.code, 1, "{}", after.out);
+    assert!(
+        after.err.contains(
+            "passes.gold: this label is defined in seasonal/winter/gold.pass.yml and in rollout.yml"
+        ),
+        "{}",
+        after.err
+    );
+}
+
+#[test]
+fn import_with_the_variables_the_plan_uses_finds_the_fragment_and_warns_of_nothing() {
+    let dir = with_gold_in_a_seasonal_fragment();
+    let before = dir.yml().unwrap();
+    let result = dir.run_with(
+        "import",
+        &["--env", "production"],
+        &production_router(),
+        &WINTER,
+    );
+    ok(&result);
+    assert!(!result.out.contains("note:"), "{}", result.out);
+    assert!(!result.err.contains("optional include"), "{}", result.err);
+    // `gold` is the fragment's, which holds all that Roblox has: nothing to add.
+    assert_eq!(dir.yml().unwrap(), before);
+    let plan = dir.run_with(
+        "plan",
+        &["--env", "production"],
+        &production_router(),
+        &WINTER,
+    );
+    assert!(plan.out.contains(NOTHING), "{}", plan.out);
+}
+
+#[test]
+fn a_label_import_adds_beside_an_include_that_found_files_is_not_warned_of() {
+    let dir = with_gold_in_a_seasonal_fragment();
+    let router = scenario_with(
+        "100",
+        "PRIVATE",
+        &[
+            pass(555, "VIP", 499, Some(123)),
+            pass(556, "Gold", 999, None),
+            pass(557, "Fresh", 50, None),
+        ],
+    );
+    let result = dir.run_with("import", &["--env", "production"], &router, &WINTER);
+    ok(&result);
+    // `fresh` is new and goes into rollout.yml; the include found a file, so no fragment is
+    // missing from this run, and nothing is said of it.
+    assert_eq!(
+        project_of(&dir).sections["passes"]["fresh"]["name"],
+        json!("Fresh")
+    );
+    assert!(!result.err.contains("optional include"), "{}", result.err);
+    assert!(!result.out.contains("note:"), "{}", result.out);
+}
+
+#[test]
+fn an_additional_import_without_the_variable_warns_of_each_label_it_writes_whole_into_the_overrides()
+ {
+    let dir = with_production();
+    let staging = || {
+        scenario_with(
+            "200",
+            "PRIVATE",
+            &[
+                pass(655, "VIP", 499, Some(123)),
+                pass(656, "Gold", 999, None),
+            ],
+        )
+    };
+    ok(&dir.import(&["--env", "staging", "--universe", "200"], &staging()));
+    move_gold_to_a_seasonal_fragment(&dir);
+    let plan = dir.run_with("plan", &["--env", "staging"], &staging(), &WINTER);
+    assert!(plan.out.contains(NOTHING), "{}\n{}", plan.out, plan.err);
+
+    // Staging imported again, without the variable.
+    let result = dir.run_with("import", &["--env", "staging"], &staging(), &[]);
+    ok(&result);
+    assert!(
+        result
+            .out
+            .contains("note: seasonal/none/*.pass.yml (optional) matched no files\n"),
+        "{}",
+        result.out
+    );
+    let warning = format!(
+        "warning: passes.gold was written whole into environments.staging.overrides, and `passes` has an optional include that found no file in this run: {SEASONAL} (as seasonal/none/*.pass.yml). A plan run with other variables may find passes.gold in a fragment"
+    );
+    assert!(result.err.contains(&warning), "{}", result.err);
+    assert!(
+        result
+            .err
+            .contains("Run rollout import with the variables the plan uses."),
+        "{}",
+        result.err
+    );
+    // It was written, not left out, as the warning says.
+    assert_eq!(
+        overrides_of(&dir, "staging")["passes"]["gold"]["name"],
+        json!("Gold")
+    );
+}
+
+// What `held_back` says, without a project: the pairs of a label and the includes of its section.
+
+fn empty(section: &str, written: &str, searched: &str) -> EmptyInclude {
+    EmptyInclude {
+        section: section.to_owned(),
+        written: written.to_owned(),
+        searched: searched.to_owned(),
+    }
+}
+
+fn labels_added(addresses: &[&str]) -> Vec<String> {
+    addresses
+        .iter()
+        .map(|address| (*address).to_owned())
+        .collect()
+}
+
+#[test]
+fn a_warning_is_for_a_label_of_a_section_that_has_an_include_that_found_nothing() {
+    let includes = [empty("passes", SEASONAL, "seasonal/none/*.pass.yml")];
+    // A label of `badges` is not one a pass include may hold; nor is anything with no `.`.
+    let said = held_back(
+        &labels_added(&["badges.first", "passes.gold", "passes.silver"]),
+        &includes,
+        Wrote::RolloutYml,
+    );
+    assert_eq!(said.len(), 2, "{said:?}");
+    assert!(
+        said[0].starts_with("passes.gold was added to rollout.yml, "),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[1].starts_with("passes.silver was added to rollout.yml, "),
+        "{}",
+        said[1]
+    );
+    assert!(
+        held_back(
+            &labels_added(&["badges.first"]),
+            &includes,
+            Wrote::RolloutYml
+        )
+        .is_empty()
+    );
+    assert!(held_back(&labels_added(&["passes.gold"]), &[], Wrote::RolloutYml).is_empty());
+    assert!(held_back(&[], &includes, Wrote::RolloutYml).is_empty());
+    // A label that holds a dot is still a label of its section.
+    let said = held_back(&labels_added(&["passes.a.b"]), &includes, Wrote::RolloutYml);
+    assert!(
+        said[0].starts_with("passes.a.b was added to rollout.yml, "),
+        "{}",
+        said[0]
+    );
+}
+
+#[test]
+fn a_label_is_warned_of_once_for_every_include_of_its_section_that_found_nothing() {
+    let includes = [
+        empty("passes", SEASONAL, "seasonal/none/*.pass.yml"),
+        empty("passes", "extra.passes.yml", "extra.passes.yml"),
+    ];
+    let said = held_back(
+        &labels_added(&["passes.gold"]),
+        &includes,
+        Wrote::RolloutYml,
+    );
+    assert_eq!(said.len(), 1, "{said:?}");
+    // Each include is named as written and, when its variables changed it, as searched.
+    assert!(
+        said[0].contains(&format!(
+            "found no file in this run: {SEASONAL} (as seasonal/none/*.pass.yml); extra.passes.yml."
+        )),
+        "{}",
+        said[0]
+    );
+}
+
+#[test]
+fn what_a_warning_says_depends_on_where_the_label_went_and_on_whether_variables_are_in_the_path() {
+    let with_variables = [empty("passes", SEASONAL, "seasonal/none/*.pass.yml")];
+    let said = held_back(
+        &labels_added(&["passes.gold"]),
+        &with_variables,
+        Wrote::Overrides("staging"),
+    );
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert!(
+        said[0].starts_with(
+            "passes.gold was written whole into environments.staging.overrides, and `passes` has an optional include that found no file in this run: "
+        ),
+        "{}",
+        said[0]
+    );
+    assert!(
+        said[0].contains("A plan run with other variables may find passes.gold in a fragment, and this override would then lie over the fragment's resource by its address"),
+        "{}",
+        said[0]
+    );
+    // A path with no variable in it is not asked for under other variables, but a plan where its
+    // folder holds files finds them as well.
+    let without = [empty("passes", "extras/*.pass.yml", "extras/*.pass.yml")];
+    let said = held_back(&labels_added(&["passes.gold"]), &without, Wrote::RolloutYml);
+    assert!(
+        said[0].contains(
+            "A plan run where that include finds files may find passes.gold in a fragment"
+        ),
+        "{}",
+        said[0]
+    );
+    assert!(!said[0].contains("other variables"), "{}", said[0]);
 }
 
 // ---------------------------------------------------------- saves that are sent again (round 15)

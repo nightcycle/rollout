@@ -33,7 +33,9 @@ async fn main() -> ExitCode {
     let is_terminal = stdin.is_terminal();
     let code = rollout::run_with_terminal(
         std::env::args(),
-        &|name| std::env::var(name).ok(),
+        // By exact name on every system: `std::env::var` ignores case on Windows, so `${Map}` in
+        // an `$include` would read `MAP` there and nothing elsewhere.
+        &rollout::process_variable,
         transport,
         SystemClock::new(),
         &mut stdin.lock(),

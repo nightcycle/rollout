@@ -1080,6 +1080,34 @@ fn a_labelled_kind_writes_the_difference_the_extra_resource_whole_and_leaves_the
 }
 
 #[test]
+fn the_labels_an_additional_import_writes_whole_are_named() {
+    let project = project_text(&format!(
+        "{TWO}passes:\n  vip:\n    name: VIP\n    price: 499\n"
+    ));
+    let (update, _) = overrides_for(
+        &project,
+        &["pass"],
+        json!({"passes": {
+            "vip": {"name": "VIP", "price": 599},
+            "beta": {"name": "Beta", "price": 299},
+            "gamma": {"name": "Gamma"}
+        }}),
+    );
+    // `vip` is the project's, with a difference, which is no new label; the other two are.
+    assert_eq!(update.new_labels, ["passes.beta", "passes.gamma"]);
+    // A project that already has a label in this environment's overrides does not add it again.
+    let again = project_text(
+        "environments:\n  production: { universe: 100 }\n  staging:\n    universe: 200\n    overrides:\n      passes:\n        beta:\n          name: Beta\npasses:\n  vip:\n    name: VIP\n    price: 499\n",
+    );
+    let (update, _) = overrides_for(
+        &again,
+        &["pass"],
+        json!({"passes": {"beta": {"name": "Beta"}, "gamma": {"name": "Gamma"}}}),
+    );
+    assert_eq!(update.new_labels, ["passes.gamma"]);
+}
+
+#[test]
 fn values_equal_by_the_propertys_own_comparison_are_not_written() {
     let project = project_text(&format!(
         "{TWO}passes:\n  vip:\n    name: VIP\n    price: 499.0\nanalyticsAlerts:\n  slow:\n    filter: {{ a: 1, b: {{ x: 1, y: 2 }} }}\n"

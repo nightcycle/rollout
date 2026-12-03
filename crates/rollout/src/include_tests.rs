@@ -743,8 +743,9 @@ fn an_include_where_it_is_not_allowed_is_an_error_from_the_file_the_command_read
             "environments.production.overrides.passes.$include: `$include` is not allowed in overrides",
         ),
         (
-            format!("{BASE}passes:\n  vip:\n    socialLinks:\n      $include: x.yml\n"),
-            "passes.vip.socialLinks.$include: `$include` is not allowed here",
+            "environments:\n  production:\n    universe: 100\n    overrides:\n      passes:\n        vip:\n          $include: vip.pass.yml\nstate: local\n"
+                .to_owned(),
+            "environments.production.overrides.passes.vip.$include: `$include` is not allowed in overrides",
         ),
     ] {
         let project = Project::new();
@@ -754,6 +755,124 @@ fn an_include_where_it_is_not_allowed_is_an_error_from_the_file_the_command_read
         assert!(result.err.contains("rollout.yml: invalid project: "), "{}", result.err);
         assert!(result.err.contains(wanted), "{}", result.err);
         assert!(result.requests().is_empty());
+    }
+}
+
+#[test]
+fn a_key_named_include_under_a_property_is_checked_as_a_property_and_is_no_include() {
+    // Deeper than a label it is not where an include goes: the plan names it as it names any key
+    // the resource does not have, and not as an include that is out of place.
+    let project = Project::with("passes:\n  vip:\n    socialLinks:\n      $include: x.yml\n");
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert!(
+        error_line(&result.err).starts_with("passes.vip.socialLinks"),
+        "{}",
+        result.err
+    );
+    assert!(result.err.contains("unknown property"), "{}", result.err);
+    assert!(!result.err.contains("not allowed here"), "{}", result.err);
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn a_config_whose_entries_hold_a_key_named_include_is_a_project_with_no_include() {
+    // A config's entries are a whole value whose keys are the person's. Every command that reads the
+    // project resolved used to stop at this key, as at an include that is out of place.
+    let project = Project::with(
+        "configs:\n  InExperienceConfig:\n    entries:\n      $include: some value\n",
+    );
+    project.write_state(
+        "production",
+        &[("configs.InExperienceConfig", "InExperienceConfig")],
+    );
+    let result = project.run(
+        &["outputs", "--env", "production"],
+        FakeTransport::new(),
+        &[],
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        serde_json::from_str::<Value>(&result.out).unwrap(),
+        json!({"configs": {"InExperienceConfig": "InExperienceConfig"}})
+    );
+    let result = project.run(
+        &["doctor", "--env", "production", "--offline", "--json"],
+        FakeTransport::new(),
+        &[],
+    );
+    assert!(!result.err.contains("$include"), "{}", result.err);
+}
+
+// ------------------------------------------- what a folder holds that cannot be examined
+
+/// A link at `link` to the folder `target`: a junction on Windows, which needs no privilege, and a
+/// symlink elsewhere.
+#[cfg(windows)]
+fn link_to_folder(link: &Path, target: &Path) {
+    // `mklink` takes `/` for a switch, and the scratch folder has `../..` in its path.
+    let windows = |path: &Path| path.to_string_lossy().replace('/', "\\");
+    let status = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("mklink")
+        .arg("/J")
+        .arg(windows(link))
+        .arg(windows(target))
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "mklink /J failed");
+}
+
+#[cfg(unix)]
+fn link_to_folder(link: &Path, target: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// The seventeenth reading's end-to-end case: `shop/extra` is a link to `shared/`, which holds the
+/// pass `gold`. The folder it points to is renamed (a sparse checkout leaves it out as well), the
+/// pattern found `vip` alone, `gold` read as taken out of the project, and `apply --yes` took the
+/// pass off sale. It must stop instead, and send nothing.
+#[cfg(any(windows, unix))]
+#[test]
+fn a_link_whose_target_is_gone_stops_plan_and_apply_and_nothing_behind_it_is_removed() {
+    let project = Project::with("passes:\n  $include: shop/*/*.pass.yml\n");
+    project.write("shop/main/vip.pass.yml", "name: VIP\nprice: 499\n");
+    project.write("shared/gold.pass.yml", "name: Gold\nprice: 999\n");
+    link_to_folder(
+        &project.0.join("shop").join("extra"),
+        &project.0.join("shared"),
+    );
+    project.write_state(
+        "production",
+        &[("passes.vip", "555"), ("passes.gold", "556")],
+    );
+    std::fs::rename(project.0.join("shared"), project.0.join("shared-renamed")).unwrap();
+    for args in [
+        &["plan", "--env", "production"][..],
+        &["apply", "--env", "production", "--yes"],
+    ] {
+        let result = project.run(args, FakeTransport::new(), &[]);
+        assert_eq!(result.code, 1, "{args:?}: {}", result.out);
+        assert!(
+            result.err.contains(
+                "passes.$include: shop/*/*.pass.yml: cannot read the folder shop: shop/extra "
+            ),
+            "{args:?}: {}",
+            result.err
+        );
+        assert!(
+            result.err.contains("taken out of the project"),
+            "{args:?}: {}",
+            result.err
+        );
+        assert!(result.out.is_empty(), "{args:?}: {}", result.out);
+        // Nothing was asked of Roblox, so nothing was removed.
+        assert!(
+            result.requests().is_empty(),
+            "{args:?}: {:?}",
+            result.urls()
+        );
     }
 }
 

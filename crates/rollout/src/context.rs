@@ -9,8 +9,8 @@ use std::sync::Arc;
 use rollout_client::{Client, CookiePolicy, Credentials};
 use rollout_engine::project::StateBackend;
 use rollout_engine::{
-    AuthMode, DiskFiles, Environment, Head, Origins, Project, ResolvedProject, git_head,
-    select_environment_for_head,
+    AuthMode, DiskFiles, EmptyInclude, Environment, Head, Origins, Project, ResolvedProject,
+    git_head, select_environment_for_head,
 };
 use rollout_http::{Clock, RetryPolicy, Sender, Transport};
 use rollout_resources::Definition;
@@ -36,6 +36,9 @@ pub(crate) struct Context<T: Transport, C: Clock> {
     /// What reading the fragments has to say that is no error: an `optional` include that found no
     /// file. The plan prints each.
     pub(crate) notes: Vec<String>,
+    /// The same includes as data, for import: the section each one adds labels to, and its path as
+    /// written and as it was searched.
+    pub(crate) empty_includes: Vec<EmptyInclude>,
     pub(crate) definitions: Vec<Definition>,
     pub(crate) client: Arc<Client<T, C>>,
     pub(crate) state: State,
@@ -137,6 +140,7 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
         project: resolved,
         origins,
         notes,
+        empty_includes,
     } = resolve_fragments(dir, project, &definitions, lookup)?;
     let sections = resolved.resolved_sections(&environment);
 
@@ -170,6 +174,7 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
         resolved,
         origins,
         notes,
+        empty_includes,
         definitions,
         client,
         state,

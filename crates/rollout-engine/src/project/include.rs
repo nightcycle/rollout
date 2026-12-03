@@ -38,6 +38,10 @@ pub enum EntryKind {
 pub trait ProjectFiles {
     /// The names directly inside `folder`, each with what it is. A folder that is not there has
     /// no entries. The order is not promised: what is found is sorted afterwards.
+    ///
+    /// A folder is listed whole or not at all: an entry that cannot be examined (a link whose
+    /// target is gone, a name that is not text) is an error that names it, never a gap in the
+    /// listing, since what lies behind a gap would read as taken out of the project.
     fn list(&self, folder: &str) -> Result<Vec<(String, EntryKind)>, String>;
 
     /// The text of the file at `path`.
@@ -82,22 +86,39 @@ impl ProjectFiles for DiskFiles {
         let mut found = Vec::new();
         for entry in entries {
             let entry = entry.map_err(|error| error.to_string())?;
-            // A name that is not text cannot be matched or written in a path.
-            let Ok(name) = entry.file_name().into_string() else {
-                continue;
+            // The folder is read whole, or the walk is an error. An entry left out of the listing
+            // would leave out whatever lies behind it, and what a pattern finds in the rest would
+            // read as all there is, so the plan would offer to remove the rest.
+            let file_name = entry.file_name();
+            let Some(name) = file_name.to_str() else {
+                return Err(format!(
+                    "{} has a name that is not valid text, so a pattern cannot match it and a path cannot name it; what it holds would read as taken out of the project. Rename it, or take it out",
+                    join_path(folder, &file_name.to_string_lossy())
+                ));
             };
+            let shown = join_path(folder, name);
             // What a link points at is what it is.
-            let Ok(metadata) = std::fs::metadata(entry.path()) else {
-                continue;
-            };
+            let metadata = std::fs::metadata(entry.path()).map_err(|error| {
+                if entry.file_type().is_ok_and(|kind| kind.is_symlink()) {
+                    format!(
+                        "{shown} is a link that cannot be followed ({error}); what lies behind it cannot be listed, and would read as taken out of the project. Mend the link, or take it out"
+                    )
+                } else {
+                    format!(
+                        "{shown} cannot be read ({error}); what it holds would read as taken out of the project. Make it readable, or take it out"
+                    )
+                }
+            })?;
             let kind = if metadata.is_dir() {
                 EntryKind::Folder
             } else if metadata.is_file() {
                 EntryKind::File
             } else {
+                // A socket, a pipe or a device is neither a fragment nor a folder that could hold
+                // one: nothing is defined in it, so nothing is left out by passing it over.
                 continue;
             };
-            found.push((name, kind));
+            found.push((name.to_owned(), kind));
         }
         Ok(found)
     }
@@ -196,15 +217,36 @@ pub struct ResolvedProject {
     /// file, as `badges/*/*.badge.yml (optional) matched no files`. One for each include that
     /// did.
     pub notes: Vec<String>,
+    /// The same includes as data: the section each one adds labels to, and its path as written
+    /// and as it was searched. `rollout import` reads them to tell which labels it adds to a
+    /// section that an include may hold more of.
+    pub empty_includes: Vec<EmptyInclude>,
+}
+
+/// An include marked `optional` that found no file in this run. What it would have found, under
+/// other variables or in another checkout, is not in the project that was read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EmptyInclude {
+    /// The key of the section the include adds labels to: `passes`.
+    pub section: String,
+    /// The path as it is written, with its variables: `seasonal/${SEASON:-none}/*.pass.yml`.
+    pub written: String,
+    /// The path as it was searched, with its variables filled in: `seasonal/none/*.pass.yml`.
+    pub searched: String,
 }
 
 impl Project {
-    /// Whether the sections have an `$include` in them, at any depth. A project that has none is
-    /// resolved as it is, and its definitions need not be read to say so.
+    /// Whether the sections may have an `$include` where one goes: a key of a section, or of one of
+    /// its labels. Deeper in, a key of that name is a value's own, as it was before fragments. A
+    /// project that has none is resolved as it is, and its definitions need not be read to say so.
+    ///
+    /// This does not know what a section is, so it may say yes for a section that is one resource,
+    /// the experience, where a property that is a map with such a key sits where a label would;
+    /// resolving the project then finds that it is no include.
     pub fn has_includes(&self) -> bool {
         self.sections
             .values()
-            .any(|section| find_include(section).is_some())
+            .any(|section| section.as_object().is_some_and(has_include_position))
     }
 
     /// Read every `$include` of the project and build the project they make: the same project,
@@ -226,6 +268,7 @@ impl Project {
                 project: self.clone(),
                 origins: Origins::default(),
                 notes: Vec::new(),
+                empty_includes: Vec::new(),
             });
         }
 
@@ -239,13 +282,13 @@ impl Project {
         let reader = Reader { files, definitions };
         let mut sections = Map::new();
         let mut origins = Origins::default();
-        let mut notes = Vec::new();
+        let mut said = Said::default();
         for ((key, section), plan) in self.sections.iter().zip(planned) {
             let Some(plan) = plan else {
                 sections.insert(key.clone(), section.clone());
                 continue;
             };
-            let built = reader.read_section(key, &plan, &mut notes)?;
+            let built = reader.read_section(key, &plan, &mut said)?;
             for (address, path) in built.origins {
                 origins.fragments.insert(address, path);
             }
@@ -260,49 +303,83 @@ impl Project {
                 sections,
             },
             origins,
-            notes,
+            notes: said.notes,
+            empty_includes: said.empty,
         })
     }
 }
 
-/// The location of the first `$include` key in a value, as the names from the value down to it,
-/// joined with dots; a position in a list is its number.
-pub(super) fn find_include(value: &Value) -> Option<String> {
-    find_include_below(value, &mut Vec::new())
+// ------------------------------------------------------- where an `$include` can go
+//
+// A key named `$include` is an include only where one can go. Anywhere deeper it belongs to a
+// value, as it did before fragments: a property's own key (and then an unknown property, which the
+// checks of properties name), a map in a list, or a key of a config's entries or of any other
+// `json` value, whose keys are the person's. These functions say where "where one can go" is, in a
+// section, in an environment's overrides and in a fragment, and nothing else looks for the key.
+
+/// Whether a key `$include` is where an include goes in a section: a key of the section's own map,
+/// or of the map of one of its labels.
+fn has_include_position(section: &Map<String, Value>) -> bool {
+    section.contains_key(INCLUDE_KEY)
+        || section.values().any(|label| {
+            label
+                .as_object()
+                .is_some_and(|own| own.contains_key(INCLUDE_KEY))
+        })
 }
 
-/// The location of the first `$include` key anywhere in the map, or `None`.
-pub(super) fn find_include_in(map: &Map<String, Value>) -> Option<String> {
-    find_include_in_map(map, &mut Vec::new())
-}
-
-fn find_include_below(value: &Value, trail: &mut Vec<String>) -> Option<String> {
-    match value {
-        Value::Object(map) => find_include_in_map(map, trail),
-        Value::Array(items) => {
-            for (index, child) in items.iter().enumerate() {
-                trail.push(index.to_string());
-                if let Some(found) = find_include_below(child, trail) {
-                    return Some(found);
-                }
-                trail.pop();
-            }
-            None
-        }
-        _ => None,
+/// The location of the first `$include` where an include would go in an environment's overrides: a
+/// key of the overrides themselves, of one of their sections or of one of the labels of a section.
+/// The file is read before its sections are known, so the second level down counts as a label's
+/// whatever the section is. Deeper in, the key is a value's own.
+pub(super) fn include_in_overrides(overrides: &Map<String, Value>) -> Option<String> {
+    if overrides.contains_key(INCLUDE_KEY) {
+        return Some(INCLUDE_KEY.to_owned());
     }
+    for (section, value) in overrides {
+        let Some(labels) = value.as_object() else {
+            continue;
+        };
+        if labels.contains_key(INCLUDE_KEY) {
+            return Some(format!("{section}.{INCLUDE_KEY}"));
+        }
+        for (label, own) in labels {
+            if own
+                .as_object()
+                .is_some_and(|map| map.contains_key(INCLUDE_KEY))
+            {
+                return Some(format!("{section}.{label}.{INCLUDE_KEY}"));
+            }
+        }
+    }
+    None
 }
 
-fn find_include_in_map(map: &Map<String, Value>, trail: &mut Vec<String>) -> Option<String> {
-    for (key, child) in map {
-        trail.push(key.clone());
-        if key == INCLUDE_KEY {
-            return Some(trail.join("."));
+/// What the body of a fragment is.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Shape {
+    /// The properties of one resource: a file named for a kind, or for the experience.
+    Resource,
+    /// A map from label to the properties of a resource: a file named for a section.
+    Labels,
+}
+
+/// The location, in a fragment's body, of the first `$include` where an include would go: a key of
+/// the body itself and, in a file of several resources, of one of its labels. A fragment cannot
+/// include another, so these are refused; deeper in, the key is a value's own.
+fn include_in_body(body: &Map<String, Value>, shape: Shape) -> Option<String> {
+    if body.contains_key(INCLUDE_KEY) {
+        return Some(INCLUDE_KEY.to_owned());
+    }
+    if shape == Shape::Labels {
+        for (label, value) in body {
+            if value
+                .as_object()
+                .is_some_and(|own| own.contains_key(INCLUDE_KEY))
+            {
+                return Some(format!("{label}.{INCLUDE_KEY}"));
+            }
         }
-        if let Some(found) = find_include_below(child, trail) {
-            return Some(found);
-        }
-        trail.pop();
     }
     None
 }
@@ -391,7 +468,13 @@ fn plan_section<'a>(
     definitions: &'a [Definition],
     lookup: &dyn Fn(&str) -> Option<String>,
 ) -> Result<Option<SectionPlan<'a>>, ProjectError> {
-    if find_include(section).is_none() {
+    let Value::Object(map) = section else {
+        return Ok(None);
+    };
+    // An `$include` is read where one goes, and nowhere deeper: a key of that name inside a
+    // property's value is data, and under a property that has no such key it is an unknown
+    // property, which the checks of properties name.
+    if !has_include_position(map) {
         return Ok(None);
     }
     let Some(definition) = definitions
@@ -404,12 +487,9 @@ fn plan_section<'a>(
             format!("unknown section; known sections: {}", known.join(", ")),
         ));
     };
-    let Value::Object(map) = section else {
-        return Ok(None);
-    };
 
     if definition.singleton {
-        return plan_singleton(key, map, definition, lookup).map(Some);
+        return plan_singleton(key, map, definition, lookup);
     }
 
     let mut slots = Vec::new();
@@ -424,9 +504,6 @@ fn plan_section<'a>(
             continue;
         };
         let Some(included) = own.get(INCLUDE_KEY) else {
-            if let Some(found) = find_include(value) {
-                return Err(stray(&format!("{key}.{label}.{found}")));
-            }
             slots.push(Slot::Label(label.clone(), value.clone()));
             continue;
         };
@@ -452,16 +529,17 @@ fn plan_section<'a>(
     Ok(Some(SectionPlan::Labels(definition, slots)))
 }
 
+/// What a section that is one resource takes from a file, if it takes anything: an `$include` that
+/// is a key of the section itself. One that is a key of a property's map is that property's own, so
+/// there is nothing to read and the section stays as written.
 fn plan_singleton<'a>(
     key: &str,
     map: &Map<String, Value>,
     definition: &'a Definition,
     lookup: &dyn Fn(&str) -> Option<String>,
-) -> Result<SectionPlan<'a>, ProjectError> {
+) -> Result<Option<SectionPlan<'a>>, ProjectError> {
     let Some(included) = map.get(INCLUDE_KEY) else {
-        // It is deeper in: under one of the properties.
-        let found = find_include_in(map).unwrap_or_default();
-        return Err(stray(&format!("{key}.{found}")));
+        return Ok(None);
     };
     let others: Vec<&str> = map
         .keys()
@@ -479,7 +557,7 @@ fn plan_singleton<'a>(
     }
     let location = format!("{key}.{INCLUDE_KEY}");
     let include = single_include(included, &location, key, lookup)?;
-    Ok(SectionPlan::Singleton(definition, include))
+    Ok(Some(SectionPlan::Singleton(definition, include)))
 }
 
 /// An `$include` under a label or under a singleton names one file: not a list, and not
@@ -604,14 +682,6 @@ fn include_of(
         segments,
         optional,
     })
-}
-
-/// A key `$include` where it is not allowed.
-fn stray(location: &str) -> ProjectError {
-    invalid(
-        location,
-        "`$include` is not allowed here; it goes under a section, or under a label in a section",
-    )
 }
 
 /// `a`, `a and b`, `a, b and c`, each in backticks.
@@ -784,9 +854,23 @@ struct Made {
 
 /// What an include of a path found.
 enum Found {
-    Files(Vec<String>),
+    /// The files, in the order of their paths. When there are none, `near` is what a name of the
+    /// path would have found had case been ignored: the paths a system that ignores it would have
+    /// given, so that the error can say so.
+    Files {
+        files: Vec<String>,
+        near: Vec<String>,
+    },
     /// A path with no pattern in it names a folder.
     Folder,
+}
+
+/// What reading the fragments has to say that is no error: [`ResolvedProject::notes`] and the
+/// includes behind them.
+#[derive(Default)]
+struct Said {
+    notes: Vec<String>,
+    empty: Vec<EmptyInclude>,
 }
 
 struct Reader<'a> {
@@ -799,13 +883,14 @@ impl Reader<'_> {
         &self,
         key: &str,
         plan: &SectionPlan<'_>,
-        notes: &mut Vec<String>,
+        said: &mut Said,
     ) -> Result<Built, ProjectError> {
         match plan {
             SectionPlan::Singleton(definition, include) => {
                 let path = self.one_file(include, key)?;
                 self.check_name(&path, include, definition, Position::Singleton, key)?;
-                let mut value = Value::Object(self.read_body(&path, &include.location)?);
+                let mut value =
+                    Value::Object(self.read_body(&path, &include.location, Shape::Resource)?);
                 rebase_files(definition, &mut value, folder_of(&path));
                 Ok(Built {
                     section: value,
@@ -825,8 +910,11 @@ impl Reader<'_> {
                             let address = format!("{key}.{label}");
                             let path = self.one_file(include, &address)?;
                             self.check_name(&path, include, definition, Position::Label, &address)?;
-                            let mut value =
-                                Value::Object(self.read_body(&path, &include.location)?);
+                            let mut value = Value::Object(self.read_body(
+                                &path,
+                                &include.location,
+                                Shape::Resource,
+                            )?);
                             rebase_files(definition, &mut value, folder_of(&path));
                             made.push(Made {
                                 label: label.clone(),
@@ -836,7 +924,7 @@ impl Reader<'_> {
                         }
                         Slot::Files(includes) => {
                             for include in includes {
-                                for path in self.files_of(include, notes)? {
+                                for path in self.files_of(include, key, said)? {
                                     made.extend(self.read_labels(&path, include, definition, key)?);
                                 }
                             }
@@ -871,7 +959,11 @@ impl Reader<'_> {
         key: &str,
     ) -> Result<Vec<Made>, ProjectError> {
         let (name, held) = self.check_name(path, include, definition, Position::Section, key)?;
-        let body = self.read_body(path, &include.location)?;
+        let shape = match held {
+            Held::Kind => Shape::Resource,
+            Held::Section => Shape::Labels,
+        };
+        let body = self.read_body(path, &include.location, shape)?;
         let folder = folder_of(path);
         match held {
             Held::Kind => {
@@ -906,26 +998,39 @@ impl Reader<'_> {
         }
     }
 
-    /// The files an include under a section finds, in the order of their paths. An include that
-    /// finds none is an error, unless it is marked `optional`, which adds a note and no files.
+    /// The files an include under the section `section` finds, in the order of their paths. An
+    /// include that finds none is an error, unless it is marked `optional`, which adds a note and
+    /// no files, and is kept in `said` with its section.
     fn files_of(
         &self,
         include: &Include,
-        notes: &mut Vec<String>,
+        section: &str,
+        said: &mut Said,
     ) -> Result<Vec<String>, ProjectError> {
         match self.find(include)? {
             Found::Folder => Err(invalid(
                 &include.location,
                 format!("{} is a folder, not a file", include.named()),
             )),
-            Found::Files(files) if files.is_empty() => {
+            Found::Files { files, near } if files.is_empty() => {
                 if include.optional {
-                    notes.push(format!("{} (optional) matched no files", include.shown()));
+                    // The note says what a name in another case would have found, since that is
+                    // the likeliest reason for finding nothing: it is not said only in an error.
+                    let guess = did_you_mean(&near).map_or_else(String::new, |g| format!("; {g}"));
+                    said.notes.push(format!(
+                        "{} (optional) matched no files{guess}",
+                        include.shown()
+                    ));
+                    said.empty.push(EmptyInclude {
+                        section: section.to_owned(),
+                        written: include.written.clone(),
+                        searched: include.shown(),
+                    });
                     return Ok(files);
                 }
-                Err(invalid(&include.location, missing(include, true)))
+                Err(invalid(&include.location, missing(include, true, &near)))
             }
-            Found::Files(files) => Ok(files),
+            Found::Files { files, .. } => Ok(files),
         }
     }
 
@@ -937,8 +1042,8 @@ impl Reader<'_> {
                 &include.location,
                 format!("{} is a folder, not a file", include.named()),
             )),
-            Found::Files(mut files) => match files.len() {
-                0 => Err(invalid(&include.location, missing(include, false))),
+            Found::Files { mut files, near } => match files.len() {
+                0 => Err(invalid(&include.location, missing(include, false, &near))),
                 1 => Ok(files.remove(0)),
                 count => Err(invalid(
                     &include.location,
@@ -953,6 +1058,13 @@ impl Reader<'_> {
     }
 
     /// The files that match an include's path, in the order of their paths.
+    ///
+    /// Every name of the path is matched against the listing of its folder, exactly. A name with
+    /// no pattern in it is not handed to the file system to be looked up, as the folders were:
+    /// the file system ignores case on Windows and macOS and honours it on Linux, so a path would
+    /// find a fragment on one machine and nothing on another, and with `optional` the run that
+    /// found nothing would plan to remove what the other made. Matched against the listing, a
+    /// path finds the same files on every system, and a name that differs only in case is no match.
     fn find(&self, include: &Include) -> Result<Found, ProjectError> {
         let listing = |folder: &str| {
             self.files.list(folder).map_err(|reason| {
@@ -968,45 +1080,66 @@ impl Reader<'_> {
         };
         let segments = &include.segments;
         let mut level = vec![String::new()];
+        // What a name of the path would have found had case been ignored, as the paths a system
+        // that ignores it would have given: for the error that says so.
+        let mut near: Vec<String> = Vec::new();
         for (index, segment) in segments.iter().enumerate() {
             let last = index + 1 == segments.len();
             let mut next = Vec::new();
-            if is_pattern(segment) {
-                let wanted = if last {
-                    EntryKind::File
-                } else {
-                    EntryKind::Folder
-                };
+            if segment == ".." {
+                // `..` is not a name in a listing: it goes up a folder, and has no case. Only a
+                // path of nothing else ends in one.
+                if last {
+                    return Ok(Found::Folder);
+                }
                 for folder in &level {
-                    for (name, kind) in listing(folder)? {
+                    next.push(join_path(folder, segment));
+                }
+                level = next;
+                continue;
+            }
+            let wanted = if last {
+                EntryKind::File
+            } else {
+                EntryKind::Folder
+            };
+            for folder in &level {
+                let listed = listing(folder)?;
+                if is_pattern(segment) {
+                    for (name, kind) in &listed {
                         // As in a shell, a name that starts with a dot is matched only by a
                         // pattern that starts with one: `.git` and an editor's leftovers are not
                         // found by a `*`.
                         if name.starts_with('.') && !segment.starts_with('.') {
                             continue;
                         }
-                        if kind == wanted && glob_match(segment, &name) {
-                            next.push(join_path(folder, &name));
+                        if *kind == wanted && glob_match(segment, name) {
+                            next.push(join_path(folder, name));
                         }
                     }
+                    continue;
                 }
-            } else if last {
-                for folder in &level {
-                    let listed = listing(folder)?;
-                    match listed.iter().find(|(name, _)| name == segment) {
-                        Some((_, EntryKind::File)) => next.push(join_path(folder, segment)),
-                        // A path that is only names, and names a folder, is said to: it is not
-                        // taken for a file that is not there.
-                        Some((_, EntryKind::Folder)) if !include.has_pattern() => {
-                            return Ok(Found::Folder);
-                        }
-                        _ => {}
+                match listed.iter().find(|(name, _)| name == segment) {
+                    Some((_, kind)) if *kind == wanted => next.push(join_path(folder, segment)),
+                    // A path that is only names, and names a folder, is said to: it is not taken
+                    // for a file that is not there.
+                    Some((_, EntryKind::Folder)) if last && !include.has_pattern() => {
+                        return Ok(Found::Folder);
                     }
-                }
-            } else {
-                // A folder that is not there is found out by the listing of what is under it.
-                for folder in &level {
-                    next.push(join_path(folder, segment));
+                    Some(_) => {}
+                    None => {
+                        let rest = segments[index + 1..].join("/");
+                        for (name, kind) in &listed {
+                            if *kind == wanted && name.to_lowercase() == segment.to_lowercase() {
+                                let here = join_path(folder, name);
+                                near.push(if rest.is_empty() {
+                                    here
+                                } else {
+                                    format!("{here}/{rest}")
+                                });
+                            }
+                        }
+                    }
                 }
             }
             level = next;
@@ -1015,11 +1148,18 @@ impl Reader<'_> {
         // as it would in a walk of the folders.
         level.sort_by(|a, b| a.split('/').cmp(b.split('/')));
         level.dedup();
-        Ok(Found::Files(level))
+        Ok(Found::Files { files: level, near })
     }
 
-    /// A fragment's contents as a map. An empty file is an empty map.
-    fn read_body(&self, path: &str, location: &str) -> Result<Map<String, Value>, ProjectError> {
+    /// A fragment's contents as a map. An empty file is an empty map. `shape` says what the map is,
+    /// which decides where an `$include` would be one: it is refused there, since a fragment cannot
+    /// include another, and deeper in it is a value's own.
+    fn read_body(
+        &self,
+        path: &str,
+        location: &str,
+        shape: Shape,
+    ) -> Result<Map<String, Value>, ProjectError> {
         let text = self
             .files
             .read(path)
@@ -1046,7 +1186,7 @@ impl Reader<'_> {
             }
             other => other,
         })?;
-        if let Some(found) = find_include_in(&body) {
+        if let Some(found) = include_in_body(&body, shape) {
             return Err(invalid(
                 location,
                 format!(
@@ -1058,19 +1198,45 @@ impl Reader<'_> {
     }
 }
 
-/// What is said of an include that found no file, or names none.
-fn missing(include: &Include, under_a_section: bool) -> String {
+/// What is said of an include that found no file, or names none. `near` is what a name of the path
+/// would have found had case been ignored.
+fn missing(include: &Include, under_a_section: bool, near: &[String]) -> String {
     let named = include.named();
     let how = if include.has_pattern() {
         format!("{named} matched no files")
     } else {
         format!("{named}: no such file")
     };
-    if under_a_section {
-        format!("{how}; if that is all right, write it as {{ path: ..., optional: true }}")
-    } else {
-        how
+    match (under_a_section, did_you_mean(near)) {
+        (true, Some(guess)) => format!(
+            "{how}; {guess} If finding nothing is all right, write it as {{ path: ..., optional: true }}"
+        ),
+        (true, None) => {
+            format!("{how}; if that is all right, write it as {{ path: ..., optional: true }}")
+        }
+        (false, Some(guess)) => format!("{how}; {guess}"),
+        (false, None) => how,
     }
+}
+
+/// The question that says what a name of a path would have found had case been ignored, as a
+/// system that ignores it would have found it: at most three of the paths, in order, and how many
+/// more there are. `None` when no name was near.
+fn did_you_mean(near: &[String]) -> Option<String> {
+    let mut paths: Vec<&str> = near.iter().map(String::as_str).collect();
+    paths.sort_unstable();
+    paths.dedup();
+    if paths.is_empty() {
+        return None;
+    }
+    let more = paths.len().saturating_sub(3);
+    paths.truncate(3);
+    let rest = if more > 0 {
+        format!(" (and {more} more)")
+    } else {
+        String::new()
+    };
+    Some(format!("did you mean {}{rest}?", paths.join(", ")))
 }
 
 /// The labels in the order they are written, with the section they make. A label made twice is an

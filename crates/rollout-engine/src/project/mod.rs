@@ -10,7 +10,9 @@ use serde_yaml_ng::{Mapping as YamlMapping, Number as YamlNumber, Value as YamlV
 
 mod include;
 
-pub use include::{DiskFiles, EntryKind, INCLUDE_KEY, Origins, ProjectFiles, ResolvedProject};
+pub use include::{
+    DiskFiles, EmptyInclude, EntryKind, INCLUDE_KEY, Origins, ProjectFiles, ResolvedProject,
+};
 
 #[cfg(test)]
 mod include_tests;
@@ -744,8 +746,10 @@ fn parse_overrides(value: YamlValue, location: &str) -> Result<Map<String, Value
     };
     let overrides = yaml_mapping_to_json_map(mapping, location)?;
     // An override changes a value of the project by its address, whichever file the resource came
-    // from, so there is nothing in it for a fragment to be.
-    if let Some(found) = include::find_include_in(&overrides) {
+    // from, so there is nothing in it for a fragment to be. That is said where an include would go
+    // (a section's own key, or a label's); a key of that name deeper in is a value's own, as it
+    // was before fragments, and the checks of properties see it as they see any other.
+    if let Some(found) = include::include_in_overrides(&overrides) {
         return Err(invalid(
             &join_location(location, &found),
             "`$include` is not allowed in overrides; an override changes a value by its address, whichever file the resource came from",

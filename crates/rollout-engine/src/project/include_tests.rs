@@ -4,13 +4,13 @@
 
 use std::cell::RefCell;
 use std::collections::BTreeMap;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use rollout_resources::Definition;
 use serde_json::{Map, Value, json};
 
 use super::{
-    DiskFiles, EntryKind, INCLUDE_KEY, Origins, Project, ProjectError, ProjectFiles,
+    DiskFiles, EmptyInclude, EntryKind, INCLUDE_KEY, Origins, Project, ProjectError, ProjectFiles,
     ResolvedProject,
 };
 use crate::merge_into_written_for;
@@ -81,13 +81,89 @@ impl ProjectFiles for Memory {
     }
 }
 
+/// The files of a project on a system that ignores case, as Windows's and macOS's do: a folder
+/// asked for in another case is the folder of that name, and lists what it holds. [`Memory`] is the
+/// other kind, as Linux's is.
+struct IgnoresCase(Memory);
+
+impl IgnoresCase {
+    fn new(files: &[(&str, &str)]) -> Self {
+        Self(Memory::new(files))
+    }
+}
+
+impl ProjectFiles for IgnoresCase {
+    fn list(&self, folder: &str) -> Result<Vec<(String, EntryKind)>, String> {
+        let wanted: Vec<String> = folder
+            .split('/')
+            .filter(|name| !name.is_empty())
+            .map(str::to_lowercase)
+            .collect();
+        let mut names: BTreeMap<String, EntryKind> = BTreeMap::new();
+        for path in self.0.files.keys() {
+            let parts: Vec<&str> = path.split('/').collect();
+            let inside = parts.len() > wanted.len()
+                && parts
+                    .iter()
+                    .zip(&wanted)
+                    .all(|(part, want)| part.to_lowercase() == *want);
+            if inside {
+                let kind = if parts.len() == wanted.len() + 1 {
+                    EntryKind::File
+                } else {
+                    EntryKind::Folder
+                };
+                names.insert(parts[wanted.len()].to_owned(), kind);
+            }
+        }
+        Ok(names.into_iter().rev().collect())
+    }
+
+    fn read(&self, path: &str) -> Result<String, String> {
+        let wanted = path.to_lowercase();
+        self.0
+            .files
+            .iter()
+            .find(|(known, _)| known.to_lowercase() == wanted)
+            .map(|(_, text)| text.clone())
+            .ok_or_else(|| "no such file".to_owned())
+    }
+}
+
+/// Files in memory, where listing one folder fails the way [`DiskFiles`] fails for an entry it
+/// cannot examine: with the reason, and no entries.
+struct Unexaminable {
+    files: Memory,
+    folder: &'static str,
+}
+
+impl ProjectFiles for Unexaminable {
+    fn list(&self, folder: &str) -> Result<Vec<(String, EntryKind)>, String> {
+        if folder == self.folder {
+            return Err(format!(
+                "{} is a link that cannot be followed (the target is gone)",
+                if folder.is_empty() {
+                    "odd".to_owned()
+                } else {
+                    format!("{folder}/odd")
+                }
+            ));
+        }
+        self.files.list(folder)
+    }
+
+    fn read(&self, path: &str) -> Result<String, String> {
+        self.files.read(path)
+    }
+}
+
 fn parse(yaml: &str) -> Project {
     Project::from_yaml_str(&format!("{HEADER}{yaml}")).unwrap()
 }
 
-fn resolve_with(
+fn resolve_on(
     yaml: &str,
-    files: &Memory,
+    files: &dyn ProjectFiles,
     variables: &[(&str, &str)],
 ) -> Result<ResolvedProject, ProjectError> {
     let lookup = |name: &str| {
@@ -99,14 +175,24 @@ fn resolve_with(
     parse(yaml).resolve_includes(&definitions(), files, &lookup)
 }
 
+fn resolve_with(
+    yaml: &str,
+    files: &Memory,
+    variables: &[(&str, &str)],
+) -> Result<ResolvedProject, ProjectError> {
+    resolve_on(yaml, files, variables)
+}
+
 fn resolved(yaml: &str, files: &Memory) -> ResolvedProject {
     resolve_with(yaml, files, &[]).unwrap()
 }
 
+fn error_on(yaml: &str, files: &dyn ProjectFiles, variables: &[(&str, &str)]) -> String {
+    resolve_on(yaml, files, variables).unwrap_err().to_string()
+}
+
 fn error_with(yaml: &str, files: &Memory, variables: &[(&str, &str)]) -> String {
-    resolve_with(yaml, files, variables)
-        .unwrap_err()
-        .to_string()
+    error_on(yaml, files, variables)
 }
 
 fn error(yaml: &str, files: &Memory) -> String {
@@ -683,6 +769,227 @@ fn two_includes_that_find_the_same_file_define_its_labels_twice() {
     );
 }
 
+// ------------------------------------------------------------ the case of a name
+
+#[test]
+fn a_folder_written_in_another_case_is_not_found_even_where_the_system_would_find_it() {
+    // `Seasonal/*.pass.yml`, where the folder is `seasonal/`, on a system that ignores case.
+    let files = IgnoresCase::new(&[("seasonal/snowball.pass.yml", "name: Snowball\n")]);
+    let found = resolve_on(
+        "passes:\n  $include: { path: 'Seasonal/*.pass.yml', optional: true }\n",
+        &files,
+        &[],
+    )
+    .unwrap();
+    assert!(labels(&found, "passes").is_empty());
+    assert!(found.origins.is_empty());
+    assert_eq!(
+        found.notes,
+        ["Seasonal/*.pass.yml (optional) matched no files; did you mean seasonal/*.pass.yml?"]
+    );
+}
+
+#[test]
+fn one_path_finds_the_same_files_on_a_system_that_ignores_case_and_on_one_that_does_not() {
+    let files = [
+        ("seasonal/winter/snow.pass.yml", "price: 1\n"),
+        ("Shop/vip.pass.yml", "price: 2\n"),
+        ("Shop/gold.pass.yml", "price: 3\n"),
+    ];
+    for yaml in [
+        // Each name written as the files have it.
+        "passes:\n  $include: [seasonal/winter/*.pass.yml, Shop/*.pass.yml]\n",
+        // A folder at the start, in the middle, and in a pattern's place; a file name at the end.
+        "passes:\n  $include: { path: 'SEASONAL/winter/*.pass.yml', optional: true }\n",
+        "passes:\n  $include: { path: 'seasonal/Winter/*.pass.yml', optional: true }\n",
+        "passes:\n  $include: { path: 'shop/*.pass.yml', optional: true }\n",
+        "passes:\n  $include: { path: 'Shop/VIP.pass.yml', optional: true }\n",
+        "passes:\n  $include: { path: '*/vip.pass.yml', optional: true }\n",
+        "passes:\n  vip:\n    $include: shop/vip.pass.yml\n",
+    ] {
+        let sensitive = resolve_on(yaml, &Memory::new(&files), &[]);
+        let insensitive = resolve_on(yaml, &IgnoresCase::new(&files), &[]);
+        assert_eq!(sensitive, insensitive, "{yaml}");
+    }
+}
+
+#[test]
+fn a_name_that_differs_only_in_case_is_no_match_and_the_error_says_what_it_would_have_found() {
+    let files = Memory::new(&[
+        ("seasonal/snowball.pass.yml", "price: 1\n"),
+        ("Maps/Forest/map.place.yml", "name: Forest\n"),
+    ]);
+    // A folder with no pattern in the path, under a label.
+    let message = error(
+        "passes:\n  snow:\n    $include: Seasonal/snowball.pass.yml\n",
+        &files,
+    );
+    assert!(message.contains("passes.snow.$include"), "{message}");
+    assert!(
+        message.contains(
+            "Seasonal/snowball.pass.yml: no such file; did you mean seasonal/snowball.pass.yml?"
+        ),
+        "{message}"
+    );
+    // A folder in the middle of the path, and then the last name.
+    let message = error(
+        "places:\n  start:\n    $include: Maps/forest/map.place.yml\n",
+        &files,
+    );
+    assert!(
+        message.contains("no such file; did you mean Maps/Forest/map.place.yml?"),
+        "{message}"
+    );
+    let message = error(
+        "places:\n  start:\n    $include: Maps/Forest/Map.place.yml\n",
+        &files,
+    );
+    assert!(
+        message.contains("no such file; did you mean Maps/Forest/map.place.yml?"),
+        "{message}"
+    );
+    // Under a section the error also says how to allow finding nothing, after the guess.
+    let message = error("passes:\n  $include: Seasonal/*.pass.yml\n", &files);
+    assert!(
+        message.contains(
+            "Seasonal/*.pass.yml matched no files; did you mean seasonal/*.pass.yml? If finding nothing is all right, write it as { path: ..., optional: true }"
+        ),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_error_names_what_each_folder_would_have_found_and_guesses_nothing_when_nothing_is_near() {
+    let files = Memory::new(&[
+        ("a/Shop/x.pass.yml", "price: 1\n"),
+        ("b/Shop/x.pass.yml", "price: 2\n"),
+    ]);
+    let message = error("passes:\n  $include: '*/shop/x.pass.yml'\n", &files);
+    assert!(
+        message.contains("did you mean a/Shop/x.pass.yml, b/Shop/x.pass.yml?"),
+        "{message}"
+    );
+    // More than three: the first three, and how many more there are.
+    let many = Memory::new(&[
+        ("a/Shop/x.pass.yml", "price: 1\n"),
+        ("b/Shop/x.pass.yml", "price: 1\n"),
+        ("c/Shop/x.pass.yml", "price: 1\n"),
+        ("d/Shop/x.pass.yml", "price: 1\n"),
+    ]);
+    let message = error("passes:\n  $include: '*/shop/x.pass.yml'\n", &many);
+    assert!(
+        message.contains(
+            "did you mean a/Shop/x.pass.yml, b/Shop/x.pass.yml, c/Shop/x.pass.yml (and 1 more)?"
+        ),
+        "{message}"
+    );
+    // Nothing is near, so nothing is guessed, and the message is what it was.
+    let message = error("passes:\n  $include: 'other/*.pass.yml'\n", &files);
+    assert!(!message.contains("did you mean"), "{message}");
+    assert!(
+        message.contains(
+            "other/*.pass.yml matched no files; if that is all right, write it as { path: ..., optional: true }"
+        ),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_variable_that_brings_in_a_folder_in_another_case_finds_no_match_either() {
+    let files = Memory::new(&[("seasonal/winter/x.pass.yml", "price: 1\n")]);
+    let found = resolve_with(
+        "passes:\n  $include: { path: 'seasonal/${SEASON}/*.pass.yml', optional: true }\n",
+        &files,
+        &[("SEASON", "Winter")],
+    )
+    .unwrap();
+    assert!(labels(&found, "passes").is_empty());
+    assert_eq!(
+        found.notes,
+        [
+            "seasonal/Winter/*.pass.yml (optional) matched no files; did you mean seasonal/winter/*.pass.yml?"
+        ]
+    );
+}
+
+#[test]
+fn a_folder_beside_the_project_is_matched_with_its_case_too() {
+    let files = Memory::new(&[("../shared/gold.pass.yml", "price: 2\n")]);
+    let message = error("passes:\n  $include: ../Shared/gold.pass.yml\n", &files);
+    assert!(
+        message.contains("did you mean ../shared/gold.pass.yml?"),
+        "{message}"
+    );
+    // Written as the folder is called, it is found.
+    let found = resolved("passes:\n  $include: ../shared/gold.pass.yml\n", &files);
+    assert_eq!(labels(&found, "passes"), ["gold"]);
+}
+
+#[test]
+fn a_path_of_dots_alone_names_a_folder_and_not_a_file_that_is_missing() {
+    let files = Memory::new(&[("../shared/gold.pass.yml", "price: 2\n")]);
+    for path in ["..", "../.."] {
+        let message = error(&format!("passes:\n  $include: '{path}'\n"), &files);
+        assert!(
+            message.contains(&format!("{path} is a folder, not a file")),
+            "{path}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_file_with_the_name_of_a_folder_of_the_path_is_not_that_folder() {
+    let files = Memory::new(&[("shop", "a file, not a folder")]);
+    let message = error("passes:\n  $include: shop/vip.pass.yml\n", &files);
+    assert!(
+        message.contains("shop/vip.pass.yml: no such file"),
+        "{message}"
+    );
+}
+
+#[test]
+fn every_folder_on_the_way_is_listed_so_one_that_cannot_be_examined_stops_the_walk() {
+    let files = |folder| Unexaminable {
+        files: Memory::new(&[("shop/main/vip.pass.yml", "price: 1\n")]),
+        folder,
+    };
+    // A path of names alone: the folders above the file are looked at to match each name exactly.
+    for (folder, yaml) in [
+        (
+            "",
+            "passes:\n  vip:\n    $include: shop/main/vip.pass.yml\n",
+        ),
+        (
+            "shop",
+            "passes:\n  vip:\n    $include: shop/main/vip.pass.yml\n",
+        ),
+        (
+            "shop/main",
+            "passes:\n  vip:\n    $include: shop/main/vip.pass.yml\n",
+        ),
+        // With a pattern, wherever it is.
+        ("", "passes:\n  $include: '*/main/vip.pass.yml'\n"),
+        ("shop", "passes:\n  $include: 'shop/*/vip.pass.yml'\n"),
+        ("shop/main", "passes:\n  $include: 'shop/main/*.pass.yml'\n"),
+        // And an include that may find nothing does not turn it into a note.
+        (
+            "shop",
+            "passes:\n  $include: { path: 'shop/*/vip.pass.yml', optional: true }\n",
+        ),
+    ] {
+        let message = error_on(yaml, &files(folder), &[]);
+        let shown = if folder.is_empty() { "." } else { folder };
+        assert!(
+            message.contains(&format!("cannot read the folder {shown}: ")),
+            "{folder}: {message}"
+        );
+        assert!(
+            message.contains("is a link that cannot be followed"),
+            "{message}"
+        );
+    }
+}
+
 // --------------------------------------------------------------- finding nothing
 
 #[test]
@@ -756,6 +1063,48 @@ fn an_optional_include_that_finds_nothing_adds_no_labels_and_leaves_a_note() {
         ["badges/*/*.badge.yml (optional) matched no files"]
     );
     assert!(found.origins.is_empty());
+}
+
+#[test]
+fn an_optional_include_that_finds_nothing_is_kept_as_data_with_its_section_and_its_path_in_both_forms()
+ {
+    let files = Memory::new(&[("shop.passes.yml", "vip:\n  price: 1\n")]);
+    let found = resolved(
+        "passes:\n  $include:\n    - shop.passes.yml\n    - { path: 'seasonal/${SEASON:-none}/*.pass.yml', optional: true }\n    - { path: 'extra.passes.yml', optional: true }\nbadges:\n  $include: { path: 'badges/*/*.badge.yml', optional: true }\n",
+        &files,
+    );
+    let empty = |section: &str, written: &str, searched: &str| EmptyInclude {
+        section: section.to_owned(),
+        written: written.to_owned(),
+        searched: searched.to_owned(),
+    };
+    // In the order of the sections and, in one, of its includes: the order of the notes.
+    assert_eq!(
+        found.empty_includes,
+        [
+            empty(
+                "passes",
+                "seasonal/${SEASON:-none}/*.pass.yml",
+                "seasonal/none/*.pass.yml"
+            ),
+            empty("passes", "extra.passes.yml", "extra.passes.yml"),
+            empty("badges", "badges/*/*.badge.yml", "badges/*/*.badge.yml"),
+        ]
+    );
+    assert_eq!(found.notes.len(), 3);
+}
+
+#[test]
+fn an_optional_include_that_finds_files_is_not_kept_as_empty_and_a_project_without_one_has_none() {
+    let files = Memory::new(&[("badges/a/first.badge.yml", "name: First\n")]);
+    let found = resolved(
+        "badges:\n  $include: { path: 'badges/*/*.badge.yml', optional: true }\n",
+        &files,
+    );
+    assert!(found.empty_includes.is_empty());
+    // A project with no include has none to keep.
+    let found = resolved("passes:\n  vip:\n    price: 1\n", &files);
+    assert!(found.empty_includes.is_empty());
 }
 
 #[test]
@@ -955,17 +1304,28 @@ fn an_include_at_the_top_of_the_file_or_under_an_environment_is_an_error_when_th
 
 #[test]
 fn an_include_in_overrides_is_an_error_when_the_file_is_read_and_says_where() {
-    for overrides in [
-        "      passes:\n        $include: a.passes.yml\n",
-        "      passes:\n        vip:\n          $include: vip.pass.yml\n",
-        "      experience:\n        $include: game.experience.yml\n",
-        "      passes:\n        vip:\n          deep:\n            - $include: x\n",
+    // Where an include would go if overrides could have one: a section's own key, a label's, the
+    // experience's (a section that is one resource), and the overrides' own.
+    for (overrides, at) in [
+        (
+            "      passes:\n        $include: a.passes.yml\n",
+            "passes.$include",
+        ),
+        (
+            "      passes:\n        vip:\n          $include: vip.pass.yml\n",
+            "passes.vip.$include",
+        ),
+        (
+            "      experience:\n        $include: game.experience.yml\n",
+            "experience.$include",
+        ),
+        ("      $include: other.yml\n", "$include"),
     ] {
         let text =
             format!("environments:\n  production:\n    universe: 100\n    overrides:\n{overrides}");
         let message = Project::from_yaml_str(&text).unwrap_err().to_string();
         assert!(
-            message.contains("environments.production.overrides."),
+            message.contains(&format!("environments.production.overrides.{at}: ")),
             "{message}"
         );
         assert!(
@@ -976,38 +1336,87 @@ fn an_include_in_overrides_is_an_error_when_the_file_is_read_and_says_where() {
 }
 
 #[test]
-fn an_include_deeper_than_a_label_is_an_error_where_it_is() {
+fn a_key_named_include_deeper_in_overrides_than_where_an_include_goes_is_data() {
+    // Under a label's property, inside a list, and inside a config's entries (a whole value whose
+    // keys are the person's): not an include, as before fragments.
+    let text = "\
+environments:
+  production:
+    universe: 100
+    overrides:
+      passes:
+        vip:
+          deep:
+            - $include: x
+          socialLinks:
+            $include: x.yml
+      configs:
+        InExperienceConfig:
+          entries:
+            $include: some value
+configs:
+  InExperienceConfig:
+    entries:
+      enabled: true
+";
+    let project = Project::from_yaml_str(text).unwrap();
+    let production = project.environment("production").unwrap();
+    let overrides = Value::Object(production.overrides.clone().unwrap());
+    assert_eq!(
+        overrides["passes"]["vip"]["deep"],
+        json!([{"$include": "x"}])
+    );
+    assert_eq!(
+        overrides["passes"]["vip"]["socialLinks"],
+        json!({"$include": "x.yml"})
+    );
+    // Merged as any other value, and nothing in the project is an include to be read.
+    let sections = project.resolved_sections(production);
+    assert_eq!(
+        sections["configs"]["InExperienceConfig"]["entries"],
+        json!({"enabled": true, "$include": "some value"})
+    );
+    assert!(!project.has_includes());
+}
+
+#[test]
+fn a_key_named_include_deeper_than_a_label_is_the_values_own_and_stops_nothing() {
     let files = Memory::new(&[("x.yml", "a: 1\n")]);
-    let message = error(
+    for yaml in [
+        // Under a label's property, and inside a list.
         "passes:\n  vip:\n    name: VIP\n    socialLinks:\n      $include: x.yml\n",
-        &files,
-    );
-    assert!(
-        message.contains("passes.vip.socialLinks.$include"),
-        "{message}"
-    );
-    assert!(
-        message.contains("`$include` is not allowed here"),
-        "{message}"
-    );
-    // Inside a list, too.
-    let message = error(
         "passes:\n  vip:\n    devices:\n      - $include: x.yml\n",
+        // A config's entries are a whole value, whose keys are the person's.
+        "configs:\n  InExperienceConfig:\n    entries:\n      $include: some value\n",
+        "configs:\n  InExperienceConfig:\n    entries:\n      nested:\n        - { $include: [a, b] }\n",
+    ] {
+        let project = parse(yaml);
+        assert!(!project.has_includes(), "{yaml}");
+        let found = resolve_with(yaml, &files, &[]).unwrap();
+        // The section is as it was written, and nothing was read.
+        assert_eq!(found.project.sections, project.sections, "{yaml}");
+        assert!(found.origins.is_empty(), "{yaml}");
+        assert!(found.notes.is_empty(), "{yaml}");
+    }
+    // Under the experience, whose properties sit where a label would, it is the property's own
+    // too: resolving leaves it, and the checks of properties name it, as they did.
+    let yaml = "experience:\n  socialLinks:\n    $include: x.yml\n";
+    let found = resolve_with(yaml, &files, &[]).unwrap();
+    assert_eq!(found.project.sections, parse(yaml).sections);
+    assert_eq!(files.touched(), 0);
+}
+
+#[test]
+fn an_include_where_it_goes_resolves_beside_a_value_that_holds_the_key_as_data() {
+    let files = Memory::new(&[("others.configs.yml", "Other:\n  entries: { a: 1 }\n")]);
+    let found = resolved(
+        "configs:\n  $include: others.configs.yml\n  InExperienceConfig:\n    entries:\n      $include: some value\n",
         &files,
     );
-    assert!(
-        message.contains("passes.vip.devices.0.$include"),
-        "{message}"
-    );
-    // Under a singleton's property.
-    let message = error("experience:\n  socialLinks:\n    $include: x.yml\n", &files);
-    assert!(
-        message.contains("experience.socialLinks.$include"),
-        "{message}"
-    );
-    assert!(
-        message.contains("`$include` is not allowed here"),
-        "{message}"
+    assert_eq!(labels(&found, "configs"), ["Other", "InExperienceConfig"]);
+    assert_eq!(
+        section(&found, "configs")["InExperienceConfig"]["entries"],
+        json!({"$include": "some value"})
     );
 }
 
@@ -1025,12 +1434,14 @@ fn an_include_under_a_section_that_is_not_one_is_an_error_naming_the_sections() 
 
 #[test]
 fn a_fragment_that_includes_another_is_an_error_in_every_kind_of_file() {
+    // Where an include would go: the top of a file of one resource, of the experience or of several,
+    // and a label of a file of several.
     let files = Memory::new(&[
         ("vip.pass.yml", "price: 1\n$include: other.pass.yml\n"),
         ("shop.passes.yml", "vip:\n  $include: vip.pass.yml\n"),
         (
-            "deep.passes.yml",
-            "vip:\n  socialLinks:\n    $include: x.yml\n",
+            "top.passes.yml",
+            "$include: more.passes.yml\nvip:\n  price: 1\n",
         ),
         ("game.experience.yml", "$include: more.experience.yml\n"),
     ]);
@@ -1044,13 +1455,44 @@ fn a_fragment_that_includes_another_is_an_error_in_every_kind_of_file() {
     let message = error("passes:\n  $include: shop.passes.yml\n", &files);
     assert!(message.contains("shop.passes.yml:"), "{message}");
     assert!(message.contains("found at vip.$include"), "{message}");
-    let message = error("passes:\n  $include: deep.passes.yml\n", &files);
-    assert!(
-        message.contains("found at vip.socialLinks.$include"),
-        "{message}"
-    );
+    let message = error("passes:\n  $include: top.passes.yml\n", &files);
+    assert!(message.contains("top.passes.yml:"), "{message}");
+    assert!(message.contains("found at $include"), "{message}");
     let message = error("experience:\n  $include: game.experience.yml\n", &files);
     assert!(message.contains("game.experience.yml:"), "{message}");
+}
+
+#[test]
+fn a_key_named_include_inside_a_value_in_a_fragment_is_data_as_it_is_in_the_project() {
+    let files = Memory::new(&[
+        (
+            "InExperienceConfig.config.yml",
+            "entries:\n  $include: some value\n",
+        ),
+        (
+            "deep.passes.yml",
+            "vip:\n  socialLinks:\n    $include: x.yml\n",
+        ),
+        ("list.pass.yml", "devices:\n  - $include: x.yml\n"),
+    ]);
+    let found = resolved(
+        "configs:\n  $include: InExperienceConfig.config.yml\n",
+        &files,
+    );
+    assert_eq!(
+        section(&found, "configs")["InExperienceConfig"]["entries"],
+        json!({"$include": "some value"})
+    );
+    let found = resolved("passes:\n  $include: deep.passes.yml\n", &files);
+    assert_eq!(
+        section(&found, "passes")["vip"]["socialLinks"],
+        json!({"$include": "x.yml"})
+    );
+    let found = resolved("passes:\n  $include: list.pass.yml\n", &files);
+    assert_eq!(
+        section(&found, "passes")["list"]["devices"],
+        json!([{"$include": "x.yml"}])
+    );
 }
 
 // ------------------------------------------------------------------ the wrong file
@@ -1323,9 +1765,14 @@ fn a_fragment_that_cannot_be_read_names_the_file_and_the_reason() {
 
 #[test]
 fn a_folder_that_cannot_be_listed_names_the_folder_and_the_reason() {
+    // Every folder on the way is listed, to match its names exactly: the project folder lists, and
+    // `shop` is the one that does not.
     struct NoFolders;
     impl ProjectFiles for NoFolders {
-        fn list(&self, _: &str) -> Result<Vec<(String, EntryKind)>, String> {
+        fn list(&self, folder: &str) -> Result<Vec<(String, EntryKind)>, String> {
+            if folder.is_empty() {
+                return Ok(vec![("shop".to_owned(), EntryKind::Folder)]);
+            }
             Err("permission denied".to_owned())
         }
         fn read(&self, _: &str) -> Result<String, String> {
@@ -1570,11 +2017,17 @@ fn an_unknown_section_without_an_include_is_left_for_the_plan_to_name() {
 }
 
 #[test]
-fn has_includes_looks_at_every_depth() {
+fn has_includes_looks_where_an_include_goes_and_nowhere_deeper() {
     assert!(!parse("passes:\n  vip:\n    price: 1\n").has_includes());
     assert!(parse("passes:\n  $include: a.passes.yml\n").has_includes());
     assert!(parse("passes:\n  vip:\n    $include: vip.pass.yml\n").has_includes());
-    assert!(parse("passes:\n  vip:\n    deep:\n      - $include: x\n").has_includes());
+    assert!(parse("experience:\n  $include: game.experience.yml\n").has_includes());
+    // Deeper in is a value's own: under a property, in a list, in a config's entries.
+    assert!(!parse("passes:\n  vip:\n    deep:\n      - $include: x\n").has_includes());
+    assert!(!parse("passes:\n  vip:\n    deep:\n      $include: x\n").has_includes());
+    assert!(
+        !parse("configs:\n  InExperienceConfig:\n    entries:\n      $include: x\n").has_includes()
+    );
 }
 
 // -------------------------------------------------------- overrides on a fragment
@@ -1766,6 +2219,229 @@ fn a_project_folder_on_disk_resolves_a_whole_project() {
     assert_eq!(labels(&found, "passes"), ["vip"]);
 }
 
+/// A folder that is a name in another case than the one the path gives is not found, whatever the
+/// system does with case: this disk is Windows's, macOS's or Linux's, and the answer is the same.
+#[test]
+fn a_folder_written_in_another_case_is_not_found_on_this_systems_disk_either() {
+    let dir = Scratch::new("case");
+    dir.write("seasonal/snowball.pass.yml", "name: Snowball\n");
+    let files = DiskFiles::new(&dir.0);
+    let found = parse("passes:\n  $include: { path: 'Seasonal/*.pass.yml', optional: true }\n")
+        .resolve_includes(&definitions(), &files, &|_| None)
+        .unwrap();
+    assert!(labels(&found, "passes").is_empty());
+    assert_eq!(
+        found.notes,
+        ["Seasonal/*.pass.yml (optional) matched no files; did you mean seasonal/*.pass.yml?"]
+    );
+    // Written as the folder is called, it is found, and its path is the folder's own.
+    let found = parse("passes:\n  $include: { path: 'seasonal/*.pass.yml', optional: true }\n")
+        .resolve_includes(&definitions(), &files, &|_| None)
+        .unwrap();
+    assert_eq!(labels(&found, "passes"), ["snowball"]);
+    assert_eq!(
+        found.origins.get("passes.snowball"),
+        Some("seasonal/snowball.pass.yml")
+    );
+    // A folder in the middle of a path of names, and the file's own name, are matched the same way.
+    for path in [
+        "Seasonal/snowball.pass.yml",
+        "seasonal/Snowball.pass.yml",
+        "SEASONAL/snowball.pass.yml",
+    ] {
+        let message = parse(&format!("passes:\n  snow:\n    $include: '{path}'\n"))
+            .resolve_includes(&definitions(), &files, &|_| None)
+            .unwrap_err()
+            .to_string();
+        assert!(
+            message.contains("no such file; did you mean seasonal/snowball.pass.yml?"),
+            "{path}: {message}"
+        );
+    }
+}
+
+// ----------------------------------------------- what a walk cannot examine
+
+/// A link at `link` to the folder `target`: a junction on Windows, which needs no privilege, and a
+/// symlink elsewhere.
+#[cfg(windows)]
+fn link_to_folder(link: &Path, target: &Path) {
+    let status = std::process::Command::new("cmd")
+        .arg("/C")
+        .arg("mklink")
+        .arg("/J")
+        .arg(link)
+        .arg(target)
+        .stdout(std::process::Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success(), "mklink /J failed");
+}
+
+#[cfg(unix)]
+fn link_to_folder(link: &Path, target: &Path) {
+    std::os::unix::fs::symlink(target, link).unwrap();
+}
+
+/// A name that is not valid text: `prefix`, a unit that no text has, then `suffix`. An unpaired
+/// surrogate on Windows; a byte that is no UTF-8 elsewhere.
+#[cfg(windows)]
+fn name_that_is_not_text(prefix: &str, suffix: &str) -> std::ffi::OsString {
+    use std::os::windows::ffi::OsStringExt;
+    let mut units: Vec<u16> = prefix.encode_utf16().collect();
+    units.push(0xD800);
+    units.extend(suffix.encode_utf16());
+    std::ffi::OsString::from_wide(&units)
+}
+
+#[cfg(unix)]
+fn name_that_is_not_text(prefix: &str, suffix: &str) -> std::ffi::OsString {
+    use std::os::unix::ffi::OsStringExt;
+    let mut bytes = prefix.as_bytes().to_vec();
+    bytes.push(0xFF);
+    bytes.extend(suffix.as_bytes());
+    std::ffi::OsString::from_vec(bytes)
+}
+
+/// A link to `shared/` where `badges/` has its second folder, `badges/b`, and the folders beside it.
+#[cfg(any(windows, unix))]
+fn badges_with_a_link() -> Scratch {
+    let dir = Scratch::new("link");
+    dir.write("badges/a/first.badge.yml", "name: First\n");
+    dir.write("shared/second.badge.yml", "name: Second\n");
+    link_to_folder(&dir.0.join("badges").join("b"), &dir.0.join("shared"));
+    dir
+}
+
+#[cfg(any(windows, unix))]
+#[test]
+fn a_link_to_a_folder_is_followed_as_the_folder_it_points_to() {
+    let dir = badges_with_a_link();
+    let found = parse("badges:\n  $include: badges/*/*.badge.yml\n")
+        .resolve_includes(&definitions(), &DiskFiles::new(&dir.0), &|_| None)
+        .unwrap();
+    assert_eq!(labels(&found, "badges"), ["first", "second"]);
+    assert_eq!(
+        found.origins.get("badges.second"),
+        Some("badges/b/second.badge.yml")
+    );
+}
+
+#[cfg(any(windows, unix))]
+#[test]
+fn a_link_whose_target_is_gone_is_an_error_that_names_it_and_not_a_folder_that_is_skipped() {
+    let dir = badges_with_a_link();
+    // The folder it points to is renamed, or is not checked out: the link is still in `badges/`.
+    std::fs::rename(dir.0.join("shared"), dir.0.join("shared-renamed")).unwrap();
+    let files = DiskFiles::new(&dir.0);
+    let project = parse("badges:\n  $include: badges/*/*.badge.yml\n");
+    let message = project
+        .resolve_includes(&definitions(), &files, &|_| None)
+        .unwrap_err()
+        .to_string();
+    // It names the include, the folder that was being read and the entry, and says what was at stake.
+    assert!(message.contains("badges.$include"), "{message}");
+    assert!(
+        message.contains("badges/*/*.badge.yml: cannot read the folder badges: badges/b "),
+        "{message}"
+    );
+    assert!(message.contains("link"), "{message}");
+    assert!(message.contains("taken out of the project"), "{message}");
+    // The listing itself says so: it does not leave the entry out.
+    let listed = files.list("badges").unwrap_err();
+    assert!(listed.starts_with("badges/b "), "{listed}");
+    // An include that may find nothing is not a note: the folder could not be read.
+    let message = parse("badges:\n  $include: { path: 'badges/*/*.badge.yml', optional: true }\n")
+        .resolve_includes(&definitions(), &files, &|_| None)
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("badges/b "), "{message}");
+    // Nor under a label, which would otherwise read as `matched no files`.
+    let message = parse("badges:\n  one:\n    $include: badges/b/*.badge.yml\n")
+        .resolve_includes(&definitions(), &files, &|_| None)
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("badges/b "), "{message}");
+    assert!(!message.contains("matched no files"), "{message}");
+}
+
+#[cfg(any(windows, unix))]
+#[test]
+fn an_entry_that_cannot_be_examined_stops_the_walk_whether_or_not_its_name_would_have_matched() {
+    let dir = badges_with_a_link();
+    std::fs::rename(dir.0.join("shared"), dir.0.join("shared-renamed")).unwrap();
+    // The pattern wants folders that start with `a`, which the link `b` could not match. The folder
+    // is read whole all the same, and an entry it cannot read is never left out.
+    let message = parse("badges:\n  $include: badges/a*/*.badge.yml\n")
+        .resolve_includes(&definitions(), &DiskFiles::new(&dir.0), &|_| None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains("cannot read the folder badges: badges/b "),
+        "{message}"
+    );
+}
+
+/// Makes `parent/<name>` with `contents` when the file system accepts the name, and says whether
+/// it did: macOS's refuses a name that is not valid text.
+#[cfg(any(windows, unix))]
+fn write_named(parent: &Path, name: &std::ffi::OsStr, contents: &str) -> bool {
+    std::fs::create_dir_all(parent).unwrap();
+    match std::fs::write(parent.join(name), contents) {
+        Ok(()) => true,
+        Err(error) => {
+            eprintln!("this file system refuses a name that is not text ({error}); not tested");
+            false
+        }
+    }
+}
+
+#[cfg(any(windows, unix))]
+#[test]
+fn a_name_that_is_not_text_is_an_error_that_names_it_and_not_an_entry_that_is_skipped() {
+    let dir = Scratch::new("not-text");
+    dir.write("badges/a/first.badge.yml", "name: First\n");
+    // A folder whose name is not text, with a badge in it: no pattern can match it, and a path
+    // cannot name it, but what it holds would read as taken out of the project.
+    let folder = name_that_is_not_text("bad", "");
+    if !write_named(
+        &dir.0.join("badges").join(&folder),
+        "second.badge.yml".as_ref(),
+        "name: Second\n",
+    ) {
+        return;
+    }
+    let files = DiskFiles::new(&dir.0);
+    let message = parse("badges:\n  $include: badges/*/*.badge.yml\n")
+        .resolve_includes(&definitions(), &files, &|_| None)
+        .unwrap_err()
+        .to_string();
+    assert!(message.contains("badges.$include"), "{message}");
+    assert!(
+        message.contains("cannot read the folder badges: badges/bad"),
+        "{message}"
+    );
+    assert!(message.contains("not valid text"), "{message}");
+    assert!(message.contains("taken out of the project"), "{message}");
+
+    // A file whose name is not text, where a pattern looks for files.
+    let dir = Scratch::new("not-text-file");
+    dir.write("shop/vip.pass.yml", "price: 1\n");
+    let file = name_that_is_not_text("gold", ".pass.yml");
+    if !write_named(&dir.0.join("shop"), &file, "price: 2\n") {
+        return;
+    }
+    let message = parse("passes:\n  $include: { path: 'shop/*.pass.yml', optional: true }\n")
+        .resolve_includes(&definitions(), &DiskFiles::new(&dir.0), &|_| None)
+        .unwrap_err()
+        .to_string();
+    assert!(
+        message.contains("cannot read the folder shop: shop/gold"),
+        "{message}"
+    );
+    assert!(message.contains("not valid text"), "{message}");
+}
+
 // ------------------------------------------------------------------- import
 
 fn imported(sections: Value) -> Map<String, Value> {
@@ -1865,6 +2541,62 @@ fn import_says_nothing_of_a_fragment_it_has_nothing_to_add_to() {
     assert!(merged.added.is_empty());
     assert!(merged.left_alone.is_empty());
     assert_eq!(written, project.sections);
+}
+
+#[test]
+fn import_names_each_label_it_adds_to_the_project_as_written_and_no_other() {
+    let (project, found) = split_project();
+    let mut written = project.sections.clone();
+    let result = imported(json!({
+        "experience": {"visibility": "public"},
+        "places": {"start": {"name": "X"}, "fresh": {"name": "F"}},
+        "passes": {
+            "vip": {"price": 5},
+            "own": {"price": 1, "name": "Own"},
+            "new1": {"price": 7},
+            "new2": {"price": 8}
+        },
+        "badges": {"first": {"name": "First"}}
+    }));
+    let merged = merge_into_written_for(
+        &definitions(),
+        &mut written,
+        &found.project.sections,
+        &found.origins,
+        &result,
+    );
+    // Each label `rollout.yml` did not have and now has, the sections in the order written and a
+    // section import made last. A property added to a label that was there is not one (`own`'s
+    // name), nor is a resource of a fragment (`vip`), which is not copied, nor the experience's
+    // properties, which are no labels.
+    assert_eq!(
+        merged.new_labels,
+        ["places.fresh", "passes.new1", "passes.new2", "badges.first"]
+    );
+}
+
+#[test]
+fn import_names_the_labels_it_adds_when_no_fragment_was_found_too() {
+    // An include that may find nothing and found nothing leaves no resource of a fragment, and the
+    // labels import adds beside it are the ones that may be in a fragment somewhere else.
+    let project = parse(
+        "passes:\n  $include: { path: 'seasonal/*/*.pass.yml', optional: true }\n  own:\n    price: 1\n",
+    );
+    let found = project
+        .resolve_includes(&definitions(), &Memory::new(&[]), &|_| None)
+        .unwrap();
+    assert!(found.origins.is_empty());
+    let mut written = project.sections.clone();
+    let result = imported(json!({"passes": {"own": {"price": 1}, "gold": {"price": 2}}}));
+    let merged = merge_into_written_for(
+        &definitions(),
+        &mut written,
+        &found.project.sections,
+        &found.origins,
+        &result,
+    );
+    assert_eq!(merged.new_labels, ["passes.gold"]);
+    assert_eq!(merged.added, ["passes.gold.price"]);
 }
 
 #[test]

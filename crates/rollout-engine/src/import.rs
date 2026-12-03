@@ -24,7 +24,9 @@ use sha2::{Digest, Sha256};
 
 use crate::apply::show_value;
 use crate::plan::identifying_source;
-use crate::project::{Environment, Origins, Project, get_path, leaves_for, remove_path, set_path};
+use crate::project::{
+    Environment, INCLUDE_KEY, Origins, Project, get_path, leaves_for, remove_path, set_path,
+};
 use crate::reader::{
     ContextRead, EngineError, LiveItem, ReadContext, list_items, read_context_full, read_sources,
     read_sources_status, unread_reason,
@@ -1037,6 +1039,10 @@ pub struct Merged {
     pub added: Vec<String>,
     /// The resources of fragments that import left as they are, in the order of their addresses.
     pub left_alone: Vec<LeftAlone>,
+    /// The address (`passes.gold`) of each label the merge added to a section of the project as
+    /// written, which had no such label before: the sections in the order they are written, and in
+    /// each the new labels in order. A property added to a label that was there is not one.
+    pub new_labels: Vec<String>,
 }
 
 /// As [`merge_into_sections_for`], into the sections of a project as they are written in
@@ -1056,10 +1062,13 @@ pub fn merge_into_written_for(
     origins: &Origins,
     imported: &Map<String, Value>,
 ) -> Merged {
+    let before = label_addresses(definitions, written);
     if origins.is_empty() {
+        let added = merge_into_sections_for(definitions, written, imported);
         return Merged {
-            added: merge_into_sections_for(definitions, written, imported),
+            added,
             left_alone: Vec::new(),
+            new_labels: labels_since(&before, definitions, written),
         };
     }
     // What import would add if the project were one file: the resources of fragments among them
@@ -1081,7 +1090,46 @@ pub fn merge_into_written_for(
     left_alone.sort_by(|a, b| a.address.cmp(&b.address));
     let kept = origins.without(imported);
     let added = merge_into_sections_for(definitions, written, &kept);
-    Merged { added, left_alone }
+    Merged {
+        added,
+        left_alone,
+        new_labels: labels_since(&before, definitions, written),
+    }
+}
+
+/// The address (`passes.vip`) of every label in the sections that have labels, in the order they
+/// are written. The experience, and any other section that is one resource, has properties where
+/// a label would be, and no labels; an `$include` is no label.
+fn label_addresses(definitions: &[Definition], sections: &Map<String, Value>) -> Vec<String> {
+    let mut addresses = Vec::new();
+    for (section, value) in sections {
+        let one_resource = definitions
+            .iter()
+            .any(|definition| definition.singleton && definition.kind == *section);
+        let Some(labels) = value.as_object() else {
+            continue;
+        };
+        if one_resource {
+            continue;
+        }
+        for label in labels.keys().filter(|label| *label != INCLUDE_KEY) {
+            addresses.push(format!("{section}.{label}"));
+        }
+    }
+    addresses
+}
+
+/// The labels `sections` has now that the addresses in `before` did not name.
+fn labels_since(
+    before: &[String],
+    definitions: &[Definition],
+    sections: &Map<String, Value>,
+) -> Vec<String> {
+    let known: BTreeSet<&str> = before.iter().map(String::as_str).collect();
+    label_addresses(definitions, sections)
+        .into_iter()
+        .filter(|address| !known.contains(address.as_str()))
+        .collect()
 }
 
 /// Whether a dotted path from the project's root, such as `thumbnails.hero.filters`, names a
@@ -1183,6 +1231,9 @@ pub struct OverridesUpdate {
     /// The dotted path of every value written, replaced or removed, e.g. `passes.vip.price`.
     /// A resource written whole counts one path for each of its properties.
     pub written: Vec<String>,
+    /// The address (`passes.gold`) of each resource written whole, because the project as the
+    /// environment sees it has no such label: a label the overrides add.
+    pub new_labels: Vec<String>,
 }
 
 /// Work out what to write into `environment`'s overrides after an import. Pure: it reads
@@ -1206,6 +1257,7 @@ pub fn import_overrides(
     let resolved = project.resolved_sections(environment);
     let mut root = Value::Object(environment.overrides.clone().unwrap_or_default());
     let mut written = Vec::new();
+    let mut new_labels = Vec::new();
     let views = Views {
         shared: &project.sections,
         resolved: &resolved,
@@ -1250,6 +1302,7 @@ pub fn import_overrides(
             }
             let at = format!("{section}.{label}");
             if put(&mut root, &at, value.clone()) {
+                new_labels.push(at.clone());
                 let leaves = leaves_for(definition, value);
                 if leaves.is_empty() {
                     written.push(at);
@@ -1265,7 +1318,11 @@ pub fn import_overrides(
         Value::Object(map) => map,
         _ => Map::new(),
     };
-    OverridesUpdate { overrides, written }
+    OverridesUpdate {
+        overrides,
+        written,
+        new_labels,
+    }
 }
 
 /// What the comparison reads: the shared sections, the sections as the environment sees them,
