@@ -298,6 +298,33 @@ campaigns:
 ");
 }
 
+/// A map that Roblox merges into says so, and is not said to be written as one piece: its example is a
+/// map, whatever its default says, and it is compared by the entries the project lists.
+#[test]
+fn a_map_that_is_merged_into_says_so_and_not_that_it_is_a_whole_value() {
+    let merged = CAMPAIGN.replace(
+        "  ids: { type: json, add-only: true, read: main:/ids, write: [create:/ids, main:/ids] }",
+        "  ids: { type: json, merge: true, default: {}, read: main:/ids, write: [create:/ids, main:/ids] }",
+    );
+    let text = section_text(&merged);
+    assert!(
+        text.contains("| `ids` | json |  | `{}` | a map that Roblox merges into: rollout sets the entries the project lists and leaves every other entry as Roblox has it, so an update cannot take an entry away |"),
+        "{text}"
+    );
+    assert!(!text.contains("a whole value"), "{text}");
+    let definition = Definition::from_yaml_str(&merged).unwrap();
+    let comments = Comments::from_text(&merged);
+    let yaml = example(&definition, &comments).unwrap();
+    assert!(
+        yaml.contains(
+            "    ids: {}
+"
+        ),
+        "{yaml}"
+    );
+    assert_example(&definition, &yaml);
+}
+
 #[test]
 fn a_create_that_costs_robux_and_spends_money_names_both_flags() {
     let both = CAMPAIGN.replace(
@@ -545,6 +572,95 @@ properties:
     assert!(yaml.contains("mode: first\n"));
     assert!(yaml.contains("flags: [desktop]\n"));
     assert_example(&definition, &yaml);
+}
+
+#[test]
+fn a_value_taken_away_by_another_call_says_which_call() {
+    let source = "# A setting with a call of its own to take it away.
+kind: settings
+singleton: true
+read: { main: { op: GET apis/key } }
+update:
+  set: { op: GET apis/key, body: json }
+  take: { op: GET apis/key, body: none }
+properties:
+  setting: { type: string, read: main:/setting, write: set:/setting, unset: take }
+  plain: { type: string, read: main:/plain, write: set:/plain }
+";
+    let section = section_text(source);
+    let rows = section
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    assert_eq!(
+        rows,
+        "| `setting` | string |  |  | set to `null` it is taken away by `GET apis/key`, and not by the call that sets it |
+| `plain` | string |  |  |  |"
+    );
+}
+
+#[test]
+fn a_read_only_value_a_whole_call_carries_says_so() {
+    let source = "# A setting that the update carries whole.
+kind: settings
+singleton: true
+read: { main: { op: GET apis/key } }
+update:
+  main: { op: GET apis/key, body: json, whole: true }
+properties:
+  carried: { type: string, read: main:/carried, read-only: true, write: main:/carried }
+  plain: { type: string, read: main:/plain, write: main:/plain }
+  reported: { type: string, read: main:/reported, read-only: true }
+";
+    let section = section_text(source);
+    let rows = section
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    assert_eq!(
+        rows,
+        "| `carried` | string |  |  | read-only; every change to the item sends it with the value Roblox has, since that call replaces the item whole; written together with `plain` |
+| `plain` | string |  |  | written together with `carried` |
+| `reported` | string |  |  | read-only |"
+    );
+}
+
+#[test]
+fn a_read_only_value_with_a_sentence_says_where_it_is_set_instead() {
+    let source = "# A setting that is set somewhere else.
+kind: settings
+singleton: true
+read: { main: { op: GET apis/key } }
+update:
+  main: { op: GET apis/key, body: json }
+properties:
+  reported: { type: string, read: main:/reported, read-only: 'It is set under `other`.' }
+  plain: { type: string, read: main:/plain, read-only: true }
+  written: { type: string, read: main:/written, write: main:/written }
+";
+    let section = section_text(source);
+    let rows = section
+        .lines()
+        .filter(|line| line.starts_with("| `"))
+        .collect::<Vec<_>>()
+        .join(
+            "
+",
+        );
+    assert_eq!(
+        rows,
+        "| `reported` | string |  |  | read-only: It is set under `other`. |
+| `plain` | string |  |  | read-only |
+| `written` | string |  |  |  |"
+    );
 }
 
 #[test]
@@ -950,4 +1066,212 @@ properties:
         page.contains("| `visibility` | enum | `private`, `moderated` (read-only) |"),
         "{page}"
     );
+}
+
+#[test]
+fn money_that_lists_values_says_which_values_spend() {
+    // `money: [active]` guards a change to `active` and no other: the page says so, and not that
+    // every change needs the flag (round 11, fix 5).
+    let listed = CAMPAIGN.replace(
+        "\nproperties:\n",
+        "\nproperties:\n  status: { type: enum, read: main:/status, money: [active], write: main:/status, values: [{ name: active, wire: ACTIVE }, { name: paused, wire: PAUSED }] }\n",
+    );
+    let text = section_text(&listed);
+    assert!(
+        text.contains(
+            "| `status` | enum | `active`, `paused` |  | spends money: a change to `active` needs `--allow-spending`, and a change to any other value does not |\n"
+        ),
+        "{text}"
+    );
+    // Two values are joined with `or`.
+    let two = listed.replace("money: [active]", "money: [active, paused]");
+    assert!(
+        section_text(&two).contains("spends money: a change to `active` or `paused` needs `--allow-spending`, and a change to any other value does not"),
+        "{}",
+        section_text(&two)
+    );
+    // `money: true` keeps its words.
+    let always = listed.replace("money: [active]", "money: true");
+    assert!(
+        section_text(&always).contains("| `status` | enum | `active`, `paused` |  | spends money: a change to it needs `--allow-spending` |\n"),
+        "{}",
+        section_text(&always)
+    );
+}
+
+#[test]
+fn a_value_that_chooses_a_call_that_goes_last_says_so_with_the_definitions_sentence() {
+    // `status: active` chooses `resume`, which goes after every other call of the item; `paused`
+    // chooses `stop`, which does not (round 14, fix 1). The page says so of the value that waits,
+    // and says nothing of the one that does not.
+    let waits = CAMPAIGN.replace(
+        "update: { main: { op: GET apis/key, body: json } }\nproperties:\n",
+        "update:\n  stop: { op: GET apis/key, body: json }\n  main: { op: GET apis/key, body: json }\n  resume: { op: GET apis/key, body: json, after-all: \"resuming first would spend on the old values\" }\nproperties:\n  status: { type: enum, read: main:/status, money: [active], write-when: { paused: 'stop:/status', active: 'resume:/status' }, values: [{ name: active, wire: ACTIVE }, { name: paused, wire: PAUSED }] }\n",
+    );
+    let text = section_text(&waits);
+    assert!(
+        text.contains(
+            "| `status` | enum | `active`, `paused` |  | spends money: a change to `active` needs `--allow-spending`, and a change to any other value does not; a change to `active` is sent after every other change to the item, and only if each was made and is in effect: resuming first would spend on the old values |\n"
+        ),
+        "{text}"
+    );
+    // A kind with no call that goes last says nothing of the sort.
+    let nothing = waits.replace(
+        ", after-all: \"resuming first would spend on the old values\"",
+        "",
+    );
+    assert!(
+        !section_text(&nothing).contains("is sent after every other change"),
+        "{}",
+        section_text(&nothing)
+    );
+}
+
+#[test]
+fn a_value_that_chooses_a_call_sent_when_the_id_could_not_be_saved_says_so() {
+    // `status: paused` chooses `stop`, which goes out even when the save of a new item's ID failed
+    // (round 16, fix 1); `active` chooses `resume`, which does not. The page says so of the value
+    // whose call goes out, and of it alone.
+    let sent = CAMPAIGN.replace(
+        "update: { main: { op: GET apis/key, body: json } }
+properties:
+",
+        "update:
+  stop: { op: GET apis/key, body: json, even-if-unsaved: true }
+  main: { op: GET apis/key, body: json }
+  resume: { op: GET apis/key, body: json, after-all: \"resuming first would spend on the old values\" }
+properties:
+  status: { type: enum, read: main:/status, money: [active], write-when: { paused: 'stop:/status', active: 'resume:/status' }, values: [{ name: active, wire: ACTIVE }, { name: paused, wire: PAUSED }] }
+",
+    );
+    let text = section_text(&sent);
+    assert!(
+        text.contains(
+            "a change to `paused` is still sent when the save of a new item's ID fails, before the run stops"
+        ),
+        "{text}"
+    );
+    assert!(
+        !text.contains("a change to `active` is still sent"),
+        "{text}"
+    );
+    // A property written to such a call says so too.
+    let written = sent.replace(
+        "write: [create:/name, main:/name]",
+        "write: [create:/name, stop:/name]",
+    );
+    assert!(
+        section_text(&written).contains("a change to it is still sent when the save of a new item's ID fails, before the run stops"),
+        "{}",
+        section_text(&written)
+    );
+    // A kind with no such call says nothing of the sort.
+    let nothing = sent.replace(", even-if-unsaved: true", "");
+    assert!(
+        !section_text(&nothing).contains("is still sent when the save"),
+        "{}",
+        section_text(&nothing)
+    );
+}
+
+const NEVER_DELETED: &str = "# A removable item that Roblox never deletes.
+kind: item
+section: items
+label: { from: item:/name }
+list: { op: GET apis/key, items: /items, id: /id }
+update: { main: { op: GET apis/key, body: json } }
+remove: { op: GET apis/key, body: none, caution: \"Roblox's document says this is permanent.\", not-found-is-not-gone: \"A 404 means the caller cannot manage it.\" }
+properties:
+  name: { type: string, read: item:/name, write: main:/name }
+";
+
+#[test]
+fn a_removal_whose_404_is_not_gone_says_so_after_its_caution() {
+    let definition = Definition::from_yaml_str(NEVER_DELETED).unwrap();
+    let page = render(
+        &[definition],
+        &[Comments::from_text(NEVER_DELETED)],
+        &spec(),
+    )
+    .unwrap();
+    assert!(
+        page.contains(
+            "Removing one from the project calls Roblox to remove it (`GET apis/key`), then drops it from state. Roblox's document says this is permanent. A 404 answer is not taken as the item being gone: the removal fails, and the item stays in state. A 404 means the caller cannot manage it.
+"
+        ),
+        "{page}"
+    );
+    // A removal that does not say so keeps the line it had.
+    let plain = Definition::from_yaml_str(REMOVABLE).unwrap();
+    let page = render(&[plain], &[Comments::from_text(REMOVABLE)], &spec()).unwrap();
+    assert!(!page.contains("404"), "{page}");
+}
+
+const TEXTUAL: &str = "# A kind with lists of text.
+kind: textual
+section: textuals
+label: { from: item:/name }
+list: { op: GET apis/key, items: /items, id: /id }
+update: { main: { op: GET apis/key, body: json } }
+properties:
+  name: { type: string, read: item:/name, write: main:/name }
+  ids: { type: json, text-elements: true, read: item:/ids, write: main:/ids }
+  more: { type: json, text-elements: true, add-only: true, read: item:/more, write: main:/more }
+";
+
+#[test]
+fn a_list_of_text_says_that_a_whole_number_is_written_as_its_digits() {
+    let text = section_text(TEXTUAL);
+    assert!(
+        text.contains(
+            "| `ids` | json |  |  | a list of text: a whole number in it is written as its digits; a whole value: lists and maps are compared and written as one piece |
+"
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "| `more` | json |  |  | can only be added to: rollout adds the elements the project lists that Roblox lacks, and never removes one; a list of text: a whole number in it is written as its digits |
+"
+        ),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_property_the_list_filters_says_that_such_an_item_is_not_created() {
+    let source = LABELLED.replace(
+        "list: { op: GET apis/key, items: /items, id: /id }",
+        "list: { op: GET apis/key, items: /items, id: /id, except: { /count: 7 } }",
+    );
+    let text = section_text(&source);
+    // `count` reads the field the list tests; `name` does not.
+    assert!(text.contains(
+        "| `count` | integer |  | `0` | set at creation only; rollout does not create an item with a value the kind's list leaves out |\n"
+    ), "{text}");
+    assert!(
+        text.contains("| `name` | string |  | `\"\"` |  |\n"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_property_the_create_takes_in_a_parameter_is_written_and_in_the_example() {
+    // It has no `write`, and the project sets it: the create puts its value in the call's path.
+    let source = LABELLED
+        .replace(
+            "create: { op: GET apis/key, body: json, id: /id }",
+            "create: { op: GET apis/key, params: { code: $property.count }, body: json, id: /id }",
+        )
+        .replace(
+            "count: { type: integer, read: item:/count, write: create:/count, default: 0 }",
+            "count: { type: integer, read: item:/count }",
+        );
+    let text = section_text(&source);
+    assert!(text.contains("    count: 1\n"), "{text}");
+    assert!(
+        text.contains("| `count` | integer |  |  | set at creation only |\n"),
+        "{text}"
+    );
+    assert!(!text.contains("read-only"), "{text}");
 }

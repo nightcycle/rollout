@@ -14,13 +14,13 @@ The examples use an invented environment named `staging` and invented IDs. Subst
 
 ## What CI needs
 
-**The binary.** There are no release downloads yet. Build from source with `cargo` and Rust 1.90 or later, as in [Getting started](getting-started.md#1-build-rollout). In the rollout source checkout:
+**The binary.** Each release on GitHub has an archive for Windows, macOS and Linux and a `SHA256SUMS` file. A project that uses Rokit names the version in its `rokit.toml` (see [Getting started](getting-started.md#1-install-rollout)), and CI installs that version with `rokit install --no-trust-check`, since nobody is there to answer Rokit's trust prompt. The example below downloads the release a repository variable names and checks it against `SHA256SUMS`, with no setup action. To run a revision that has not been released, build it from source with `cargo` and Rust 1.90 or later, in the rollout source checkout:
 
 ```
 cargo build --locked --release -p rollout
 ```
 
-The binary is `target/release/rollout`, or `rollout.exe` on Windows. The repository has a [release workflow](../../.github/workflows/release.yml) for building archives and publishing a draft release from a version tag, but that workflow has not been run. Pin the source revision your CI builds so a tool update is a separate decision from a project change.
+The binary is `target/release/rollout`, or `rollout.exe` on Windows. Pin the version your CI installs, so that a tool update is a separate decision from a project change.
 
 **An API key.** Store it as a CI secret and pass it through the `ROLLOUT_API_KEY` environment variable. In the project folder, check what the environment needs:
 
@@ -148,7 +148,7 @@ rollout plan --env staging --detailed-exitcode
 |---|---|
 | 0 | The completed plan has no changes and no create waiting to be settled. It may still contain skipped properties. |
 | 1 | The command failed, for example because the project or state could not be loaded. |
-| 2 | The completed plan has changes, or holds back a create that an earlier run started and never recorded, which a person has to settle (see "Locks and interrupted runs" below). Nothing else exits 2. |
+| 2 | The completed plan has changes, holds back a create that an earlier run started and never recorded, which a person has to settle (see "Locks and interrupted runs" below), or has a change that commits money and could not be judged because its live value could not be read. Nothing else exits 2. |
 | 64 | The command was used wrongly: an unknown flag, a missing value, or a bad argument. Nothing ran. A job that mistypes a flag cannot mistake this for a plan with changes. |
 
 Without the detailed flag, a completed plan exits 0 whether it has changes or not. Save standard output as the plan and standard error as its diagnostics, and upload both as CI artifacts for reviewers. The example below also prints both in the job log. If another program needs the report, JSON is available:
@@ -167,7 +167,7 @@ The report is for review, not an input to a later apply. The deploy command make
 rollout apply --env staging --yes
 ```
 
-Apply prints a plan and carries out that plan. Use `--yes`. When changes exist and standard input is not a terminal, as in CI, apply without `--yes` does not wait for an answer and never approves by itself: it prints the plan, then `Not applying: there is no terminal to ask. Run again with --yes to apply this plan without asking.`, makes no write and exits 1. Only at a terminal does it ask, and then anything other than lower-case `yes` prints `Cancelled. Nothing was changed.` and exits 1. With no changes it exits 0 without asking, unless the plan holds back a create that an earlier run started and never recorded: then it prints the plan and `1 create(s) started by an earlier run need settling: see above.`, asks nothing, writes nothing, and exits 1.
+Apply prints a plan and carries out that plan. Use `--yes`. When changes exist and standard input is not a terminal, as in CI, apply without `--yes` does not wait for an answer and never approves by itself: it prints the plan, then `Not applying: there is no terminal to ask. Run again with --yes to apply this plan without asking.`, makes no write and exits 1. Only at a terminal does it ask, and then anything other than lower-case `yes` prints `Cancelled. Nothing was changed.` and exits 1. With no changes it exits 0 without asking, unless state holds a create that an earlier run started and never recorded (the plan holds it back, or names it when its label has left `rollout.yml`): then it prints the plan and `1 create(s) started by an earlier run need settling: see above.`, asks nothing, writes nothing, and exits 1. It does the same when a change that commits money could not be judged because its live value could not be read, with the last line `1 resource(s) with a change that commits money could not be judged: see above. Nothing was sent for them, and the run fails.`
 
 A successful property update ends like this:
 
@@ -177,17 +177,17 @@ experience: updated
 Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.
 ```
 
-Exit 0 means no resource or order write was reported as failed, and no create is waiting to be settled. Skips and `unconfirmed` values still allow exit 0; read them before declaring a deployment complete. Exit 1 covers a failed resource or order write, a create that an earlier run started and never recorded (the run does the rest of its plan first, and its last line is `N create(s) started by an earlier run need settling: see above.`; with `--json` that line is on standard error), setup or state errors, a held lock, declined confirmation, and no terminal to ask when `--yes` is missing. Usage errors exit 64; requesting JSON without `--yes` also exits 64. To keep a machine-readable report, use both flags:
+Exit 0 means no resource or order write was reported as failed, no create is waiting to be settled, and no change that commits money went unjudged. Skips and `unconfirmed` values still allow exit 0; read them before declaring a deployment complete. Exit 1 covers a failed resource or order write, a create that an earlier run started and never recorded, whatever `rollout.yml` now says of its label (the run does the rest of its plan first, and its last line is `N create(s) started by an earlier run need settling: see above.`; with `--json` that line is on standard error), setup or state errors, a held lock, declined confirmation, and no terminal to ask when `--yes` is missing. Usage errors exit 64; requesting JSON without `--yes` also exits 64. To keep a machine-readable report, use both flags:
 
 ```
 rollout apply --env staging --yes --json
 ```
 
-After a plan has been produced, this writes one JSON object with `plan` and `apply` on standard output, with readable output on standard error. `apply` is null when no apply report was produced, including when there were no changes. An earlier setup or planning error can leave standard output empty.
+After a plan has been produced, this writes one JSON object with `plan` and `apply` on standard output, with readable output on standard error. `apply.succeeded` means what the exit code means: it is true only when the run exits 0. It is false for a failed resource or order write, and also for a run whose changes all went through but which found a create that an earlier run started and never recorded (the changes are in the report, the line that counts the creates is on standard error, and `plan.unsettledCreates` lists the ones no resource holds back). A run whose plan has no changes applies nothing, and has no report of changes to give. When it exits 0 (nothing waits to be settled, and no change that commits money went unjudged) `apply` is null. When it exits 1, whatever the reason (a create that an earlier run started and never recorded, a change that commits money that could not be judged, or both), `apply` is a report with nothing in it, `{"succeeded": false, "resources": [], "orders": [], "warnings": [], "stateSaves": 0}`, so that `apply.succeeded` is there and agrees with the exit code; the line that says why is on standard error. `apply` is null in one other case: when the run stopped on an error before it had a report (a lock another run holds, a plan that went stale, a state that could not be saved), the exit code, 1, is the answer, and the error is on standard error. An earlier setup or planning error can leave standard output empty.
 
 Leave `--publish` and `--allow-purchases` out of a default job. The first includes changed place files and publishes them as live versions; without it they are skipped with `file - needs --publish`. The second permits creates marked as potentially costing Robux, currently badges and assets; both definitions request a cost of zero. Without the flag they are skipped with `creating this can cost Robux; pass --allow-purchases`. Add either flag only when that action is intended.
 
-A CI job that may create an ad campaign or change its budget (a raise, or a cut) must pass `--allow-spending` itself, and should do so only from the branch that deploys production. A campaign spends real money (a card, an invoice or ad credit), and the flag is not `--allow-purchases`: without it `rollout apply` skips the create or the change with `this spends money; pass --allow-spending`, and still exits 0, like any skip, so a job that never passes it does not fail on one. A job on any other branch should leave it out. `rollout plan` takes no flag, and ends with a line that counts the resources that would commit money, with a `spends money:` line under each, so a review of the plan shows what a merge would spend. Cancelling a campaign, by taking it out of the project, needs no flag and is permanent.
+A CI job that may create an ad campaign, resume one, or change its budget (a raise, or a cut), its automatic reload, its schedule or its creatives must pass `--allow-spending` itself, and should do so only from the branch that deploys production. A campaign spends real money (a card, an invoice or ad credit), and the flag is not `--allow-purchases`: without it `rollout apply` skips the create or the change with `this spends money; pass --allow-spending`, and still exits 0, like any skip, so a job that never passes it does not fail on one. A job on any other branch should leave it out. `rollout plan` takes no flag, and ends with a line that counts the resources that would commit money, with a `spends money:` line under each, so a review of the plan shows what a merge would spend. Cancelling a campaign, by taking it out of the project, needs no flag and is permanent.
 
 ### Locks and interrupted runs
 
@@ -200,13 +200,15 @@ Some changes may have been made before this error. Run rollout plan to see where
 
 Once the lock has run out, and until a minute after, the message says when it can be taken over: `(owner other-run, expired at 2027-01-15T08:10:00Z; it can be taken over at 2027-01-15T08:11:00Z)`.
 
-The lock lasts ten minutes, and apply renews it as it runs: when less than half of it remains, before each resource and before each wait for an operation. A renewal replaces the lock in one step, so there is never a moment with no lock for another run to take. The lease is counted on the monotonic clock and on the wall clock, and it ends when either says so, so a run whose machine was suspended past the lease does not wake up and write. A run that finds its lock gone or taken by someone else stops before its next write, leaves that lock alone, and reports that another run may be writing. A renewal is held to the lease it renews: rollout does not send it, or retry it, after that lease ends. If a renewal that was sent comes back after the old lease had ended (a slow answer, a rate limit), another run may have read the lock in the gap, seen it expired, and planned. The run then stops, sends nothing more, releases the lock record it had just renewed, and says what is true of the resource it was on: `the lease ended while the lock was being renewed; another run may have planned in the gap. Nothing was sent. Run rollout plan.` when nothing of that resource had been sent; and when something had, what: an upload or other create whose operation was being waited for says `after POST apis/assets/v1/assets was sent; whether it was carried out is not known, operation <id>`, and how to settle it (look on Roblox, then `rollout state bind <address> <id>` if the item is there, or `rollout state unbind <address>` if it is not), and a create whose answer came but whose ID could not be saved says the ID and the command that adopts it. A create that was started stays pending, so the next plan holds it back and `rollout apply` ends in failure until it is settled (below). The report of the run is kept either way. Keep CI concurrency control as well, including for long jobs; the example does not cancel a running deploy when a newer push arrives.
+The lock lasts ten minutes, and apply renews it as it runs: when less than half of it remains, before each resource and before each wait for an operation. A renewal replaces the lock in one step, so there is never a moment with no lock for another run to take. The lease is counted on the monotonic clock and on the wall clock, and it ends when either says so, so a run whose machine was suspended past the lease does not wake up and write. A run that finds its lock gone or taken by someone else stops before its next write, leaves that lock alone, and reports that another run may be writing. A renewal is held to the lease it renews: rollout does not send it, or retry it, after that lease ends. A renewal that Roblox carried out and answered with a failure is sent again, and the retry is refused because the first attempt moved the version: rollout reads the lock entry, and when it holds the record that was sent the renewal was made and the run goes on (the same for the release at the end); when it holds anything else the lock is lost, as before. When the entry cannot be read, or the retries end on the rate limit after an attempt that may have been carried out, nobody can say whether the renewal was made: the run stops before its next write, says `the state lock could not be renewed, and whether the renewal was made is not known, so apply stopped before its next write` (it does not say that another run may be writing), and releases the lock at its end, which does nothing if the record is no longer its own. It used to leave the record it had renewed, which held the next job off until it expired. If a renewal that was sent comes back after the old lease had ended (a slow answer, a rate limit), another run may have read the lock in the gap, seen it expired, and planned. The run then stops, sends nothing more, releases the lock record it had just renewed, and says what is true of the resource it was on: `the lease ended while the lock was being renewed; another run may have planned in the gap. Nothing was sent. Run rollout plan.` when nothing of that resource had been sent; and when something had, what: an upload or other create whose operation was being waited for says `after POST apis/assets/v1/assets was sent; whether it was carried out is not known, operation <id>`, and how to settle it (look on Roblox, then `rollout state bind <address> <id>` if the item is there, or `rollout state unbind <address>` if it is not; for a replacement, whose address is bound to the old item still, `rollout state bind <address> <id> --force` if the new item is there, or `rollout state bind <address> <old id>` to keep the old one and clear the entry), and a create whose answer came but whose ID could not be saved says the ID and the command that adopts it, and, for a campaign the project wants paused, that its pause was not sent and why (`Apply could not send what the definition says cannot wait for the save of adCampaigns.summer (ID 555): status paused (the lease ended while the lock was being renewed, so nothing more was sent).`). A create that was started stays pending, so the next plan holds it back and `rollout apply` ends in failure until it is settled (below). The report of the run is kept either way. Keep CI concurrency control as well, including for long jobs; the example does not cancel a running deploy when a newer push arrives.
 
 The lock cannot recall a request Roblox has already been sent, and Roblox may act on one after rollout gave it up. rollout sends nothing that the lease could not outlast (a write goes out only while more than one request's time limit, 60 seconds, remains), and it does not trust a call that comes back after the lease ended, but a run whose lease has expired can still have a request in flight. So run one rollout job at a time for an environment, with your CI system's own concurrency control (the `concurrency` group in the workflow below). The lock is the backstop, not the scheduler.
 
 **Clocks.** The lock compares times that were read on different machines: the expiry the holder wrote, and the clock of the run that wants the lock. A run takes over a lock, or plans over one, only when its own clock reads at least 60 seconds past the lock's expiry, and `rollout state unlock` without `--force` waits the same minute. So the clocks of your runners, and of any machine where someone runs rollout by hand, must agree to within that minute. A clock that runs more than a minute ahead of the holder's can take the lock while the holder is still sending.
 
 **One concurrency group for every writer.** The group must hold every writer for an environment, not only the deploy job: the deploy job, any other workflow that applies, `rollout import`, the `rollout state` commands that write (`bind`, `unbind`, `mv`, `rollback`, `push` and `pull`), and a person running rollout by hand, who should do so when no job is running or queued. An import or a state command that is not in the group can make a running apply's next save of state fail, and the apply then stops. Each of these takes the lock for its writes and stops if another run holds it, but that is the backstop: the group is what keeps them apart.
+
+**Do not run `rollout import` from a job.** Import writes in three steps (it moves its files into the project, writes `rollout.yml`, and saves state), and a job that is killed or cancelled between two of them leaves files that nothing names, or labels that state may not bind, which the next plan would create again. It is for a person who reads what it says. After an import that was stopped or killed, run `rollout import` again before any apply (see [State](state.md#if-state-is-lost)).
 
 A killed run can leave its lock behind. Once you know the run has stopped:
 
@@ -220,14 +222,14 @@ With no lock this succeeds and says so. It removes a lock that expired at least 
 rollout state unlock --env staging --force
 ```
 
-Apply saves changed state after each resource, and saves a newly created ID before attempting the resource's remaining writes. It does not wait until the whole deploy succeeds. Completed writes stay on Roblox after failure or cancellation; there is no automatic undo. A process killed between a successful create and its state save can still leave an item without a binding, so inspect the next plan before rerunning:
+Apply saves changed state after each resource, and saves a newly created ID before attempting the resource's remaining writes. If that save fails, apply stops with an error that names the item and how to adopt it (`rollout state bind <address> <id>`), and, for a definition that says so, first sends what must not wait for the save: a campaign the project wants paused is made running and paused by an update straight after, and that pause goes out even when the ID could not be saved, so that the campaign is not left running with no run able to pause it (the record of the started create holds its address). The message ends with what was sent, or why not. A save whose outcome is not known (it failed after an attempt that may have been carried out, or it was carried out and Roblox's answer could not be read) stops the run: nothing more is sent or saved, and the message says `Whether the state was saved is not known` and to check `rollout state show` for the serial it names. A save that Roblox carried out and answered with a failure, and whose retry was refused, is found made, and apply says so on standard error: `note: the save of the state was sent more than once: ...`. It does not wait until the whole deploy succeeds. Completed writes stay on Roblox after failure or cancellation; there is no automatic undo. A process killed between a successful create and its state save can still leave an item without a binding, so inspect the next plan before rerunning:
 
 ```
 rollout plan --env staging
 rollout apply --env staging --yes
 ```
 
-The new plan reads current values and the saved bindings. If it offers to create an item that already exists, repair state first, as below. A create that was started and never recorded is not offered again: the plan skips it, says `a previous run started creating <address> and did not record the outcome`, and tells you to look on Roblox and run `rollout state bind <address> <id>` or `rollout state unbind <address>`. Until you do, every `rollout apply` for that environment exits 1 with the last line `N create(s) started by an earlier run need settling: see above.`, so a deploy job does not stay green over it, and `rollout plan --detailed-exitcode` exits 2.
+The new plan reads current values and the saved bindings. If it offers to create an item that already exists, repair state first, as below. A create that was started and never recorded is not offered again: the plan skips it, says `a previous run started creating <address> and did not record the outcome`, and tells you to look on Roblox and run `rollout state bind <address> <id>` or `rollout state unbind <address>`. Until you do, every `rollout apply` for that environment exits 1 with the last line `N create(s) started by an earlier run need settling: see above.`, so a deploy job does not stay green over it, and `rollout plan --detailed-exitcode` exits 2. That holds when the label has since been taken out of `rollout.yml` or renamed: the plan then lists the record under `Creates an earlier run started and never recorded:`, and makes no create and no replacement in that section until it is settled, since a create under the new label may be the same item. If the label was renamed and the item is on Roblox, bind it under the new label first and then forget the old one (`rollout state bind <section>.<new label> <id>`, then `rollout state unbind <address>`): binding the old address to it would have the next apply take it down and create another under the new label. The plan says which command fits which case, in the order to run them.
 
 ## A nightly check
 
@@ -251,7 +253,7 @@ It assumes:
 
 - Your imported project is at the repository root, keeps its state in a data store (`state: datastore`, or no `state` at all) and says `auth: key-only`, and has an environment called `staging`. Keep the imported resource sections and bindings.
 - Files referenced by the project are committed. If they are generated, add your game's build step before plan and apply.
-- The repository variable `ROLLOUT_SOURCE_REF` names a reviewed commit of the rollout source repository. Both jobs build that revision.
+- The repository variable `ROLLOUT_VERSION` names the rollout release both jobs install, such as `0.1.0`.
 - Repository secrets `ROLLOUT_PLAN_API_KEY` and `ROLLOUT_DEPLOY_API_KEY` hold the keys for this test experience. Give the plan key the required reads, including reading state, and the deploy key the apply and state scopes doctor lists.
 - Pull requests from this repository are trusted to use the plan key. The plan job below excludes forks; it uses `pull_request`, not `pull_request_target`.
 
@@ -277,30 +279,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Require a rollout source revision
+      - name: Install rollout
         shell: bash
         env:
-          SOURCE_REF: ${{ vars.ROLLOUT_SOURCE_REF }}
-        run: test -n "$SOURCE_REF"
-
-      - uses: actions/checkout@v4
-        with:
-          repository: nightcycle/rollout
-          ref: ${{ vars.ROLLOUT_SOURCE_REF }}
-          path: rollout-source
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rollout-source
-
-      - name: Build rollout
-        working-directory: rollout-source
-        shell: bash
+          GH_TOKEN: ${{ github.token }}
+          ROLLOUT_VERSION: ${{ vars.ROLLOUT_VERSION }}
         run: |
           set -euo pipefail
-          cargo build --locked --release -p rollout
-          printf '%s\n' "$GITHUB_WORKSPACE/rollout-source/target/release" >> "$GITHUB_PATH"
+          test -n "$ROLLOUT_VERSION"
+          archive="rollout-${ROLLOUT_VERSION}-linux-x86_64.zip"
+          mkdir -p "$RUNNER_TEMP/rollout"
+          cd "$RUNNER_TEMP/rollout"
+          gh release download "v${ROLLOUT_VERSION}" --repo nightcycle/rollout --pattern "$archive" --pattern SHA256SUMS
+          grep "  ${archive}\$" SHA256SUMS | sha256sum --check -
+          unzip -q "$archive"
+          chmod +x rollout
+          printf '%s\n' "$RUNNER_TEMP/rollout" >> "$GITHUB_PATH"
 
       - name: Plan
         shell: bash
@@ -343,30 +337,22 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Require a rollout source revision
+      - name: Install rollout
         shell: bash
         env:
-          SOURCE_REF: ${{ vars.ROLLOUT_SOURCE_REF }}
-        run: test -n "$SOURCE_REF"
-
-      - uses: actions/checkout@v4
-        with:
-          repository: nightcycle/rollout
-          ref: ${{ vars.ROLLOUT_SOURCE_REF }}
-          path: rollout-source
-          persist-credentials: false
-      - uses: dtolnay/rust-toolchain@stable
-      - uses: Swatinem/rust-cache@v2
-        with:
-          workspaces: rollout-source
-
-      - name: Build rollout
-        working-directory: rollout-source
-        shell: bash
+          GH_TOKEN: ${{ github.token }}
+          ROLLOUT_VERSION: ${{ vars.ROLLOUT_VERSION }}
         run: |
           set -euo pipefail
-          cargo build --locked --release -p rollout
-          printf '%s\n' "$GITHUB_WORKSPACE/rollout-source/target/release" >> "$GITHUB_PATH"
+          test -n "$ROLLOUT_VERSION"
+          archive="rollout-${ROLLOUT_VERSION}-linux-x86_64.zip"
+          mkdir -p "$RUNNER_TEMP/rollout"
+          cd "$RUNNER_TEMP/rollout"
+          gh release download "v${ROLLOUT_VERSION}" --repo nightcycle/rollout --pattern "$archive" --pattern SHA256SUMS
+          grep "  ${archive}\$" SHA256SUMS | sha256sum --check -
+          unzip -q "$archive"
+          chmod +x rollout
+          printf '%s\n' "$RUNNER_TEMP/rollout" >> "$GITHUB_PATH"
 
       - name: Save state before applying
         shell: bash
@@ -406,7 +392,7 @@ rollout plan --env staging
 
 **A lock is left behind.** Confirm that its owner has stopped, then follow the unlock commands above. Do not force-unlock a running deployment.
 
-**State does not match Roblox.** If existing items appear as creates, stop before applying. Import again to rebuild discoverable bindings, then review the resulting project and plan:
+**State does not match Roblox.** If existing items appear as creates, stop before applying. Import again, yourself, to rebuild discoverable bindings (while a section has a create that an earlier run started and never recorded, it binds no new item in that section, and says so: settle that record first, as above), then review the resulting project and plan:
 
 ```
 rollout import --env staging

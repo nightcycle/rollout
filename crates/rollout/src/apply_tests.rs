@@ -789,6 +789,47 @@ fn an_apply_that_counts_each_started_create() {
 }
 
 #[test]
+fn with_json_succeeded_is_false_whenever_the_run_exits_1_for_a_create_that_needs_settling() {
+    // Round 13, the eleventh review's minor point. The experience is updated, as asked, and a
+    // started create waits: the run exits 1, and `apply.succeeded` said true beside it. It means
+    // what the exit code means.
+    let p = with_a_started_create("experience:\n  visibility: public\n");
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &transport(),
+        &[(Method::Patch, PATCH)],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(result.out.trim()).unwrap();
+    assert_eq!(value["apply"]["succeeded"], json!(false), "{}", result.out);
+    // The report is what it was: the change was made, and nothing failed.
+    assert_eq!(value["apply"]["resources"][0]["outcome"], "updated");
+    assert!(
+        value["apply"]["resources"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|resource| resource["outcome"] != "failed")
+    );
+    assert!(result.err.ends_with(SETTLING), "{}", result.err);
+}
+
+#[test]
+fn with_json_succeeded_is_still_true_when_the_run_exits_0() {
+    let p = Project::with("experience:\n  visibility: public\n");
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &transport(),
+        &[(Method::Patch, PATCH)],
+    );
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(result.out.trim()).unwrap();
+    assert_eq!(value["apply"]["succeeded"], json!(true));
+}
+
+#[test]
 fn an_apply_that_does_its_changes_and_leaves_a_started_create_exits_1_with_the_line_last() {
     // The experience is updated, as asked. The pass is held back, and the run does not end green.
     let p = with_a_started_create("experience:\n  visibility: public\n");
@@ -826,10 +867,69 @@ fn with_json_the_settling_line_is_on_standard_error_and_standard_output_stays_on
     );
     assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
     let value: Value = serde_json::from_str(&result.out).unwrap();
-    assert!(value["apply"].is_null());
+    // Round 15 (the twelfth review's minor point): the run exits 1 and `apply` was `null`, so a job
+    // that reads `apply.succeeded` found nothing beside the exit code. It says what the exit code
+    // says, with the shape of any report: nothing was applied.
+    assert_eq!(
+        value["apply"],
+        json!({
+            "succeeded": false,
+            "resources": [],
+            "orders": [],
+            "warnings": [],
+            "stateSaves": 0
+        }),
+        "{}",
+        result.out
+    );
     assert!(value["plan"].is_object());
     assert!(!result.out.contains("need settling"), "{}", result.out);
     assert!(result.err.ends_with(SETTLING), "{}", result.err);
+}
+
+#[test]
+fn with_json_and_nothing_to_change_and_no_create_waiting_apply_is_still_null_at_exit_0() {
+    // The other side of it: nothing was applied and nothing waits, the run exits 0, and there is no
+    // report to speak of.
+    let p = Project::with("experience:\n  visibility: private\n");
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &transport(),
+        &[],
+    );
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert!(value["apply"].is_null(), "{}", result.out);
+}
+
+#[test]
+fn with_json_the_succeeded_of_a_run_that_changes_nothing_agrees_with_every_count_of_waiting_creates()
+ {
+    // Two started creates wait: still exit 1, still `succeeded: false`, still no report.
+    let p = Project::with("passes:\n  vip:\n    name: VIP\n  plus:\n    name: Plus\n");
+    let mut state = State::new();
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    state.add_pending("passes.plus", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime().block_on(p.store().write(&state, None)).unwrap();
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &RoutedTransport::new(),
+        &[],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(value["apply"]["succeeded"], json!(false), "{}", result.out);
+    assert_eq!(value["apply"]["resources"], json!([]));
+    assert!(
+        result
+            .err
+            .ends_with("2 create(s) started by an earlier run need settling: see above.\n"),
+        "{}",
+        result.err
+    );
 }
 
 #[test]
@@ -857,6 +957,400 @@ fn an_ordinary_skip_keeps_apply_green_and_prints_no_settling_line() {
     );
     assert!(!result.out.contains("need settling"), "{}", result.out);
     assert!(!result.err.contains("need settling"), "{}", result.err);
+}
+
+// ----------- a started create whose label left the project (round 11, fix 1)
+
+/// What the plan says of a started create whose label is no longer in `rollout.yml`.
+const GONE: &str = "passes.vip: a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it. If Roblox has the item and rollout.yml names it under another label now: rollout state bind passes.<that label> <id>, then rollout state unbind passes.vip, in that order. If Roblox has it and the project should not: rollout state bind passes.vip <id>, and the next apply removes it as it removes anything taken out of rollout.yml. If Roblox does not have it: rollout state unbind passes.vip.";
+/// The heading the entries that no resource of the plan holds are listed under.
+const GONE_HEADING: &str = "Creates an earlier run started and never recorded:";
+/// What the plan says of a create it does not make because of such an entry.
+const NOT_CREATED: &str = "? (create): skipped (not created while passes.vip, a create an earlier run started, is unsettled: it may be this item under another label)";
+const PASS_CREATE: &str = "https://apis.roblox.com/game-passes/v1/universes/100/game-passes";
+
+/// A project with `extra` in it, and a state in which an earlier run started creating `passes.vip`
+/// and never recorded the outcome, and (`bound`) which binds these addresses.
+fn with_a_started_create_and(extra: &str, bound: &[(&str, &str)]) -> Project {
+    let p = Project::with(extra);
+    let mut state = State::new();
+    for (address, id) in bound {
+        state.bind(address, id);
+    }
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime().block_on(p.store().write(&state, None)).unwrap();
+    p
+}
+
+/// `rollout state <args>` for the project: its exit code, and what it said.
+fn state_command(p: &Project, args: &[&str]) -> (i32, String, String) {
+    let mut argv = vec!["rollout", "state"];
+    argv.extend_from_slice(args);
+    argv.extend_from_slice(&["--project", p.0.to_str().unwrap(), "--env", "production"]);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let clock = FakeClock::new();
+    clock.set_wall(NOW);
+    let code = runtime().block_on(run_with_input_and_patches(
+        argv.into_iter().map(str::to_owned),
+        &lookup,
+        RoutedTransport::new(),
+        clock,
+        &mut std::io::empty(),
+        &mut out,
+        &mut err,
+        None,
+        &|| NOW,
+    ));
+    (
+        code,
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    )
+}
+
+/// Creating the pass `vip` succeeds, with the pass read back as the project says.
+fn pass_creating_transport() -> RoutedTransport {
+    let t = RoutedTransport::new();
+    t.route_json(Method::Post, PASS_CREATE, 200, json!({"gamePassId": 12}));
+    t.route_json(
+        Method::Get,
+        "game-passes/12/creator",
+        200,
+        json!({"gamePassId": 12, "name": "VIP", "description": "", "isForSale": false}),
+    );
+    t
+}
+
+#[test]
+fn a_started_create_whose_label_left_the_project_is_counted_and_named_by_apply() {
+    // An earlier run started creating `passes.vip` and never recorded the outcome, and the label
+    // was then taken out of rollout.yml: nothing in the project names the entry any more, and a run
+    // that ended green over it would leave a pass that may exist and that nothing remembers.
+    let p = with_a_started_create_and("", &[]);
+    let result = p.apply(&["--env", "production"], "", &RoutedTransport::new(), &[]);
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    // The plan names the entry, one line under a heading, and the last line counts it.
+    assert!(
+        result.out.contains(&format!("{GONE_HEADING}\n  {GONE}\n")),
+        "{}",
+        result.out
+    );
+    assert!(result.out.ends_with(SETTLING), "{}", result.out);
+    assert_eq!(result.out.matches("need settling").count(), 1);
+    // Nothing was asked, sent or saved: the entry is what it was.
+    assert!(result.requests.is_empty(), "{:?}", result.requests);
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert!(state.is_pending("passes.vip"));
+    assert_eq!(state.serial, 1);
+}
+
+#[test]
+fn with_json_the_plan_lists_the_started_create_whose_label_left_the_project() {
+    let p = with_a_started_create_and("", &[]);
+    let result = p.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &RoutedTransport::new(),
+        &[],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(
+        value["plan"]["unsettledCreates"],
+        json!([{
+            "address": "passes.vip",
+            "reason": GONE.strip_prefix("passes.vip: ").unwrap()
+        }])
+    );
+    // The human text, and the line that counts it, went to standard error.
+    assert!(result.err.contains(GONE), "{}", result.err);
+    assert!(result.err.ends_with(SETTLING), "{}", result.err);
+}
+
+#[test]
+fn a_started_create_whose_label_was_renamed_makes_no_create_in_its_section() {
+    // `vip` became `vipPass`. The plan would create a pass for the new label, and the pass the
+    // first run may have made is the same pass: a second one cannot be deleted.
+    let p = with_a_started_create_and("passes:\n  vipPass:\n    name: VIP\n", &[]);
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &pass_creating_transport(),
+        &[],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    // Both are said: why nothing was created, and the entry that needs settling.
+    assert!(result.out.contains("~ passes.vipPass\n"), "{}", result.out);
+    assert!(
+        result.out.contains(&format!("    {NOT_CREATED}\n")),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains(&format!("{GONE_HEADING}\n  {GONE}\n")),
+        "{}",
+        result.out
+    );
+    assert!(result.out.ends_with(SETTLING), "{}", result.out);
+    // No create was sent, and nothing was bound under the new label.
+    assert!(result.requests.iter().all(|r| r.method == Method::Get));
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert!(state.resource("passes.vipPass").is_none());
+    assert!(state.is_pending("passes.vip"));
+}
+
+#[test]
+fn an_unrelated_create_in_another_section_goes_on_while_a_section_waits() {
+    let p = with_a_started_create_and(
+        "badges:\n  first:\n    name: First\n    icon: badge.png\n",
+        &[],
+    );
+    p.write("badge.png", "fake-png");
+    const BADGE_CREATE: &str = "https://apis.roblox.com/legacy-badges/v1/universes/100/badges";
+    let t = RoutedTransport::new();
+    t.route_json(Method::Post, BADGE_CREATE, 200, json!({"id":123}));
+    t.route_json(
+        Method::Get,
+        "https://badges.roblox.com/v1/badges/123",
+        200,
+        json!({"name":"First", "iconImageId":456}),
+    );
+    let result = p.apply(
+        &["--env", "production", "--yes", "--allow-purchases"],
+        "",
+        &t,
+        &[(Method::Post, BADGE_CREATE)],
+    );
+    // The badge is made. The run still ends in failure, because the pass needs settling.
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    assert!(
+        result.out.contains("badges.first: created (id 123)\n"),
+        "{}",
+        result.out
+    );
+    assert!(result.out.ends_with(&format!(
+        "Apply complete: 1 created, 0 replaced, 0 updated, 0 removed, 0 skipped, 0 failed.\n{SETTLING}"
+    )), "{}", result.out);
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert_eq!(state.resource("badges.first").unwrap().id, "123");
+    assert!(state.is_pending("passes.vip"));
+}
+
+#[test]
+fn an_update_in_a_section_that_waits_goes_on_and_a_create_beside_it_does_not() {
+    // `plus` is bound and its price changes: that is an update, and it is made. `fresh` is a label
+    // state has never seen: that is a create, and it waits for the entry.
+    let p = with_a_started_create_and(
+        "passes:\n  plus:\n    price: 300\n  fresh:\n    name: Fresh\n",
+        &[("passes.plus", "20")],
+    );
+    let pass = |price: u64| {
+        json!({
+            "gamePassId": 20, "name": "Plus", "description": "", "isForSale": true,
+            "priceInformation": {"defaultPriceInRobux": price},
+            "isManagedPricingEnabled": null, "isTrialEnabled": null, "iconAssetId": null
+        })
+    };
+    const PASS_20: &str = "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/20";
+    let t = RoutedTransport::new();
+    t.route_json_times(Method::Get, "game-passes/20/creator", 200, pass(100), 1);
+    t.route_json(Method::Get, "game-passes/20/creator", 200, pass(300));
+    t.route_json(Method::Patch, PASS_20, 200, json!({}));
+    t.route_json(Method::Post, PASS_CREATE, 200, json!({"gamePassId": 12}));
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[(Method::Patch, PASS_20)],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .contains("passes.plus: updated\n    wrote: price\n"),
+        "{}",
+        result.out
+    );
+    // The plan the person confirmed says why `fresh` is not made, and that entry is counted.
+    assert!(
+        result
+            .out
+            .contains(&format!("~ passes.fresh\n    {NOT_CREATED}\n")),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains(&format!("{GONE_HEADING}\n  {GONE}\n")),
+        "{}",
+        result.out
+    );
+    assert!(result.out.ends_with(&format!(
+        "Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 0 failed.\n{SETTLING}"
+    )), "{}", result.out);
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert!(state.resource("passes.fresh").is_none());
+    assert!(state.is_pending("passes.vip"));
+}
+
+#[test]
+fn settling_the_entry_with_state_unbind_lets_the_next_run_create() {
+    let p = with_a_started_create_and("passes:\n  vipPass:\n    name: VIP\n", &[]);
+    let waiting = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &pass_creating_transport(),
+        &[],
+    );
+    assert_eq!(waiting.code, 1, "{}\n{}", waiting.out, waiting.err);
+    // The person looks on Roblox, finds no such pass, and clears the entry.
+    let (code, out, err) = state_command(&p, &["unbind", "passes.vip"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    let settled = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &pass_creating_transport(),
+        &[(Method::Post, PASS_CREATE)],
+    );
+    assert_eq!(settled.code, 0, "{}\n{}", settled.out, settled.err);
+    assert!(
+        settled.out.contains("passes.vipPass: created (id 12)\n"),
+        "{}",
+        settled.out
+    );
+    assert!(!settled.out.contains("need settling"), "{}", settled.out);
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert_eq!(state.resource("passes.vipPass").unwrap().id, "12");
+    assert!(state.pending.is_empty(), "{:?}", state.pending);
+}
+
+// ---- the advice for a label that was renamed (round 13, fix 1: the eleventh review's finding 8)
+
+/// Pass 12 as Roblox has it, which is what the project says of `vipPass`. Creating a pass and
+/// changing pass 12 are routed too, so that a write that should not be sent is sent and seen.
+fn pass_12_transport() -> RoutedTransport {
+    let t = pass_creating_transport();
+    t.route_json(
+        Method::Get,
+        "game-passes/12/creator",
+        200,
+        json!({"gamePassId": 12, "name": "VIP", "description": "", "isForSale": true}),
+    );
+    t.route_json(
+        Method::Patch,
+        "https://apis.roblox.com/game-passes/v1/universes/100/game-passes/12",
+        200,
+        json!({}),
+    );
+    t
+}
+
+/// `rollout plan` for the project: its exit code, and what it printed.
+fn plan_command(p: &Project, flags: &[&str], transport: &RoutedTransport) -> (i32, String, String) {
+    let mut argv = vec![
+        "rollout",
+        "plan",
+        "--project",
+        p.0.to_str().unwrap(),
+        "--env",
+        "production",
+    ];
+    argv.extend_from_slice(flags);
+    let (mut out, mut err) = (Vec::new(), Vec::new());
+    let clock = FakeClock::new();
+    clock.set_wall(NOW);
+    let code = runtime().block_on(run_with_input_and_patches(
+        argv.into_iter().map(str::to_owned),
+        &lookup,
+        transport.clone(),
+        clock,
+        &mut std::io::empty(),
+        &mut out,
+        &mut err,
+        None,
+        &|| NOW,
+    ));
+    (
+        code,
+        String::from_utf8(out).unwrap(),
+        String::from_utf8(err).unwrap(),
+    )
+}
+
+#[test]
+fn following_the_advice_for_a_renamed_label_leaves_one_pass_under_the_new_label() {
+    // `vip` became `vipPass` while the create of `passes.vip` was unsettled, and the pass is on
+    // Roblox as 12. The plan said `rollout state bind passes.vip <id>`, and a person who ran it got
+    // a second pass: the next apply took pass 12 off sale (its label was not in the project) and
+    // created one for `vipPass`.
+    let p = with_a_started_create_and("passes:\n  vipPass:\n    name: VIP\n", &[]);
+    let t = pass_12_transport();
+    let waiting = p.apply(&["--env", "production", "--yes"], "", &t, &[]);
+    assert_eq!(waiting.code, 1, "{}\n{}", waiting.out, waiting.err);
+    // The plan says what to do for each case, in the order that is safe to follow.
+    assert!(
+        waiting.out.contains(&format!("{GONE_HEADING}\n  {GONE}\n")),
+        "{}",
+        waiting.out
+    );
+
+    // Roblox has the pass, and rollout.yml names it `vipPass`: bind it under that label first.
+    let (code, out, err) = state_command(&p, &["bind", "passes.vipPass", "12"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+
+    // An apply between the two commands meets the entry, whose section still waits. It creates no
+    // pass and removes none (no write at all is sent), and still ends in failure until the entry is
+    // cleared.
+    let between = p.apply(&["--env", "production", "--yes"], "", &t, &[]);
+    assert_eq!(between.code, 1, "{}\n{}", between.out, between.err);
+    assert!(between.out.ends_with(SETTLING), "{}", between.out);
+    assert!(!between.out.contains("created"), "{}", between.out);
+    assert!(!between.out.contains("removed"), "{}", between.out);
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    assert_eq!(state.resource("passes.vipPass").unwrap().id, "12");
+    assert!(state.resource("passes.vip").is_none());
+    assert!(state.is_pending("passes.vip"));
+
+    // Then clear the entry, which the first command made harmless to clear.
+    let (code, out, err) = state_command(&p, &["unbind", "passes.vip"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+
+    // One pass, bound under `vipPass`; nothing to create, remove or settle; and a plan with no
+    // change.
+    let clean = p.apply(&["--env", "production", "--yes"], "", &t, &[]);
+    assert_eq!(clean.code, 0, "{}\n{}", clean.out, clean.err);
+    assert!(!clean.out.contains("need settling"), "{}", clean.out);
+    let state = runtime().block_on(p.store().read()).unwrap().unwrap().value;
+    let bound: Vec<(&String, &str)> = state
+        .resources
+        .iter()
+        .map(|(address, bound)| (address, bound.id.as_str()))
+        .collect();
+    assert_eq!(bound, [(&"passes.vipPass".to_owned(), "12")]);
+    assert!(state.pending.is_empty(), "{:?}", state.pending);
+    let (code, out, err) = plan_command(&p, &["--detailed-exitcode"], &t);
+    assert_eq!(code, 0, "{out}\n{err}");
+    assert!(out.contains("Plan: no changes."), "{out}");
+}
+
+#[test]
+fn unbinding_the_old_label_first_would_let_the_next_apply_create_the_new_one() {
+    // Why the advice names the bind first. With the entry cleared and `vipPass` not yet bound, a run
+    // between the two commands finds a label to create and nothing that holds it back.
+    let p = with_a_started_create_and("passes:\n  vipPass:\n    name: VIP\n", &[]);
+    let (code, out, err) = state_command(&p, &["unbind", "passes.vip"]);
+    assert_eq!(code, 0, "{out}\n{err}");
+    let between = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &pass_12_transport(),
+        &[(Method::Post, PASS_CREATE)],
+    );
+    assert!(
+        between.out.contains("passes.vipPass: created (id 12)\n"),
+        "{}",
+        between.out
+    );
 }
 
 #[test]
@@ -1702,5 +2196,637 @@ fn the_json_of_an_apply_marks_the_plan_that_spends_and_reports_the_skip() {
         result.err.contains("1 resource would commit money; rollout apply skips it unless --allow-spending is given."),
         "{}",
         result.err
+    );
+}
+
+// ---------------------------------------- resuming a campaign is spending (round 11, fix 5)
+
+const SPENDING_FLAG: &str = "this spends money; pass --allow-spending";
+const CAMPAIGN_555: &str = "https://apis.roblox.com/ads-management/v1/campaigns/555";
+
+/// A campaign bound to 555 that Roblox has with the `live` status, and whose project says the same
+/// as Roblox in everything but `status`, which the project sets to `wanted`. After a PATCH the
+/// campaign reads as `wanted`.
+fn a_campaign_whose_status_changes(live: &str, wanted: &str) -> (Project, RoutedTransport) {
+    let p = Project::with(&format!("{SUMMER}    status: {wanted}\n"));
+    p.bind(&[("adCampaigns.summer", "555")]);
+    let body = |status: &str| {
+        json!({
+            "id": "555",
+            "name": "Summer Sale",
+            "objective": "PLAYS",
+            "paymentType": "CREDIT_CARD",
+            "billingAccountId": "7",
+            "budget": {"type": "DAILY", "amountMicros": "5000000"},
+            "schedule": {"startTime": "2027-01-01T00:00:00Z", "durationInDays": 7},
+            "status": status,
+            "autoReloadAdCreditEnabled": false,
+            "creativeAssetIds": ["111"],
+            "targeting": {"audienceType": "ALL_PLAYERS"},
+            "video": {"source": "IMAGE_ONLY"},
+            "deliveryStatus": "SERVING"
+        })
+    };
+    let t = RoutedTransport::new();
+    t.route_json_times(
+        Method::Get,
+        CAMPAIGN_555,
+        200,
+        body(&live.to_uppercase()),
+        1,
+    );
+    t.route_json(Method::Get, CAMPAIGN_555, 200, body(&wanted.to_uppercase()));
+    t.route_json(Method::Patch, CAMPAIGN_555, 200, json!({}));
+    (p, t)
+}
+
+#[test]
+fn resuming_a_paused_campaign_is_skipped_without_allow_spending_and_sends_nothing() {
+    // Setting `status` to `active` runs the campaign and raises its spend, so it is guarded as the
+    // budget is, and a project that resumes a campaign does not do it by accident.
+    let (p, t) = a_campaign_whose_status_changes("paused", "active");
+    let result = p.apply(&["--env", "production", "--yes"], "", &t, &[]);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        result.out.contains(&format!(
+            "adCampaigns.summer: skipped\n    skipped: status - {SPENDING_FLAG}\n"
+        )),
+        "{}",
+        result.out
+    );
+    assert!(result.requests.iter().all(|r| r.method == Method::Get));
+}
+
+#[test]
+fn allow_spending_lets_the_resume_through_as_one_patch() {
+    let (p, t) = a_campaign_whose_status_changes("paused", "active");
+    let result = p.apply(
+        &["--env", "production", "--yes", "--allow-spending"],
+        "",
+        &t,
+        &[(Method::Patch, CAMPAIGN_555)],
+    );
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .contains("adCampaigns.summer: updated\n    wrote: status\n"),
+        "{}",
+        result.out
+    );
+    let patch = result
+        .requests
+        .iter()
+        .find(|r| r.method == Method::Patch)
+        .unwrap();
+    let Some(Body::Json(body)) = &patch.body else {
+        panic!("expected a JSON body, found {:?}", patch.body);
+    };
+    assert_eq!(body, &json!({"status": "ACTIVE"}));
+}
+
+#[test]
+fn pausing_an_active_campaign_needs_no_flag_and_is_one_patch() {
+    // Pausing saves money, so it is not held behind the flag.
+    let (p, t) = a_campaign_whose_status_changes("active", "paused");
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[(Method::Patch, CAMPAIGN_555)],
+    );
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .contains("adCampaigns.summer: updated\n    wrote: status\n"),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("--allow-spending"), "{}", result.out);
+    let patch = result
+        .requests
+        .iter()
+        .find(|r| r.method == Method::Patch)
+        .unwrap();
+    let Some(Body::Json(body)) = &patch.body else {
+        panic!("expected a JSON body, found {:?}", patch.body);
+    };
+    assert_eq!(body, &json!({"status": "PAUSED"}));
+}
+
+#[test]
+fn the_plan_says_a_resume_spends_money_and_a_pause_does_not() {
+    let (resume, t) = a_campaign_whose_status_changes("paused", "active");
+    let resumed = resume.apply(&["--env", "production", "--yes", "--json"], "", &t, &[]);
+    assert_eq!(resumed.code, 0, "{}\n{}", resumed.out, resumed.err);
+    // The text, which --json puts on standard error: the line under the change, and the count.
+    assert!(
+        resumed.err.contains("    status: paused \u{2192} active\n"),
+        "{}",
+        resumed.err
+    );
+    assert!(
+        resumed.err.contains("    spends money: status active\n"),
+        "{}",
+        resumed.err
+    );
+    assert!(
+        resumed.err.contains("1 resource would commit money; rollout apply skips it unless --allow-spending is given."),
+        "{}",
+        resumed.err
+    );
+    let value: Value = serde_json::from_str(&resumed.out).unwrap();
+    let campaign = value["plan"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(campaign["spendsMoney"], json!(true));
+
+    let (pause, t) = a_campaign_whose_status_changes("active", "paused");
+    let paused = pause.apply(
+        &["--env", "production", "--yes", "--json"],
+        "",
+        &t,
+        &[(Method::Patch, CAMPAIGN_555)],
+    );
+    assert_eq!(paused.code, 0, "{}\n{}", paused.out, paused.err);
+    assert!(
+        paused.err.contains("    status: active \u{2192} paused\n"),
+        "{}",
+        paused.err
+    );
+    assert!(!paused.err.contains("spends money"), "{}", paused.err);
+    assert!(!paused.err.contains("would commit money"), "{}", paused.err);
+    let value: Value = serde_json::from_str(&paused.out).unwrap();
+    let campaign = value["plan"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert!(campaign.get("spendsMoney").is_none(), "{campaign}");
+}
+
+// ------------------------------------- the schedule and the creatives are money (round 12, fix 1)
+
+/// A campaign bound to 555 whose project starts it a month sooner than Roblox has it and gives it
+/// no end (the eleventh reading's s1). After a PATCH it reads as the project says.
+fn a_campaign_whose_schedule_changes() -> (Project, RoutedTransport) {
+    let wanted = SUMMER
+        .replace("2027-01-01T00:00:00Z", "2026-12-03T00:00:00Z")
+        .replace("durationInDays: 7", "durationInDays: 0");
+    let p = Project::with(&wanted);
+    p.bind(&[("adCampaigns.summer", "555")]);
+    let body = |start: &str, days: u32| {
+        json!({
+            "id": "555",
+            "name": "Summer Sale",
+            "objective": "PLAYS",
+            "paymentType": "CREDIT_CARD",
+            "billingAccountId": "7",
+            "budget": {"type": "DAILY", "amountMicros": "5000000"},
+            "schedule": {"startTime": start, "durationInDays": days},
+            "status": "ACTIVE",
+            "autoReloadAdCreditEnabled": false,
+            "creativeAssetIds": ["111"],
+            "targeting": {"audienceType": "ALL_PLAYERS"},
+            "video": {"source": "IMAGE_ONLY"},
+            "deliveryStatus": "NOT_SERVING"
+        })
+    };
+    let t = RoutedTransport::new();
+    t.route_json_times(
+        Method::Get,
+        CAMPAIGN_555,
+        200,
+        body("2027-01-01T00:00:00Z", 7),
+        1,
+    );
+    t.route_json(
+        Method::Get,
+        CAMPAIGN_555,
+        200,
+        body("2026-12-03T00:00:00Z", 0),
+    );
+    t.route_json(Method::Patch, CAMPAIGN_555, 200, json!({}));
+    (p, t)
+}
+
+#[test]
+fn a_schedule_that_makes_a_campaign_spend_sooner_is_skipped_without_the_flag_and_the_plan_says_so()
+{
+    let (p, t) = a_campaign_whose_schedule_changes();
+    let result = p.apply(&["--env", "production", "--yes", "--json"], "", &t, &[]);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    // The plan names each change as spending, and counts the campaign once.
+    assert!(
+        result
+            .err
+            .contains("    spends money: schedule.startTime \"2026-12-03T00:00:00Z\"\n"),
+        "{}",
+        result.err
+    );
+    assert!(
+        result
+            .err
+            .contains("    spends money: schedule.durationInDays 0\n"),
+        "{}",
+        result.err
+    );
+    assert!(
+        result.err.contains(
+            "1 resource would commit money; rollout apply skips it unless --allow-spending is given."
+        ),
+        "{}",
+        result.err
+    );
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let plan = value["plan"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(plan["spendsMoney"], json!(true));
+    // Applied without the flag it is skipped, each with the reason, and nothing is sent: `apply`
+    // checked that no request but a GET was made.
+    let applied = value["apply"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    assert_eq!(applied["outcome"], "skipped");
+    assert_eq!(
+        applied["skipped"],
+        json!([
+            {"name": "schedule.startTime", "reason": SPENDING_FLAG},
+            {"name": "schedule.durationInDays", "reason": SPENDING_FLAG}
+        ])
+    );
+    assert!(result.requests.iter().all(|r| r.method == Method::Get));
+}
+
+#[test]
+fn the_same_schedule_is_one_patch_with_the_flag() {
+    let (p, t) = a_campaign_whose_schedule_changes();
+    let result = p.apply(
+        &["--env", "production", "--yes", "--allow-spending"],
+        "",
+        &t,
+        &[(Method::Patch, CAMPAIGN_555)],
+    );
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        result.out.contains(
+            "adCampaigns.summer: updated\n    wrote: schedule.startTime, schedule.durationInDays\n"
+        ),
+        "{}",
+        result.out
+    );
+    let patch = result
+        .requests
+        .iter()
+        .find(|r| r.method == Method::Patch)
+        .unwrap();
+    assert_eq!(
+        patch.body,
+        Some(Body::Json(json!({
+            "schedule": {"startTime": "2026-12-03T00:00:00Z", "durationInDays": 0}
+        })))
+    );
+}
+
+// --------------------------------- a cancel answered 404 is not a cancel (round 12, fix 2)
+
+#[test]
+fn a_cancel_answered_404_exits_1_says_what_the_404_means_and_keeps_the_campaign() {
+    // The campaign is taken out of the project, and Roblox answers the cancel with a 404.
+    let p = Project::with("");
+    p.bind(&[("adCampaigns.summer", "555")]);
+    let t = RoutedTransport::new();
+    t.route_json(
+        Method::Patch,
+        CAMPAIGN_555,
+        404,
+        json!({"code": "NOT_FOUND", "message": "Campaign not found"}),
+    );
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[(Method::Patch, CAMPAIGN_555)],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    // The one write was the cancel, and nothing but the status was in it.
+    let cancel = result
+        .requests
+        .iter()
+        .find(|r| r.method == Method::Patch)
+        .unwrap();
+    assert_eq!(
+        cancel.body,
+        Some(Body::Json(json!({"status": "CANCELLED"})))
+    );
+    assert!(
+        result
+            .out
+            .contains("adCampaigns.summer: failed\n    error: "),
+        "{}",
+        result.out
+    );
+    for said in [
+        "HTTP 404",
+        "Campaign not found",
+        "can't manage it",
+        "was not cancelled",
+        "rollout state unbind adCampaigns.summer",
+    ] {
+        assert!(result.out.contains(said), "{said}: {}", result.out);
+    }
+    assert!(
+        result.out.contains(
+            "Apply complete: 0 created, 0 replaced, 0 updated, 0 removed, 0 skipped, 1 failed.\n"
+        ),
+        "{}",
+        result.out
+    );
+    // It is still bound, so the next run asks again.
+    let stored = runtime().block_on(p.store().read()).unwrap().unwrap();
+    assert_eq!(
+        stored.value.resource("adCampaigns.summer").unwrap().id,
+        "555"
+    );
+}
+
+// ------------------------- a change that cannot be judged fails the run (round 14, fix 3)
+
+/// A campaign bound to 555 whose project says it is paused (and says the rest as Roblox has it),
+/// and whose read Roblox answers with `status` and `answer`. Every PATCH would be accepted, so a
+/// request that should not be made is seen by the test as a write it did not expect.
+fn a_campaign_whose_read_answers(status: u16, answer: Value) -> (Project, RoutedTransport) {
+    let p = Project::with(&format!("{SUMMER}    status: paused\n"));
+    p.bind(&[("adCampaigns.summer", "555")]);
+    let t = RoutedTransport::new();
+    t.route_json(Method::Get, CAMPAIGN_555, status, answer);
+    t.route_json(Method::Patch, CAMPAIGN_555, 200, json!({}));
+    (p, t)
+}
+
+/// What Roblox reads for campaign 555, with every field the kind reads, as the project says it
+/// but for the status, which is `ACTIVE`.
+fn the_running_campaign() -> Value {
+    json!({
+        "id": "555",
+        "name": "Summer Sale",
+        "objective": "PLAYS",
+        "paymentType": "CREDIT_CARD",
+        "billingAccountId": "7",
+        "budget": {"type": "DAILY", "amountMicros": "5000000"},
+        "schedule": {"startTime": "2027-01-01T00:00:00Z", "durationInDays": 7},
+        "status": "ACTIVE",
+        "autoReloadAdCreditEnabled": false,
+        "creativeAssetIds": ["111"],
+        "targeting": {"audienceType": "ALL_PLAYERS"},
+        "video": {"source": "IMAGE_ONLY"},
+        "deliveryStatus": "SERVING"
+    })
+}
+
+#[test]
+fn a_pause_that_cannot_be_read_fails_the_run_says_why_and_sends_nothing() {
+    // The twelfth reading's r1: the campaign the project says is paused cannot be judged, so
+    // nothing is sent, and the run used to pass (exit 0) while the campaign kept spending.
+    let mut without_status = the_running_campaign();
+    without_status.as_object_mut().unwrap().remove("status");
+    for (label, status, answer) in [
+        ("status missing", 200, without_status),
+        ("read fails", 500, json!({"message": "internal"})),
+    ] {
+        let (p, t) = a_campaign_whose_read_answers(status, answer);
+        // `apply` checks that no request but a GET was made.
+        let result = p.apply(&["--env", "production", "--yes"], "", &t, &[]);
+        assert_eq!(result.code, 1, "{label}: {}\n{}", result.out, result.err);
+        // The plan the person sees says it, beside the skip, and so does the end of the run.
+        assert!(
+            result.out.contains("    ? status: skipped ("),
+            "{label}: {}",
+            result.out
+        );
+        // When only the status is missing it is the one named; when nothing can be read, every
+        // property that commits money is, in one line.
+        let said = if status == 200 {
+            "    ! status commits money and could not be judged: nothing is sent for it, and rollout apply fails this resource\n"
+        } else {
+            "    ! budget.amountMicros, schedule.startTime, schedule.durationInDays, creativeAssetIds and status commit money and could not be judged: nothing is sent for them, and rollout apply fails this resource\n"
+        };
+        assert!(result.out.contains(said), "{label}: {}", result.out);
+        assert!(
+            result.out.contains(
+                "1 resource(s) with a change that commits money could not be judged: see above. Nothing was sent for them, and the run fails.\n"
+            ),
+            "{label}: {}",
+            result.out
+        );
+        assert!(result.requests.iter().all(|r| r.method == Method::Get));
+    }
+}
+
+#[test]
+fn a_pause_that_cannot_be_read_fails_the_json_run_too_and_the_plan_says_which() {
+    let (p, t) = a_campaign_whose_read_answers(500, json!({"message": "internal"}));
+    let result = p.apply(&["--env", "production", "--yes", "--json"], "", &t, &[]);
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let campaign = value["plan"]["resources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|r| r["address"] == "adCampaigns.summer")
+        .unwrap();
+    let unjudged: Vec<&str> = campaign["unjudged"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|u| u["name"].as_str().unwrap())
+        .collect();
+    assert!(unjudged.contains(&"status"), "{campaign}");
+    assert!(result.err.contains("could not be judged"), "{}", result.err);
+}
+
+#[test]
+fn with_json_a_run_that_exits_1_with_nothing_to_change_gives_the_empty_report_whatever_the_reason()
+{
+    // Round 16, the thirteenth review's finding 6 (its `s1`). Round 15 gave the empty report, with
+    // `succeeded` false, to a run with nothing to change that exits 1 for a create that waits, and
+    // round 14 made a run exit 1 for a campaign that could not be judged: merged, that run exited 1
+    // with `"apply": null`, and a job that reads `apply.succeeded` found nothing beside the exit code.
+    let (p, t) = a_campaign_whose_read_answers(500, json!({"message": "internal"}));
+    let result = p.apply(&["--env", "production", "--yes", "--json"], "", &t, &[]);
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(
+        value["apply"],
+        json!({
+            "succeeded": false,
+            "resources": [],
+            "orders": [],
+            "warnings": [],
+            "stateSaves": 0
+        }),
+        "{}",
+        result.out
+    );
+    assert!(value["plan"].is_object());
+    // Standard output is the one object: the line that says what failed is on standard error.
+    assert!(
+        !result.out.contains("could not be judged: see above"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.err.ends_with(
+            "1 resource(s) with a change that commits money could not be judged: see above. Nothing was sent for them, and the run fails.\n"
+        ),
+        "{}",
+        result.err
+    );
+}
+
+#[test]
+fn with_json_both_reasons_at_once_give_the_one_empty_report_and_both_lines() {
+    // A started create waits and a campaign cannot be judged: two reasons for one exit 1.
+    let p = Project::with(&format!(
+        "{SUMMER}    status: paused\npasses:\n  vip:\n    name: VIP\n"
+    ));
+    let mut state = State::new();
+    state.bind("adCampaigns.summer", "555");
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    state.stamp("an earlier run", "2026-12-01T10:00:00Z");
+    runtime().block_on(p.store().write(&state, None)).unwrap();
+    let t = RoutedTransport::new();
+    t.route_json(
+        Method::Get,
+        CAMPAIGN_555,
+        500,
+        json!({"message": "internal"}),
+    );
+    let result = p.apply(&["--env", "production", "--yes", "--json"], "", &t, &[]);
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert_eq!(value["apply"]["succeeded"], json!(false), "{}", result.out);
+    assert_eq!(value["apply"]["resources"], json!([]));
+    assert!(result.err.contains("need settling"), "{}", result.err);
+    assert!(result.err.contains("could not be judged"), "{}", result.err);
+}
+
+#[test]
+fn with_json_the_apply_of_a_run_that_changes_nothing_and_fails_nothing_is_still_null() {
+    // The other side: exit 0, nothing applied, nothing unjudged, nothing waiting.
+    let p = Project::with(&format!("{SUMMER}    status: active\n"));
+    p.bind(&[("adCampaigns.summer", "555")]);
+    let t = RoutedTransport::new();
+    t.route_json(Method::Get, CAMPAIGN_555, 200, the_running_campaign());
+    let result = p.apply(&["--env", "production", "--yes", "--json"], "", &t, &[]);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    assert!(value["apply"].is_null(), "{}", result.out);
+}
+
+#[test]
+fn a_property_that_commits_no_money_and_cannot_be_read_is_skipped_and_the_run_passes() {
+    // Every other kind of skip keeps its exit code: the name is unreadable, the project does not
+    // pause anything, and the run exits 0 as it always did.
+    let mut without_name = the_running_campaign();
+    without_name.as_object_mut().unwrap().remove("name");
+    let p = Project::with(SUMMER);
+    p.bind(&[("adCampaigns.summer", "555")]);
+    let t = RoutedTransport::new();
+    t.route_json(Method::Get, CAMPAIGN_555, 200, without_name);
+    let result = p.apply(&["--env", "production", "--yes"], "", &t, &[]);
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        result.out.contains("    ? name: skipped ("),
+        "{}",
+        result.out
+    );
+    assert!(
+        !result.out.contains("could not be judged"),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn a_pause_that_can_be_read_is_sent_and_the_run_passes_as_before() {
+    let (p, t) = a_campaign_whose_status_changes("active", "paused");
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[(Method::Patch, CAMPAIGN_555)],
+    );
+    assert_eq!(result.code, 0, "{}\n{}", result.out, result.err);
+    assert!(
+        !result.out.contains("could not be judged"),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn a_campaign_that_cannot_be_judged_fails_the_run_though_another_resource_is_applied() {
+    // The experience has a change to apply, so the plan has changes and the run goes on: the
+    // visibility is written, and the campaign, whose read fails, is reported as failed with the
+    // reason, so that the run exits 1 all the same.
+    let p = Project::with(&format!(
+        "experience:\n  visibility: public\n{SUMMER}    status: paused\n"
+    ));
+    p.bind(&[("adCampaigns.summer", "555")]);
+    let t = transport();
+    t.route_json(
+        Method::Get,
+        CAMPAIGN_555,
+        500,
+        json!({"message": "internal"}),
+    );
+    t.route_json(Method::Patch, CAMPAIGN_555, 200, json!({}));
+    let result = p.apply(
+        &["--env", "production", "--yes"],
+        "",
+        &t,
+        &[(Method::Patch, PATCH)],
+    );
+    assert_eq!(result.code, 1, "{}\n{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .contains("experience: updated\n    wrote: visibility\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result
+            .out
+            .contains("adCampaigns.summer: failed\n    skipped: "),
+        "{}",
+        result.out
+    );
+    assert!(
+        result
+            .out
+            .contains("    error: a change that commits money could not be judged, and nothing was sent for it: budget.amountMicros, schedule.startTime, schedule.durationInDays, creativeAssetIds and status (HTTP 500: internal). rollout writes only what it can read, and does not let a change that commits money pass unjudged\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains(
+            "Apply complete: 0 created, 0 replaced, 1 updated, 0 removed, 0 skipped, 1 failed.\n"
+        ),
+        "{}",
+        result.out
     );
 }

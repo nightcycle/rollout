@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use clap::{Args, Subcommand};
 use rollout_engine::project::StateBackend;
-use rollout_engine::select_environment;
+use rollout_engine::{Environment, Project, select_environment};
 use rollout_http::{Clock, Transport};
 use rollout_state::{
     BindError, MoveError, RollbackError, RollbackOptions, State, StateStore, StoreError,
@@ -138,6 +138,11 @@ struct BindArgs {
     /// The ID of the item on Roblox that the label stands for.
     #[arg(value_name = "ID")]
     id: String,
+    /// Replace the binding of a label that is bound to another ID (the item with that ID stays on
+    /// Roblox, and rollout no longer manages it), or bind an ID that another label of the same
+    /// section is bound to (both labels then stand for one item).
+    #[arg(long)]
+    force: bool,
     #[command(flatten)]
     target: TargetArgs,
 }
@@ -233,6 +238,9 @@ async fn run_command<T: Transport, C: Clock>(
             _ => return Err("expected a state copy command".to_owned()),
         };
         let copied = copy_state(source, destination, force, now).await?;
+        for note in remote.take_notes() {
+            let _ = writeln!(err, "note: {note}");
+        }
         let _ = writeln!(
             out,
             "Copied state for {} (serial {}, {} resources) from {source_name} to {destination_name}.",
@@ -252,7 +260,13 @@ async fn run_command<T: Transport, C: Clock>(
         StateCommand::Mv(_) | StateCommand::Bind(_) => named_sections(&target.project),
         _ => Vec::new(),
     };
-    match args.command {
+    // Whether the label a bind is for is in `rollout.yml` still: a refusal that says to clear the
+    // record of a create that was started has to say, when it is, to take the label out first.
+    let in_project = match &args.command {
+        StateCommand::Bind(bind) => address_in_project(&project, environment, &bind.address),
+        _ => false,
+    };
+    let result = match args.command {
         StateCommand::Show(args) => run_show(args, env, &store, out).await.map(|()| 0),
         StateCommand::History(args) => run_history(args, env, &store, out).await.map(|()| 0),
         StateCommand::Unlock(args) => run_unlock(args, env, &store, now, out).await.map(|()| 0),
@@ -263,10 +277,17 @@ async fn run_command<T: Transport, C: Clock>(
             Ok(run_restore(copy, env, &store, &project_dir, now, out, err).await)
         }
         StateCommand::Mv(args) => Ok(run_mv(args, env, &store, now, &named, out, err).await),
-        StateCommand::Bind(args) => Ok(run_bind(args, env, &store, now, &named, out, err).await),
+        StateCommand::Bind(args) => {
+            Ok(run_bind(args, env, &store, now, &named, in_project, out, err).await)
+        }
         StateCommand::Unbind(args) => Ok(run_unbind(args, env, &store, now, out, err).await),
         StateCommand::Pull(_) => Err("expected a state command".to_owned()),
+    };
+    // What the store found out about its own save: one that looked as if it had failed was made.
+    for note in store.take_notes() {
+        let _ = writeln!(err, "note: {note}");
     }
+    result
 }
 
 /// Copy one snapshot under the destination's lock; its version and serial belong
@@ -427,11 +448,13 @@ fn print_state(env: &str, state: &State, out: &mut dyn Write) {
         }
         let _ = writeln!(
             out,
-            "If one exists on Roblox, adopt it with rollout state bind <address> <id>; if it does not, clear it with rollout state unbind <address>."
+            "If one is not bound above and exists on Roblox, adopt it with rollout state bind <address> <id>; if it does not exist, clear it with rollout state unbind <address>."
         );
+        // A bound address is refused by `bind` without `--force`: it is bound to the item the new
+        // one would replace.
         let _ = writeln!(
             out,
-            "An address that is also bound above is a replacement that was started: unbind forgets its binding too. An entry that came back with rollout state rollback may be one that was settled since; clear it the same way."
+            "An address that is also bound above is a replacement that was started: the new item may exist, and the address is bound to the item it would replace. Adopt the new item with rollout state bind <address> <id> --force (the item it is bound to then stays on Roblox, unmanaged), or, if there is none, clear the entry and keep the binding with rollout state bind <address> <the ID it is bound to>; rollout state unbind would forget that binding too. An entry that came back with rollout state rollback may be one that was settled since; clear it the same way."
         );
     }
 }
@@ -1100,12 +1123,27 @@ fn report_bind_error(error: BindError, env: &str, now: u64, err: &mut dyn Write)
     1
 }
 
+/// Whether the project names `address` (`section.label`) for `environment`: its overrides count, as
+/// they do for every command that reads the project.
+fn address_in_project(project: &Project, environment: &Environment, address: &str) -> bool {
+    let Some((section, label)) = address.split_once('.') else {
+        return false;
+    };
+    project
+        .resolved_sections(environment)
+        .get(section)
+        .and_then(Value::as_object)
+        .is_some_and(|labels| labels.contains_key(label))
+}
+
+#[allow(clippy::too_many_arguments)]
 async fn run_bind(
     args: BindArgs,
     env: &str,
     store: &impl StateStore,
     now: u64,
     named: &[String],
+    in_project: bool,
     out: &mut dyn Write,
     err: &mut dyn Write,
 ) -> i32 {
@@ -1123,13 +1161,34 @@ async fn run_bind(
     let written_at = rfc3339_utc(now);
     let lock_owner = rollout_state::new_lock_owner(now);
     let options = write_options(now, &written_by, &written_at, &lock_owner);
-    match rollout_state::bind_binding(store, &args.address, &args.id, &options).await {
+    // Binding over a binding is replacing it, and the old item stays on Roblox with nothing to
+    // remember it by: only `--force` does it.
+    let result = if args.force {
+        rollout_state::rebind_binding(store, &args.address, &args.id, &options).await
+    } else {
+        rollout_state::bind_binding(store, &args.address, &args.id, &options).await
+    };
+    match result {
         Ok(bound) => {
             let _ = writeln!(
                 out,
                 "Bound {} to {} in state for {env}. Add it to rollout.yml, then run rollout plan to see how it differs.",
                 args.address, bound.id
             );
+            if let Some(old) = &bound.previous_id {
+                let _ = writeln!(
+                    out,
+                    "Replaced the binding to {old}: that item is still on Roblox, and rollout no longer manages it."
+                );
+            }
+            // Only with `--force`: without it the bind was refused.
+            if let Some(other) = &bound.shared_with {
+                let _ = writeln!(
+                    out,
+                    "{other} is bound to {} too: both addresses now stand for one item, so taking either out of rollout.yml removes the item the other still wants.",
+                    bound.id
+                );
+            }
             if bound.cleared_pending {
                 let _ = writeln!(
                     out,
@@ -1139,7 +1198,7 @@ async fn run_bind(
             }
             0
         }
-        Err(error) => report_bind_error(error, env, now, err),
+        Err(error) => report_bind_error(error.with_address_in_project(in_project), env, now, err),
     }
 }
 
@@ -1159,7 +1218,7 @@ async fn run_unbind(
         Ok(forgot) if forgot.id.is_empty() && forgot.cleared_pending => {
             let _ = writeln!(
                 out,
-                "Cleared the create of {} that a run started and did not record, in state for {env}. Nothing on Roblox was changed. The next plan offers to create it again.",
+                "Cleared the create of {} that a run started and did not record, in state for {env}. Nothing on Roblox was changed. The next plan offers to create it again if rollout.yml still names it.",
                 args.address
             );
             0

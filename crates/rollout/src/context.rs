@@ -150,17 +150,29 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
     })
 }
 
+/// The bytes of `rollout.yml` in `dir`, exactly as they are. `None` when there is no such file.
+pub(crate) fn read_project_bytes(dir: &Path) -> Result<Option<Vec<u8>>, String> {
+    let path = dir.join("rollout.yml");
+    match std::fs::read(&path) {
+        Ok(bytes) => Ok(Some(bytes)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(format!("cannot read {}: {error}", path.display())),
+    }
+}
+
+/// The project that the bytes of `rollout.yml` in `dir` say, which the caller has read.
+pub(crate) fn parse_project(dir: &Path, bytes: &[u8]) -> Result<Project, String> {
+    let path = dir.join("rollout.yml");
+    let text = std::str::from_utf8(bytes)
+        .map_err(|error| format!("cannot read {}: {error}", path.display()))?;
+    Project::from_yaml_str(text).map_err(|error| format!("{}: {error}", path.display()))
+}
+
 /// Reads `rollout.yml` in `dir`. `None` when there is no such file.
 pub(crate) fn read_project(dir: &Path) -> Result<Option<Project>, String> {
-    let path = dir.join("rollout.yml");
-    let text = match std::fs::read_to_string(&path) {
-        Ok(text) => text,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-        Err(error) => return Err(format!("cannot read {}: {error}", path.display())),
-    };
-    Project::from_yaml_str(&text)
-        .map(Some)
-        .map_err(|error| format!("{}: {error}", path.display()))
+    read_project_bytes(dir)?
+        .map(|bytes| parse_project(dir, &bytes))
+        .transpose()
 }
 
 pub(crate) fn load_project(dir: &Path) -> Result<Project, String> {

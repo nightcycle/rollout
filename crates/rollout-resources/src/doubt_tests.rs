@@ -98,7 +98,9 @@ fn a_patch_can_add_a_doubt_and_a_null_removes_it() {
 #[test]
 fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     let file = "Roblox's document says a file can be updated only for a Model or a Place. For an asset of another type, a changed file is sent the same way.";
-    let custom = "Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried.";
+    // rollout's own write of the custom weights ran live on 2026-12-02: what is left is an entry for a
+    // signal that does not exist yet.
+    let custom = "Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had (a map of no entries, sent for a signal at weight 1, left it at 1; a map naming only a, sent to a configuration with signals a and b, left b's weight as it was), so rollout compares the map as a merge and sends the entries that differ; not tried: an entry for a signal that does not exist yet.";
     // The three after those are from Roblox's document alone, not from a live write.
     let experience = "Roblox's document gives a creator's experienceId no description, and says only that one creator ID is set, according to the creator type; it does not say that an asset can be created for an experience.";
     let published = "Roblox's document describes `published` as whether to publish the version a request creates, and says to set it to true when a Place's content is updated; it does not say that a request which changes no content publishes the current revision, or that false withdraws it.";
@@ -109,6 +111,22 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     let status = "The spec does not say a campaign can be created paused, so a status set for a new campaign is an update straight after the create, and Roblox's document says any other edit to a cancelled campaign is refused.";
     let targeting = "Roblox's update schema lists targeting, but its prose says targeting is fixed after creation and a request that includes it returns 400, so rollout writes it only when the campaign is created.";
     let video = "Roblox's document says a request with video returns 400 when the campaign's billing account does not allow it.";
+    // The five of the homepage personalization and the Creator Store product are from the document
+    // too, and none has been tried: a product is not part of the sandbox experience.
+    let thumbnails = "Roblox's document says the update replaces the thumbnails of an active configuration, that up to five are supported, and lists a 404 for it without a reason, and it gives each thumbnail of a configuration a status of its own, Active or Inactive; it does not say whether the thumbnails must be approved, whether an empty list is accepted, whether their order is kept, or whether a thumbnail the update takes out stays listed as Inactive.";
+    let distribution = "Roblox's document lists a rate limit on distributing an asset on the Creator Store, and does not say whether publishing a product counts against it or what the update answers when it is used up.";
+    let currency = "Roblox's document says only a base price in USD can be set, and that a free product must still set the currency code to USD.";
+    let significand = "Roblox's document says each product type supports only a fixed set of prices, lists them for a plugin alone ($0, then $4.99 to $249.99), and refers to a `productType` attribute that its schema does not have.";
+    let exponent = "Roblox's document says the exponent must be -9, but its example of a free product uses an exponent of 0.";
+    // The three of a thumbnail in another language are from the document and from the one upload
+    // that was seen live (with no language); none of its own calls has been tried.
+    let language = "Roblox's document lists error 53, Language is not supported for the game, for each call that names a language, and does not say what makes a language supported, or that a thumbnail's ID is unique across languages, which the list needs to tell which language a thumbnail is in.";
+    let alt = "Roblox's document lists errors 19 (New name is null or whitespaces or new name/description is too long) and 20 (New name or description is moderated) for this call, and does not say what an empty text does or how long the text may be.";
+    // The two that are left of a place's scoring configuration and a custom signal: the live check of
+    // 2026-12-02 settled the rest (the assign call, the signal's configuration in the body of its update,
+    // the weight), and tried neither assigning over a configuration the place has nor a change of type.
+    let assign = "Roblox's document gives the assign call a summary and no list of errors, marks the configuration's ID nullable without saying what null does, and does not say whether it replaces a configuration the place already has; rollout takes a configuration away with the unassign call, and never sends null.";
+    let signal_type = "Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; seen live on 2026-12-02 only for a player-numerical signal, whose update took the whole signal, so a change of type and the fields of the other types have not been written, and neither has an update that leaves out a weight the scoring configuration set (rollout never sends the weight).";
     let expected = [
         ("asset", "file", file),
         ("scoringConfiguration", "customSignalWeights", custom),
@@ -120,6 +138,23 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
         ("adCampaign", "status", status),
         ("adCampaign", "targeting", targeting),
         ("adCampaign", "video.source", video),
+        ("homepagePersonalization", "thumbnails", thumbnails),
+        ("creatorStoreProduct", "published", distribution),
+        ("creatorStoreProduct", "basePrice.currencyCode", currency),
+        (
+            "creatorStoreProduct",
+            "basePrice.quantity.significand",
+            significand,
+        ),
+        (
+            "creatorStoreProduct",
+            "basePrice.quantity.exponent",
+            exponent,
+        ),
+        ("localizedThumbnail", "language", language),
+        ("localizedThumbnail", "altText", alt),
+        ("place", "scoringConfiguration", assign),
+        ("customSignal", "type", signal_type),
     ];
     for (kind, property, sentence) in expected {
         let definition = builtin_definition(kind).unwrap().unwrap();
@@ -153,15 +188,21 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
             assert_eq!(property.doubt, None, "{kind}.{name}");
         }
     }
-    // What is left: the asset's file, and the scoring configuration's custom weights, seen only
-    // empty, three that the document alone puts in doubt: an asset's creator experience and
-    // its publication, and the group that hosts an event, and the five of an ad campaign. A
-    // secret's domain has a caution instead: it is sent with the value.
+    // What is left: the asset's file, and the scoring configuration's custom weights, which were sent
+    // by hand on 2026-12-02 and not yet by rollout, three that the document alone puts in doubt: an
+    // asset's creator experience and its publication, and the group that hosts an event, and the five of
+    // an ad campaign, and five more that the document alone puts in doubt: the thumbnails of a
+    // homepage personalization, and the publication and base price of a Creator Store product, and
+    // two more of a thumbnail in another language: its language and its alt text (the live upload on
+    // 2026-12-02 settled its image's), and two that the live check of that day left: a place's scoring
+    // configuration (assigning over one it has was not tried) and a custom signal's type (a change of
+    // type was not tried). A custom signal's configuration and weight have none: the first was settled,
+    // and the second has no write. A secret's domain has a caution instead: it is sent with the value.
     let count: usize = builtin()
         .unwrap()
         .iter()
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    assert_eq!(count, 10);
+    assert_eq!(count, 19);
 }

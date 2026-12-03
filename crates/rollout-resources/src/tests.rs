@@ -1461,7 +1461,7 @@ fn contract_list_pointers_and_item_source() {
     let mut def = badge();
     if let Some(list) = def.list.as_mut() {
         list.items = "/dat".to_owned();
-        list.id = "/idd".to_owned();
+        list.id = ListId::pointer("/idd");
         if let Some(page) = list.page.as_mut() {
             page.next = "/next".to_owned();
         }
@@ -1566,13 +1566,28 @@ fn contract_expressions() {
     assert_eq!(problems(&with_import(UNIVERSE, "body: true")), []);
 }
 
+/// Round 14, fix 2. This text used to hold the duplicate wire values itself. Loading refuses an enum
+/// whose values share a wire value now ("A guard on spending" in `docs/13`), so the duplicates are
+/// put in by hand after the definition is loaded: the contract check still says it of a definition
+/// built another way.
 #[test]
 fn contract_enum_duplicates() {
     let text = experience(
-        "  e:\n    type: enum\n    values:\n      - { name: a, wire: X, number: 1 }\n      - { name: a, wire: Y, number: 2 }\n      - { name: b, wire: X, number: 1 }\n      - { name: c, wire: x }\n",
+        "  e:\n    type: enum\n    values:\n      - { name: a, wire: X, number: 1 }\n      - { name: a, wire: Y, number: 2 }\n      - { name: b, wire: Z, number: 1 }\n      - { name: c, wire: W }\n",
     );
+    let mut def = Definition::from_yaml_str(&text).unwrap();
+    let (_, property) = def
+        .properties
+        .iter_mut()
+        .find(|(name, _)| name == "e")
+        .unwrap();
+    let PropertyKind::Enum { values } = &mut property.kind else {
+        panic!("e is an enum");
+    };
+    values[2].wire = "X".to_owned();
+    values[3].wire = "x".to_owned();
     assert_eq!(
-        problems(&text),
+        pairs(validate(&def, &spec())),
         [
             pair("duplicate-enum-value", "properties.e.values[1].name"),
             pair("duplicate-enum-value", "properties.e.values[2].wire"),

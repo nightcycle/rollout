@@ -20,17 +20,21 @@ mod datastore_tests;
 #[cfg(test)]
 mod file_exclusion_tests;
 #[cfg(test)]
+mod lock_retry_tests;
+#[cfg(test)]
 mod lock_tests;
 #[cfg(test)]
 mod mv_tests;
 #[cfg(test)]
 mod pending_tests;
 #[cfg(test)]
+mod retried_save_tests;
+#[cfg(test)]
 mod rollback_tests;
 #[cfg(test)]
 mod tests;
 
-pub use bind::{BindError, Rebound, bind_binding, unbind_binding};
+pub use bind::{BindError, Rebound, bind_binding, rebind_binding, unbind_binding};
 pub use datastore::{DATA_STORE_OPERATIONS, DataStoreBackend, DataStoreNames};
 pub use file::FileStore;
 pub use format::{

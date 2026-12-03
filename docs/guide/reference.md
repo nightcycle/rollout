@@ -139,6 +139,7 @@ places:
     reservedSlots: 1
     allowCopying: true
     file: "assets/example.rbxl"
+    scoringConfiguration: "..."
 ```
 
 | Property | Type | Values | Default | Notes |
@@ -150,6 +151,7 @@ places:
 | `reservedSlots` | integer |  |  | needs a cookie to read; needs a cookie to write |
 | `allowCopying` | boolean |  |  | needs a cookie to read; needs a cookie to write |
 | `file` | file | `rbxl` |  |  |
+| `scoringConfiguration` | string |  |  | set to `null` it is taken away by `DELETE apis/matchmaking-api/v1/matchmaking/scoring-configuration/place/{placeId}`, and not by the call that sets it; Roblox leaves it out while unset; in doubt: Roblox's document gives the assign call a summary and no list of errors, marks the configuration's ID nullable without saying what null does, and does not say whether it replaces a configuration the place already has; rollout takes a configuration away with the unassign call, and never sends null. |
 
 ## `passes`
 
@@ -416,7 +418,7 @@ serverAttributes:
 
 ## `scoringConfigurations`
 
-A matchmaking scoring configuration: how servers are scored for players. Place links are not defined.
+A matchmaking scoring configuration: how servers are scored for players. Its custom signals are the `customSignals`, and the places that use it are set on each place.
 
 The label is your choice. `rollout import` derives a label from `scoring` at `/scoringConfiguration/name`, in lower camel case.
 
@@ -455,8 +457,72 @@ scoringConfigurations:
 | `weights.deviceType` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.playHistory`, `weights.textChat`, `customSignalWeights`; Roblox leaves it out while unset |
 | `weights.playHistory` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.textChat`, `customSignalWeights`; Roblox leaves it out while unset |
 | `weights.textChat` | number |  |  | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `customSignalWeights`; Roblox leaves it out while unset |
-| `customSignalWeights` | json |  | `{}` | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`; in doubt: Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried.; a whole value: lists and maps are compared and written as one piece |
+| `customSignalWeights` | json |  | `{}` | written together with `name`, `weights.occupancy`, `weights.age`, `weights.language`, `weights.latency`, `weights.preferredPlayers`, `weights.voiceChat`, `weights.deviceType`, `weights.playHistory`, `weights.textChat`; a map that Roblox merges into: rollout sets the entries the project lists and leaves every other entry as Roblox has it, so an update cannot take an entry away; in doubt: Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had (a map of no entries, sent for a signal at weight 1, left it at 1; a map naming only a, sent to a configuration with signals a and b, left b's weight as it was), so rollout compares the map as a merge and sends the entries that differ; not tried: an entry for a signal that does not exist yet. |
 | `template` | enum | `NotApplicable`, `UseDefault` |  | set at creation only |
+
+## `customSignals`
+
+A custom signal of a matchmaking scoring configuration: how one attribute of the players and the servers is compared. Its weight is the configuration's to set (`customSignalWeights`), and is only reported here.
+
+The label is your choice. `rollout import` derives a label from `item` at `/signalName`, in lower camel case.
+
+`rollout import` can discover items of this kind.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`DELETE apis/matchmaking-api/v1/matchmaking/scoring-configuration/{scoringConfigurationId}/signals/{signalName}`), then drops it from state. Roblox's document does not say whether a deleted custom signal can be recovered.
+rollout does not manage the order of items.
+
+```yaml
+customSignals:
+  example:
+    scoringConfiguration: "..."
+    name: "..."
+    type: Invalid
+    description: "..."
+    playerCategorical:
+      playerAttribute: "..."
+      curve: Invalid
+    serverCategorical:
+      serverAttribute: "..."
+      playerAttribute: "..."
+      comparison: Invalid
+      constant: "..."
+    serverNumerical:
+      serverAttribute: "..."
+      playerAttribute: "..."
+      comparison: Invalid
+      maxRelevantDifference: 1.5
+      constant: 1.5
+    playerNumerical:
+      playerAttribute: "..."
+      aggregation: Invalid
+      comparison: Invalid
+      maxRelevantDifference: 1.5
+      constant: 1.5
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `scoringConfiguration` | string |  |  | set at creation only |
+| `name` | string |  |  | set at creation only; changing it replaces the item |
+| `type` | enum | `Invalid`, `PlayerCategorical`, `ServerCategorical`, `ServerNumerical`, `PlayerNumerical` |  | written together with `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant`; in doubt: Roblox's document gives these calls a summary and no description, lists no error for them, lists Invalid among the types, and does not say what an update does to a field it leaves out, whether a type can be changed, or whether the configuration of another type than the signal's may be sent; seen live on 2026-12-02 only for a player-numerical signal, whose update took the whole signal, so a change of type and the fields of the other types have not been written, and neither has an update that leaves out a weight the scoring configuration set (rollout never sends the weight). |
+| `weight` | number |  |  | read-only: A signal's weight is set under its scoring configuration, in `customSignalWeights`, by the signal's name: Roblox ignores the weight in the signal's own calls. |
+| `description` | string |  |  | written together with `type`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `playerCategorical.playerAttribute` | string |  |  | written together with `type`, `description`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `playerCategorical.curve` | enum | `Invalid`, `PositiveLinear`, `NegativeLinear` |  | written together with `type`, `description`, `playerCategorical.playerAttribute`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverCategorical.serverAttribute` | string |  |  | written together with `type`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverCategorical.playerAttribute` | string |  |  | written together with `type`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverCategorical.comparison` | enum | `Invalid`, `EqualityToPlayer`, `EqualityToConstant` |  | written together with `type`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverCategorical.constant` | string |  |  | written together with `type`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverNumerical.serverAttribute` | string |  |  | written together with `type`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverNumerical.playerAttribute` | string |  |  | written together with `type`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverNumerical.comparison` | enum | `Invalid`, `AbsoluteDifferentToPlayer`, `AbsoluteDifferentToConstant` |  | written together with `type`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverNumerical.maxRelevantDifference` | number |  |  | written together with `type`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `serverNumerical.constant` | number |  |  | written together with `type`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `playerNumerical.playerAttribute` | string |  |  | written together with `type`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `playerNumerical.aggregation` | enum | `Invalid`, `Average`, `Median`, `Sum` |  | written together with `type`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `playerNumerical.comparison` | enum | `Invalid`, `AbsoluteDifferentToPlayer`, `AbsoluteDifferentToConstant` |  | written together with `type`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.maxRelevantDifference`, `playerNumerical.constant` |
+| `playerNumerical.maxRelevantDifference` | number |  |  | written together with `type`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.constant` |
+| `playerNumerical.constant` | number |  |  | written together with `type`, `description`, `playerCategorical.playerAttribute`, `playerCategorical.curve`, `serverCategorical.serverAttribute`, `serverCategorical.playerAttribute`, `serverCategorical.comparison`, `serverCategorical.constant`, `serverNumerical.serverAttribute`, `serverNumerical.playerAttribute`, `serverNumerical.comparison`, `serverNumerical.maxRelevantDifference`, `serverNumerical.constant`, `playerNumerical.playerAttribute`, `playerNumerical.aggregation`, `playerNumerical.comparison`, `playerNumerical.maxRelevantDifference` |
 
 ## `analyticsAlerts`
 
@@ -896,13 +962,13 @@ adCreatives:
 
 ## `adCampaigns`
 
-An ad campaign that advertises the experience. It spends real money, so `rollout apply` creates one, or changes its budget, only when it is given `--allow-spending`.
+An ad campaign that advertises the experience. It spends real money, so `rollout apply` starts one, or makes one spend more or sooner, only when it is given `--allow-spending`.
 
 The label is your choice. `rollout import` derives a label from `item` at `/name`, in lower camel case.
 
 `rollout import` can discover items of this kind.
 rollout can create one, but creating it spends money and needs `--allow-spending`.
-Removing one from the project calls Roblox to remove it (`PATCH apis/ads-management/v1/campaigns/{id}`), then drops it from state. Roblox's document says cancelling a campaign is permanent: any other edit to a cancelled campaign is refused, so it cannot be undone.
+Removing one from the project calls Roblox to remove it (`PATCH apis/ads-management/v1/campaigns/{id}`), then drops it from state. Roblox's document says cancelling a campaign is permanent: any other edit to a cancelled campaign is refused, so it cannot be undone. A 404 answer is not taken as the item being gone: the removal fails, and the item stays in state. Roblox's document says a retried cancel succeeds (cancelling a campaign that is already cancelled returns it unchanged), and it has no call that deletes a campaign, so a 404 does not mean the campaign is gone: it means the campaign does not exist or the caller can't manage it. The campaign was not cancelled and may still be spending.
 rollout does not manage the order of items.
 
 ```yaml
@@ -934,14 +1000,121 @@ adCampaigns:
 | `billingAccountId` | string |  |  | set at creation only |
 | `budget.type` | enum | `daily`, `lifetime` |  | set at creation only |
 | `budget.amountMicros` | string |  |  | spends money: a change to it needs `--allow-spending`; Roblox may apply a change later: a value it has queued is no change, and the plan says when it takes effect; caution: Roblox's document says a budget increase takes effect at once, and a decrease on a running campaign is applied at the next midnight in the account's time zone. |
-| `schedule.startTime` | time |  |  | in doubt: Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused. |
-| `schedule.durationInDays` | integer |  |  | in doubt: Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused. |
-| `status` | enum | `active`, `paused`, `cancelled` (read-only) |  | in doubt: The spec does not say a campaign can be created paused, so a status set for a new campaign is an update straight after the create, and Roblox's document says any other edit to a cancelled campaign is refused.; caution: Roblox's document says setting the status to ACTIVE runs or resumes the campaign, which raises its spend, and that only the campaign's owner may do so on another user's campaign. |
+| `schedule.startTime` | time |  |  | spends money: a change to it needs `--allow-spending`; in doubt: Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused. |
+| `schedule.durationInDays` | integer |  |  | spends money: a change to it needs `--allow-spending`; in doubt: Roblox's document allows a schedule change only before the campaign starts, so a change to a campaign that has started may be refused. |
+| `status` | enum | `active`, `paused`, `cancelled` (read-only) |  | spends money: a change to `active` needs `--allow-spending`, and a change to any other value does not; a change to `active` is sent after every other change to the item, and only if each was made and is in effect: resuming first would spend on the old values; a change to `paused` is still sent when the save of a new item's ID fails, before the run stops; in doubt: The spec does not say a campaign can be created paused, so a status set for a new campaign is an update straight after the create, and Roblox's document says any other edit to a cancelled campaign is refused.; caution: Roblox's document says setting the status to ACTIVE runs or resumes the campaign, which raises its spend, and that only the campaign's owner may do so on another user's campaign. |
 | `autoReloadAdCreditEnabled` | boolean |  |  | spends money: a change to it needs `--allow-spending`; caution: Roblox's document says ad credit is reloaded automatically when it runs low. |
-| `creativeAssetIds` | json |  |  | can only be added to: rollout adds the elements the project lists that Roblox lacks, and never removes one |
+| `creativeAssetIds` | json |  |  | spends money: a change to it needs `--allow-spending`; can only be added to: rollout adds the elements the project lists that Roblox lacks, and never removes one; a list of text: a whole number in it is written as its digits |
 | `targeting` | json |  |  | set at creation only; in doubt: Roblox's update schema lists targeting, but its prose says targeting is fixed after creation and a request that includes it returns 400, so rollout writes it only when the campaign is created.; a whole value: lists and maps are compared and written as one piece |
 | `video.source` | enum | `imageOnly`, `previewVideo` |  | Roblox leaves it out while unset; in doubt: Roblox's document says a request with video returns 400 when the campaign's billing account does not allow it. |
 | `deliveryStatus` | enum | `serving`, `inReview`, `notServing`, `rejected` |  | read-only |
+
+## `homepageThumbnails`
+
+A homepage thumbnail of the experience: an image Roblox can show on its homepage, listed and reported.
+
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `0f8fad5b-d9cb-469f-a165-70867728950e`.
+
+`rollout import` can discover items of this kind.
+rollout cannot create one.
+Removing one from the project only drops it from state.
+rollout does not manage the order of items.
+
+```yaml
+homepageThumbnails:
+  "0f8fad5b-d9cb-469f-a165-70867728950e": {}
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `assetId` | integer |  |  | read-only |
+| `moderation` | enum | `reviewing`, `rejected`, `approved`, `unspecified` |  | read-only |
+| `status` | enum | `active`, `spammy` |  | read-only |
+| `personalizationStatus` | enum | `active`, `inactive` |  | read-only |
+
+## `homepagePersonalizations`
+
+A thumbnail personalization configuration of the experience: the homepage thumbnails it serves, up to five.
+
+The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `7c9e6679-7425-40de-944b-e07fc1f90ae7`.
+
+`rollout import` can discover items of this kind.
+rollout cannot create one.
+Removing one from the project only drops it from state.
+rollout does not manage the order of items.
+
+```yaml
+homepagePersonalizations:
+  "7c9e6679-7425-40de-944b-e07fc1f90ae7":
+    thumbnails: []
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `status` | enum | `active`, `inactive` |  | read-only |
+| `thumbnails` | json |  | `[]` | in doubt: Roblox's document says the update replaces the thumbnails of an active configuration, that up to five are supported, and lists a 404 for it without a reason, and it gives each thumbnail of a configuration a status of its own, Active or Inactive; it does not say whether the thumbnails must be approved, whether an empty list is accepted, whether their order is kept, or whether a thumbnail the update takes out stays listed as Inactive.; a whole value: lists and maps are compared and written as one piece |
+| `created` | time |  |  | read-only |
+
+## `creatorStoreProducts`
+
+The distribution and base price of a Creator Store product, adopted by its ID.
+
+The label is your choice.
+
+`rollout import` cannot discover items of this kind.
+rollout cannot create one.
+Removing one from the project sets `published` to `false`, then drops it from state.
+rollout does not manage the order of items.
+
+```yaml
+creatorStoreProducts:
+  example:
+    published: true
+    basePrice:
+      currencyCode: "..."
+      quantity:
+        significand: 1
+        exponent: 1
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `published` | boolean |  |  | in doubt: Roblox's document lists a rate limit on distributing an asset on the Creator Store, and does not say whether publishing a product counts against it or what the update answers when it is used up. |
+| `basePrice.currencyCode` | string |  |  | written together with `basePrice.quantity.significand`, `basePrice.quantity.exponent`; in doubt: Roblox's document says only a base price in USD can be set, and that a free product must still set the currency code to USD. |
+| `basePrice.quantity.significand` | integer |  |  | written together with `basePrice.currencyCode`, `basePrice.quantity.exponent`; in doubt: Roblox's document says each product type supports only a fixed set of prices, lists them for a plugin alone ($0, then $4.99 to $249.99), and refers to a `productType` attribute that its schema does not have. |
+| `basePrice.quantity.exponent` | integer |  |  | written together with `basePrice.currencyCode`, `basePrice.quantity.significand`; in doubt: Roblox's document says the exponent must be -9, but its example of a free product uses an exponent of 0. |
+| `assetId` | string |  |  | read-only |
+| `purchasable` | boolean |  |  | read-only |
+| `seller.user` | string |  |  | read-only |
+| `seller.group` | string |  |  | read-only |
+| `restrictions` | json |  |  | read-only; a whole value: lists and maps are compared and written as one piece |
+
+## `localizedThumbnails`
+
+The experience's thumbnails in its other supported languages, each with its image and alt text.
+
+The label is your choice. `rollout import` derives a label from `item` at `/mediaAssetAltText`, in lower camel case.
+
+`rollout import` can discover items of this kind.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`DELETE gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/images/{imageId}`), then drops it from state. Roblox's document does not say whether a deleted thumbnail can be recovered.
+rollout does not manage the order of items.
+It needs the experience's source language.
+
+```yaml
+localizedThumbnails:
+  example:
+    language: "..."
+    image: "assets/example.png"
+    altText: "..."
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `language` | string |  |  | needs a cookie to read; set at creation only; changing it replaces the item; rollout does not create an item with a value the kind's list leaves out; in doubt: Roblox's document lists error 53, Language is not supported for the game, for each call that names a language, and does not say what makes a language supported, or that a thumbnail's ID is unique across languages, which the list needs to tell which language a thumbnail is in. |
+| `image` | file | `png` |  | needs a cookie to read; set at creation only; changing it replaces the item |
+| `altText` | string |  | `""` | needs a cookie to read; in doubt: Roblox's document lists errors 19 (New name is null or whitespaces or new name/description is too long) and 20 (New name or description is moderated) for this call, and does not say what an empty text does or how long the text may be. |
+| `moderation` | enum | `approved`, `pendingReview`, `unavailable`, `rejected`, `error` |  | read-only; needs a cookie to read |
 
 ## Not in this page
 

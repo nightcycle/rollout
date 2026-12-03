@@ -198,7 +198,7 @@ fn operation_counts_are_grouped_in_thousands() {
         (12, "12"),
         (999, "999"),
         (1_000, "1,000"),
-        (1_029, "1,029"),
+        (1_234, "1,234"),
         (12_345_678, "12,345,678"),
     ] {
         assert_eq!(grouped_count(value), text);

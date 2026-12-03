@@ -9,7 +9,7 @@ When a response from Roblox is missing a field rollout expects, or the field has
 1. **That one property is skipped.** The plan lists it with a `?` and the reason. Nothing is compared for it.
 2. **Nothing is written for it.** The plan holds no change for a property it could not read, and `apply` sends only what the plan shows. A changed API cannot cause a blind overwrite.
 3. **A warning is printed** on standard error, naming the resource, the field it looked for, and what it found.
-4. **Everything else carries on.** Other properties, other resources and the rest of the plan are still compared. Skips do not fail the plan: it exits 0, or 2 with `--detailed-exitcode` when other changes remain.
+4. **Everything else carries on.** Other properties, other resources and the rest of the plan are still compared. Skips do not fail the plan: it exits 0, or 2 with `--detailed-exitcode` when other changes remain. The one exception is a property that commits money (an ad campaign's budget or status, say) whose live value could not be read: `--detailed-exitcode` exits 2 for it, and `rollout apply` fails that resource, sending nothing for it.
 
 When there are warnings, the plan ends with a hint: `If Roblox renamed a field, rollout patch new writes a patch for it.`
 

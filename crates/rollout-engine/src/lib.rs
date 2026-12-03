@@ -11,6 +11,7 @@ pub mod plan;
 pub mod project;
 pub mod reader;
 pub mod seal;
+pub mod staging;
 
 #[cfg(test)]
 mod ad_tests;
@@ -25,13 +26,23 @@ mod context_tests;
 #[cfg(test)]
 mod cookie_fallback_tests;
 #[cfg(test)]
+mod create_answer_tests;
+#[cfg(test)]
+mod custom_signal_identity_tests;
+#[cfg(test)]
 mod dashboard_tests;
 #[cfg(test)]
 mod group_event_tests;
 #[cfg(test)]
+mod homepage_store_tests;
+#[cfg(test)]
 mod icon_tests;
 #[cfg(test)]
 mod idempotency_tests;
+#[cfg(test)]
+mod import_unsettled_tests;
+#[cfg(test)]
+mod incomplete_list_tests;
 #[cfg(test)]
 mod json_map_tests;
 #[cfg(test)]
@@ -43,13 +54,31 @@ mod lease_tests;
 #[cfg(test)]
 mod list_failed_tests;
 #[cfg(test)]
+mod list_group_tests;
+#[cfg(test)]
+mod list_members_tests;
+#[cfg(test)]
+mod localized_thumbnail_tests;
+#[cfg(test)]
+mod matchmaking_tests;
+#[cfg(test)]
+mod merge_map_tests;
+#[cfg(test)]
+mod money_param_tests;
+#[cfg(test)]
 mod order_tests;
 #[cfg(test)]
+mod outcome_unknown_tests;
+#[cfg(test)]
 mod people_plugin_tests;
+#[cfg(test)]
+mod property_param_tests;
 #[cfg(test)]
 mod report_fields_tests;
 #[cfg(test)]
 mod required_tests;
+#[cfg(test)]
+mod resume_tests;
 #[cfg(test)]
 mod review_tests;
 #[cfg(test)]
@@ -57,11 +86,21 @@ mod scheduled_tests;
 #[cfg(test)]
 mod secret_tests;
 #[cfg(test)]
+mod settle_tests;
+#[cfg(test)]
 mod shared_source_tests;
 #[cfg(test)]
 mod spending_tests;
 #[cfg(test)]
+mod staging_tests;
+#[cfg(test)]
 mod testing;
+#[cfg(test)]
+mod unknown_save_tests;
+#[cfg(test)]
+mod unsaved_property_tests;
+#[cfg(test)]
+mod unset_companions_tests;
 #[cfg(test)]
 mod value_body_tests;
 #[cfg(test)]
@@ -79,13 +118,14 @@ pub use doctor::{
     scopes_needed, write_operations_for, write_operations_used,
 };
 pub use import::{
-    Binding, ImportInput, ImportOptions, ImportResult, ImportedFile, SkippedImport, apply_to_state,
-    import, import_in_project, merge_into_sections, merge_into_sections_for,
+    Binding, ImportInput, ImportNote, ImportOptions, ImportResult, ImportedFile, SkippedImport,
+    apply_to_state, import, import_in_project, import_staged, merge_into_sections,
+    merge_into_sections_for,
 };
 pub use plan::{
     Action, LiveFile, LockSeen, MoneyChange, Note, OrderPlan, Plan, PlanInput, PlannedUpload,
-    PropertyChange, ResourcePlan, Skipped, file_sha256, money_changes, plan, plan_for_apply,
-    plan_guarded, plan_with, see_lock, spends_money,
+    PropertyChange, ResourcePlan, Skipped, UnsettledCreate, file_sha256, money_changes, plan,
+    plan_for_apply, plan_guarded, plan_with, see_lock, spends_money,
 };
 pub use project::{
     AuthMode, Environment, Head, Project, ProjectError, current_branch, get_path, git_head,
@@ -93,8 +133,11 @@ pub use project::{
     select_environment_for_head, set_path,
 };
 pub use reader::{
-    ContextCache, ContextRead, EngineError, ItemRead, ListRead, LiveItem, ReadContext,
-    SharedSources, list_items, list_items_whole, list_read, read_context, read_context_full,
-    read_fresh, read_sources, read_sources_status,
+    ContextCache, ContextRead, EngineError, Gap, ItemRead, ListRead, Listing, LiveItem,
+    ReadContext, SharedSources, list_items, list_items_noted, list_items_whole, list_read,
+    read_context, read_context_full, read_fresh, read_sources, read_sources_status,
 };
 pub use seal::{SealError, Sealing, Secret, seal};
+pub use staging::{
+    PlaceError, Placed, STAGING_MARKER, STALE_STAGING_SECONDS, Staging, remove_stale_staging,
+};

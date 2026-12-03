@@ -1,8 +1,9 @@
 //! Builds the description of an existing experience: the sections for `rollout.yml`, the IDs
 //! its labels are bound to, and the files it downloaded.
 //!
-//! Import only reads from Roblox. It writes downloaded files under the project directory and
-//! nothing else; it does not write `rollout.yml` or state, it returns what to write.
+//! Import only reads from Roblox. It writes downloaded files under the project directory (or, for
+//! [`import_staged`], into a staging folder the caller moves them out of, see [`crate::staging`])
+//! and nothing else; it does not write `rollout.yml` or state, it returns what to write.
 //! See `docs/05-resources.md`.
 
 use std::collections::BTreeSet;
@@ -12,21 +13,23 @@ use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
 use rollout_lenient::{Reader, Warning, Warnings};
 use rollout_resources::{
-    Definition, Difference, ImportSource, Observed, ParamContext, PropertyKind, Sources, compare,
-    context_sources, importing_uses_context, labelling_uses_context, listing_uses_context,
-    normalize_desired, observe, reading_uses_context, resolve_params, resolve_pointer,
-    resolve_pointer_for, sources_needed, suggest_label,
+    Definition, Difference, ImportSource, Observed, ParamContext, PropertyDef, PropertyKind,
+    Sources, compare, context_sources, importing_uses_context, labelling_uses_context,
+    listing_uses_context, normalize_desired, observe, observe_scheduled, reading_uses_context,
+    resolve_params, resolve_pointer, resolve_pointer_for, sources_needed, suggest_label, value_eq,
 };
 use rollout_state::{FileBinding, State};
 use serde_json::{Map, Value};
 use sha2::{Digest, Sha256};
 
+use crate::apply::show_value;
 use crate::plan::identifying_source;
 use crate::project::{Environment, Project, get_path, leaves_for, remove_path, set_path};
 use crate::reader::{
     ContextRead, EngineError, LiveItem, ReadContext, list_items, read_context_full, read_sources,
     read_sources_status, unread_reason,
 };
+use crate::staging::Staging;
 
 /// Why import finds nothing of a kind that has no `list`.
 const CANNOT_LIST_REASON: &str = "Roblox cannot list these; rollout knows only the ones in its state. Adopt one with rollout state bind.";
@@ -66,7 +69,23 @@ pub struct ImportResult {
     pub bindings: Vec<Binding>,
     pub files: Vec<ImportedFile>,
     pub skipped: Vec<SkippedImport>,
+    /// What import did that is worth saying and is not a skip: the value it wrote is not the one
+    /// Roblox reports now. See [`ImportNote`].
+    pub notes: Vec<ImportNote>,
     pub warnings: Warnings,
+}
+
+/// A value import wrote that is not the one Roblox reports now: Roblox has another value queued
+/// for the property, and the project gets that one ("A change Roblox applies later" in
+/// `docs/13`). Unlike a [`SkippedImport`], the property is brought in.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ImportNote {
+    /// `adCampaigns.summerSale`
+    pub address: String,
+    /// `budget.amountMicros`
+    pub property: String,
+    /// What to tell the person, without the address and the property: they come before it.
+    pub text: String,
 }
 
 /// A label and the Roblox ID it stands for.
@@ -91,6 +110,11 @@ pub struct ImportedFile {
     pub remote_id: String,
     pub lossy: bool,
     pub bytes: u64,
+    /// The bytes are in the import's staging folder ([`Staging`]), at `path` in the layout of the
+    /// project, and [`Staging::place`] moves them to the project. False for a file written in
+    /// place (what `import` does), and for one the project already has under another name, which
+    /// is not written at all.
+    pub staged: bool,
 }
 
 /// What an additional import knows about the project: which environment it is for, and what the
@@ -141,6 +165,9 @@ struct Resource<'a> {
     ctx: &'a ContextRead,
     /// Set for an additional import: files go under the environment's own folder.
     additional: Option<&'a AdditionalImport<'a>>,
+    /// Where a downloaded file is put until the import is sure it will write; `None` writes it in
+    /// the project at once.
+    staging: Option<&'a Staging>,
 }
 
 /// Import reads the list, every property, the label rules and every file download, so the
@@ -152,12 +179,14 @@ fn needs_context(definition: &Definition) -> bool {
         || importing_uses_context(definition, None)
 }
 
-/// Read an existing experience. Reads only; see the module documentation.
+/// Read an existing experience. Reads only, apart from the files it downloads, which it writes in
+/// the project at once; see the module documentation, and [`import_staged`] for an import that puts
+/// nothing in the project until the caller says so.
 pub async fn import<T: Transport, C: Clock>(
     client: &Client<T, C>,
     input: &ImportInput<'_>,
 ) -> Result<ImportResult, EngineError> {
-    import_with(client, input, None, None).await
+    import_with(client, input, None, None, None).await
 }
 
 /// As [`import`], into a project that already exists. `sections` are the project's sections: for a
@@ -168,7 +197,7 @@ pub async fn import_in_project<T: Transport, C: Clock>(
     input: &ImportInput<'_>,
     sections: &Map<String, Value>,
 ) -> Result<ImportResult, EngineError> {
-    import_with(client, input, None, Some(sections)).await
+    import_with(client, input, None, Some(sections), None).await
 }
 
 /// As [`import`], for an additional import (see [`is_additional_import`]): a downloaded file goes
@@ -180,7 +209,31 @@ pub async fn import_additional<T: Transport, C: Clock>(
     input: &ImportInput<'_>,
     additional: &AdditionalImport<'_>,
 ) -> Result<ImportResult, EngineError> {
-    import_with(client, input, Some(additional), Some(additional.sections)).await
+    import_with(
+        client,
+        input,
+        Some(additional),
+        Some(additional.sections),
+        None,
+    )
+    .await
+}
+
+/// As [`import`], [`import_in_project`] and [`import_additional`] in one, with every download put
+/// in `staging` instead of the project: the project is not written at all. Each file the result
+/// lists as `staged` goes to its place with [`Staging::place`], once the caller has checked that it
+/// is still right to write, and nothing of the import is left on disk when the [`Staging`] is
+/// dropped without that. `project_sections` are the project's sections, when it has any (see
+/// [`import_in_project`]); `additional` makes it an additional import, whose `sections` are the
+/// ones to pass here too.
+pub async fn import_staged<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    input: &ImportInput<'_>,
+    project_sections: Option<&Map<String, Value>>,
+    additional: Option<&AdditionalImport<'_>>,
+    staging: &Staging,
+) -> Result<ImportResult, EngineError> {
+    import_with(client, input, additional, project_sections, Some(staging)).await
 }
 
 async fn import_with<T: Transport, C: Clock>(
@@ -188,12 +241,14 @@ async fn import_with<T: Transport, C: Clock>(
     input: &ImportInput<'_>,
     additional: Option<&AdditionalImport<'_>>,
     project_sections: Option<&Map<String, Value>>,
+    staging: Option<&Staging>,
 ) -> Result<ImportResult, EngineError> {
     let mut result = ImportResult {
         sections: Map::new(),
         bindings: Vec::new(),
         files: Vec::new(),
         skipped: Vec::new(),
+        notes: Vec::new(),
         warnings: Warnings::new(),
     };
     for definition in input.definitions {
@@ -246,6 +301,7 @@ async fn import_with<T: Transport, C: Clock>(
                 context,
                 ctx: &ctx,
                 additional,
+                staging,
             };
             let value = import_resource(client, input, &resource, &sources, &mut result).await;
             result.bindings.push(Binding {
@@ -358,6 +414,17 @@ async fn import_with<T: Transport, C: Clock>(
             .map(str::to_owned)
             .collect();
         let mut labelled = Map::new();
+        // A create of this section that an earlier run started and nobody has settled, whose address
+        // is bound to nothing, may have made any item here that state gives no label: while one
+        // is there, import binds no new item in the section, whatever label it would get
+        // (`pendingCreates` in `docs/06`). An item named by the project (`id_is_label`) has no
+        // entry to be mistaken for, and no label to choose.
+        let unsettled = if definition.id_is_label() {
+            Vec::new()
+        } else {
+            unsettled_creates(input.state, &prefix)
+        };
+        let mut left_out: Vec<(String, Option<String>)> = Vec::new();
         for (kept, LiveItem { id, item }) in found {
             // An item named by the project, read by its label, may not exist yet: the first
             // source that is not optional says so with a 404, and then nothing is imported.
@@ -394,11 +461,24 @@ async fn import_with<T: Transport, C: Clock>(
             let label = if definition.id_is_label() {
                 id.clone()
             } else {
-                kept.or_else(|| {
+                let known = kept.or_else(|| {
                     bound_label(input.state, &prefix, &id)
                         .filter(|label| !labelled.contains_key(label))
-                })
-                .unwrap_or_else(|| suggest_label(definition, &sources, &taken))
+                });
+                match known {
+                    Some(label) => label,
+                    // A new item, which state gives no label. Binding one ends the pending create of
+                    // an address (the item found may be the very item the entry stands for, whatever
+                    // label import would give it), so while the section waits it is left alone:
+                    // nothing is bound for it, the project gets no label for it, and none of its
+                    // files is downloaded. (An address that is already bound to the item found keeps
+                    // its entry when it is bound again: see `note_pending_creates`.)
+                    None if !unsettled.is_empty() => {
+                        left_out.push((id, item_name(definition, &sources)));
+                        continue;
+                    }
+                    None => suggest_label(definition, &sources, &taken),
+                }
             };
             taken.insert(label.clone());
             let address = format!("{prefix}{label}");
@@ -415,9 +495,18 @@ async fn import_with<T: Transport, C: Clock>(
                 context,
                 ctx: &ctx,
                 additional,
+                staging,
             };
             let value = import_resource(client, input, &resource, &sources, &mut result).await;
             labelled.insert(label, value);
+        }
+        // Said once for the section, whatever number of items it left out.
+        if !left_out.is_empty() {
+            result.skipped.push(SkippedImport {
+                address: section.to_owned(),
+                property: None,
+                reason: held_section_reason(&unsettled, &left_out),
+            });
         }
         if !labelled.is_empty() {
             result
@@ -427,6 +516,87 @@ async fn import_with<T: Transport, C: Clock>(
     }
     note_pending_creates(input.state, &mut result);
     Ok(result)
+}
+
+/// The addresses of one section (`prefix` is `<section>.`) that have a create an earlier run started
+/// and never recorded, and that state binds to nothing: what such a create made may be any item
+/// Roblox has that state gives no label. A bound address with an entry is a replacement that was
+/// started, and what it stands for is known (the old item); see [`note_pending_creates`].
+fn unsettled_creates(state: &State, prefix: &str) -> Vec<String> {
+    state
+        .pending
+        .keys()
+        .filter(|address| address.starts_with(prefix) && state.resource(address).is_none())
+        .cloned()
+        .collect()
+}
+
+/// What import says of a section whose new items it did not bind because a create there is
+/// unsettled: which entries hold it, and the items it left out, so that a person can look for the
+/// one the create made. `unsettled` is not empty.
+fn held_section_reason(unsettled: &[String], left_out: &[(String, Option<String>)]) -> String {
+    // The words that follow the number of entries.
+    let (entries, a_create, are, made, settle) = match unsettled {
+        [only] => (
+            only.clone(),
+            "a create",
+            "is",
+            "the item it made",
+            "Settle it",
+        ),
+        several => (
+            join_with_and(several),
+            "creates",
+            "are",
+            "the items they made",
+            "Settle them",
+        ),
+    };
+    format!(
+        "no new item imported while {entries}, {a_create} an earlier run started, {are} unsettled: {made} may be among the items left out: {}. {settle} as rollout plan says, then import again.",
+        items_left_out(left_out)
+    )
+}
+
+/// The items import left out, as `id ("name")`, the first five and then how many more.
+fn items_left_out(items: &[(String, Option<String>)]) -> String {
+    const SHOWN: usize = 5;
+    let shown: Vec<String> = items
+        .iter()
+        .take(SHOWN)
+        .map(|(id, name)| match name {
+            Some(name) => format!("{id} (\"{name}\")"),
+            None => id.clone(),
+        })
+        .collect();
+    match items.len().saturating_sub(SHOWN) {
+        0 => shown.join(", "),
+        more => format!("{} and {more} more", shown.join(", ")),
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn join_with_and(items: &[String]) -> String {
+    match items {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// What a person knows the item by: the text the kind's label rule reads from it, when it reads
+/// one and the item has it.
+fn item_name(definition: &Definition, sources: &Sources) -> Option<String> {
+    let reference = definition.label.as_ref()?.from.as_ref()?;
+    let json = sources.get(&reference.source)?;
+    let pointer = sources.resolve(&reference.pointer).ok()?;
+    let mut scratch = Warnings::new();
+    Reader::new(json, "import", &mut scratch)
+        .value(&pointer)
+        .known()
+        .and_then(Value::as_str)
+        .filter(|name| !name.is_empty())
+        .map(str::to_owned)
 }
 
 /// Say, for each address import found bound to the ID state already gives it, that a pending
@@ -444,7 +614,7 @@ fn note_pending_creates(state: &State, result: &mut ImportResult) {
                 pointer: String::new(),
                 expected: "a create that was started to be settled".to_owned(),
                 found: format!(
-                    "import found item {id}, which {address} was already bound to, and that says nothing about the item a started replacement may have made, so the create is still pending in state and plans skip {address}. Adopt the new item with `rollout state bind {address} <id>`, or forget both with `rollout state unbind {address}`",
+                    "import found item {id}, which {address} was already bound to, and that says nothing about the item a started replacement may have made, so the create is still pending in state and plans skip {address}. Adopt the new item with `rollout state bind {address} <id> --force` ({id} then stays on Roblox, unmanaged), clear the entry and keep the binding with `rollout state bind {address} {id}`, or forget both with `rollout state unbind {address}`",
                     id = binding.id,
                     address = binding.address
                 ),
@@ -511,10 +681,42 @@ async fn import_resource<T: Transport, C: Clock>(
                 .await
             }
             _ => {
+                // The value the project gets is the one Roblox has queued for the property, when it
+                // has one: the live value is about to be replaced by it.
+                let (candidate, queued) =
+                    queued_instead(property, sources, resource.address, &name, &known, result);
+                // A value the project could not set is left out, and import says so: a project
+                // that held it would be refused by every later command, and a campaign that is
+                // taken out of such a project to be rid of it is cancelled.
+                let canonical = match normalize_desired(&name, property, &candidate) {
+                    Ok(canonical) => canonical,
+                    Err(message) => {
+                        skip(
+                            result,
+                            resource,
+                            &name,
+                            format!("{message}; left out of rollout.yml"),
+                        );
+                        continue;
+                    }
+                };
+                // Roblox has the default when its value is that value. A map that Roblox merges into is
+                // compared as "has every entry", which the empty map is in any map, so what is asked
+                // here is equality, not that.
                 let is_default = property.default.as_ref().is_some_and(|d| {
-                    compare(property, d, &Observed::Known(known.clone())) == Difference::Same
+                    if property.merge {
+                        value_eq(d, &canonical)
+                    } else {
+                        compare(property, d, &Observed::Known(canonical.clone()))
+                            == Difference::Same
+                    }
                 });
-                (!is_default).then_some(known)
+                if is_default {
+                    None
+                } else {
+                    result.notes.extend(queued);
+                    Some(canonical)
+                }
             }
         };
         if let Some(written) = written {
@@ -530,6 +732,43 @@ fn skip(result: &mut ImportResult, resource: &Resource<'_>, property: &str, reas
         property: Some(property.to_owned()),
         reason,
     });
+}
+
+/// The value import writes for a property that Roblox may apply a change to later, and the note to
+/// make when it is not the one Roblox reports now ("A change Roblox applies later" in `docs/13`).
+/// When Roblox has another value queued for the property, the project gets that one: the live
+/// value is about to be replaced, and a project that held it would plan to put it back once the
+/// queued value had taken effect, which for a budget is a raise, and spends. With nothing queued,
+/// or the live value queued, it is the live value and no note.
+fn queued_instead(
+    property: &PropertyDef,
+    sources: &Sources,
+    address: &str,
+    name: &str,
+    live: &Value,
+    result: &mut ImportResult,
+) -> (Value, Option<ImportNote>) {
+    let Some(queued) = observe_scheduled(property, sources, address, &mut result.warnings) else {
+        return (live.clone(), None);
+    };
+    if compare(property, &queued.value, &Observed::Known(live.clone())) == Difference::Same {
+        return (live.clone(), None);
+    }
+    let when = queued
+        .at
+        .as_deref()
+        .map(|at| format!(" (from {at})"))
+        .unwrap_or_default();
+    let note = ImportNote {
+        address: address.to_owned(),
+        property: name.to_owned(),
+        text: format!(
+            "Roblox has {} now and {} queued{when}; rollout.yml gets the queued value",
+            show_value(live, false),
+            show_value(&queued.value, false)
+        ),
+    };
+    (queued.value, Some(note))
 }
 
 /// Download one file property. Returns the value to write, which is the relative path.
@@ -617,11 +856,17 @@ async fn import_file<T: Transport, C: Clock>(
             remote_id: remote_id.clone(),
             lossy,
             bytes: bytes.len() as u64,
+            staged: false,
         });
         return Some(Value::String(existing));
     }
 
+    // A staged file goes to the import's staging folder, which has the layout of the project; any
+    // other is written in the project at once.
     let write = || -> std::io::Result<()> {
+        if let Some(staging) = resource.staging {
+            return staging.put(&path, &bytes);
+        }
         if let Some(parent) = target.parent() {
             std::fs::create_dir_all(parent)?;
         }
@@ -644,6 +889,7 @@ async fn import_file<T: Transport, C: Clock>(
         remote_id: remote_id.clone(),
         lossy,
         bytes: bytes.len() as u64,
+        staged: resource.staging.is_some(),
     });
     Some(Value::String(path))
 }

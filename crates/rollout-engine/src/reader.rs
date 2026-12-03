@@ -2,6 +2,7 @@
 //!
 //! Everything here is read-only: it only issues `GET`-style operations named by a definition.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -9,14 +10,17 @@ use rollout_client::{AuthOverride, CallBody, CallOptions, Client, ClientError};
 use rollout_http::{Clock, Transport};
 use rollout_lenient::{Lookup, Presence, Reader, Warning, Warnings};
 use rollout_resources::{
-    ContextValues, Definition, FreshValue, ListDef, ParamContext, PropertyDef, ReadRef, SourceDef,
-    Sources, context_sources, list_filters_resolve, list_item_matches, read_failure,
-    resolve_context, resolve_params, resolve_pointer,
+    ContextValues, Definition, FreshValue, IdPart, ListDef, ParamContext, PropertyDef, ReadRef,
+    SourceDef, Sources, context_sources, list_filters_resolve, list_item_matches, member_miss,
+    read_failure, resolve_context, resolve_params, resolve_pointer,
 };
 use serde_json::{Map, Value, json};
 
 /// The most pages `list_items` follows before it gives up.
 const MAX_PAGES: usize = 1_000;
+
+/// What `list.keep` says for the key of the member an item is.
+const KEY_ID: &str = "$key";
 
 /// An error from the engine.
 #[derive(Debug, Clone, PartialEq, thiserror::Error)]
@@ -222,6 +226,9 @@ impl ContextCache {
     }
 }
 
+/// Why an item cannot be read when its kind's list was read and does not have it.
+pub const LIST_LACKS_ITEM: &str = "Roblox's list no longer has it";
+
 /// One existing item found by a list call.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LiveItem {
@@ -246,7 +253,7 @@ impl ItemRead {
         match listed {
             Ok(items) => match items.iter().find(|i| i.id == id) {
                 Some(found) => ItemRead::Found(found.item.clone()),
-                None => ItemRead::Missing("Roblox's list no longer has it".to_owned()),
+                None => ItemRead::Missing(LIST_LACKS_ITEM.to_owned()),
             },
             Err(reason) => ItemRead::Missing(reason.clone()),
         }
@@ -376,6 +383,60 @@ pub async fn list_items_whole<T: Transport, C: Clock>(
     Ok(read.items)
 }
 
+/// The items a list gave, and the place where its response lacked a list of items, when it did.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Listing {
+    pub items: Vec<LiveItem>,
+    /// Set when a page, or a group, had no list of items: the items are those of the parts that were
+    /// there, so an item that is not among them is not shown to be gone ([`Gap`]).
+    pub gap: Option<Gap>,
+}
+
+/// As [`list_items_whole`], and also where the response lacked its list of items. A caller that
+/// concludes an item does not exist when it is not listed must look at the gap first: an item that
+/// is not listed may be in the part of the response that was not there.
+pub async fn list_items_noted<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    context: &ReadContext<'_>,
+    ctx: &ContextRead,
+    warnings: &mut Warnings,
+) -> Result<Listing, EngineError> {
+    let read = list_read(client, definition, context, ctx, warnings).await?;
+    if !read.items_whole {
+        return Err(EngineError::List {
+            kind: definition.kind.clone(),
+            message: "a row of the list had no usable ID, so the list could not be read in full"
+                .to_owned(),
+        });
+    }
+    Ok(Listing {
+        items: read.items,
+        gap: read.gap,
+    })
+}
+
+/// Where the response of a list lacked the list of items: the field is not there at all, in a page
+/// or in a group. Roblox leaves an empty list out, so a field that is missing is no items, and proves
+/// nothing of any item ("A list in groups" in `docs/13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Gap {
+    /// The pointer that was missing: the list of groups, or the items (inside a group, in a list in
+    /// groups).
+    pub pointer: String,
+    /// The position of the group that lacked it, from 1, in a list in groups.
+    pub group: Option<usize>,
+}
+
+impl std::fmt::Display for Gap {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.group {
+            Some(group) => write!(f, "group {group} of the response has no `{}`", self.pointer),
+            None => write!(f, "the response has no `{}`", self.pointer),
+        }
+    }
+}
+
 /// What listing a kind came to, with what is needed to tell whether an item is really absent.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ListRead {
@@ -392,6 +453,10 @@ pub struct ListRead {
     /// kind's does not count against it, and neither does a page with no list field (Roblox
     /// leaves an empty list out).
     pub items_whole: bool,
+    /// The first place where the response lacked its list of items, when it did (and then `complete`
+    /// is false): the items found are the items of the parts that were there, and an item that is not
+    /// among them may be in the part that was not.
+    pub gap: Option<Gap>,
 }
 
 impl ListRead {
@@ -414,20 +479,232 @@ const CURSOR_NEVER_EMPTY: &str = "the page cursor came back with nothing new and
 /// `where` and `except` pointers. Two rows of one list can share an ID and still be two rows (a
 /// user and a group among the translators), and those pointers are what tell them apart. Any other
 /// field can change between two pages of one read, and the row is still the one already listed. A
-/// row with no usable ID is compared whole.
-fn row_identity(list: &ListDef, row: &Value, context: &str) -> String {
-    let id = Reader::new(row, context.to_owned(), &mut Warnings::new()).id(&list.id);
-    match id {
+/// row with no usable ID is compared whole. `key` is the key of a member, in a list over a map's
+/// members, and is the row's ID.
+fn row_identity(list: &ListDef, row: &Row<'_>, context: &str) -> String {
+    let value: &Value = &row.value;
+    match row_id(list, row, context, &mut Warnings::new()) {
         Lookup::Known(id) => {
-            let at_pointers: Vec<&Value> = list
+            let mut at_pointers: Vec<&Value> = list
                 .filters
                 .iter()
                 .chain(list.except.iter())
-                .map(|(pointer, _)| row.pointer(pointer).unwrap_or(&Value::Null))
+                .map(|(pointer, _)| value.pointer(pointer).unwrap_or(&Value::Null))
                 .collect();
+            // In a list in groups, what an item kept of its group says which group it sat in: one
+            // ID in two groups is two rows, however the list is filtered.
+            at_pointers.extend(
+                list.keep
+                    .iter()
+                    .map(|(name, _)| value.get(name).unwrap_or(&Value::Null)),
+            );
             format!("id:{}", json!([id, at_pointers]))
         }
-        _ => format!("row:{row}"),
+        _ => format!("row:{}", json!([row.key, value])),
+    }
+}
+
+/// The ID of a row: each piece of the list's `id`, in order, and several pieces joined by `/`
+/// ("A list over a map's members" in `docs/13`). A piece is the key of the row's member, which is usable
+/// when it has some text, or what is at a pointer in the row, which includes what the row kept of its
+/// group. The row has no usable ID when any piece has none.
+fn row_id(list: &ListDef, row: &Row<'_>, context: &str, warnings: &mut Warnings) -> Lookup<String> {
+    let mut pieces: Vec<String> = Vec::new();
+    for part in list.id.parts() {
+        let piece = match part {
+            IdPart::Key => match &row.key {
+                Some(key) if !key.trim().is_empty() => Lookup::Known(key.clone()),
+                _ => Lookup::Unknown,
+            },
+            IdPart::Pointer(pointer) => {
+                Reader::new(&row.value, context.to_owned(), warnings).id(pointer)
+            }
+        };
+        match piece {
+            Lookup::Known(text) => pieces.push(text),
+            Lookup::Absent => return Lookup::Absent,
+            Lookup::Unknown => return Lookup::Unknown,
+        }
+    }
+    Lookup::Known(pieces.join("/"))
+}
+
+/// One row of a page: the item, and, in a list over a map's members, the key of the member.
+struct Row<'v> {
+    key: Option<String>,
+    value: Cow<'v, Value>,
+}
+
+/// The rows of one page of a list.
+struct PageRows<'v> {
+    rows: Vec<Row<'v>>,
+    /// The first place where the page lacked a list: its own, or that of a group. A row missing from
+    /// `rows` says something only when this is `None`. Roblox leaves an empty list out, so a list that
+    /// is not there is no rows and proves nothing of any item.
+    gap: Option<Gap>,
+}
+
+/// What a list found at one place that holds items: the array of them, or, in a list over a map's
+/// members, the object whose members they are.
+enum Held<'v> {
+    /// The items, each with its key when it is a member.
+    Items(Vec<(Option<String>, &'v Value)>),
+    /// Nothing is there, or it is null: Roblox leaves an empty list out.
+    Absent,
+    /// Something else is there.
+    Wrong,
+}
+
+/// The items `pointer` names inside `holder`: the elements of an array, or, with `id: $key`, the
+/// members of an object ("A list over a map's members" in `docs/13`), in the order the response has
+/// them.
+fn items_at<'v>(
+    list: &ListDef,
+    holder: &'v Value,
+    pointer: &str,
+    context: String,
+    warnings: &mut Warnings,
+) -> Held<'v> {
+    let mut reader = Reader::new(holder, context, warnings);
+    if list.over_members() {
+        return match reader.value(pointer) {
+            Lookup::Known(Value::Object(members)) => Held::Items(
+                members
+                    .iter()
+                    .map(|(key, member)| (Some(key.clone()), member))
+                    .collect(),
+            ),
+            Lookup::Known(_) | Lookup::Unknown => Held::Wrong,
+            Lookup::Absent => Held::Absent,
+        };
+    }
+    match reader.array(pointer) {
+        Lookup::Known(rows) => Held::Items(rows.iter().map(|row| (None, row)).collect()),
+        Lookup::Absent => Held::Absent,
+        Lookup::Unknown => Held::Wrong,
+    }
+}
+
+/// What the items are, in words for an error: a list, or a map.
+fn items_noun(list: &ListDef) -> &'static str {
+    if list.over_members() { "map" } else { "list" }
+}
+
+/// The rows of one page: the items at `list.items`, or, in a list in groups ("A list in groups" in
+/// `docs/13`), the items of each group in order, each with the members it keeps of its group. `Err`
+/// says which list is there and is not a list: a list cannot be partial.
+fn page_rows<'v>(
+    list: &ListDef,
+    (groups_pointer, items_pointer): (Option<&str>, &str),
+    body: &'v Value,
+    context: &str,
+    warnings: &mut Warnings,
+) -> Result<PageRows<'v>, String> {
+    let noun = items_noun(list);
+    let Some(groups_pointer) = groups_pointer else {
+        return Ok(
+            match items_at(list, body, items_pointer, context.to_owned(), warnings) {
+                Held::Items(rows) => PageRows {
+                    rows: rows
+                        .into_iter()
+                        .map(|(key, value)| Row {
+                            key,
+                            value: Cow::Borrowed(value),
+                        })
+                        .collect(),
+                    gap: None,
+                },
+                Held::Absent => PageRows {
+                    rows: Vec::new(),
+                    gap: Some(Gap {
+                        pointer: items_pointer.to_owned(),
+                        group: None,
+                    }),
+                },
+                Held::Wrong => {
+                    return Err(format!("`{}` in the response is not a {noun}", list.items));
+                }
+            },
+        );
+    };
+    let groups = match Reader::new(body, context.to_owned(), warnings).array(groups_pointer) {
+        Lookup::Known(groups) => groups,
+        Lookup::Absent => {
+            return Ok(PageRows {
+                rows: Vec::new(),
+                gap: Some(Gap {
+                    pointer: groups_pointer.to_owned(),
+                    group: None,
+                }),
+            });
+        }
+        Lookup::Unknown => {
+            return Err(format!("`{groups_pointer}` in the response is not a list"));
+        }
+    };
+    let mut rows = Vec::new();
+    let mut gap: Option<Gap> = None;
+    for (index, group) in groups.iter().enumerate() {
+        // A group is an object. One that is null, or anything else, could hold the items of the kind
+        // and says nothing: the list fails, with the group's position, and is never partial.
+        if !group.is_object() {
+            return Err(format!(
+                "group {} of the response is not an object (it is {})",
+                index + 1,
+                describe_shape(group)
+            ));
+        }
+        let here = format!("{context} group {}", index + 1);
+        let items = match items_at(list, group, items_pointer, here, warnings) {
+            Held::Items(items) => items,
+            Held::Absent => {
+                gap.get_or_insert_with(|| Gap {
+                    pointer: items_pointer.to_owned(),
+                    group: Some(index + 1),
+                });
+                continue;
+            }
+            Held::Wrong => {
+                return Err(format!(
+                    "`{}` in group {} of the response is not a {noun}",
+                    list.items,
+                    index + 1
+                ));
+            }
+        };
+        for (key, item) in items {
+            let mut row = item.clone();
+            if let Value::Object(members) = &mut row {
+                for (name, pointer) in &list.keep {
+                    // The key of the member the item is, kept as a field of it: a member that is not an
+                    // object keeps nothing.
+                    if pointer == KEY_ID {
+                        if let Some(key) = &key {
+                            members.insert(name.clone(), Value::String(key.clone()));
+                        }
+                    } else if let Some(kept) = group.pointer(pointer) {
+                        members.insert(name.clone(), kept.clone());
+                    }
+                }
+            }
+            rows.push(Row {
+                key,
+                value: Cow::Owned(row),
+            });
+        }
+    }
+    Ok(PageRows { rows, gap })
+}
+
+/// What a value is, in a word, for a message: `null`, `text`, `a number`, `true or false`, `a list`.
+fn describe_shape(value: &Value) -> &'static str {
+    match value {
+        Value::Null => "null",
+        Value::String(_) => "text",
+        Value::Number(_) => "a number",
+        Value::Bool(_) => "true or false",
+        Value::Array(_) => "a list",
+        Value::Object(_) => "an object",
     }
 }
 
@@ -465,6 +742,12 @@ pub async fn list_read<T: Transport, C: Clock>(
     };
     let base = resolve_params(&list.params, &param_context).map_err(list_error)?;
     let items_pointer = resolve_pointer(&list.items, &ctx.values).map_err(list_error)?;
+    let groups_pointer = list
+        .groups
+        .as_deref()
+        .map(|groups| resolve_pointer(groups, &ctx.values))
+        .transpose()
+        .map_err(list_error)?;
     // A filter that names a context value that cannot be read cannot be applied, so the list fails:
     // no item is taken to pass or to fail it.
     list_filters_resolve(list, &ctx.values).map_err(list_error)?;
@@ -475,6 +758,7 @@ pub async fn list_read<T: Transport, C: Clock>(
     let mut row_ids: Vec<String> = Vec::new();
     let mut complete = true;
     let mut items_whole = true;
+    let mut gap: Option<Gap> = None;
     let mut seen_cursors: BTreeSet<String> = BTreeSet::new();
     // For each cursor, how many pages had been read when it was first followed: the page it asked
     // for is the one at that number. With `page_was_empty`, this says whether the way round to a
@@ -486,6 +770,8 @@ pub async fn list_read<T: Transport, C: Clock>(
     // What identifies every row so far (see `row_identity`), so that a row returned a second time
     // is not listed twice and a page of rows already listed is known to have brought nothing new.
     let mut seen_rows: BTreeSet<String> = BTreeSet::new();
+    // The ID of every item listed, for a list in groups: an item belongs to one group.
+    let mut listed_ids: BTreeSet<String> = BTreeSet::new();
     let mut cursor: Option<String> = None;
     for _ in 0..MAX_PAGES {
         let mut params: Map<String, Value> = base.clone();
@@ -501,57 +787,65 @@ pub async fn list_read<T: Transport, C: Clock>(
             return Err(list_error("the response was not JSON".to_owned()));
         };
 
-        let array = Reader::new(&body, read_context.clone(), warnings).array(&items_pointer);
+        let page = page_rows(
+            list,
+            (groups_pointer.as_deref(), &items_pointer),
+            &body,
+            &read_context,
+            warnings,
+        )
+        .map_err(list_error)?;
         // Whether this page listed a row that was not already listed.
         let mut page_brought_something = false;
-        page_was_empty.push(!matches!(&array, Lookup::Known(rows) if !rows.is_empty()));
-        match array {
-            Lookup::Known(array) => {
-                for item in array {
-                    if !seen_rows.insert(row_identity(list, item, &read_context)) {
-                        // The same row again: it is the item already listed.
-                        continue;
-                    }
-                    page_brought_something = true;
-                    let passes = list_item_matches(list, item, &ctx.values).map_err(list_error)?;
-                    // A row that is not one of the kind's is read quietly: it matters only for
-                    // knowing whether the list shows an item to be gone.
-                    let mut scratch = Warnings::new();
-                    let sink = if passes { &mut *warnings } else { &mut scratch };
-                    let id = Reader::new(item, read_context.clone(), sink).id(&list.id);
-                    match id {
-                        Lookup::Known(id) => {
-                            row_ids.push(id.clone());
-                            if passes {
-                                items.push(LiveItem {
-                                    id,
-                                    item: item.clone(),
-                                });
-                            }
+        page_was_empty.push(page.rows.is_empty());
+        // A missing list field reads as no items, and proves nothing about any item.
+        complete &= page.gap.is_none();
+        if gap.is_none() {
+            gap = page.gap.clone();
+        }
+        for row in &page.rows {
+            let item: &Value = &row.value;
+            if !seen_rows.insert(row_identity(list, row, &read_context)) {
+                // The same row again: it is the item already listed.
+                continue;
+            }
+            page_brought_something = true;
+            let passes = list_item_matches(list, item, &ctx.values).map_err(list_error)?;
+            // A row that is not one of the kind's is read quietly: it matters only for
+            // knowing whether the list shows an item to be gone.
+            let mut scratch = Warnings::new();
+            let sink = if passes { &mut *warnings } else { &mut scratch };
+            let id = row_id(list, row, &read_context, sink);
+            match id {
+                Lookup::Known(id) => {
+                    row_ids.push(id.clone());
+                    if passes {
+                        // One ID in two groups: rollout could not tell which an item is in, and
+                        // what it sends names the group.
+                        if list.groups.is_some() && !listed_ids.insert(id.clone()) {
+                            return Err(list_error(format!(
+                                "the ID `{id}` is listed in two groups of the response, and an item's ID must belong to one group: rollout cannot tell which one this item is in"
+                            )));
                         }
-                        _ => {
-                            // Whether the row is the item asked about is not known.
-                            complete = false;
-                            if passes {
-                                items_whole = false;
-                                warnings.push(Warning {
-                                    context: read_context.clone(),
-                                    pointer: list.id.clone(),
-                                    expected: "an item ID".to_owned(),
-                                    found: "no usable ID; the item was skipped".to_owned(),
-                                });
-                            }
-                        }
+                        items.push(LiveItem {
+                            id,
+                            item: item.clone(),
+                        });
                     }
                 }
-            }
-            // A missing list field reads as no items, and proves nothing about any item.
-            Lookup::Absent => complete = false,
-            Lookup::Unknown => {
-                return Err(list_error(format!(
-                    "`{}` in the response is not a list",
-                    list.items
-                )));
+                _ => {
+                    // Whether the row is the item asked about is not known.
+                    complete = false;
+                    if passes {
+                        items_whole = false;
+                        warnings.push(Warning {
+                            context: read_context.clone(),
+                            pointer: list.id.to_string(),
+                            expected: "an item ID".to_owned(),
+                            found: "no usable ID; the item was skipped".to_owned(),
+                        });
+                    }
+                }
             }
         }
 
@@ -561,6 +855,7 @@ pub async fn list_read<T: Transport, C: Clock>(
                 row_ids,
                 complete,
                 items_whole,
+                gap,
             });
         };
         // A missing or null cursor, or an empty one, is the end. A cursor of any other type is a
@@ -586,6 +881,7 @@ pub async fn list_read<T: Transport, C: Clock>(
                 row_ids,
                 complete,
                 items_whole,
+                gap,
             });
         };
         if !seen_cursors.insert(next.clone()) {
@@ -615,6 +911,7 @@ pub async fn list_read<T: Transport, C: Clock>(
                 row_ids,
                 complete,
                 items_whole,
+                gap,
             });
         }
         followed_at.insert(next.clone(), page_was_empty.len());
@@ -800,8 +1097,9 @@ pub async fn read_fresh<T: Transport, C: Clock>(
 }
 
 /// Why a property's live value is unknown: a source that failed, or a context value that could
-/// not be read, or a selection step that matched no element (said with what was looked for), or,
-/// failing those, the plain statement that it could not be read.
+/// not be read, or a selection step that matched no element, or a `$id` that names no member of its
+/// map (each said with what was looked for), or, failing those, the plain statement that it could
+/// not be read.
 pub(crate) fn unread_reason(property: &PropertyDef, sources: &Sources) -> String {
     const PLAIN: &str = "the live value could not be read";
     if let Some(reason) = read_failure(property, sources) {
@@ -809,6 +1107,10 @@ pub(crate) fn unread_reason(property: &PropertyDef, sources: &Sources) -> String
     }
     let mut scratch = Warnings::new();
     for reference in property.read_refs() {
+        // The item has no member in the map the pointer names it by.
+        if let Some(detail) = member_miss(sources, reference) {
+            return format!("{PLAIN}: {detail}");
+        }
         let (Some(root), Ok(pointer)) = (
             sources.get(&reference.source),
             sources.resolve(&reference.pointer),

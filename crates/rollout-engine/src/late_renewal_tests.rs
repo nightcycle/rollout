@@ -310,6 +310,62 @@ async fn the_upload_a_late_renewal_cut_short_stays_pending_and_the_lock_is_relea
     assert!(!ended.report().succeeded());
 }
 
+/// The asset definition with its file made again instead of updated: no built-in kind replaces an
+/// item, and a patch file can restore one.
+fn an_asset_that_is_replaced() -> Definition {
+    let text = include_str!("../../../resources/asset.yml").replace(
+        "    write: [create:/fileContent, main:/fileContent]\n",
+        "    write: create:/fileContent\n    recreate: true\n",
+    );
+    assert!(
+        text.contains("recreate: true"),
+        "the asset's file is not recreated"
+    );
+    Definition::from_yaml_str(&text).unwrap()
+}
+
+#[tokio::test]
+async fn a_late_renewal_while_a_replacements_upload_is_waited_for_names_force_and_the_old_item() {
+    // Round 13: the eleventh review's minor point. `assets.model` is bound to 555 and its file
+    // changed, so the upload makes a new asset first. Its operation is waited for, and the renewal
+    // that falls due at the first poll lands late. The address is bound to the item it would
+    // replace, so `rollout state bind assets.model <id>` is refused: the message says `--force`, and
+    // the old ID again to keep the old item and clear the entry.
+    let mut run = an_upload_whose_operation_is_waited_for();
+    run.definitions = vec![an_asset_that_is_replaced()];
+    run.state.bind("assets.model", "555");
+    assert!(run.state.bind_file(
+        "assets.model",
+        "file",
+        rollout_state::FileBinding::new("old-hash", "3", false)
+    ));
+    run.routes.route_json(
+        Method::Get,
+        "assets/v1/assets/555",
+        200,
+        json!({
+            "assetId": "555", "displayName": "Model", "description": "d", "assetType": "Model",
+            "creationContext": {"creator": {"userId": "1"}}, "revisionId": "3", "state": "Active"
+        }),
+    );
+    let ended = run.go().await;
+    let model = ended.resource("assets.model");
+    assert_eq!(model.outcome, Outcome::Failed, "{model:?}");
+    assert_eq!(
+        model.error.as_deref(),
+        Some(
+            "the lease ended while the lock was being renewed, after POST apis/assets/v1/assets was sent; whether it was carried out is not known, operation op1. It is kept as a replacement that was started, and assets.model is still bound to 555, the item it would replace: check on Roblox, then rollout state bind assets.model <id> --force if the new item is there (555 then stays on Roblox, unmanaged), or rollout state bind assets.model 555 if it is not, which keeps 555 and clears the entry. Run rollout plan."
+        ),
+        "{model:?}"
+    );
+    // The old item is bound still, the entry is pending, and the old item was not removed.
+    let stored = ended.stored.as_ref().expect("a state was saved");
+    assert_eq!(stored.resource("assets.model").unwrap().id, "555");
+    assert!(stored.is_pending("assets.model"), "{:?}", stored.pending);
+    assert_eq!(ended.writes.len(), 1, "{:?}", ended.writes);
+    assert_eq!(ended.lock, None);
+}
+
 #[tokio::test]
 async fn a_late_renewal_while_an_update_is_waited_for_says_it_was_sent_without_advice_for_a_create()
 {
@@ -550,15 +606,22 @@ async fn a_late_renewal_at_the_save_of_a_replacement_leaves_the_old_item_alone_a
     assert!(!error.contains("Nothing was sent"), "{error}");
     assert!(!error.contains(".."), "{error}");
     assert!(error.contains("thumbnails.hero is ID 20"), "{error}");
+    // The new image's ID was not recorded as the replacement, and the old item was not removed:
+    // the message says both, in the words a replacement that failed afterwards uses, so that
+    // adopting the new item (which replaces the binding to the old one) is not done blind. The
+    // old item is named at the point where it would otherwise be forgotten (round 11, fix 2).
     assert!(
-        error.contains("rollout state bind thumbnails.hero 20"),
+        error.contains("the old item 10 was not removed"),
+        "the message does not name the old item: {error}"
+    );
+    // The binding is bound already, so adopting the new item replaces it, which needs --force.
+    assert!(
+        error.contains("rollout state bind thumbnails.hero 20 --force"),
         "{error}"
     );
-    // The new image's ID was not recorded as the replacement, so nothing says the old one was
-    // replaced, and it was not removed.
     assert!(
-        !error.contains("the old item"),
-        "the report says the replacement went on: {error}"
+        error.contains("(with --force for a replacement)"),
+        "{error}"
     );
     assert!(
         ended.writes.iter().all(|w| w.method != Method::Delete),
@@ -636,4 +699,102 @@ async fn a_late_renewal_at_the_save_that_clears_the_pending_creates_is_a_warning
     // The entry is still stored, and the lock the renewal replaced is released.
     assert!(ended.stored.as_ref().unwrap().is_pending("passes.a"));
     assert_eq!(ended.lock, None);
+}
+
+/// What a run says when a renewal landed late, for a resource an earlier call of this run wrote to.
+const AFTER_WRITES: &str = "the lease ended while the lock was being renewed; another run may have planned in the gap. Calls for this resource were sent before that, and what they wrote is listed with it; nothing more was sent or saved. Run rollout plan.";
+
+#[tokio::test]
+async fn a_late_renewal_at_the_save_of_a_resource_that_had_already_failed_is_reported_beside_its_error()
+ {
+    // The tenth review's repro. An asset bound to 555 gets a new file (the update call, answered at
+    // once with revision 4) and is then archived: Roblox refuses the archive with a 400 that takes
+    // 350 seconds to come back. The save of the new file's identity finds less than half of the
+    // lease left and renews, and the renewal lands late. The resource had failed already, and the
+    // run reported only that: nothing said the lease had ended, or that the state was not saved.
+    let mut run = Run::new(
+        "late-after-a-failure",
+        &["asset"],
+        json!({"assets": {"logo": {"name": "Logo", "file": "logo.png", "state": "archived"}}}),
+    );
+    run.files.push(("logo.png", b"new logo bytes"));
+    run.state.bind("assets.logo", "555");
+    assert!(run.state.bind_file(
+        "assets.logo",
+        "file",
+        rollout_state::FileBinding::new("old-hash", "3", false)
+    ));
+    run.writes = vec![0, 350];
+    run.routes.route_json(
+        Method::Get,
+        "assets/v1/assets/555",
+        200,
+        json!({"assetId": "555", "displayName": "Logo", "description": "", "revisionId": "3", "state": "Active"}),
+    );
+    run.routes.route_json(
+        Method::Patch,
+        "assets/v1/assets/555",
+        200,
+        json!({"operationId": "op-2", "done": true, "response": {"assetId": "555", "revisionId": "4"}}),
+    );
+    run.routes.route_json(
+        Method::Post,
+        "555:archive",
+        400,
+        json!({"message": "archiving refused"}),
+    );
+    let ended = run.go().await;
+    let logo = ended.resource("assets.logo");
+    assert_eq!(logo.outcome, Outcome::Failed, "{logo:?}");
+    let error = logo.error.as_deref().unwrap();
+    // Both are in the resource's error: the 400 that failed it, and the late renewal that found the
+    // lease ended at the save, in the words a late renewal after a write always has.
+    let refused = error.find("archiving refused");
+    let late = error.find(AFTER_WRITES);
+    assert!(refused.is_some(), "the earlier error is gone: {error}");
+    assert!(late.is_some(), "the late renewal is not said: {error}");
+    assert!(refused < late, "the earlier error comes first: {error}");
+    assert!(!error.contains(".."), "{error}");
+    // What the update wrote is listed with the resource, and the state was not saved: the binding
+    // is at the old revision, and the lock the renewal replaced is released.
+    assert_eq!(logo.written, ["file"], "{logo:?}");
+    let stored = ended.stored.as_ref().expect("a state was saved");
+    assert_eq!(
+        stored.resource("assets.logo").unwrap().files["file"].remote_id,
+        "3"
+    );
+    assert_eq!(ended.lock, None);
+    assert_eq!(ended.writes.len(), 2, "{:?}", ended.writes);
+}
+
+#[tokio::test]
+async fn a_resource_that_failed_because_the_lease_ended_is_not_told_so_twice() {
+    // The failure that met the late renewal already says so: the save that follows finds the lock
+    // lost before it began, and adds nothing.
+    let mut run = Run::new(
+        "late-not-twice",
+        &["experience"],
+        json!({"experience": {"visibility": "public", "teamCreate": true}}),
+    );
+    run.writes = vec![400];
+    run.routes.route_json(
+        Method::Get,
+        "cloud/v2/universes/100",
+        200,
+        json!({"visibility": "PRIVATE"}),
+    );
+    run.routes.route_json(
+        Method::Get,
+        "universes/100/teamcreate",
+        200,
+        json!({"isEnabled": false}),
+    );
+    run.routes
+        .route_json(Method::Patch, "cloud/v2/universes/100", 200, json!({}));
+    run.routes
+        .route_json(Method::Patch, "universes/100/teamcreate", 200, json!({}));
+    let ended = run.go().await;
+    let experience = ended.resource("experience");
+    assert_eq!(experience.outcome, Outcome::Failed, "{experience:?}");
+    assert_eq!(experience.error.as_deref(), Some(AFTER_WRITES));
 }

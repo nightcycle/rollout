@@ -295,7 +295,7 @@ Offline, by Codex, changing nothing: for the 106 operations the 24 definitions u
 | Enabling paid access needs the price in the same call (`15: Price is required when isForSale is true`); rollout sends only what changed. | Being fixed: a property may name others to be sent with it. |
 | Changing a private server price cancels every subscription, and unsetting it disables every active private server. Changing the avatar type shuts servers down. Deleting a secret is permanent. Changing the source language turns off automatic translation. | True as built, and unsaid. The plan will print each under the change (`caution`). |
 | A label under `icons` or `translations` must be a supported language (`53`). A place open in Team Create answers 409. Trials need the pass on sale. An archived experience cannot be public. | Left to Roblox's own refusal, which the apply reports. |
-| Limits a plan could check: a description of 1000 characters, an icon of 5 MB, names that must be unique, counts of at least 1. | Not built. The document states them in words, not in its schemas; recorded here as candidates. |
+| Limits a plan could check: a description of 1000 characters, an icon of 5 MB, names that must be unique, counts of at least 1, up to five thumbnails in a homepage personalization, a Creator Store price in USD from a fixed set. | Not built. The document states them in words, not in its schemas; recorded here as candidates. |
 | Rules inside the documents rollout carries whole (a dashboard's charts, a config's rules, an alert's webhooks). | Left to Roblox. rollout does not look inside a whole value. |
 
 ### Review of the write engine on 2026-12-01
@@ -451,6 +451,95 @@ Its judgement: **fit for unattended use with state in a data store and one job a
 | 4 | A late renewal met at the save of a resource that had already failed for another reason is reported nowhere, and that resource's state is not saved. |
 
 Its judgement: **fit for unattended use with state in a data store and one job at a time**, on the ninth reading's conditions and one more: settle a started create with `state bind` or `unbind` before renaming or removing its label. Not fit for jobs that overlap; nothing here changes that. All four are in round 11.
+
+**The eleventh reading** (received by 01:37 on 2026-12-02), of round 11 (`7035a59`) and of the ad campaigns (`8ab7e04`), by a fourth Claude Opus agent new to the code, and the first reading of the guard on spending. It judged two of the tenth reading's findings fixed and two partly fixed (findings 8 and 10 below are what remains of them), ran 21 counterfactuals, and found the guard on spending incomplete. Each finding was reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | A campaign's schedule is not guarded. Without `--allow-spending`, a run can move a campaign's start earlier, or make it run with no end (`durationInDays: 0`), and the plan names no spending. Adding a creative to a campaign that serves nothing can start it the same way. |
+| 2 | A cancel answered 404 is taken as done, and the campaign is forgotten. Roblox's document gives 404 for a campaign the caller cannot manage, and a campaign is never deleted, so it may still be spending. |
+| 3 | A pause shares its call with the name, the schedule, the creatives and the video setting, so a refusal of any of them refuses the pause too, on every run. |
+| 4 | A patch file can switch off the guard on a resume: the names in `money: [...]` are checked by the contract check, which `plan` and `apply` do not run. |
+| 5 | Import writes values a project cannot hold (an objective that Roblox reports and the API does not create, a cancelled status), and every later command then refuses the project. Taking the campaign out of `rollout.yml`, the quick way out, cancels it. |
+| 6 | Creative IDs written as numbers never settle: Roblox returns text, and the comparison does not equate the two. |
+| 7 | Lesser: import writes the budget that a queued cut is about to replace, so after midnight the plan offers to raise it back. |
+| 8 | The command the plan prints to settle a create whose label was renamed (`state bind` under the old label) makes the next apply create the item again under the new label, and remove the first. |
+| 9 | `rollout import` settles a started create without a word, by binding its address, and that lifts the hold. |
+| 10 | Files an import moved into the project stay when the write of `rollout.yml` or of state then fails, and the run after it drops their properties. |
+| 11 | Low, patch files only: a replacement in a section that waits is not held. |
+
+Minor: `apply --json` says `"succeeded": true` while the run exits 1 for an unsettled create; the rule for a killed import's folder matches any `.rollout/import-<digits>...` folder; with `--overwrite-files`, a move that fails midway does not put back what it overwrote; and for a replacement that was started and whose label is gone, the run removes the old item and still advises binding to it.
+
+Its judgement on the engine: **still fit for unattended use with state in a data store and one job at a time**, on the earlier conditions, with one changed: when a started create's label was renamed, adopt the item under the new label (`state bind`, then `state mv`), and do not run import while an entry is unsettled. Not fit for jobs that overlap; nothing here changes that. **On ad campaigns: not yet fit to manage from CI.** A job never given `--allow-spending` can make a campaign spend (findings 1 and 4), and a job given it can leave a campaign spending that the project says is paused or gone (findings 2 and 3). Nothing about campaigns has run against Roblox. All of it is in round 12.
+
+**The twelfth reading** (received by 04:52 on 2026-12-02), of rounds 12 and 13 (`39ae58d`, `19cc3ee`) and of the three new kinds (`58b9070`), by a fifth Claude Opus agent new to the code. It ran 23 counterfactuals: every fix in the two rounds has a test that fails without it. It judged nine of the eleventh reading's findings fixed and two partly fixed (findings 3 and 4 below are what remains of them), found no fault of weight in the three new kinds, and found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | A resume is sent before the calls that limit what a campaign spends (its budget, its automatic reload, its schedule). Resumed together with a budget cut, a campaign runs on the old budget until midnight, by Roblox's document; and if Roblox refuses the cut, or a shorter schedule, the resume stands and the campaign spends on the old values, run after run. |
+| 2 | Import can take back a save that was made. A save of state that reaches Roblox but is answered 503 is sent again, and the second attempt meets the version the first one made and is refused as a conflict. Import takes the conflict for a refusal, and puts back `rollout.yml` and its files while state keeps the new bindings; the next plan removes every item the import bound (a pass off sale, a campaign cancelled). |
+| 3 | Import still adopts a started create's item under a label of its own when the entry's label is still in the project: it binds the item under the label it makes from the item's name, and nothing warns. `state bind` also lets two addresses be bound to one item. |
+| 4 | A patch file that gives `ACTIVE` a second name resumes a campaign without the flag: the guard compares names, not what is sent. |
+| 5 | Lesser: a pause whose campaign cannot be read is skipped with a warning, and the job exits 0 while the campaign spends. |
+
+Minor: the advice after a save whose outcome is not known says to import again with `--overwrite-files`, which rewrites every downloaded file; `apply --json` gives `apply: null` at exit 1 when nothing changes and an entry waits; and an import killed between its writes can still leave files that nothing names, or labels with no binding (as before round 13).
+
+Its judgement: **fit for unattended use for `plan` and `apply`**, on the earlier conditions; `rollout import` is not to run unattended until finding 2 is fixed, nor while a started create is unsettled. Not fit for jobs that overlap; nothing here changes that. **On ad campaigns:** a job never given `--allow-spending` can no longer make a campaign spend through the built-in definitions, unless a patch file touches `status` (finding 4); a production job given the flag is not yet fit, because of finding 1. Nothing about campaigns has run against Roblox. Findings 1, 4 and 5 are in round 14, findings 2 and 3 and the minor points in round 15.
+
+**The thirteenth reading** (received by 07:00 on 2026-12-02), of rounds 14 and 15 (`4ae1498`, `8a0a18d`, read at `7d57cfb`), by a sixth Claude Opus agent new to the code. It judged all five of the twelfth reading's findings fixed, and two of its three minor points (an import killed between its writes is left to a person, by decision); every fix in the two rounds has a test that fails without it. Without `--allow-spending`, through the built-in definitions, it found no way to start a campaign or make one spend more or sooner. Nothing it found makes `apply` send a write wrongly or twice on its own. It found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | A stop between a campaign's create and the pause that follows it (the save of the new ID refused, the lock lost there, a killed job) leaves the new campaign active; the pending entry then holds the address, so no later run pauses it until a person settles it. Each such run exits 1. |
+| 2 | Following `state bind`'s refusal of an ID another label holds ("clear the record with `rollout state unbind`") while the waiting label is still in the project lets the next apply create it again; within a day the idempotency key returns the same campaign, and apply binds it beside the other label, which `state bind` would have refused. After a day, or with any change to the body, it is a second campaign. Needs a person's earlier mistaken bind. |
+| 3 | The resume does not look at what the budget call answered. If Roblox queues a cut sent while the campaign is paused, the resume still goes, and the campaign runs on the old budget until midnight. Whether Roblox applies a cut at once to a paused campaign is not known: nothing about campaigns has run against Roblox. |
+| 4 | Misleading: after a save whose outcome is not known, apply goes on, and the next save, meeting the version this run made, says that someone else saved the state. |
+| 5 | Misleading, and costs a wait: a lock renewal or release that was carried out and refused on its retry does not use the new comparison; a renewal reads as a lost lock, and the record left holds the next job off for up to eleven minutes. |
+| 6 | Misleading: `apply --json` gives `"apply": null` at exit 1 when nothing changes and a campaign could not be judged (round 15 gave the empty report only for a waiting create). |
+
+Its judgement: **`plan` fit; `apply` fit**, on the earlier conditions (every writer in the one concurrency group, clocks within a minute, jobs queued and not cancelled, started creates settled before labels are renamed, and a job that gates on the exit code, not on `apply.succeeded`); **`import` fit to be run by a person**, not unattended. Not fit for jobs that overlap; nothing here changes that. **On ad campaigns:** a job never given `--allow-spending` is fit, as far as an offline review can show; a production job given the flag is not yet, because nothing about campaigns has run against Roblox, a new campaign needs a start well ahead (finding 1), and a started campaign create must be settled by a person the same day, by binding its own label (finding 2). Findings 1 to 6 are in round 16.
+
+**The fourteenth reading** (received by 08:47 on 2026-12-02), of round 16 (`3414b11`) alone, by a seventh Claude Opus agent new to the code. It judged round 16 sound: three of the thirteenth reading's findings fixed, three partly fixed (what remains is below), every fix covered by a test that fails without it; nothing it found spends money or sends a write wrongly or twice. It found, each reproduced:
+
+| # | Finding |
+|---|---|
+| A | A lock renewal that was carried out but cannot be confirmed (its retries end on 429s, or the read that would settle it fails) is reported as a lost lock, "another run may be writing", and the run leaves its own renewed record behind, so jobs are refused until it expires, up to about eleven minutes. `docs/06` and a Proposed row say such a run is not told that the lock is lost. |
+| B | Misleading: a save of state that was made but whose answer cannot be read (`Corrupt`) is still treated by apply as not made; import already treats it as an outcome not known. |
+| C | Misleading: after a late renewal at the save of a new campaign's ID, the error does not say that the pause was not sent. |
+
+And a small inconsistency: the second option in apply's message for a create answered with an ID another label holds clears the record while the label is still in `rollout.yml`, the order the new `state bind` advice warns against.
+
+Its judgement: **`plan` and `apply` fit** to run unattended, on the earlier conditions (every writer in one concurrency group, clocks within a minute, jobs queued and not cancelled, a started create settled before its label is renamed, jobs gating on the exit code); **`import` fit to be run by a person**. **On ad campaigns:** a job never given `--allow-spending` is fit, as far as an offline review can show; a production job given it is not yet, until one sandbox round trip (create, an immediate pause, a cut while paused, a resume) has been run, every new campaign has a start well ahead, and a person settles any started create the same day. Findings A to C and the inconsistency are in round 17.
+
+**The fifteenth reading** (received by 14:42 on 2026-12-02), of everything from `07c9d35` to `cac6645`: thumbnails in other languages, a place's scoring configuration, custom signals, and the definition format extensions they needed. By an eighth Claude Opus agent new to the code. It found no regression in the older kinds, judged thumbnails in other languages and a place's scoring configuration fit as built, and found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | **A custom signal is matched by its name alone, while Roblox names it by its configuration and its name.** A project's signal in one configuration is matched to a signal of the same name in another configuration the project never names: rollout overwrites that signal with the project's values, records it as managed, and a later removal deletes it. |
+| 2 | A property marked `money` that a create takes only in a parameter does not hold the create without `--allow-spending`, though the plan says it spends (needs a patch file). |
+| 3 | `customSignalWeights` is compared and sent as one value while Roblox merges into it, so a map that leaves out a signal Roblox has is a change on every run. |
+| 4 | A configuration listed without its signals map, or as null, makes every signal in it a create, with no warning: an incomplete list is taken as proof that the signal is not there. |
+| 5 | `unset:` with `sent-with` sends the write target as well as the unset call (needs a patch file). |
+| 6 | The contract check accepts `$property` in the params of an update target's `then` and `wait` (definitions built in code only; loading refuses them). |
+
+Its judgement: **`plan` and `apply` fit** on the fourteenth reading's conditions, **except for custom signals**: until finding 1 is fixed, do not apply `customSignals` unattended where another scoring configuration has a signal of the same name. `import` fit for a person. All six are in round 18.
+
+Round 18, committed at 16:22 after the gate (3,356 tests), fixed all six, and a seventh, minor one: a `$property` in an `even-if-unsaved` call after a create was read from Roblox's list instead of taken from the project. Each fix has a test that was seen to fail before it, except tests of code the fix added, which could not be built before it. A custom signal is now its configuration and its name together (its ID is the two joined by `/`, and `name` is a property whose change is a replacement); `customSignalWeights` is compared by the entries the project sets (`merge: true`); a list whose response lacks its items no longer makes a named item a create, but a skip that says it could not tell. No reviewer had read round 18 when it was committed. Its custom signals were run live at 16:26 ("Custom signals by configuration and name", below).
+
+
+**The sixteenth reading** (received by 16:53 on 2026-12-02), of round 18 (`c3323f6`) alone, by a ninth Claude Opus agent new to the code. Five counterfactuals each failed the round's own tests; it found no path by which an update or a removal reaches a signal its binding was not made for, no regression in an older kind, and that each fix closes the scenario it was written for. It found, each reproduced against a simulated Roblox:
+
+| # | Finding |
+|---|---|
+| 1 | `customSignalWeights` writes only the entries that differ, which is right only if Roblox merges a map that names some of its signals; only an empty map had been seen merged, and a Roblox that replaced the set would have a weight flip on every run, each write reported confirmed. |
+| 2 | A custom signal's create is sent for a configuration and name that already exist (a label bound to nothing for a listed signal, two labels with one configuration and name, a rename onto another label's name), though its ID is known before the call; what Roblox does then had not been seen. |
+| 3a | Misleading: a bound signal whose configuration is listed without its map of signals reads as gone, with no word that the list was incomplete. |
+| 3b | The guide said naming another configuration is always a skip; changed together with `name`, it is part of the replacement. |
+| 3c | The check that a create's ID is made of the pieces the list's ID is made of runs only in the contract check, so a project patch can break it and load. |
+
+And an open risk: ad creatives were never listed live, and if Roblox leaves an empty list's field out, an experience's first creative would be skipped on every run.
+
+Its judgement: **still fit**, `plan` and `apply` unattended and `import` by a person, with state in a data store and one job at a time, on the fourteenth reading's conditions, and two about custom signals while findings 1 and 2 stand. **Both were settled live the same hour** ("Custom signals by configuration and name", the probes): Roblox merged `{"a": 5}` into a configuration with signals `a` and `b` and left `b`'s weight as it was, so the write is right; and Roblox refused a create under a name the configuration already had (`HTTP 400: Key already exists in map`) and changed nothing, so a duplicate create fails with the advice to bind, and overwrites nothing. 3b is corrected in the guide. Finding 2's earlier refusal at plan time, 3a and 3c, and the order of removals, are for round 19.
 
 ### First live writes on 2026-12-01
 
@@ -608,6 +697,10 @@ The hourly watcher cannot run until its workflow is on the default branch. At 18
 
 So for this change the watcher would open one issue and one pull request moving the pin. It has still not run on GitHub. Two settings of the repository, read at the same time, will matter when it does: the repository does not let Actions create pull requests (`can_approve_pull_request_reviews` is false), so the pin pull request would fail while the issue is opened; and no repository secrets are set, so the nightly live check will skip itself.
 
+### The watcher on GitHub, on 2026-12-02
+
+The owner merged pull request 1 at 00:06, and the hourly workflow ran from `main` for the first time at 00:48 (scheduled for 00:23; GitHub's scheduler runs late under load). Every step passed. It found the change the hand run above had found, and did what that run said it would: it opened issue 3, `Spec desync: 1 added (creator-docs 47ec857 → b7aed4d)`, labelled `spec-desync` and `opportunity`, saying that no operation or field rollout uses is affected; and, since the contract check passed against the new document, pull request 4, `Spec update: pin creator-docs b7aed4d`, which changes `spec/openapi.json` and `spec/pin.json`. Pull request 4's CI run was started by `github-actions[bot]` and waits as `action_required`: GitHub holds it until a maintainer approves it.
+
 ### After round 8, on 2026-12-01
 
 Between 18:34 and 18:52, with binaries built from `0b449a4` (round 8) and then `69e5f8f` (the pager fix that followed).
@@ -666,6 +759,86 @@ At 23:44, with a binary built from `8ab7e04`. The test account has no ad account
 |---|---|
 | A plan with no ad sections in the project | No changes, and no request to the ads API: a kind the project does not name is not read. |
 | An import into a throwaway project | Both kinds skipped with the reason: each list answered `403`, by key and by cookie. rollout printed Roblox's generic title, "Forbidden", where Roblox had said "No ad account is associated with this user."; fixed the same evening (`body.rs`), so the reason is now the detail Roblox gave. |
+
+### Homepage thumbnails and personalization, read-only, on 2026-12-02
+
+At 01:49, with a binary built from `58b9070`, an import into a throwaway project with local state (nothing written to Roblox). Both lists answered for the API key, so the key may read them: `homepageThumbnails: none` and `homepagePersonalizations: none`. The sandbox has no homepage thumbnail and no active personalization configuration, and rollout can make neither (no upload, no create), so their writes cannot be tried there, and no field was seen to mark. `creatorStoreProducts` printed `none in state`, as a kind with no list does; a product is not part of the sandbox (decision 32). A plan of the scratch project, which names none of the three, found no changes.
+
+### The nightly check on GitHub, on 2026-12-02
+
+The nightly workflow ran from `main` for the first time at 02:55 (scheduled for 02:47), with the API key and no cookie, since the owner removed that secret. Every step passed. Its report, uploaded as the workflow's artifact `live-check`, was downloaded and searched for the sandbox's IDs, the key and the cookie: none is in it, and the universe reads `<universe>`. The report calls the sandbox healthy, with nothing that disagrees with a definition: passes and products read in full, ten kinds with no items, and fifteen unavailable, each with its reason. Most need the cookie (the legacy experience and place settings, the localization lists, and every kind that takes the source language from a cookie-only read); assets, configs and plugins need rollout's state, which the check does not have; analytics alerts and ad campaigns were refused (403). So no `live-desync` issue was opened. It checked the code on `main` (27 kinds), which has not yet had the homepage and Creator Store kinds merged.
+
+### Thumbnails in another language, on 2026-12-02
+
+With a binary built from `4fbd395`, against the sandbox, one step at a time, each plan read before it was applied. The project was the scratch one with state in the sandbox's data store; the cookie was set, since no key may read the thumbnail list. The test image was a plain 768×432 PNG of two-tone squares.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| 0 | 10:46 | An import into a throwaway project, read only | The list answered for the cookie, grouped by language: the sandbox had no language but its source language, and no thumbnail in another. |
+| 1 | 10:46 | `languages.es`: a create | Spanish added; the plan after it had no changes. |
+| 2 | 10:46 | `localizedThumbnails.probe` with `language: es` and the image: the per-language upload | Created and confirmed: the upload answered with the `mediaAssetId` the list then gave the thumbnail, so the image's doubt is settled. The plan after it had no changes. |
+| 3 | 10:47 | `altText: Probe`: the alt-text call, the ID sent as a number | Written and confirmed; no changes after. |
+| 4 | 10:47 | The image changed: a replacement | A new upload, then the old thumbnail's delete, which took the old item's language from the list; an import after it listed one Spanish thumbnail, labelled `probe` from its alt text. No changes after. |
+| 5 | 10:48 | The label taken out: the per-language delete | Removed; no changes after. |
+| 6 | 10:48 | `languages.es` taken out | Spanish removed; an import after it found no other language and no thumbnail in one, as before step 1. |
+
+So `localizedThumbnail`'s `language`, `image` and `altText` are `verified`, and the image's doubt is gone. Not tried: an empty alt text (the document lists error 19 without saying what an empty one does), two languages at once, and whether two languages can share a thumbnail ID. The source language's thumbnails stay read and import only.
+
+### A place's scoring configuration and custom signals, on 2026-12-02
+
+With binaries built from `4516833` and then `c007be6`, against the sandbox, one step at a time, each plan read before it was applied. State was in the sandbox's data store. The sandbox had no scoring configuration, no player attribute and no custom signal before step M1.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| 0 | 12:40 | A read of the assignments, and an import into a throwaway project | `placeScoringConfigurations` was `{}`: a place with no configuration is left out of the map. The built-in definition then said so (`c007be6`), and an unassigned place read as not set instead of unknown. |
+| M1 | 12:50 | A player attribute (a number kept in a data store) and a scoring configuration (two built-in weights): two creates | Both made and confirmed; the configuration's create, which no longer carries `customSignalWeights`, was accepted. No changes after. |
+| M2 | 12:51 | `places.start.scoringConfiguration` set to the new configuration: the assign call | Assigned and confirmed; the map's member holds the whole configuration. No changes after. |
+| M3 | 12:51 | `customSignals.skill`, a player-numerical signal with weight 1: the signal's create | Made, and every field confirmed **but the weight, which Roblox stored as 0**: the create does not take the weight. |
+| M4 | 12:52 | The weight's update, by the signal's PATCH | **Refused: `HTTP 400: Value cannot be null. (Parameter 'value')`.** The same PATCH sent by hand with `scoringConfigurationId` in its body was accepted, so the update needs it there; and the weight was still 0 after it, so the signal's update does not take the weight either. |
+| probe | 12:52 | The configuration's PATCH by hand, with `customSignalWeights: {skill: 1}` | Accepted, and the signal's weight then read 1: **the weight is set through the configuration**, as it was before `4516833`. |
+| M5 | 12:53 | The signal taken out of the project: the signal's delete | Removed; no changes after. |
+| M6 | 12:53 | `places.start.scoringConfiguration: null`: the unassign call | Taken away; the map was `{}` again, and the plan after it had no changes. |
+
+The other types' configurations of a signal come back as `null`, and its description as `""`. So a place's configuration round-trips, and a signal's create and delete do; a signal's weight belongs to the configuration, and its update must carry the configuration's ID. Both are being put right (the definitions and one small format extension), and the signal's create, update and weight will be run again. The player attribute and the scoring configuration are still on the sandbox, for that run.
+
+### Custom signals again, on 2026-12-02
+
+With a binary built from `44b7843`, after the weight was given back to the configuration and the signal's update made to carry the configuration's ID. Same project, same sandbox, the player attribute and scoring configuration left by the first run.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| S1 | 13:44 | `customSignals.skill`, a player-numerical signal with no weight: the signal's create | Made and every field confirmed; listed at weight 0. No changes after. |
+| S2 | 13:44 | `customSignalWeights: {skill: 1}` under the configuration: the configuration's update, the whole configuration sent | Written and confirmed: the signal then read weight 1. No changes after. |
+| S3 | 13:44 | `description: Rank` on the signal: the signal's update, with `scoringConfigurationId` in its body and no weight | Written and confirmed; the next plan had no changes, so the signal's update left the weight at 1. |
+| S4 | 13:45 | The signal and its weight taken out of the project: the configuration's update with `customSignalWeights: {}`, then the signal's delete | The update was taken, but the weight it left out stayed 1 (`unconfirmed: written, but the live value did not change`): **Roblox keeps the weight of a signal the map leaves out.** The delete then removed the signal, and with it its entry; no changes after. |
+| S5 | 13:45 | The scoring configuration and the player attribute taken out | Both removed; an import after it found no attribute, configuration or signal, as before the first run. |
+
+So `scoringConfiguration.customSignalWeights` and `customSignal.description` are `verified` too (68 properties in all), and the weights' doubt now says what S4 showed: to take a weight away, set it to 0. Not tried: an entry for a signal that does not exist yet, a change of a signal's type, the other types' fields, and assigning a place a second configuration over a first.
+
+### Custom signals by configuration and name, on 2026-12-02
+
+With a binary built from `c3323f6` (round 18), against the sandbox, one step at a time, each plan read before it was applied. State was in the sandbox's data store, which held no matchmaking item before step L1. The two configurations are called C and R below.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| L1 | 16:26 | A player attribute and two scoring configurations, `casual` (C) and `ranked` (R): three creates | Made and confirmed; no changes after. |
+| L2 | 16:27 | `customSignals.casualSkill` in C and `customSignals.rankedSkill` in R, both named `skill`: two creates | Each made in its own configuration and bound as `C/skill` and `R/skill`; no changes after. |
+| L3 | 16:28 | `casualSkill`'s description changed, then `rankedSkill` taken out | One update, of C's `skill`, with R's left as it was; then one delete, of R's `skill`, with C's left. No changes after either. |
+| L4 | 16:29 | `rankedSkill` made again; `casualSkill` taken out; `rankedSkill` unbound with `rollout state unbind` and taken out of the file, so R's `skill` was on Roblox and unmanaged; then `casualSkill` put back, unbound | **The fifteenth reading's first finding, live:** the plan was a create in C, not an update of R's `skill`, and the apply made C's `skill` and left R's as it was. |
+| L5 | 16:30 | `customSignalWeights: {skill: 1}` on C and `{}` on R | The plan showed C's one entry changing (`{"skill":0} → {"skill":1}`, with the note that Roblox keeps every other entry) and R as no change, with the note `1 on Roblox not in the project; Roblox keeps them`. The apply's one update of C was confirmed; C's `skill` read weight 1 and R's 0. `plan --detailed-exitcode` then exited 0. C's map set to `{}` after it: no change, and the weight stayed 1. |
+| L6 | 16:31 | `casualSkill`'s name changed to `skill2`: a replacement | The new signal made in C and the old deleted, bound as `C/skill2`; R's `skill` left as it was; no changes after. |
+| L7 | 16:31 | R's `skill` bound again with `rollout state bind`, and every matchmaking item taken out: five removals | **Removed in the order of the kinds, parents first**: the player attribute's delete was refused (`HTTP 412: Component still referenced`), since the signals still used it; the two configurations were deleted, and Roblox deleted their signals with them; the signals' own removals then found them gone and were forgotten, each with a warning. The apply exited 1. A second apply removed the attribute; no changes after, and nothing of the run was left on Roblox. |
+
+So a custom signal is matched by its configuration and its name together, and `customSignal.name` is `verified` (69 properties in all); the weights are compared and written as a merge, as round 18 says. Not tried: an entry in `customSignalWeights` for a signal that does not exist yet. Found: **removals are not ordered children first**, so removing a configuration with its signals, or an attribute and the signals that use it, in one apply leaves work for a second.
+
+The sixteenth reading then asked two questions of Roblox, answered on the sandbox the same hour with the same binary, a fresh player attribute and one fresh configuration (`probe`):
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| P1–P3 | 16:54 | Two signals, `a` and `b`, in one configuration; then `customSignalWeights: {a: 1, b: 2}` | Made, and both weights set by one update and confirmed. |
+| P4 | 16:55 | `{a: 5, b: 2}`: the plan showed `{"a":1} → {"a":5}`, and the update sent `a`'s entry alone | **`a` read 5 and `b` still 2**: Roblox merges a map that names some of its signals, so writing the entries that differ is right. No changes after. |
+| P5 | 16:56 | `sigA` unbound with `rollout state unbind`, then named again with another description: a create for the name `a`, which the configuration already had | **Refused: `HTTP 400: Key already exists in map (Parameter 'key')`**, and the signal was as before (description and weight). Apply reported the failure with `rollout state bind customSignals.sigA <configuration ID>/a`, and nothing was left pending. |
+| P6–P7 | 16:56 | The signals taken out, then the configuration and the attribute | Removed in two applies, children first by hand; no changes after, and nothing of the probe left on Roblox. |
 
 ## Tests
 

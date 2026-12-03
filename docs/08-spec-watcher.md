@@ -28,6 +28,8 @@ rollout cannot subscribe to pushes in a repository it does not own. The watcher 
 4. Open or update one issue for the change.
 5. If nothing is breaking, also open a pull request that updates the snapshot, the pin and the README coverage table.
 
+GitHub Actions opens that pull request, and GitHub holds a pull request's CI run until a maintainer approves it when Actions opened it: on the first run on GitHub (2026-12-02) the run waited as `action_required`. Approve it from the pull request before merging.
+
 ### What the diff reports
 
 - Operations added and removed.

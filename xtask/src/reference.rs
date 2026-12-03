@@ -6,7 +6,9 @@ use rollout_engine::{
     doctor::{CookieProperty, CookieWrite, cookie_properties, cookie_writes},
     project::{leaves_for, set_path},
 };
-use rollout_resources::{Definition, PropertyDef, PropertyKind, RemoveDef, written_together};
+use rollout_resources::{
+    Definition, Money, PropertyDef, PropertyKind, RemoveDef, filtered_by_list, written_together,
+};
 use rollout_spec::Spec;
 use serde_json::{Map, Value, json};
 
@@ -264,11 +266,17 @@ fn lifecycle(definition: &Definition, comments: &Comments) -> Result<String, Str
         RemoveDef::Call(target) => {
             target.op.split_once(' ')
                 .ok_or_else(|| format!("Removal operation has no method and path: {}", target.op))?;
-            let said = format!("Removing one from the project calls Roblox to remove it ({}), then drops it from state.", code(&target.op));
-            match &target.caution {
-                Some(caution) => format!("{said} {caution}"),
-                None => said,
+            let mut said = format!("Removing one from the project calls Roblox to remove it ({}), then drops it from state.", code(&target.op));
+            if let Some(caution) = &target.caution {
+                said.push_str(&format!(" {caution}"));
             }
+            // A 404 is taken as the item gone, unless the definition says it is not.
+            if let Some(sentence) = &target.not_found_is_not_gone {
+                said.push_str(&format!(
+                    " A 404 answer is not taken as the item being gone: the removal fails, and the item stays in state. {sentence}"
+                ));
+            }
+            said
         }
     });
     lines.push(
@@ -318,7 +326,18 @@ fn notes(
     let mut notes = Vec::new();
     let targets = coverage::write_targets(property);
     if !writable(property) {
-        notes.push("read-only".to_owned());
+        // A value that is set somewhere else says where.
+        match &property.read_only_note {
+            Some(note) => notes.push(format!("read-only: {note}")),
+            None => notes.push("read-only".to_owned()),
+        }
+    }
+    // A value Roblox wants in a call that replaces the item whole, and the project does not manage.
+    if property.read_only && !targets.is_empty() {
+        notes.push(
+            "every change to the item sends it with the value Roblox has, since that call replaces the item whole"
+                .to_owned(),
+        );
     }
     if property.read_refs().next().is_some()
         && reads
@@ -336,6 +355,12 @@ fn notes(
     if property.recreate {
         notes.push("changing it replaces the item".to_owned());
     }
+    // The list leaves out items with some values of it, and an item made with one is never created.
+    if filtered_by_list(definition, name) {
+        notes.push(
+            "rollout does not create an item with a value the kind's list leaves out".to_owned(),
+        );
+    }
     let companions = written_together(definition, name);
     if !companions.is_empty() {
         notes.push(format!(
@@ -343,11 +368,74 @@ fn notes(
             code_names(companions.iter().map(String::as_str))
         ));
     }
-    if property.money {
-        notes.push("spends money: a change to it needs `--allow-spending`".to_owned());
+    match &property.money {
+        Money::No => {}
+        Money::Always => {
+            notes.push("spends money: a change to it needs `--allow-spending`".to_owned());
+        }
+        Money::To(values) => notes.push(format!(
+            "spends money: a change to {} needs `--allow-spending`, and a change to any other value does not",
+            values
+                .iter()
+                .map(|value| code(value))
+                .collect::<Vec<_>>()
+                .join(" or ")
+        )),
+    }
+    // A value that chooses a call that goes after every other call of the item (`after-all`) says
+    // so, with what the definition says going first would do.
+    for (key, write) in &property.write_when {
+        let held = definition
+            .update
+            .iter()
+            .find(|(name, _)| *name == write.target)
+            .and_then(|(_, target)| target.after_all.as_deref());
+        if let Some(why) = held {
+            notes.push(format!(
+                "a change to {} is sent after every other change to the item, and only if each was made and is in effect: {why}",
+                code(&yaml_value(key))
+            ));
+        }
+    }
+    // A value that is taken away by a call of its own says which.
+    if let Some(target) = &property.unset
+        && let Some((_, call)) = definition.update.iter().find(|(name, _)| name == target)
+    {
+        notes.push(format!(
+            "set to `null` it is taken away by {}, and not by the call that sets it",
+            code(&call.op)
+        ));
+    }
+    // A value that chooses a call that goes out when the save of a new item's ID failed
+    // (`even-if-unsaved`), or a property written to one, says so: that change is not left unsent.
+    let unsaved = |target: &str| {
+        definition
+            .update
+            .iter()
+            .any(|(name, found)| name == target && found.even_if_unsaved)
+    };
+    for (key, write) in &property.write_when {
+        if unsaved(&write.target) {
+            notes.push(format!(
+                "a change to {} is still sent when the save of a new item's ID fails, before the run stops",
+                code(&yaml_value(key))
+            ));
+        }
+    }
+    if property.write.iter().any(|write| unsaved(&write.target)) {
+        notes.push(
+            "a change to it is still sent when the save of a new item's ID fails, before the run stops"
+                .to_owned(),
+        );
     }
     if property.add_only {
         notes.push("can only be added to: rollout adds the elements the project lists that Roblox lacks, and never removes one".to_owned());
+    }
+    if property.merge {
+        notes.push("a map that Roblox merges into: rollout sets the entries the project lists and leaves every other entry as Roblox has it, so an update cannot take an entry away".to_owned());
+    }
+    if property.text_elements {
+        notes.push("a list of text: a whole number in it is written as its digits".to_owned());
     }
     if property.scheduled.is_some() {
         notes.push("Roblox may apply a change later: a value it has queued is no change, and the plan says when it takes effect".to_owned());
@@ -364,8 +452,9 @@ fn notes(
     if let Some(caution) = &property.caution {
         notes.push(format!("caution: {caution}"));
     }
-    // A list that can only be added to is compared as "contains", and has said so above.
-    if matches!(property.kind, PropertyKind::Json) && !property.add_only {
+    // A list that can only be added to is compared as "contains", and a map that Roblox merges into as
+    // "has every entry"; each has said so above.
+    if matches!(property.kind, PropertyKind::Json) && !property.add_only && !property.merge {
         notes
             .push("a whole value: lists and maps are compared and written as one piece".to_owned());
     }

@@ -5,6 +5,7 @@ use thiserror::Error;
 
 use crate::desired::{canonical_json, normalize_desired};
 use crate::helpers::context_text;
+use crate::member::{ID_SEGMENT, id_segments, split_id_segment};
 use crate::writes::{
     BodyKind, OrderDef, RemoveDef, TargetDef, Targets, WriteRef, check_bodies, parse_create,
     parse_order, parse_remove, parse_update, parse_write, parse_write_ref, parse_write_when,
@@ -90,8 +91,16 @@ pub struct ListDef {
     pub op: String,
     pub params: Vec<(String, ParamValue)>,
     pub anonymous: bool,
+    /// Pointer to the array of groups, when the response holds its items inside groups ("A list in
+    /// groups" in `docs/13`). With it, `items` is a pointer inside one group.
+    pub groups: Option<String>,
     pub items: String,
-    pub id: String,
+    /// What an item keeps of the group it sits in, in file order: the name the kept member has in
+    /// the item, and where in the group its value is. Only with `groups`.
+    pub keep: Vec<(String, String)>,
+    /// How an item's ID is made: a pointer to it in the item, the key of the member the item is, or
+    /// several of those joined ("A list over a map's members" in `docs/13`).
+    pub id: ListId,
     pub page: Option<PageDef>,
     /// Pointer within an item to the value it must have, in file order (`where`). Only items that
     /// match every entry belong to the kind. A string `$context.<name>` stands for that context
@@ -100,6 +109,132 @@ pub struct ListDef {
     /// Pointer within an item to a value that leaves the item out, in file order (`except`), as
     /// `filters` are written. An item that matches any entry is not an item of the kind.
     pub except: Vec<(String, Value)>,
+}
+
+impl ListDef {
+    /// Whether the items are the members of an object, each with its key (`$key` in `id`, "A list over
+    /// a map's members" in `docs/13`), and not the elements of an array.
+    pub fn over_members(&self) -> bool {
+        self.id.uses_key()
+    }
+}
+
+/// What `list.id` and `list.keep` say for the key of the member an item is.
+pub(crate) const KEY_ID: &str = "$key";
+
+/// One piece of an item's ID.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum IdPart {
+    /// A pointer to it in the item, which includes what the item keeps of its group.
+    Pointer(String),
+    /// The key of the member the item is, in a list over a map's members.
+    Key,
+}
+
+impl IdPart {
+    fn text(&self) -> &str {
+        match self {
+            IdPart::Pointer(pointer) => pointer,
+            IdPart::Key => KEY_ID,
+        }
+    }
+}
+
+/// How the ID of an item of a list is made: one piece, or several joined by `/`. A list gives the
+/// pieces; the ID is their texts in the order written ("A list over a map's members" in `docs/13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ListId {
+    parts: Vec<IdPart>,
+}
+
+impl ListId {
+    /// An ID that is the pointer's value in the item.
+    pub fn pointer(pointer: impl Into<String>) -> Self {
+        Self {
+            parts: vec![IdPart::Pointer(pointer.into())],
+        }
+    }
+
+    /// An ID that is the key of the member the item is.
+    pub fn key() -> Self {
+        Self {
+            parts: vec![IdPart::Key],
+        }
+    }
+
+    /// An ID joined from these pieces, in order. At least one.
+    pub fn joined(parts: Vec<IdPart>) -> Option<Self> {
+        (!parts.is_empty()).then_some(Self { parts })
+    }
+
+    /// The pieces, in order.
+    pub fn parts(&self) -> &[IdPart] {
+        &self.parts
+    }
+
+    /// Whether the ID uses the key of a member: the items are then the members of an object.
+    pub fn uses_key(&self) -> bool {
+        self.parts.contains(&IdPart::Key)
+    }
+
+    /// The pointer, when the ID is one pointer into the item and nothing else.
+    pub fn as_pointer(&self) -> Option<&str> {
+        match self.parts.as_slice() {
+            [IdPart::Pointer(pointer)] => Some(pointer),
+            _ => None,
+        }
+    }
+}
+
+impl std::fmt::Display for ListId {
+    /// As the definition writes it: the piece, or the pieces in a list.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self.parts.as_slice() {
+            [only] => write!(f, "{}", only.text()),
+            several => write!(
+                f,
+                "[{}]",
+                several
+                    .iter()
+                    .map(IdPart::text)
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ),
+        }
+    }
+}
+
+impl ListId {
+    /// Whether `text` is the ID as the definition writes it (what `Display` shows), without making the
+    /// text to compare it with.
+    fn is_written_as(&self, text: &str) -> bool {
+        if let [only] = self.parts.as_slice() {
+            return only.text() == text;
+        }
+        let Some(inner) = text
+            .strip_prefix('[')
+            .and_then(|rest| rest.strip_suffix(']'))
+        else {
+            return false;
+        };
+        let mut pieces = inner.split(", ");
+        self.parts
+            .iter()
+            .all(|part| pieces.next() == Some(part.text()))
+            && pieces.next().is_none()
+    }
+}
+
+impl PartialEq<&str> for ListId {
+    fn eq(&self, other: &&str) -> bool {
+        self.is_written_as(other)
+    }
+}
+
+impl PartialEq<str> for ListId {
+    fn eq(&self, other: &str) -> bool {
+        self.is_written_as(other)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -130,6 +265,11 @@ pub enum ParamValue {
     Read(ReadRef),
     /// `$idempotency`, in a create's `fixed`: a UUID the engine makes from the request.
     Idempotency,
+    /// `$property.<name>`, in the `params` of `create`, an update target or `remove`: the value of
+    /// one of the kind's properties ("A property's value in a parameter" in `docs/13`). For a
+    /// create it is the value the project sets; for a call on an existing item it is the value
+    /// the item has. The engine gives it in `ParamContext::context` under `property.<name>`.
+    Property(String),
 }
 
 /// Which of the expressions that are not allowed everywhere a place accepts.
@@ -140,7 +280,14 @@ pub(crate) struct Expressions {
     /// `$idempotency`: only in the `fixed` of a write call, where the contract check says that only
     /// a create's is allowed.
     pub(crate) idempotency: bool,
+    /// `$property.<name>`: in the `params` of a write call (`create`, an update target and
+    /// `remove`), and in the `fixed` of an update target ("A property's value in a parameter" in
+    /// `docs/13`).
+    pub(crate) property: bool,
 }
+
+/// What a refusal of `$property.<name>` says of where it is allowed.
+pub(crate) const PROPERTY_PLACES: &str = "`$property.<name>` is only allowed in the `params` of `create`, an update target and `remove`, and in the `fixed` of an update target";
 
 /// `main:/name`. `source` is `item` or a name under `read`.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -156,6 +303,10 @@ pub struct PropertyDef {
     pub read: Vec<ReadRef>,
     pub default: Option<Value>,
     pub read_only: bool,
+    /// What a project that sets this read-only value is told besides that it cannot: one sentence on
+    /// where the value is set instead (`read-only: <sentence>`, "Properties" in `docs/13`). It changes
+    /// nothing else, and is only ever set when `read_only` is.
+    pub read_only_note: Option<String>,
     pub undocumented: bool,
     /// Roblox leaves the field out of the response while it is not set, so a missing field
     /// reads as "not set" and not as unknown.
@@ -171,12 +322,23 @@ pub struct PropertyDef {
     pub verified: Verified,
     /// Where the value is written; empty when the property is not written.
     pub write: Vec<WriteRef>,
-    /// For a property whose value selects the call: value to target name, in file order.
-    pub write_when: Vec<(Value, String)>,
+    /// For a property whose value selects the call: value to the call it chooses, in file order.
+    /// An entry's `pointer` is empty when the call itself is the write (a target with `body:
+    /// none`), and is where the value goes in the call's `json` body otherwise, when this value is
+    /// the one that chose it ("A property's `write`" in `docs/13`).
+    pub write_when: Vec<(Value, WriteRef)>,
     /// For `flags`: member name to where its boolean is written.
     pub flag_writes: Vec<(String, WriteRef)>,
+    /// The update target whose call takes the value away when the project sets the property to
+    /// `null` and Roblox has one ("Taking a value away with another call" in `docs/13`). The call
+    /// has `body: none`: the call itself is the write. The change is made by it and by no call of
+    /// `write`.
+    pub unset: Option<String>,
     /// Roblox cannot change this property of an existing item, so a change replaces the item.
     pub recreate: bool,
+    /// The create call takes this property's value in one of its parameters (`$property.<name>`):
+    /// the create carries the project's value in its path, or its query, and not in its body.
+    pub in_create_params: bool,
     /// One sentence saying why the write may be refused. Shown, and changes nothing else.
     pub doubt: Option<String>,
     /// One sentence from Roblox's document on what else a change to this property does. Shown,
@@ -185,18 +347,49 @@ pub struct PropertyDef {
     /// Other properties that must travel in the same call whenever this one is written.
     pub sent_with: Vec<String>,
     /// Changing this property commits money (a budget, an automatic reload of credit): the call
-    /// that carries it is skipped unless `--allow-spending` is given.
-    pub money: bool,
+    /// that carries it is skipped unless `--allow-spending` is given. See [`Money`].
+    pub money: Money,
     /// The value is a list that Roblox can only add to ("A list that can only be added to" in
     /// `docs/13`): the project's list is compared as "the live list contains every element it
     /// lists", and a write sends only the elements the live list lacks.
     pub add_only: bool,
+    /// The value is a list of text ("A list of text" in `docs/13`): a whole number the project
+    /// writes in it is turned into its decimal text when the project is loaded, anything else that
+    /// is not text is refused, and what Roblox returns is read the same way.
+    pub text_elements: bool,
+    /// The value is a map that Roblox merges an update into ("A map that Roblox merges into" in
+    /// `docs/13`): it sets the entries the update names and keeps the others. The project's map is
+    /// compared as "the live map has every entry it sets, at that value", and a write sends the
+    /// entries that differ.
+    pub merge: bool,
     /// Where Roblox reports the value this property is queued to take, when a change to it takes
     /// effect later ("A change Roblox applies later" in `docs/13`). Read from a source the property
     /// reads from.
     pub scheduled: Option<ReadRef>,
     /// Where Roblox reports the time that queued change takes effect, read as text.
     pub scheduled_at: Option<ReadRef>,
+}
+
+/// What a property's `money` key says ("A guard on spending" in `docs/13`).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub enum Money {
+    /// Not marked: changing the property commits no money.
+    #[default]
+    No,
+    /// `money: true`: a change to the property commits money, whichever way it goes.
+    Always,
+    /// `money: [active]`: a change to one of these values (names of the values of an `enum`
+    /// property) commits money, and a change to any other value does not. A campaign's `status`
+    /// is one: setting it to `active` runs the campaign and raises its spend, and pausing it saves
+    /// money.
+    To(Vec<String>),
+}
+
+impl Money {
+    /// Whether the property is marked at all, `true` or a list.
+    pub fn is_marked(&self) -> bool {
+        !matches!(self, Money::No)
+    }
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -290,20 +483,68 @@ impl PropertyDef {
         }
     }
 
-    /// Whether anything writes this property: a `write`, a `write-when` or a flag member's write.
+    /// Whether anything writes this property: a `write`, a `write-when` or a flag member's write,
+    /// or the create takes its value in a parameter.
     pub fn is_written(&self) -> bool {
-        !self.write.is_empty() || !self.write_when.is_empty() || !self.flag_writes.is_empty()
+        !self.write.is_empty()
+            || !self.write_when.is_empty()
+            || !self.flag_writes.is_empty()
+            || self.in_create_params
     }
 
-    /// The names of the write targets this property writes to, a `write-when` choice included.
+    /// Whether the create carries this property: it writes to `create`, in the body or a form, or
+    /// the create takes its value in a parameter.
+    pub fn written_to_create(&self) -> bool {
+        self.in_create_params
+            || self
+                .write
+                .iter()
+                .chain(self.flag_writes.iter().map(|(_, r)| r))
+                .any(|r| r.target == "create")
+    }
+
+    /// Whether a change of this property to `to` (the project's value, as `normalize_desired` makes
+    /// it: an enum's value is its name) commits money ("A guard on spending" in `docs/13`).
+    ///
+    /// A property marked `money: true` always does. One marked with a list of values does when the
+    /// wire value the change would send is the wire value of a value the list names: what is judged
+    /// is what is sent, and not the name the project gave it, since two values of an enum may
+    /// share a wire value in a definition that was built another way (loading refuses one). The
+    /// wire values are compared without regard to case, as a read compares them. A list on a
+    /// property that is not an enum (the contract check refuses one) cannot be judged, and a guard
+    /// that cannot judge holds.
+    pub fn commits_money(&self, to: &Value) -> bool {
+        match &self.money {
+            Money::No => false,
+            Money::Always => true,
+            Money::To(names) => {
+                let PropertyKind::Enum { values } = &self.kind else {
+                    return true;
+                };
+                let Value::String(sent) = crate::plan::wire_value(self, to) else {
+                    return false;
+                };
+                values
+                    .iter()
+                    .filter(|value| names.contains(&value.name))
+                    .any(|value| value.wire.eq_ignore_ascii_case(&sent))
+            }
+        }
+    }
+
+    /// The names of the write targets this property writes to, a `write-when` choice and the call
+    /// that takes its value away (`unset`) included, and `create` when the create takes the
+    /// property's value in a parameter.
     pub fn write_targets(&self) -> Vec<&str> {
         let mut out: Vec<&str> = Vec::new();
         let names = self
             .write
             .iter()
             .chain(self.flag_writes.iter().map(|(_, r)| r))
+            .chain(self.write_when.iter().map(|(_, r)| r))
             .map(|r| r.target.as_str())
-            .chain(self.write_when.iter().map(|(_, t)| t.as_str()));
+            .chain(self.unset.as_deref())
+            .chain(self.in_create_params.then_some("create"));
         for name in names {
             if !out.contains(&name) {
                 out.push(name);
@@ -357,6 +598,84 @@ pub(crate) fn describe(value: &Value) -> String {
     } else {
         text
     }
+}
+
+/// The `money` key of a property: `true`, `false`, or the names of the values whose change commits
+/// money. Whether the names are values of the property is for the contract to say, once the
+/// property's kind is known.
+fn parse_money(value: Option<&Value>, location: &str) -> Parsed<Money> {
+    match value {
+        None | Some(Value::Bool(false)) => Ok(Money::No),
+        Some(Value::Bool(true)) => Ok(Money::Always),
+        Some(Value::Array(items)) => {
+            let mut names = Vec::new();
+            for item in items {
+                match item {
+                    Value::String(name) if !name.is_empty() => names.push(name.clone()),
+                    other => {
+                        return invalid(
+                            location.to_owned(),
+                            format!(
+                                "expected true or false, or a list of value names, found {} in the list",
+                                describe(other)
+                            ),
+                        );
+                    }
+                }
+            }
+            if names.is_empty() {
+                return invalid(
+                    location.to_owned(),
+                    "the list of values that commit money is empty; name them, or leave `money` out",
+                );
+            }
+            Ok(Money::To(names))
+        }
+        Some(other) => invalid(
+            location.to_owned(),
+            format!(
+                "expected true or false, or a list of value names, found {}",
+                describe(other)
+            ),
+        ),
+    }
+}
+
+/// What is wrong with the names a property's `money` list gives, one message for each wrong name,
+/// or nothing when every name is a value of the property ("A guard on spending" in `docs/13`). A
+/// list of names is about the values of an `enum`: on any other kind of property it has none to
+/// name. The contract check says it of a definition, and loading a definition says it before the
+/// definition is used, patch files applied: a name that names no value would hold nothing, and a
+/// guard on a resume that holds nothing is no guard.
+pub(crate) fn money_name_problems(
+    property_name: &str,
+    kind: &PropertyKind,
+    listed: &[String],
+) -> Vec<String> {
+    let PropertyKind::Enum { values } = kind else {
+        return vec![format!(
+            "a list of values after `money` needs an `enum` property, and `{property_name}` is not one"
+        )];
+    };
+    let known: Vec<&str> = values.iter().map(|value| value.name.as_str()).collect();
+    listed
+        .iter()
+        .filter(|name| !values.iter().any(|value| value.name == **name))
+        .map(|name| {
+            let mut message = format!(
+                "`{name}` is not a value of `{property_name}`; its values are {}",
+                known.join(", ")
+            );
+            // The API's spelling of a value is the usual slip.
+            if let Some(value) = values.iter().find(|value| value.wire == *name) {
+                message.push_str(&format!(
+                    ". `{name}` is how the API spells `{}`: `money` names a value as rollout.yml does",
+                    value.name
+                ));
+            }
+            message
+        })
+        .collect()
 }
 
 /// A mapping being read key by key. `finish` rejects keys nobody asked for.
@@ -474,8 +793,15 @@ pub(crate) fn valid_context_name(name: &str) -> bool {
 
 /// What is wrong with a pointer (RFC 6901: empty, or `/` segments in which `~` is followed by `0`
 /// or `1`), or `None` when it is fine. With `select`, a selection step
-/// `[name=value]` is allowed, and its value may be `$context.<name>` or `$id`.
+/// `[name=value]` is allowed, and its value may be `$context.<name>` or `$id`, and so is a `$id`
+/// segment, the member of an object that the item's ID names ("Reading a member of a map" in
+/// `docs/13`). A pointer that is not read may not hold one: it would name a member called `$id`.
 pub(crate) fn pointer_problem(text: &str, select: bool) -> Option<String> {
+    pointer_problem_with(text, select, select)
+}
+
+/// As `pointer_problem`, with `ids` saying whether a `$id` segment is allowed, apart from `select`.
+pub(crate) fn pointer_problem_with(text: &str, select: bool, ids: bool) -> Option<String> {
     let generic = |found: &str| format!("expected a JSON pointer such as /name, found \"{found}\"");
     if text.is_empty() {
         return None;
@@ -516,7 +842,14 @@ pub(crate) fn pointer_problem(text: &str, select: bool) -> Option<String> {
             ));
         }
     }
-    None
+    match id_segments(text) {
+        0 => None,
+        _ if !ids => Some(format!(
+            "`{ID_SEGMENT}` as a segment stands for the item's own ID, and only a property's read may use it"
+        )),
+        1 => None,
+        _ => Some(format!("a pointer has one `{ID_SEGMENT}` segment at most")),
+    }
 }
 
 /// True when a pointer has a selection step whose value is `$id`.
@@ -541,9 +874,27 @@ fn forbid_id_selection(pointer: &str, loc: &str, why: &str) -> Parsed<()> {
     Ok(())
 }
 
+/// An error when `pointer` names a member by a `$id` segment in a place where the item has no ID, or
+/// where the pointer is not read in the way that segment needs. `why` says so.
+fn forbid_id_segment(pointer: &str, loc: &str, why: &str) -> Parsed<()> {
+    if split_id_segment(pointer).is_some() {
+        return invalid(
+            loc,
+            format!("`{ID_SEGMENT}` cannot be used as a segment here: {why}"),
+        );
+    }
+    Ok(())
+}
+
+/// Both of the above: the pointer neither selects by `$id` nor names a member by it.
+fn forbid_id(pointer: &str, loc: &str, why: &str) -> Parsed<()> {
+    forbid_id_selection(pointer, loc, why)?;
+    forbid_id_segment(pointer, loc, why)
+}
+
 fn forbid_id_in_singleton(pointer: &str, loc: &str, singleton: bool) -> Parsed<()> {
     if singleton {
-        forbid_id_selection(pointer, loc, "a singleton has no `list` to pick a row for")?;
+        forbid_id(pointer, loc, "a singleton has no `list` to pick a row for")?;
     }
     Ok(())
 }
@@ -638,6 +989,17 @@ pub(crate) fn parse_param_value_with(
                         );
                     }
                     ParamValue::Idempotency
+                } else if let Some(name) = other.strip_prefix("$property.") {
+                    if !allow.property {
+                        return invalid(loc, PROPERTY_PLACES);
+                    }
+                    if name.is_empty() {
+                        return invalid(
+                            loc,
+                            "`$property.` must name a property of the kind, such as $property.language",
+                        );
+                    }
+                    ParamValue::Property(name.to_owned())
                 } else {
                     return invalid(
                         loc,
@@ -875,7 +1237,7 @@ fn parse_label(value: &Value) -> Parsed<LabelRule> {
         None => None,
         Some(v) => {
             let reference = read_ref_value(v, &from_loc, true)?;
-            forbid_id_selection(
+            forbid_id(
                 &reference.pointer,
                 &from_loc,
                 "a label names the item before it has an ID",
@@ -899,7 +1261,7 @@ fn parse_label(value: &Value) -> Parsed<LabelRule> {
             let when = match f.raw("when") {
                 Some(v) => {
                     let reference = read_ref_value(v, &when_loc, true)?;
-                    forbid_id_selection(
+                    forbid_id(
                         &reference.pointer,
                         &when_loc,
                         "a label names the item before it has an ID",
@@ -932,17 +1294,45 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
     let op = o.required_string("op")?;
     let params = parse_params(o.raw("params"), &o.at("params"))?;
     let anonymous = o.boolean("anonymous")?.unwrap_or(false);
+    let groups_loc = o.at("groups");
+    let groups = o.pointer_selecting("groups")?;
     let items_loc = o.at("items");
     let items = match o.pointer_selecting("items")? {
         Some(p) => p,
         None => return invalid(items_loc, "required key is missing"),
     };
-    forbid_id_selection(
-        &items,
-        &items_loc,
-        "the item has no ID yet when the list is read",
-    )?;
-    let id = o.required_pointer("id")?;
+    for (pointer, loc) in [
+        (groups.as_deref(), &groups_loc),
+        (Some(&items[..]), &items_loc),
+    ] {
+        if let Some(pointer) = pointer {
+            forbid_id(pointer, loc, "the item has no ID yet when the list is read")?;
+        }
+    }
+    // With groups, the items are inside a group: an empty pointer would make the group the item.
+    if groups.is_some() && items.is_empty() {
+        return invalid(
+            items_loc,
+            "with `groups`, `items` is a pointer inside one group and must name a field of the group",
+        );
+    }
+    let keep_loc = o.at("keep");
+    let keep_value = o.raw("keep");
+    // The ID is a field of each item, or the key of each member of an object, or several of those
+    // joined ("A list over a map's members" in `docs/13`).
+    let id_loc = o.at("id");
+    let id = match o.map.get("id") {
+        Some(Value::String(text)) if text == KEY_ID => {
+            o.raw("id");
+            ListId::key()
+        }
+        Some(Value::Array(parts)) => {
+            let parts = parts.clone();
+            o.raw("id");
+            parse_id_parts(&parts, &id_loc)?
+        }
+        _ => ListId::pointer(o.required_pointer("id")?),
+    };
     let page_value = o.raw("page");
     let where_loc = o.at("where");
     let where_value = o.raw("where");
@@ -967,16 +1357,127 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
             Some(PageDef { param, next })
         }
     };
+    let keep = match keep_value {
+        None => Vec::new(),
+        Some(value) => parse_keep(value, &keep_loc, groups.is_some())?,
+    };
+    // The key of a member is kept only where the items are members.
+    if let Some((name, _)) = keep.iter().find(|(_, pointer)| pointer == KEY_ID)
+        && !id.uses_key()
+    {
+        return invalid(
+            join(&keep_loc, name),
+            "`$key` keeps the key of the member an item is, and the items are members only when `id` uses `$key`",
+        );
+    }
     Ok(ListDef {
         op,
         params,
         anonymous,
+        groups,
         items,
+        keep,
         id,
         page,
         filters,
         except,
     })
+}
+
+/// `list.keep`: what an item keeps of the group it sits in, as a mapping from the name the kept
+/// member has in the item to the pointer, within the group, of its value ("A list in groups" in
+/// `docs/13`).
+fn parse_keep(value: &Value, loc: &str, in_groups: bool) -> Parsed<Vec<(String, String)>> {
+    if !in_groups {
+        return invalid(
+            loc,
+            "`keep` needs `groups`: it keeps fields of the group an item sits in",
+        );
+    }
+    let Value::Object(map) = value else {
+        return invalid(
+            loc,
+            format!("expected a mapping, found {}", describe(value)),
+        );
+    };
+    if map.is_empty() {
+        return invalid(loc, "needs at least one entry");
+    }
+    let mut out = Vec::new();
+    for (name, pointer) in map {
+        let here = join(loc, name);
+        if !valid_context_name(name) {
+            return invalid(
+                here,
+                "a kept name has letters, digits, `_` and `-`, and starts with a letter",
+            );
+        }
+        let Value::String(pointer) = pointer else {
+            return invalid(
+                here,
+                format!(
+                    "expected a JSON pointer such as /languageCode, or `$key`, found {}",
+                    describe(pointer)
+                ),
+            );
+        };
+        // The key of the member the item is, kept as a field of it ("A list over a map's members" in
+        // `docs/13`). Whether the list has members is for `parse_list` to say, once it has the ID.
+        if pointer == KEY_ID {
+            out.push((name.clone(), pointer.clone()));
+            continue;
+        }
+        if pointer.is_empty() {
+            return invalid(here, "a pointer here must name a field of the group");
+        }
+        if let Some(message) = pointer_problem(pointer, false) {
+            return invalid(here, message);
+        }
+        out.push((name.clone(), pointer.clone()));
+    }
+    Ok(out)
+}
+
+/// `list.id` written as a list: two or more pieces, each a pointer into the item or `$key`, at most one
+/// of them `$key`. The ID is the pieces joined by `/` ("A list over a map's members" in `docs/13`).
+fn parse_id_parts(parts: &[Value], loc: &str) -> Parsed<ListId> {
+    if parts.len() < 2 {
+        return invalid(
+            loc,
+            "an `id` written as a list joins two or more pieces; write one piece alone",
+        );
+    }
+    let mut out: Vec<IdPart> = Vec::with_capacity(parts.len());
+    for (index, part) in parts.iter().enumerate() {
+        let here = format!("{loc}[{index}]");
+        let Value::String(text) = part else {
+            return invalid(
+                here,
+                format!(
+                    "expected a JSON pointer such as /id, or `$key`, found {}",
+                    describe(part)
+                ),
+            );
+        };
+        if text == KEY_ID {
+            if out.contains(&IdPart::Key) {
+                return invalid(
+                    here,
+                    "`$key` is the key of the member, and is one piece of an `id` at most",
+                );
+            }
+            out.push(IdPart::Key);
+            continue;
+        }
+        if let Some(message) = pointer_problem(text, false) {
+            return invalid(here, message);
+        }
+        out.push(IdPart::Pointer(text.clone()));
+    }
+    match ListId::joined(out) {
+        Some(id) => Ok(id),
+        None => invalid(loc, "an `id` needs a piece"),
+    }
 }
 
 /// `list.where` and `list.except`: a mapping from a pointer to a scalar or to `$context.<name>`.
@@ -1090,6 +1591,138 @@ pub fn list_item_matches(
     Ok(belongs)
 }
 
+/// A value the project sets for a new item that the kind's list would leave out ("A create the
+/// list would not show" in `docs/13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Unlisted {
+    /// The property the project sets.
+    pub property: String,
+    /// What the project sets it to, as text, spelled as the list spells it (an enum by its wire
+    /// value).
+    pub value: String,
+    /// The pointer, within an item, that the list's filter tests.
+    pub pointer: String,
+    /// The filter is `where`, which keeps only the items whose field equals the value, and not
+    /// `except`, which leaves out the items whose field does.
+    pub only: bool,
+    /// The value the filter compares the field with, as text.
+    pub wanted: String,
+    /// The context value that value is, when it is one.
+    pub context: Option<String>,
+}
+
+impl Unlisted {
+    /// Why a create (or a replacement) of `address`, an item of `kind`, is not made.
+    pub fn reason(&self, kind: &str, address: &str) -> String {
+        let (filter, verdict) = if self.only {
+            ("where", "does not keep")
+        } else {
+            ("except", "leaves out")
+        };
+        let wanted = match &self.context {
+            Some(name) => format!("the context value `{name}`, {}", self.wanted),
+            None => self.wanted.clone(),
+        };
+        format!(
+            "{property} is {value}, which the list of this kind {verdict} ({filter} {pointer}: {wanted}), so the {kind} would never be listed and every run would create it again: set {address}.{property} to another value",
+            property = self.property,
+            value = self.value,
+            pointer = self.pointer,
+        )
+    }
+}
+
+/// Each entry of the list's `where` and `except`: whether it is a `where`, its pointer and its
+/// value.
+fn list_filter_entries(list: &ListDef) -> impl Iterator<Item = (bool, &String, &Value)> {
+    list.filters
+        .iter()
+        .map(|(pointer, wanted)| (true, pointer, wanted))
+        .chain(
+            list.except
+                .iter()
+                .map(|(pointer, wanted)| (false, pointer, wanted)),
+        )
+}
+
+/// Whether the property reads the field of an item at `pointer` from the list.
+fn reads_item_pointer(property: &PropertyDef, pointer: &str) -> bool {
+    property
+        .read
+        .iter()
+        .any(|reference| reference.source == "item" && reference.pointer == pointer)
+}
+
+/// Whether the kind's list tests, with `where` or `except`, a field the property `name` reads from the
+/// item: an item the project makes with some value of it is not one the list would show ("A create
+/// the list would not show" in `docs/13`).
+pub fn filtered_by_list(definition: &Definition, name: &str) -> bool {
+    let (Some(list), Some(property)) = (&definition.list, definition.property(name)) else {
+        return false;
+    };
+    list_filter_entries(list).any(|(_, pointer, _)| reads_item_pointer(property, pointer))
+}
+
+/// Whether the project sets a property that reads a field the list's `where` or `except` tests.
+/// When it does not, nothing the project sets can be one the list leaves out, and there is nothing
+/// to read to find out.
+pub fn filters_the_project_sets(definition: &Definition, desired: &[(String, Value)]) -> bool {
+    let Some(list) = &definition.list else {
+        return false;
+    };
+    list_filter_entries(list).any(|(_, pointer, _)| {
+        definition.properties.iter().any(|(name, property)| {
+            reads_item_pointer(property, pointer) && desired.iter().any(|(n, _)| n == name)
+        })
+    })
+}
+
+/// The values the project sets for a new item that the kind's list would leave out ("A create the
+/// list would not show" in `docs/13`). A property whose `read` is a field of the item that the
+/// list's `where` or `except` tests is held to it: an item made with such a value would not be an
+/// item of the kind, rollout would never find it again, and every run would create it. A property
+/// the project does not set, and one that reads another field, is not judged. `context` gives the
+/// text of a `$context.<name>` value; `Err` when one a filter needs has none: nothing is guessed.
+pub fn unlisted_values(
+    definition: &Definition,
+    desired: &[(String, Value)],
+    context: &[(String, Result<String, String>)],
+) -> Result<Vec<Unlisted>, String> {
+    let Some(list) = &definition.list else {
+        return Ok(Vec::new());
+    };
+    let mut out = Vec::new();
+    for (only, pointer, wanted) in list_filter_entries(list) {
+        for (name, property) in &definition.properties {
+            if !reads_item_pointer(property, pointer) {
+                continue;
+            }
+            let Some((_, value)) = desired.iter().find(|(n, _)| n == name) else {
+                continue;
+            };
+            // The value is resolved first, so that one that cannot be is an error however the
+            // project sets the property.
+            let wanted_text = wanted_text(wanted, context)?;
+            let Some(found) = filter_text(&crate::plan::wire_value(property, value)) else {
+                continue;
+            };
+            let equal = Some(&found) == wanted_text.as_ref();
+            // `where` keeps the items that are equal, and `except` leaves them out.
+            if equal != only {
+                out.push(Unlisted {
+                    property: name.clone(),
+                    value: found,
+                    pointer: pointer.clone(),
+                    only,
+                    wanted: wanted_text.unwrap_or_default(),
+                    context: wanted.as_str().and_then(context_name).map(str::to_owned),
+                });
+            }
+        }
+    }
+    Ok(out)
+}
+
 fn parse_sources(value: &Value) -> Parsed<Vec<(String, SourceDef)>> {
     let Value::Object(map) = value else {
         return invalid(
@@ -1141,15 +1774,16 @@ fn parse_properties(
         }
         out.push((
             name.clone(),
-            parse_property(property, &loc, targets, singleton)?,
+            parse_property(property, (name, &loc), targets, singleton)?,
         ));
     }
     Ok(out)
 }
 
+/// `(name, loc)` is the property's name and where it is in the definition (`properties.<name>`).
 fn parse_property(
     value: &Value,
-    loc: &str,
+    (name, loc): (&str, &str),
     targets: &Targets<'_>,
     singleton: bool,
 ) -> Parsed<PropertyDef> {
@@ -1160,13 +1794,29 @@ fn parse_property(
     let read_value = o.raw("read");
     let default_key_loc = o.at("default");
     let default = o.raw("default").cloned();
-    let read_only = o.boolean("read-only")?.unwrap_or(false);
+    let read_only_loc = o.at("read-only");
+    // `true`, or a sentence that says where the value is set instead, which also makes it read-only.
+    let (read_only, read_only_note) = match o.raw("read-only") {
+        None => (false, None),
+        Some(Value::Bool(b)) => (*b, None),
+        Some(Value::String(s)) if !s.is_empty() => (true, Some(s.clone())),
+        Some(Value::String(_)) => return invalid(read_only_loc, "must not be empty"),
+        Some(other) => {
+            return invalid(
+                read_only_loc,
+                format!(
+                    "expected true, false or a sentence saying where the value is set instead, found {}",
+                    describe(other)
+                ),
+            );
+        }
+    };
     let undocumented = o.boolean("undocumented")?.unwrap_or(false);
     let omitted_loc = o.at("omitted-when-unset");
     let (omitted_when_unset, omitted_at) = match o.raw("omitted-when-unset") {
         None => (false, None),
         Some(Value::Bool(b)) => (*b, None),
-        Some(Value::String(s)) => match pointer_problem(s, false) {
+        Some(Value::String(s)) => match pointer_problem_with(s, false, true) {
             None if !s.is_empty() => (false, Some(s.clone())),
             None => {
                 return invalid(
@@ -1211,6 +1861,8 @@ fn parse_property(
     let write_value = o.raw("write");
     let write_when_loc = o.at("write-when");
     let write_when_value = o.raw("write-when");
+    let unset_loc = o.at("unset");
+    let unset = o.string("unset")?;
     let recreate_loc = o.at("recreate");
     let recreate = o.boolean("recreate")?.unwrap_or(false);
     let doubt_loc = o.at("doubt");
@@ -1220,9 +1872,13 @@ fn parse_property(
     let sent_with_loc = o.at("sent-with");
     let sent_with_value = o.raw("sent-with");
     let money_loc = o.at("money");
-    let money = o.boolean("money")?.unwrap_or(false);
+    let money = parse_money(o.raw("money"), &money_loc)?;
     let add_only_loc = o.at("add-only");
     let add_only = o.boolean("add-only")?.unwrap_or(false);
+    let text_elements_loc = o.at("text-elements");
+    let text_elements = o.boolean("text-elements")?.unwrap_or(false);
+    let merge_loc = o.at("merge");
+    let merge = o.boolean("merge")?.unwrap_or(false);
     let scheduled_loc = o.at("scheduled");
     let scheduled_value = o.raw("scheduled");
     let scheduled_at_loc = o.at("scheduled-at");
@@ -1372,9 +2028,16 @@ fn parse_property(
         }
     }
     let write_when = match write_when_value {
-        Some(v) => parse_write_when(v, &write_when_loc)?,
+        Some(v) => parse_write_when(v, &write_when_loc, targets)?,
         None => Vec::new(),
     };
+    // The create takes the project's value of this property in a parameter: it carries it too.
+    let in_create_params = targets.create.is_some_and(|create| {
+        create
+            .params
+            .iter()
+            .any(|(_, value)| matches!(value, ParamValue::Property(named) if named == name))
+    });
     if read_only && recreate {
         return invalid(
             recreate_loc,
@@ -1382,13 +2045,28 @@ fn parse_property(
         );
     }
     if read_only {
-        for (here, present) in [
-            (write_loc.clone(), !write.is_empty()),
-            (write_when_loc.clone(), !write_when.is_empty()),
-        ] {
-            if present {
-                return invalid(here, "a read-only property cannot be written");
+        // What Roblox wants in a call that replaces the item whole, and rollout does not manage,
+        // is carried with the value Roblox has: such a write is the only one a read-only property
+        // may have ("A read-only value a whole call carries" in `docs/13`).
+        for reference in &write {
+            let carried = targets
+                .update_target(&reference.target)
+                .is_some_and(|call| call.whole);
+            if !carried {
+                return invalid(
+                    write_loc.clone(),
+                    format!(
+                        "a read-only property cannot be written, except to a `whole` update target, which carries the value Roblox has: `{}` is not one",
+                        reference.target
+                    ),
+                );
             }
+        }
+        if !write_when.is_empty() {
+            return invalid(
+                write_when_loc.clone(),
+                "a read-only property cannot be written",
+            );
         }
         if let Some((member, _)) = flag_writes.first() {
             return invalid(
@@ -1398,24 +2076,45 @@ fn parse_property(
         }
     }
 
-    if doubt.is_some() && write.is_empty() && write_when.is_empty() {
+    if let Some(target) = &unset {
+        check_unset(
+            target,
+            (&unset_loc, &kind),
+            (read_only, !read.is_empty(), !write.is_empty()),
+            targets,
+        )?;
+    }
+
+    if doubt.is_some() && write.is_empty() && write_when.is_empty() && !in_create_params {
         return invalid(
             doubt_loc,
             "a doubt is about a write, and this property has none",
         );
     }
 
-    if caution.is_some() && write.is_empty() && write_when.is_empty() {
+    if caution.is_some() && write.is_empty() && write_when.is_empty() && !in_create_params {
         return invalid(
             caution_loc,
             "a caution is about a write, and this property has none",
         );
     }
-    if money && write.is_empty() && write_when.is_empty() && flag_writes.is_empty() {
+    if money.is_marked()
+        && write.is_empty()
+        && write_when.is_empty()
+        && flag_writes.is_empty()
+        && !in_create_params
+    {
         return invalid(
             money_loc,
             "`money` is about a write, and this property has none",
         );
+    }
+    // The names are checked here, once the property's values are known and any patch file has been
+    // merged in: a name that is not a value would turn the guard off without a word.
+    if let Money::To(listed) = &money
+        && let Some(message) = money_name_problems(name, &kind, listed).into_iter().next()
+    {
+        return invalid(money_loc, message);
     }
     let scheduled = scheduled_value
         .map(|v| read_ref_value(v, &scheduled_loc, true))
@@ -1464,6 +2163,29 @@ fn parse_property(
             );
         }
     }
+    if merge {
+        if !matches!(kind, PropertyKind::Json) {
+            return invalid(merge_loc, "`merge` is only allowed on a `json` property");
+        }
+        if write.is_empty() && write_when.is_empty() {
+            return invalid(
+                merge_loc,
+                "`merge` is about a write, and this property has none",
+            );
+        }
+        if add_only {
+            return invalid(
+                merge_loc,
+                "`merge` is for a map and `add-only` is for a list: a property is one or the other",
+            );
+        }
+        if text_elements {
+            return invalid(
+                merge_loc,
+                "`merge` is for a map and `text-elements` is for a list of text: a property is one or the other",
+            );
+        }
+    }
     if add_only {
         if !matches!(kind, PropertyKind::Json) {
             return invalid(
@@ -1484,11 +2206,17 @@ fn parse_property(
             );
         }
     }
+    if text_elements && !matches!(kind, PropertyKind::Json) {
+        return invalid(
+            text_elements_loc,
+            "`text-elements` is only allowed on a `json` property",
+        );
+    }
     let sent_with = match sent_with_value {
         None => Vec::new(),
         Some(v) => parse_sent_with(v, &sent_with_loc)?,
     };
-    if !sent_with.is_empty() && write.is_empty() && write_when.is_empty() {
+    if !sent_with.is_empty() && write.is_empty() && write_when.is_empty() && !in_create_params {
         return invalid(
             sent_with_loc,
             "`sent-with` is about a write, and this property has none",
@@ -1533,6 +2261,7 @@ fn parse_property(
         read,
         default: None,
         read_only,
+        read_only_note,
         undocumented,
         omitted_when_unset,
         omitted_at,
@@ -1541,18 +2270,34 @@ fn parse_property(
         write,
         write_when,
         flag_writes,
+        unset,
         recreate,
+        in_create_params,
         doubt,
         caution,
         sent_with,
         money,
         add_only,
+        text_elements,
+        merge,
         scheduled,
         scheduled_at,
     };
     if let Some(default) = default {
         let default_loc = join(loc, "default");
-        if matches!(property.kind, PropertyKind::Json) {
+        if matches!(property.kind, PropertyKind::Json) && property.text_elements {
+            // A default of a list of text is text too, whatever YAML made of its digits.
+            match normalize_desired("default", &property, &default) {
+                Ok(canonical) => property.default = Some(canonical),
+                Err(message) => return invalid(default_loc, message),
+            }
+        } else if matches!(property.kind, PropertyKind::Json) {
+            if property.merge && !default.is_object() {
+                return invalid(
+                    default_loc,
+                    "a map that Roblox merges into has a map for its default",
+                );
+            }
             property.default = Some(canonical_json(&default));
         } else if default.is_null() {
             return invalid(default_loc, "a default must not be null");
@@ -1566,6 +2311,66 @@ fn parse_property(
         }
     }
     Ok(property)
+}
+
+/// What `unset` needs ("Taking a value away with another call" in `docs/13`): a property whose value
+/// can be null, that is read and written, and an update target with no body, where the call itself
+/// takes the value away. `(read_only, read, write)` say what the property has.
+fn check_unset(
+    target: &str,
+    (loc, kind): (&str, &PropertyKind),
+    (read_only, read, write): (bool, bool, bool),
+    targets: &Targets<'_>,
+) -> Parsed<()> {
+    let kind_name = match kind {
+        PropertyKind::Json => Some("json"),
+        PropertyKind::File { .. } => Some("file"),
+        PropertyKind::Flags { .. } => Some("flags"),
+        PropertyKind::Sealed { .. } => Some("sealed"),
+        _ => None,
+    };
+    if let Some(kind_name) = kind_name {
+        return invalid(
+            loc,
+            format!(
+                "`unset` takes away a value that the project sets to null, and a {kind_name} property has no such value: use it on a string, a number, a boolean, a time or an enum"
+            ),
+        );
+    }
+    if read_only {
+        return invalid(
+            loc,
+            "a read-only property is never changed, so no call takes its value away",
+        );
+    }
+    if !write {
+        return invalid(
+            loc,
+            "`unset` is the call that takes away what `write` sets, and this property has no `write`",
+        );
+    }
+    if !read {
+        return invalid(
+            loc,
+            "`unset` takes away a value Roblox has, and this property has no `read` to tell whether it does",
+        );
+    }
+    if target == "create" {
+        return invalid(
+            loc,
+            "`unset` names an update target, not `create`: there is no value to take away from an item that is not made yet",
+        );
+    }
+    match targets.update_target(target) {
+        None => invalid(loc, format!("there is no update target `{target}`")),
+        Some(call) if call.body != BodyKind::None => invalid(
+            loc,
+            format!(
+                "`{target}` must have `body: none` to take a value away: the call itself is the write"
+            ),
+        ),
+        Some(_) => Ok(()),
+    }
 }
 
 fn parse_sent_with(value: &Value, loc: &str) -> Parsed<Vec<String>> {
@@ -1653,7 +2458,39 @@ fn parse_enum_values(value: &Value, loc: &str) -> Parsed<Vec<EnumValue>> {
             read_only,
         });
     }
+    // A wire value is all that tells two values apart once they are sent or read, so two values of
+    // one enum may not share one. A read compares wire values without regard to case, so a value
+    // whose wire value differs only in case is the same wire value.
+    for (i, later) in out.iter().enumerate() {
+        if let Some(earlier) = out[..i]
+            .iter()
+            .find(|earlier| earlier.wire.eq_ignore_ascii_case(&later.wire))
+        {
+            return invalid(
+                format!("{loc}[{i}].wire"),
+                shared_wire_message(earlier, later),
+            );
+        }
+    }
     Ok(out)
+}
+
+/// What is said of two values of one enum that share a wire value, with the names of both.
+fn shared_wire_message(earlier: &EnumValue, later: &EnumValue) -> String {
+    let said = if earlier.wire == later.wire {
+        format!(
+            "`{}` and `{}` share the wire value `{}`",
+            earlier.name, later.name, later.wire
+        )
+    } else {
+        format!(
+            "`{}` and `{}` share a wire value, as `{}` and `{}` read without regard to case",
+            earlier.name, later.name, earlier.wire, later.wire
+        )
+    };
+    format!(
+        "{said}; a wire value names one value of an enum, since it is all that tells two values apart"
+    )
 }
 
 type Members = (Vec<(String, ReadRef)>, Vec<(String, WriteRef)>);
@@ -1723,6 +2560,11 @@ fn parse_imports(value: &Value, loc: &str, singleton: bool) -> Parsed<Vec<Import
         let location = o.pointer_selecting("location")?;
         if let Some(pointer) = &location {
             forbid_id_in_singleton(pointer, &location_loc, singleton)?;
+            forbid_id_segment(
+                pointer,
+                &location_loc,
+                "an import reads the response with the pointer as written, and only a property's read can name a member by it",
+            )?;
         }
         let body_loc = o.at("body");
         let body = o.boolean("body")?;
@@ -1747,6 +2589,11 @@ fn parse_imports(value: &Value, loc: &str, singleton: bool) -> Parsed<Vec<Import
                 &url_ref.pointer,
                 &url_loc,
                 "only a file's `location` may select by it",
+            )?;
+            forbid_id_segment(
+                &url_ref.pointer,
+                &url_loc,
+                "only a property's read can name a member by it",
             )?;
             out.push(ImportSource {
                 op: String::new(),

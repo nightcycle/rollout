@@ -6,11 +6,14 @@ use rollout_lenient::{Lookup, Presence, Reader, Variant, Warning, Warnings};
 use serde_json::Value;
 
 use crate::definition::{Definition, PropertyDef, PropertyKind, ReadRef};
-use crate::desired::{canonical_json, canonical_number};
+use crate::desired::{canonical_json, canonical_number, text_element};
 use crate::instant::parse_instant;
 use std::borrow::Cow;
 
-use crate::helpers::{ContextValues, resolve_pointer_for};
+use crate::helpers::{ContextValues, NO_ID, resolve_pointer_for};
+use crate::member::{
+    Walked, holder_lacks, presence_at, read_below, split_id_segment, walk_to_member,
+};
 
 /// What each source returned. A source that failed is recorded as failed, with a reason.
 #[derive(Debug, Clone, Default)]
@@ -82,6 +85,32 @@ impl Sources {
         }
     }
 
+    /// The ID of the item these sources are for, when it was attached with `set_item_id`.
+    pub fn item_id(&self) -> Option<&str> {
+        self.item_id.as_deref()
+    }
+
+    /// What is at `pointer` in the response of source `name`, before any typing, with the context
+    /// values and the item's ID filled in, following the same rules as the typed reads (a `$id`
+    /// segment, "Reading a member of a map" in `docs/13`, included). `None` when the source is not
+    /// there (it failed, or was not asked), or the pointer cannot be resolved. Records no warning.
+    pub fn presence(&self, name: &str, pointer: &str) -> Option<Presence> {
+        let root = self.get(name)?;
+        let mut scratch = Warnings::new();
+        match split_id_segment(pointer) {
+            None => {
+                let pointer = self.resolve(pointer).ok()?;
+                Some(Reader::new(root, "presence", &mut scratch).presence(&pointer))
+            }
+            Some((before, after)) => {
+                let id = self.item_id()?;
+                let before = self.resolve(before).ok()?;
+                let after = self.resolve(after).ok()?;
+                Some(presence_at(root, (&before, &after), id, "presence"))
+            }
+        }
+    }
+
     /// Why a source failed, if it did.
     pub fn failure(&self, name: &str) -> Option<&str> {
         self.entries
@@ -89,6 +118,26 @@ impl Sources {
             .and_then(|e| e.as_ref().err())
             .map(String::as_str)
     }
+}
+
+/// When the pointer of `reference` names a member by `$id` ("Reading a member of a map" in
+/// `docs/13`) and the object that should hold it is there and has none, say so in words: `no member
+/// of /placeScoringConfigurations is named 4242`. `None` for any other pointer, and for any other
+/// reason it reads nothing. Records no warning.
+pub fn member_miss(sources: &Sources, reference: &ReadRef) -> Option<String> {
+    let (before, _) = split_id_segment(&reference.pointer)?;
+    let id = sources.item_id()?;
+    let root = sources.get(&reference.source)?;
+    let before = sources.resolve(before).ok()?;
+    if !holder_lacks(root, &before, id) {
+        return None;
+    }
+    let place = if before.is_empty() {
+        "the response"
+    } else {
+        &before
+    };
+    Some(format!("no member of {place} is named {id}"))
 }
 
 /// The result of reading one property, in the form `rollout.yml` uses.
@@ -247,13 +296,16 @@ fn observe_with(
             let mut found = None;
             for reference in &property.read {
                 match read_ref(kind, reference, &mut ctx) {
-                    Lookup::Known(v) => match apply_each(property, reference, v, &mut ctx) {
-                        Some(v) => {
-                            found = Some(v);
-                            break;
+                    Lookup::Known(v) => {
+                        let each = apply_each(property, reference, v, &mut ctx);
+                        match each.and_then(|v| apply_text(property, reference, v, &mut ctx)) {
+                            Some(v) => {
+                                found = Some(v);
+                                break;
+                            }
+                            None => any_unknown = true,
                         }
-                        None => any_unknown = true,
-                    },
+                    }
                     Lookup::Unknown => any_unknown = true,
                     Lookup::Absent => match presence(reference, &ctx) {
                         Some(Presence::Missing) => {
@@ -304,6 +356,14 @@ fn omitted_here(property: &PropertyDef, reference: &ReadRef, ctx: &Ctx<'_>) -> b
     };
     let Some(root) = ctx.sources.get(&reference.source) else {
         return false;
+    };
+    // A `$id` segment is the item's ID, as the key of the member it names.
+    let at: Cow<'_, str> = match (split_id_segment(at), ctx.sources.item_id()) {
+        (None, _) => Cow::Borrowed(at.as_str()),
+        (Some((before, after)), Some(id)) => {
+            Cow::Owned(format!("{before}/{}{after}", escape_key(id)))
+        }
+        (Some(_), None) => return false,
     };
     let Some((parent, field)) = at.rsplit_once('/') else {
         return false;
@@ -378,6 +438,38 @@ fn apply_each(
     }
 }
 
+/// The value of a list of text (`text-elements`) as the project writes it: an element Roblox
+/// returns as a whole number is its decimal text, as the project's is turned into when it is
+/// loaded, so that the two compare as equal. `None`, with a warning, when an element is neither text
+/// nor a whole number. A value that is not a list is left as it is, for the comparison to say.
+fn apply_text(
+    property: &PropertyDef,
+    reference: &ReadRef,
+    value: Value,
+    ctx: &mut Ctx<'_>,
+) -> Option<Value> {
+    if !property.text_elements {
+        return Some(value);
+    }
+    let Value::Array(items) = &value else {
+        return Some(value);
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let Some(text) = text_element(item) else {
+            ctx.warnings.push(Warning {
+                context: ctx.context.to_owned(),
+                pointer: format!("{}/{index}", reference.pointer),
+                expected: "text or a whole number".to_owned(),
+                found: crate::definition::describe(item),
+            });
+            return None;
+        };
+        out.push(Value::String(text));
+    }
+    Some(Value::Array(out))
+}
+
 /// A map key as a pointer segment.
 fn escape_key(key: &str) -> String {
     key.replace('~', "~0").replace('/', "~1")
@@ -410,38 +502,99 @@ fn read_flags(
     Lookup::Known(Value::Array(on.into_iter().map(Value::String).collect()))
 }
 
+/// Say once that a pointer could not be resolved, because a context value or the item's ID that it
+/// needs is not known.
+fn warn_unresolved(reference: &ReadRef, reason: String, ctx: &mut Ctx<'_>) {
+    if ctx.warned.insert(reason.clone()) {
+        ctx.warnings.push(Warning {
+            context: ctx.context.to_owned(),
+            pointer: reference.pointer.clone(),
+            expected: "a context value that could be read".to_owned(),
+            found: reason,
+        });
+    }
+}
+
+/// A time that is not RFC 3339 is unknown, with a warning that names the pointer it was read at.
+fn checked_time(
+    kind: &PropertyKind,
+    lookup: Lookup<Value>,
+    pointer: &str,
+    ctx: &mut Ctx<'_>,
+) -> Lookup<Value> {
+    if matches!(kind, PropertyKind::Time)
+        && let Lookup::Known(Value::String(text)) = &lookup
+        && parse_instant(text).is_none()
+    {
+        ctx.warnings.push(Warning {
+            context: ctx.context.to_owned(),
+            pointer: pointer.to_owned(),
+            expected: "an RFC 3339 date and time".to_owned(),
+            found: format!("string \"{}\"", clip(text)),
+        });
+        return Lookup::Unknown;
+    }
+    lookup
+}
+
+/// Read a pointer with a `$id` segment: the member of an object that the item's ID names, then the
+/// rest of the pointer below it ("Reading a member of a map" in `docs/13`). An object with no such
+/// member reads nothing, as a missing field does.
+fn read_member(
+    kind: &PropertyKind,
+    reference: &ReadRef,
+    (before, after): (&str, &str),
+    root: &Value,
+    ctx: &mut Ctx<'_>,
+) -> Lookup<Value> {
+    let resolved = match ctx.sources.item_id() {
+        None => Err(NO_ID.to_owned()),
+        Some(id) => ctx
+            .sources
+            .resolve(before)
+            .and_then(|before| Ok((before, ctx.sources.resolve(after)?, id))),
+    };
+    let (before, after, id) = match resolved {
+        Ok(found) => found,
+        Err(reason) => {
+            warn_unresolved(reference, reason, ctx);
+            return Lookup::Unknown;
+        }
+    };
+    match walk_to_member(root, &before, id, ctx.context, ctx.warnings) {
+        Walked::Member(member) => {
+            let lookup = read_below(
+                member,
+                (&before, &after),
+                id,
+                ctx.context,
+                ctx.warnings,
+                |reader, below| read_typed(kind, reader, below),
+            );
+            let pointer = format!("{before}/{}{after}", escape_key(id));
+            checked_time(kind, lookup, &pointer, ctx)
+        }
+        Walked::Null | Walked::Missing => Lookup::Absent,
+        Walked::WrongShape => Lookup::Unknown,
+    }
+}
+
 fn read_ref(kind: &PropertyKind, reference: &ReadRef, ctx: &mut Ctx<'_>) -> Lookup<Value> {
     match ctx.sources.get(&reference.source) {
         Some(root) => {
+            if let Some(split) = split_id_segment(&reference.pointer) {
+                return read_member(kind, reference, split, root, ctx);
+            }
             let pointer = match ctx.sources.resolve(&reference.pointer) {
                 Ok(pointer) => pointer,
                 Err(reason) => {
-                    if ctx.warned.insert(reason.clone()) {
-                        ctx.warnings.push(Warning {
-                            context: ctx.context.to_owned(),
-                            pointer: reference.pointer.clone(),
-                            expected: "a context value that could be read".to_owned(),
-                            found: reason,
-                        });
-                    }
+                    warn_unresolved(reference, reason, ctx);
                     return Lookup::Unknown;
                 }
             };
             let mut reader = Reader::new(root, ctx.context, ctx.warnings);
             let lookup = read_typed(kind, &mut reader, &pointer);
-            if matches!(kind, PropertyKind::Time)
-                && let Lookup::Known(Value::String(text)) = &lookup
-                && parse_instant(text).is_none()
-            {
-                ctx.warnings.push(Warning {
-                    context: ctx.context.to_owned(),
-                    pointer: pointer.to_string(),
-                    expected: "an RFC 3339 date and time".to_owned(),
-                    found: format!("string \"{}\"", clip(text)),
-                });
-                return Lookup::Unknown;
-            }
-            lookup
+            checked_time(kind, lookup, &pointer, ctx)
         }
         None => {
             if let Some(reason) = ctx.sources.failure(&reference.source) {
@@ -468,11 +621,7 @@ fn read_ref(kind: &PropertyKind, reference: &ReadRef, ctx: &mut Ctx<'_>) -> Look
 
 /// What is at a reference, or `None` when its source is not there (it failed, or was not asked).
 fn presence(reference: &ReadRef, ctx: &Ctx<'_>) -> Option<Presence> {
-    let root = ctx.sources.get(&reference.source)?;
-    let pointer = ctx.sources.resolve(&reference.pointer).ok()?;
-    let mut scratch = Warnings::new();
-    let reader = Reader::new(root, ctx.context, &mut scratch);
-    Some(reader.presence(&pointer))
+    ctx.sources.presence(&reference.source, &reference.pointer)
 }
 
 fn warn_missing(reference: &ReadRef, ctx: &mut Ctx<'_>) {

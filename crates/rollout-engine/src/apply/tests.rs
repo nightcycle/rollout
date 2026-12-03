@@ -861,11 +861,13 @@ async fn apply_still_skips_a_create_of_a_kind_that_has_none_when_the_plan_asks_f
                 defaulted: Vec::new(),
                 sent_with: Vec::new(),
                 uploads: Vec::new(),
+                unjudged: Vec::new(),
             }],
             orders: Vec::new(),
             warnings: Warnings::new(),
             contexts: Vec::new(),
             lock: Some(crate::plan::LockSeen::Free),
+            unsettled: Vec::new(),
         };
         let input = ApplyInput {
             definitions: &definitions,

@@ -76,7 +76,7 @@ Requirement 6 is **Decided**. The reading of it below is **Proposed**.
 - An **identity** property is seamless only while state holds a binding for it. Whether it should count as seamless at all is **Open**; see [11-decisions.md](11-decisions.md).
 - A **none** property is never seamless. It is written on create, and after that only when asked, as `rollout apply --rewrite secrets.DISCORD.value` asks for a secret's value to be sent again. A `sealed` property is the one that is written this way (see [13-resource-definitions.md](13-resource-definitions.md)).
 - A resource with no read operation cannot be a declarative resource. Its writes are actions, reached through `rollout api` or a dedicated command.
-- A property whose live value came back unknown is skipped for that run and reported.
+- A property whose live value came back unknown is skipped for that run and reported. If it is marked `money`, the resource fails as well, so the run does not pass over a change that may commit money (`docs/13`, "A guard on spending").
 
 Publishing a place file follows from this. The content cannot be read back, so whether `apply` publishes automatically or `rollout publish` is a separate step is the same open question.
 
@@ -113,7 +113,7 @@ Asset delivery is the better source because it serves the asset itself. It is ma
 - **No delete.** Game passes, developer products, badges and assets cannot be deleted. Removing one from the project takes it off sale, disables it or archives it, and drops it from state. Mantle renamed them `zzz_DEPRECATED`; whether to do the same is **Open**.
 - **No create for experiences or places.** A project adopts them by ID.
 - **Purchases.** A create that costs Robux is skipped unless `--allow-purchases` is given, and the plan shows the price first.
-- **Spending.** A write that commits real money (an ad campaign's create, its budget, its automatic reload of credit) is skipped unless `--allow-spending` is given, and the plan lists every amount under `spends money:`. The two flags are independent.
+- **Spending.** A write that commits real money (an ad campaign's create, its budget, its automatic reload of credit, its schedule, its creatives, a resume) is skipped unless `--allow-spending` is given, and the plan lists every amount under `spends money:`. The two flags are independent.
 
 ## Fields rollout does not know yet
 

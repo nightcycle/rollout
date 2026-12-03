@@ -1,4 +1,4 @@
-# A matchmaking scoring configuration: how servers are scored for players. Place links are not defined.
+# A matchmaking scoring configuration: how servers are scored for players. Its custom signals are the `customSignals`, and the places that use it are set on each place.
 # The format is documented in docs/13-resource-definitions.md.
 kind: scoringConfiguration
 section: scoringConfigurations
@@ -95,13 +95,21 @@ properties:
   # The update refuses a request without this field (seen live on 2026-12-01: "CustomSignalWeights
   # cannot be null"). The read calls it customSignals and gives, for each signal, an object with
   # its `weight`; the write takes a map of numbers. `each` takes the weight out of every entry.
+  # A signal's weight is set here and nowhere else. Seen live on 2026-12-02: a signal's own create and update ignore the
+  # weight they are sent (a signal made with weight 1 was listed at 0.0), and this update sets it (`customSignalWeights:
+  # {"skill": 1}` was accepted, and the signal was then listed at 1.0, the built-in weights unchanged). So a project
+  # sets a signal's weight here, by the signal's name, and `customSignals.<name>.weight` is read-only.
+  # Written by the update only: a configuration that is just made has no signal to give a weight to, and the update
+  # that follows a create carries what the create did not.
   customSignalWeights:
+    verified: verified
     type: json
+    merge: true
     read: scoring:/scoringConfiguration/customSignals
     each: /weight
     default: {}
-    write: [create:/customSignalWeights, main:/customSignalWeights]
-    doubt: "Seen live only as an empty map. A map with entries is read from each entry's weight, by the document; that has not been tried."
+    write: main:/customSignalWeights
+    doubt: "Seen live on 2026-12-02: the update sets the weight of each signal the map names, and a signal the map leaves out keeps the weight it had (a map of no entries, sent for a signal at weight 1, left it at 1; a map naming only a, sent to a configuration with signals a and b, left b's weight as it was), so rollout compares the map as a merge and sends the entries that differ; not tried: an entry for a signal that does not exist yet."
   # Only on create: it is never read back, so a later run cannot compare it.
   template:
     type: enum

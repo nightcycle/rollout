@@ -5,12 +5,15 @@ use std::collections::{BTreeMap, BTreeSet};
 use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{
-    Definition, ParamValue, PropertyKind, ReadRef, context_name, example_label_problem,
+    Definition, IdPart, KEY_ID, ListDef, Money, PROPERTY_PLACES, ParamValue, PropertyKind, ReadRef,
+    context_name, example_label_problem, money_name_problems,
 };
+use crate::map_fields::{MEMBER, member_fields};
+use crate::member::{ID_SEGMENT, split_id_segment};
 use crate::required::{request_schema, unwritten_required};
 use crate::writes::{
     BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WHOLE_BODY, WaitDef, WriteRef,
-    is_position, segments,
+    is_position, segments, when_pointer_problem,
 };
 
 /// One thing wrong between a definition and the spec.
@@ -19,8 +22,8 @@ pub struct ContractProblem {
     /// `unknown-operation`, `unknown-parameter`, `unknown-pointer`, `unknown-source`,
     /// `bad-expression`, `duplicate-enum-value`, `flag-not-boolean`, `unknown-target`,
     /// `unknown-write-pointer`, `bad-raw-target`, `bad-write`, `bad-context`,
-    /// `unknown-context`, `bad-label`, `bad-order`, `bad-wait`, `bad-id`, `bad-then`, `bad-read` or
-    /// `missing-required`.
+    /// `unknown-context`, `unknown-property`, `bad-label`, `bad-list`, `bad-order`, `bad-wait`,
+    /// `bad-id`, `bad-then`, `bad-read` or `missing-required`.
     pub kind: String,
     /// Where in the definition, such as `properties.icon.import[1].op`.
     pub location: String,
@@ -41,6 +44,21 @@ struct OpInfo {
     request: BTreeMap<String, String>,
 }
 
+/// The path of an item of the list in the response's field paths: the groups, when the list has
+/// them, then the items, which are the elements of an array or, with `$key` in `id`, the members of an
+/// object.
+fn item_prefix(list: &ListDef) -> String {
+    let element = if list.over_members() { MEMBER } else { "[]" };
+    match &list.groups {
+        Some(groups) => format!(
+            "{}/[]{}/{element}",
+            normalize_pointer(groups),
+            normalize_pointer(&list.items)
+        ),
+        None => format!("{}/{element}", normalize_pointer(&list.items)),
+    }
+}
+
 fn param_key(name: &str) -> String {
     name.chars()
         .filter(|c| *c != '_')
@@ -57,13 +75,15 @@ fn selection(segment: &str) -> Option<(&str, &str)> {
         .filter(|(name, _)| !name.is_empty())
 }
 
-/// A pointer in the form field paths use: digit segments and selection steps become `[]`, case
-/// is ignored.
+/// A pointer in the form field paths use: digit segments and selection steps become `[]`, a `$id`
+/// segment, which names a member of an object, becomes `{}`, and case is ignored.
 fn normalize_pointer(pointer: &str) -> String {
     pointer
         .split('/')
         .map(|segment| {
-            if selection(segment).is_some()
+            if segment == ID_SEGMENT {
+                MEMBER.to_owned()
+            } else if selection(segment).is_some()
                 || (!segment.is_empty() && segment.bytes().all(|b| b.is_ascii_digit()))
             {
                 "[]".to_owned()
@@ -99,7 +119,7 @@ fn op_info(spec: &Spec, id: &str) -> Option<OpInfo> {
         .flat_map(|t| t.parameters.iter())
         .map(|p| param_key(&p.name))
         .collect();
-    let fields = op
+    let mut fields: BTreeMap<String, String> = op
         .transports
         .first()
         .map(|t| response_fields(spec, t))
@@ -107,6 +127,12 @@ fn op_info(spec: &Spec, id: &str) -> Option<OpInfo> {
         .into_iter()
         .map(|(path, kind)| (path.to_lowercase(), kind))
         .collect();
+    // What the spec says of the members of a map, which the fields leave out.
+    if let Some(transport) = op.transports.first() {
+        for (path, kind) in member_fields(spec, transport) {
+            fields.entry(path.to_lowercase()).or_insert(kind);
+        }
+    }
     let request = op
         .transports
         .iter()
@@ -188,6 +214,91 @@ pub fn validate(definition: &Definition, spec: &Spec) -> Vec<ContractProblem> {
 }
 
 impl Checker<'_> {
+    /// Make what an item keeps of its group a field of the item, in the list operation's response
+    /// fields: each kept name takes the type, and the fields below it, of the group field it keeps,
+    /// so that every pointer into an item is checked as it always was. A kept name the item has
+    /// already hides that field, and is a problem.
+    fn add_kept_members(&mut self, list: &ListDef, group_prefix: &str) {
+        let item = item_prefix(list);
+        let mut clashes = Vec::new();
+        if let Some(Some(info)) = self.infos.get_mut(&list.op) {
+            for (name, pointer) in &list.keep {
+                let to = format!("{item}/{}", name.to_lowercase());
+                if info.fields.contains_key(&to) {
+                    clashes.push(name.clone());
+                    continue;
+                }
+                // The key of the member the item is: text, whatever the member holds.
+                if pointer == KEY_ID {
+                    info.fields.insert(to, "string".to_owned());
+                    continue;
+                }
+                let from = format!("{group_prefix}{}", normalize_pointer(pointer));
+                let below = format!("{from}/");
+                let copies: Vec<(String, String)> = info
+                    .fields
+                    .iter()
+                    .filter(|(key, _)| **key == from || key.starts_with(&below))
+                    .map(|(key, kind)| (format!("{to}{}", &key[from.len()..]), kind.clone()))
+                    .collect();
+                info.fields.extend(copies);
+            }
+        }
+        for name in clashes {
+            self.problem(
+                "bad-list",
+                &format!("list.keep.{name}"),
+                format!(
+                    "the item already has a field `{name}` in the response of `{}`, and a kept member of that name would hide it",
+                    list.op
+                ),
+            );
+        }
+    }
+
+    /// The items are the members of an object exactly when `id` uses `$key`: where the spec types what
+    /// `items` names, the type agrees ("A list over a map's members" in `docs/13`). A field the spec
+    /// gives no type is not checked.
+    fn check_list_elements(&mut self, list: &ListDef) {
+        let Some(info) = self.info(&list.op) else {
+            return;
+        };
+        let group_prefix = list
+            .groups
+            .as_ref()
+            .map(|groups| format!("{}/[]", normalize_pointer(groups)))
+            .unwrap_or_default();
+        let at = format!("{group_prefix}{}", normalize_pointer(&list.items));
+        let Some(kind) = info.fields.get(&at).cloned() else {
+            return;
+        };
+        let kinds: Vec<&str> = kind.split(" | ").collect();
+        if kind.is_empty() || kinds.contains(&"unknown") {
+            return;
+        }
+        let object = kinds.contains(&"object");
+        let array = kinds.contains(&"array");
+        let items = &list.items;
+        let op = &list.op;
+        if list.over_members() && !object {
+            self.problem(
+                "bad-list",
+                "list.id",
+                format!(
+                    "`$key` in `id` lists the members of an object, and `{items}` is {kind} in the response of `{op}`"
+                ),
+            );
+        } else if !list.over_members() && object && !array {
+            self.problem(
+                "bad-list",
+                "list.items",
+                format!(
+                    "`{items}` is an object in the response of `{op}`: its members are the items only when `id` uses `$key`"
+                ),
+            );
+        }
+    }
+
     fn problem(&mut self, kind: &str, location: &str, message: String) {
         self.problems.push(ContractProblem {
             kind: kind.to_owned(),
@@ -203,12 +314,43 @@ impl Checker<'_> {
     fn run(&mut self) {
         let definition = self.definition;
         self.check_id();
+        self.check_create_id();
         if let Some(list) = &definition.list {
             self.check_op(&list.op, "list");
             self.check_params(&list.op, &list.params, "list", false);
-            let prefix = format!("{}/[]", normalize_pointer(&list.items));
-            self.check_pointer(&list.op, "", &list.items, "list.items", false);
-            self.check_pointer(&list.op, &prefix, &list.id, "list.id", false);
+            let prefix = item_prefix(list);
+            match &list.groups {
+                None => self.check_pointer(&list.op, "", &list.items, "list.items", false),
+                Some(groups) => {
+                    // The items are inside a group, and what an item keeps is a field of the group.
+                    let group_prefix = format!("{}/[]", normalize_pointer(groups));
+                    self.check_pointer(&list.op, "", groups, "list.groups", false);
+                    self.check_pointer(&list.op, &group_prefix, &list.items, "list.items", false);
+                    for (name, pointer) in &list.keep {
+                        // The key of a member is no field of the group, so there is no pointer to check.
+                        if pointer == KEY_ID {
+                            continue;
+                        }
+                        let here = format!("list.keep.{name}");
+                        self.check_pointer(&list.op, &group_prefix, pointer, &here, false);
+                    }
+                    self.add_kept_members(list, &group_prefix);
+                }
+            }
+            // The key of a member is no field of it, so there is no pointer to check; every other piece
+            // of the ID is a pointer into the item, a kept member included.
+            let joined = list.id.parts().len() > 1;
+            for (index, part) in list.id.parts().iter().enumerate() {
+                if let IdPart::Pointer(pointer) = part {
+                    let here = if joined {
+                        format!("list.id[{index}]")
+                    } else {
+                        "list.id".to_owned()
+                    };
+                    self.check_pointer(&list.op, &prefix, pointer, &here, false);
+                }
+            }
+            self.check_list_elements(list);
             if let Some(page) = &list.page {
                 self.check_param_name(&list.op, &page.param, "list.page.param");
                 self.check_pointer(&list.op, "", &page.next, "list.page.next", false);
@@ -254,6 +396,8 @@ impl Checker<'_> {
             let loc = format!("properties.{name}");
             self.check_property_writes(name, property);
             self.check_add_only(name, property);
+            self.check_merge(name, property);
+            self.check_text_elements(name, property);
             self.check_recreate(name, property);
             self.check_sealed(name, property);
             if let Some(at) = &property.omitted_at {
@@ -361,6 +505,15 @@ impl Checker<'_> {
                             .filter(|r| r.target == name)
                             .map(|r| segments(&r.pointer)),
                     );
+                    // A field a `write-when` entry writes is written by the target too.
+                    paths.extend(
+                        property
+                            .write_when
+                            .iter()
+                            .map(|(_, r)| r)
+                            .filter(|r| r.target == name && !r.pointer.is_empty())
+                            .map(|r| segments(&r.pointer)),
+                    );
                 }
             }
             calls.push((
@@ -433,13 +586,106 @@ impl Checker<'_> {
                 "a singleton has no label for its ID to be".to_owned(),
             );
         }
-        if id == "label" && definition.create.as_ref().is_some_and(|c| c.id.is_some()) {
+        if id == "label"
+            && definition
+                .create
+                .as_ref()
+                .is_some_and(|c| c.id.is_some() || !c.id_from.is_empty())
+        {
             self.problem(
                 "bad-id",
                 "create.id",
                 "with `id: label` the new item's ID is its label, so `create` has no `id` pointer"
                     .to_owned(),
             );
+        }
+    }
+
+    /// A create that makes the new item's ID of the project's values (`id: [$property.a, $property.b]`,
+    /// "A create the list shows under another ID" in `docs/13`): each piece is a property the project
+    /// can set and the create sends, and the pieces are the ones the list's `id` is made of, so that
+    /// the ID the create records is the ID the list gives the item.
+    fn check_create_id(&mut self) {
+        let definition = self.definition;
+        let Some(create) = &definition.create else {
+            return;
+        };
+        if create.id_from.is_empty() {
+            return;
+        }
+        let many = create.id_from.len() > 1;
+        let place = |index: usize| {
+            if many {
+                format!("create.id[{index}]")
+            } else {
+                "create.id".to_owned()
+            }
+        };
+        for (index, name) in create.id_from.iter().enumerate() {
+            let here = place(index);
+            self.check_property_param(name, "create", &here);
+            if let Some(property) = definition.property(name)
+                && !property.written_to_create()
+            {
+                self.problem(
+                    "bad-id",
+                    &here,
+                    format!(
+                        "`{name}` is not written to `create`, so the new item's ID would be made of a value the create does not send"
+                    ),
+                );
+            }
+        }
+        let Some(list) = &definition.list else {
+            return;
+        };
+        let parts = list.id.parts();
+        if parts.len() != create.id_from.len() {
+            self.problem(
+                "bad-id",
+                "create.id",
+                format!(
+                    "the new item's ID is made of {} properties and the list's `id` of {} pieces: they are one ID, so they have as many pieces",
+                    create.id_from.len(),
+                    parts.len()
+                ),
+            );
+            return;
+        }
+        for (index, (part, name)) in parts.iter().zip(&create.id_from).enumerate() {
+            let here = place(index);
+            let piece = match part {
+                IdPart::Pointer(pointer) => Some(pointer.clone()),
+                // The key is a field of the item only where the list keeps it.
+                IdPart::Key => list
+                    .keep
+                    .iter()
+                    .find(|(_, pointer)| pointer == KEY_ID)
+                    .map(|(kept, _)| format!("/{kept}")),
+            };
+            let Some(piece) = piece else {
+                self.problem(
+                    "bad-id",
+                    &here,
+                    "the list's `id` uses `$key` here, and the list keeps no field for the key, so no property reads it".to_owned(),
+                );
+                continue;
+            };
+            let reads_it = definition.property(name).is_some_and(|property| {
+                property
+                    .read
+                    .iter()
+                    .any(|r| r.source == "item" && r.pointer == piece)
+            });
+            if !reads_it {
+                self.problem(
+                    "bad-id",
+                    &here,
+                    format!(
+                        "`{name}` does not read `{piece}` from the item, which is the piece of the list's `id` at this place, so the ID the create records may not be the ID the list gives the item"
+                    ),
+                );
+            }
         }
     }
 
@@ -552,6 +798,152 @@ impl Checker<'_> {
         }
     }
 
+    /// A property that Roblox merges into is a map: where the spec types what it reads and what it
+    /// writes, it types them as objects ("A map that Roblox merges into" in `docs/13`).
+    fn check_merge(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        if !property.merge {
+            return;
+        }
+        let loc = format!("properties.{name}");
+        let mappy = |kind: &str| {
+            kind.is_empty() || kind.split(" | ").any(|k| k == "object" || k == "unknown")
+        };
+        let many = property.read.len() > 1;
+        for (i, reference) in property.read.iter().enumerate() {
+            let here = if many {
+                format!("{loc}.read[{i}]")
+            } else {
+                format!("{loc}.read")
+            };
+            let Some((op, prefix)) = self.target_quiet(reference) else {
+                continue;
+            };
+            let Some(Some(kind)) = self.lookup(&op, &prefix, &reference.pointer) else {
+                continue;
+            };
+            // What is read is a map, or a list that `each` takes a map from.
+            let reads_a_list = property.each.is_some() && kind.split(" | ").any(|k| k == "array");
+            if !mappy(kind) && !reads_a_list {
+                let message = format!(
+                    "a property that is merged into is a map, and `{}` is {kind} in the response of `{op}`",
+                    reference.pointer
+                );
+                self.problem("bad-read", &here, message);
+            }
+        }
+        let many = property.write.len() > 1;
+        for (i, reference) in property.write.iter().enumerate() {
+            let here = if many {
+                format!("{loc}.write[{i}]")
+            } else {
+                format!("{loc}.write")
+            };
+            let Some(op) = self.target_def(&reference.target).map(|t| t.op.clone()) else {
+                continue;
+            };
+            let Some(kind) = self.info(&op).and_then(|info| {
+                info.request
+                    .get(&normalize_write_pointer(&reference.pointer))
+            }) else {
+                continue;
+            };
+            if !mappy(kind) {
+                let message = format!(
+                    "a property that is merged into is a map, and `{}` is {kind} in the request of `{op}`",
+                    reference.pointer
+                );
+                self.problem("bad-write", &here, message);
+            }
+        }
+    }
+
+    /// A list of text is a list, and where the spec says what its elements are, they are text: it
+    /// types what the property reads and what it writes ("A list of text" in `docs/13`). A field
+    /// the spec gives no element type for is not checked. An element typed as an enum of text is
+    /// text.
+    fn check_text_elements(&mut self, name: &str, property: &crate::definition::PropertyDef) {
+        if !property.text_elements {
+            return;
+        }
+        let loc = format!("properties.{name}");
+        let listy = |kind: &str| {
+            kind.is_empty() || kind.split(" | ").any(|k| k == "array" || k == "unknown")
+        };
+        let texty = |kind: &str| {
+            kind.is_empty()
+                || kind
+                    .split(" | ")
+                    .any(|k| k.starts_with("string") || k.starts_with("enum(") || k == "unknown")
+        };
+        let many = property.read.len() > 1;
+        for (i, reference) in property.read.iter().enumerate() {
+            let here = if many {
+                format!("{loc}.read[{i}]")
+            } else {
+                format!("{loc}.read")
+            };
+            let Some((op, prefix)) = self.target_quiet(reference) else {
+                continue;
+            };
+            let pointer = &reference.pointer;
+            if let Some(Some(kind)) = self.lookup(&op, &prefix, pointer)
+                && !listy(kind)
+            {
+                let message = format!(
+                    "a list of text is a list, and `{pointer}` is {kind} in the response of `{op}`"
+                );
+                self.problem("bad-read", &here, message);
+                continue;
+            }
+            if let Some(Some(kind)) = self.lookup(&op, &prefix, &format!("{pointer}/[]"))
+                && !texty(kind)
+            {
+                let message = format!(
+                    "a list of text has text elements, and the elements of `{pointer}` are {kind} in the response of `{op}`"
+                );
+                self.problem("bad-read", &here, message);
+            }
+        }
+        let many = property.write.len() > 1;
+        for (i, reference) in property.write.iter().enumerate() {
+            let here = if many {
+                format!("{loc}.write[{i}]")
+            } else {
+                format!("{loc}.write")
+            };
+            let Some(op) = self.target_def(&reference.target).map(|t| t.op.clone()) else {
+                continue;
+            };
+            let pointer = &reference.pointer;
+            let (field, elements) = match self.info(&op) {
+                Some(info) => (
+                    info.request.get(&normalize_write_pointer(pointer)).cloned(),
+                    info.request
+                        .get(&normalize_write_pointer(&format!("{pointer}/[]")))
+                        .cloned(),
+                ),
+                None => (None, None),
+            };
+            if let Some(kind) = field
+                && !listy(&kind)
+            {
+                let message = format!(
+                    "a list of text is a list, and `{pointer}` is {kind} in the request of `{op}`"
+                );
+                self.problem("bad-write", &here, message);
+                continue;
+            }
+            if let Some(kind) = elements
+                && !texty(&kind)
+            {
+                let message = format!(
+                    "a list of text has text elements, and the elements of `{pointer}` are {kind} in the request of `{op}`"
+                );
+                self.problem("bad-write", &here, message);
+            }
+        }
+    }
+
     fn check_recreate(&mut self, name: &str, property: &crate::definition::PropertyDef) {
         if !property.recreate {
             return;
@@ -564,11 +956,12 @@ impl Checker<'_> {
                 "`recreate` replaces the item by creating a new one, and the definition has no `create`"
                     .to_owned(),
             );
-        } else if !writes_to(property, "create") {
+        } else if !property.written_to_create() {
             self.problem(
                 "bad-write",
                 &loc,
-                "`recreate` needs the property to be written to `create`".to_owned(),
+                "`recreate` needs the property to be written to `create`, or named in a parameter of it with `$property.<name>`"
+                    .to_owned(),
             );
         }
     }
@@ -596,6 +989,9 @@ impl Checker<'_> {
             let here = format!("order.fixed.{pointer}");
             if let ParamValue::Context(name) = &fixed.value {
                 self.check_context_name(name, &here);
+            }
+            if let ParamValue::Property(_) = &fixed.value {
+                self.problem("bad-expression", &here, PROPERTY_PLACES.to_owned());
             }
             self.check_request_pointer(&order.op, BodyKind::Json, pointer, &here, false);
             self.check_fixed_type(&order.op, pointer, fixed, &here);
@@ -722,7 +1118,52 @@ impl Checker<'_> {
         }
         for (loc, target) in targets {
             self.check_op(&target.op, &loc);
+            // The answer to a removal is all this key is about. Loading refuses it anywhere else, so
+            // only a definition built another way gets here with it.
+            if target.not_found_is_not_gone.is_some() && loc != "remove" {
+                self.problem(
+                    "bad-write",
+                    &format!("{loc}.not-found-is-not-gone"),
+                    "`not-found-is-not-gone` is only allowed on `remove`".to_owned(),
+                );
+            }
             let is_update = loc.starts_with("update.");
+            // Going after every other call is about the calls of an update. Loading refuses the key
+            // anywhere else, so only a definition built another way gets here with it.
+            if target.after_all.is_some() && !is_update {
+                self.problem(
+                    "bad-write",
+                    &format!("{loc}.after-all"),
+                    "`after-all` is only allowed on an update target".to_owned(),
+                );
+            }
+            // A call that is sent when the ID of a new item could not be saved is a call of an update,
+            // and neither waits for the others nor commits money. Loading refuses the first two, so
+            // only a definition built another way gets here with one; the third, a call that commits
+            // money, loads (a patch file may name `paused` in `money`), and only this check says it.
+            if target.even_if_unsaved {
+                if !is_update {
+                    self.problem(
+                        "bad-write",
+                        &format!("{loc}.even-if-unsaved"),
+                        "`even-if-unsaved` is only allowed on an update target".to_owned(),
+                    );
+                } else {
+                    if target.after_all.is_some() {
+                        self.problem(
+                            "bad-write",
+                            &format!("{loc}.even-if-unsaved"),
+                            "`even-if-unsaved` and `after-all` cannot be used together".to_owned(),
+                        );
+                    }
+                    let name = loc.strip_prefix("update.").unwrap_or(&loc);
+                    if let Some(message) =
+                        crate::writes::unsaved_call_commits_money(name, &definition.properties)
+                    {
+                        self.problem("bad-write", &format!("{loc}.even-if-unsaved"), message);
+                    }
+                }
+            }
             // `$value` in a target that sends a body stays a `bad-expression`, as it always was.
             let takes_value = is_update && target.body == BodyKind::None;
             self.check_params(&target.op, &target.params, &loc, takes_value);
@@ -756,6 +1197,16 @@ impl Checker<'_> {
                 }
                 if let ParamValue::Read(reference) = &fixed.value {
                     self.check_read(reference, &here, &loc);
+                }
+                // In the body of an update target, as in its path, it is the value the item has.
+                // A create is given the value the project sets, and `write` carries that; loading
+                // refuses it there and in a `remove`, so only a definition built another way has it.
+                if let ParamValue::Property(property) = &fixed.value {
+                    if is_update {
+                        self.check_property_param(property, &loc, &here);
+                    } else {
+                        self.problem("bad-expression", &here, PROPERTY_PLACES.to_owned());
+                    }
                 }
                 if fixed.value == ParamValue::Idempotency {
                     if loc != "create" {
@@ -880,6 +1331,11 @@ impl Checker<'_> {
                     self.check_pointer(&response_op, "", found, &at, false);
                 }
                 ParamValue::Read(reference) => self.check_read(reference, &at, &here),
+                // Not the call it follows: loading refuses it, so only a definition built another way
+                // has one ("A property's value in a parameter" in `docs/13`).
+                ParamValue::Property(_) => {
+                    self.problem("bad-expression", &at, PROPERTY_PLACES.to_owned());
+                }
                 _ => {}
             }
             if then.body == BodyKind::Json {
@@ -1078,7 +1534,7 @@ impl Checker<'_> {
             .definition
             .properties
             .iter()
-            .any(|(_, p)| p.write_when.iter().any(|(_, t)| t == name));
+            .any(|(_, p)| p.write_when.iter().any(|(_, r)| r.target == name));
         if selected {
             self.problem(
                 "bad-write",
@@ -1124,6 +1580,16 @@ impl Checker<'_> {
 
     fn check_property_writes(&mut self, name: &str, property: &crate::definition::PropertyDef) {
         let loc = format!("properties.{name}");
+        // `money: [active]` names values, so the property must have values, and each name must be
+        // one of them ("A guard on spending" in `docs/13`). Loading a definition says the same
+        // (round 12, fix 4), so a definition that was loaded from text has nothing to report here;
+        // the rule stays for one that was built another way.
+        if let Money::To(listed) = &property.money {
+            let here = format!("{loc}.money");
+            for message in money_name_problems(name, &property.kind, listed) {
+                self.problem("bad-write", &here, message);
+            }
+        }
         let is_file = matches!(property.kind, PropertyKind::File { .. });
         let is_json = matches!(property.kind, PropertyKind::Json);
         if is_json && !property.write_when.is_empty() {
@@ -1132,6 +1598,36 @@ impl Checker<'_> {
                 &loc,
                 "a json property cannot select a target with `write-when`".to_owned(),
             );
+        }
+        if let Some(target) = &property.unset {
+            self.check_unset(name, property, target);
+        }
+        // A read-only property is written only to a `whole` update target, which carries the value
+        // Roblox has. Loading says the same, so only a definition built another way can break it.
+        if property.read_only {
+            let many = property.write.len() > 1;
+            for (i, reference) in property.write.iter().enumerate() {
+                let carried = self
+                    .definition
+                    .update
+                    .iter()
+                    .any(|(target, call)| *target == reference.target && call.whole);
+                if !carried {
+                    let here = if many {
+                        format!("{loc}.write[{i}]")
+                    } else {
+                        format!("{loc}.write")
+                    };
+                    self.problem(
+                        "bad-write",
+                        &here,
+                        format!(
+                            "a read-only property is written only to a `whole` update target, and `{}` is not one",
+                            reference.target
+                        ),
+                    );
+                }
+            }
         }
         let many = property.write.len() > 1;
         for (i, reference) in property.write.iter().enumerate() {
@@ -1166,8 +1662,12 @@ impl Checker<'_> {
             let here = format!("{loc}.members.{member}.write");
             self.check_write(reference, &here, property.undocumented, false);
         }
-        for (i, (_, target)) in property.write_when.iter().enumerate() {
+        for (i, (_, reference)) in property.write_when.iter().enumerate() {
             let here = format!("{loc}.write-when[{i}]");
+            let target = &reference.target;
+            // An entry that names a field writes the value there, as `write` does, when its value
+            // is the one chosen; one that names none is the call itself.
+            let names_a_field = !reference.pointer.is_empty();
             match self.target_def(target) {
                 None if target == "create" => self.problem(
                     "bad-write",
@@ -1179,6 +1679,13 @@ impl Checker<'_> {
                     &here,
                     format!("there is no update target `{target}`"),
                 ),
+                Some(t) if names_a_field => {
+                    // Loading refuses these too, so only a definition built another way has one.
+                    match when_pointer_problem(t, &reference.pointer) {
+                        Some(message) => self.problem("bad-write", &here, message),
+                        None => self.check_write(reference, &here, property.undocumented, false),
+                    }
+                }
                 Some(t) if t.body != BodyKind::None => self.problem(
                     "bad-write",
                     &here,
@@ -1186,6 +1693,71 @@ impl Checker<'_> {
                 ),
                 Some(_) => {}
             }
+        }
+    }
+
+    /// `unset` ("Taking a value away with another call" in `docs/13`): a property whose value can be
+    /// null, that is read and written and not read-only, and an update target with no body, where
+    /// the call itself takes the value away. Loading checks the same, so only a definition built
+    /// another way can break these.
+    fn check_unset(&mut self, name: &str, property: &crate::definition::PropertyDef, target: &str) {
+        let here = format!("properties.{name}.unset");
+        if target == "create" {
+            self.problem(
+                "bad-write",
+                &here,
+                "`unset` names an update target, not `create`".to_owned(),
+            );
+        } else {
+            match self.target_def(target) {
+                None => self.problem(
+                    "unknown-target",
+                    &here,
+                    format!("there is no update target `{target}`"),
+                ),
+                Some(call) if call.body != BodyKind::None => self.problem(
+                    "bad-write",
+                    &here,
+                    format!("`{target}` must have `body: none` to take a value away"),
+                ),
+                Some(_) => {}
+            }
+        }
+        let kind = match property.kind {
+            PropertyKind::Json => "json",
+            PropertyKind::File { .. } => "file",
+            PropertyKind::Flags { .. } => "flags",
+            PropertyKind::Sealed { .. } => "sealed",
+            _ => "",
+        };
+        if !kind.is_empty() {
+            self.problem(
+                "bad-write",
+                &here,
+                format!("`unset` takes away a value that is null, and a {kind} property has none"),
+            );
+        }
+        if property.read_only {
+            self.problem(
+                "bad-write",
+                &here,
+                "a read-only property is never changed, so no call takes its value away".to_owned(),
+            );
+        }
+        if property.write.is_empty() {
+            self.problem(
+                "bad-write",
+                &here,
+                "`unset` takes away what `write` sets, and the property has no `write`".to_owned(),
+            );
+        }
+        if property.read.is_empty() {
+            self.problem(
+                "bad-read",
+                &here,
+                "`unset` takes away a value Roblox has, and the property has no `read` to tell whether it does"
+                    .to_owned(),
+            );
         }
     }
 
@@ -1430,6 +2002,7 @@ impl Checker<'_> {
             self.check_param_name(op, name, &here);
             match value {
                 ParamValue::Context(name) => self.check_context_name(name, &here),
+                ParamValue::Property(property) => self.check_property_param(property, location, &here),
                 ParamValue::Read(reference) => self.check_read(reference, &here, location),
                 ParamValue::Response(pointer) => {
                     if let Some(response_op) = response_op {
@@ -1452,15 +2025,98 @@ impl Checker<'_> {
         }
     }
 
+    /// `$property.<name>` in a call's parameters, or in the `fixed` of an update target ("A property's
+    /// value in a parameter" in `docs/13`): the kind has the property, and its value is text a
+    /// parameter can take. In a create it is the value the project sets, so the property is one the
+    /// project can set and has no default to stand in for it. In a call on an existing item, in its
+    /// path or its body, it is the value the item has, so the property is read, and no call changes
+    /// it. The body of a create, a `remove`, a follow-up call or an `order` is not a place for it:
+    /// the caller says so there, and does not come here.
+    fn check_property_param(&mut self, name: &str, location: &str, here: &str) {
+        let definition = self.definition;
+        let Some(property) = definition.property(name) else {
+            self.problem(
+                "unknown-property",
+                here,
+                format!("there is no property `{name}`"),
+            );
+            return;
+        };
+        // The place is the call itself: `create`, `remove`, or `update.<target>` for a target the
+        // definition has. A place that only begins with `update.` is another thing of an update
+        // target (`update.main.then`, `update.main.wait`), and is not one of them.
+        let is_create = location == "create";
+        let is_update = location
+            .strip_prefix("update.")
+            .is_some_and(|target| definition.update.iter().any(|(name, _)| name == target));
+        if !is_create && location != "remove" && !is_update {
+            self.problem("bad-expression", here, PROPERTY_PLACES.to_owned());
+            return;
+        }
+        let kind = match property.kind {
+            PropertyKind::Json => "json",
+            PropertyKind::File { .. } => "file",
+            PropertyKind::Flags { .. } => "flags",
+            PropertyKind::Sealed { .. } => "sealed",
+            _ => "",
+        };
+        if !kind.is_empty() {
+            self.problem(
+                "bad-expression",
+                here,
+                format!(
+                    "`{name}` is a {kind} property, and a parameter takes text: name a string, a number, a boolean, a time or an enum"
+                ),
+            );
+            return;
+        }
+        if is_create {
+            if property.read_only {
+                self.problem(
+                    "bad-expression",
+                    here,
+                    format!(
+                        "`{name}` is read-only, so the project cannot set it, and a create is given the value the project sets"
+                    ),
+                );
+            } else if property.default.is_some() {
+                self.problem(
+                    "bad-expression",
+                    here,
+                    format!(
+                        "`{name}` has a default, which the create's parameter cannot stand on: the project must set it"
+                    ),
+                );
+            }
+        } else if property.read.is_empty() {
+            self.problem(
+                "bad-expression",
+                here,
+                format!(
+                    "`{name}` has no `read`, so the value the item has is not known for this call"
+                ),
+            );
+        } else if let Some(target) = property
+            .write_targets()
+            .into_iter()
+            .find(|target| *target != "create")
+        {
+            self.problem(
+                "bad-expression",
+                here,
+                format!(
+                    "`{name}` is written by `{target}`, so this call could not tell the value the item has from the one the project asks for: name a property that only `create` writes"
+                ),
+            );
+        }
+    }
+
     /// Where a read reference points: the operation, the path prefix, or a problem.
     fn target(&mut self, reference: &ReadRef, location: &str) -> Option<(String, String)> {
         let definition = self.definition;
         if reference.source == "item" {
             match &definition.list {
-                Some(list) => Some((
-                    list.op.clone(),
-                    format!("{}/[]", normalize_pointer(&list.items)),
-                )),
+                Some(list) => Some((list.op.clone(), item_prefix(list))),
                 None => {
                     self.problem(
                         "unknown-source",
@@ -1544,14 +2200,29 @@ impl Checker<'_> {
             return;
         }
         if self.lookup(op, prefix, pointer) == Some(None) {
-            self.problem(
-                "unknown-pointer",
-                location,
-                format!("`{pointer}` is not in the response of `{op}`"),
-            );
+            let message = self
+                .id_segment_problem(op, prefix, pointer)
+                .unwrap_or_else(|| format!("`{pointer}` is not in the response of `{op}`"));
+            self.problem("unknown-pointer", location, message);
             return;
         }
         self.check_selections(op, prefix, pointer, location);
+    }
+
+    /// A `$id` segment names a member of an object. When the field before it is there and the
+    /// response does not type it as an object, say what it is.
+    fn id_segment_problem(&self, op: &str, prefix: &str, pointer: &str) -> Option<String> {
+        let (before, _) = split_id_segment(pointer)?;
+        let info = self.info(op)?;
+        let parent = format!("{prefix}{}", normalize_pointer(before));
+        let kind = info.fields.get(&parent)?;
+        if kind.split(" | ").any(|k| k == "object" || k == "unknown") {
+            return None;
+        }
+        Some(format!(
+            "`{pointer}` names a member of `{}` by `$id`, which the response of `{op}` types {kind}, not an object",
+            if before.is_empty() { "/" } else { before }
+        ))
     }
 
     /// A selection step applies to an array whose elements have the member it names.
@@ -1610,10 +2281,7 @@ impl Checker<'_> {
     fn target_quiet(&self, reference: &ReadRef) -> Option<(String, String)> {
         if reference.source == "item" {
             let list = self.definition.list.as_ref()?;
-            Some((
-                list.op.clone(),
-                format!("{}/[]", normalize_pointer(&list.items)),
-            ))
+            Some((list.op.clone(), item_prefix(list)))
         } else {
             let source = self.definition.source(&reference.source)?;
             Some((source.op.clone(), String::new()))

@@ -92,6 +92,20 @@ pub enum StoreError {
     LockDamaged(String),
     #[error("state storage I/O error: {0}")]
     Io(String),
+    /// A save of the state failed, and it may have been made all the same: an attempt of the request
+    /// ended in a transport error or a server error (or the answer that came was to a retry of
+    /// one), so Roblox may have carried it out and the state stored may be the one that was sent.
+    /// Unlike [`StoreError::Conflict`] and a failure that is a plain refusal ([`StoreError::Io`]),
+    /// which say that nothing was saved, this says that nobody can tell. A caller that has changed
+    /// other things for the save does not put them back, because a state that was saved depends on
+    /// them. `reason` says what happened. `another_state_stored` is whether the entry was read
+    /// afterwards and found to hold a state that is not the one that was sent: the version it
+    /// carries then says nothing of whether this save was made.
+    #[error("{reason}")]
+    SaveUnknown {
+        reason: String,
+        another_state_stored: bool,
+    },
     #[error(transparent)]
     State(#[from] StateError),
 }

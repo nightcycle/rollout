@@ -1,6 +1,6 @@
 //! Values written in `rollout.yml`: checking, canonical form and comparison.
 
-use serde_json::{Number, Value};
+use serde_json::{Map, Number, Value};
 
 use crate::definition::{PropertyDef, PropertyKind};
 use crate::instant::parse_instant;
@@ -116,6 +116,11 @@ pub fn normalize_desired(
             "expected a list, which Roblox can only add to; found {}",
             found(value)
         )),
+        PropertyKind::Json if property.merge && !value.is_object() => Err(format!(
+            "expected a map, which Roblox merges an update into; found {}",
+            found(value)
+        )),
+        PropertyKind::Json if property.text_elements => normalize_text_list(value),
         PropertyKind::Json => Ok(canonical_json(value)),
         PropertyKind::Sealed { .. } => normalize_sealed(value),
         PropertyKind::Enum { values } => {
@@ -178,6 +183,37 @@ pub fn normalize_desired(
             other => Err(format!("expected a path; found {}", found(other))),
         },
     }
+}
+
+/// The text of one element of a list of text ("A list of text" in `docs/13`): text is itself, and
+/// a whole number is its decimal digits, which is what YAML makes of an ID written without quotes.
+/// Anything else has no text to be: a fraction, a map, a boolean, a null.
+pub(crate) fn text_element(item: &Value) -> Option<String> {
+    match item {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(_) => whole(item).map(|number| number.to_string()),
+        _ => None,
+    }
+}
+
+/// A list of text as the project wrote it, with each whole number turned into its decimal text. A
+/// value that is not a list, and an element that is not text or a whole number, is refused, the
+/// element by its place in the list.
+fn normalize_text_list(value: &Value) -> Result<Value, String> {
+    let Value::Array(items) = value else {
+        return Err(format!("expected a list of text; found {}", found(value)));
+    };
+    let mut out = Vec::with_capacity(items.len());
+    for (index, item) in items.iter().enumerate() {
+        let Some(text) = text_element(item) else {
+            return Err(format!(
+                "element {index}: expected text or a whole number, which is sent as its digits; found {}",
+                found(item)
+            ));
+        };
+        out.push(Value::String(text));
+    }
+    Ok(Value::Array(out))
 }
 
 /// What the project says for a sealed value: `{ env: NAME }`. A literal is refused, and what it
@@ -262,6 +298,52 @@ fn compare_add_only(wanted: &[Value], observed: &Observed) -> Difference {
     }
 }
 
+/// How many entries of the live map a merged property's desired map does not set: what Roblox holds
+/// that the project leaves out, and that an update does not take away. Zero when either side is not a
+/// map.
+pub fn merge_extra(desired: &Value, observed: &Observed) -> usize {
+    let (Value::Object(wanted), Observed::Known(Value::Object(live))) = (desired, observed) else {
+        return 0;
+    };
+    live.keys().filter(|key| !wanted.contains_key(*key)).count()
+}
+
+/// A map that Roblox merges into is the same when the live map has every entry the project sets, at
+/// that value, whatever else it holds. Otherwise it changes by the entries that differ (missing, or
+/// there at another value), in the project's order: the ones a write sends. `from` shows what the live
+/// map has for them. A map Roblox leaves out reads as empty; one it cannot read, or that is not a
+/// map, is unknown.
+fn compare_merge(wanted: &Map<String, Value>, observed: &Observed) -> Difference {
+    let live: Option<&Map<String, Value>> = match observed {
+        Observed::Unknown => return Difference::Unknown,
+        Observed::Absent | Observed::Known(Value::Null) => None,
+        Observed::Known(Value::Object(map)) => Some(map),
+        Observed::Known(_) => return Difference::Unknown,
+    };
+    let mut from = Map::new();
+    let mut to = Map::new();
+    for (key, value) in wanted {
+        match live.and_then(|map| map.get(key)) {
+            Some(held) if value_eq(held, value) => {}
+            Some(held) => {
+                from.insert(key.clone(), held.clone());
+                to.insert(key.clone(), value.clone());
+            }
+            None => {
+                to.insert(key.clone(), value.clone());
+            }
+        }
+    }
+    if to.is_empty() {
+        Difference::Same
+    } else {
+        Difference::Changed {
+            from: live.map(|_| Value::Object(from)),
+            to: Value::Object(to),
+        }
+    }
+}
+
 /// The result of comparing a desired value with a live one.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Difference {
@@ -275,7 +357,7 @@ pub enum Difference {
 }
 
 /// Equality by value: numbers by value, objects by key, and arrays in order.
-pub(crate) fn value_eq(a: &Value, b: &Value) -> bool {
+pub fn value_eq(a: &Value, b: &Value) -> bool {
     match (a, b) {
         (Value::Number(x), Value::Number(y)) => match (x.as_i64(), y.as_i64()) {
             (Some(i), Some(j)) => i == j,
@@ -311,6 +393,11 @@ pub fn compare(property: &PropertyDef, desired: &Value, observed: &Observed) -> 
         && let Value::Array(wanted) = desired
     {
         return compare_add_only(wanted, observed);
+    }
+    if property.merge
+        && let Value::Object(wanted) = desired
+    {
+        return compare_merge(wanted, observed);
     }
     let live = match observed {
         Observed::Unknown => return Difference::Unknown,

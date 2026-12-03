@@ -33,4 +33,4 @@ Three labels appear throughout:
 
 ## Facts this plan relies on
 
-Everything about Roblox's API in these files was read from Roblox's OpenAPI document on 2026-11-30 (commit `47ec857d6a` of `Roblox/creator-docs`). A handful of read endpoints were also called without credentials on the same day. Nothing has been called with an API key or a cookie. Where a statement has not been tested, the text says so.
+Everything about Roblox's API in these files was first read from Roblox's OpenAPI document on 2026-11-30 (commit `47ec857d6a` of `Roblox/creator-docs`), and a handful of read endpoints were called without credentials the same day. Since 2026-12-01, rollout's reads and writes have also been run against one sandbox experience, with an API key and with a cookie: [verification](09-verification.md) records each run. Where a statement has not been tested, the text says so.

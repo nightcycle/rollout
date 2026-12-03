@@ -1,0 +1,86 @@
+# The experience's thumbnails in its other supported languages, each with its image and alt text.
+kind: localizedThumbnail
+section: localizedThumbnails
+parent: experience
+
+label:
+  from: item:/mediaAssetAltText
+
+# No API key can read this list: Roblox's document asks for a scope it does not offer to a key.
+list:
+  op: GET gameinternationalization/v1/game-thumbnails/games/{gameId}/images
+  params: { gameId: $experience.id }
+  groups: /data
+  items: /mediaAssets
+  keep: { language: /languageCode }
+  id: /mediaAssetId
+  # The source language's thumbnails are the `thumbnails` section's, and Roblox refuses every write for them.
+  except: { /language: $context.language }
+
+read:
+  language:
+    op: GET gameinternationalization/v1/source-language/games/{gameId}
+    params: { gameId: $experience.id }
+
+context:
+  language: language:/languageCode
+
+create:
+  op: POST gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/image
+  params: { gameId: $experience.id, languageCode: $property.language }
+  body: multipart
+  id: /mediaAssetId
+
+update:
+  alt:
+    op: POST gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/alt-text
+    params: { gameId: $experience.id, languageCode: $property.language }
+    body: json
+    fixed: { /thumbnailId: { value: $id, type: integer } }
+
+remove:
+  op: DELETE gameinternationalization/v1/game-thumbnails/games/{gameId}/language-codes/{languageCode}/images/{imageId}
+  params: { gameId: $experience.id, languageCode: $property.language, imageId: $id }
+  body: none
+  caution: "Roblox's document does not say whether a deleted thumbnail can be recovered."
+
+properties:
+  # The language is in the path of every call about the thumbnail, and it cannot move to another.
+  language:
+    verified: verified
+    type: string
+    read: item:/language
+    recreate: true
+    doubt: "Roblox's document lists error 53, Language is not supported for the game, for each call that names a language, and does not say what makes a language supported, or that a thumbnail's ID is unique across languages, which the list needs to tell which language a thumbnail is in."
+  # Roblox has no call that changes an image: a new image is a new thumbnail. Seen live on
+  # 2026-12-02: the upload answers with the ID the list then gives the thumbnail.
+  image:
+    verified: verified
+    type: file
+    read: item:/mediaAssetId
+    extension: png
+    write: create:/Files
+    recreate: true
+    import:
+      - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
+        params: { assetId: $value }
+        location: /location
+      - url: item:/mediaAssetUrl
+        lossy: true
+  altText:
+    verified: verified
+    type: string
+    read: item:/mediaAssetAltText
+    write: alt:/altText
+    default: ""
+    doubt: "Roblox's document lists errors 19 (New name is null or whitespaces or new name/description is too long) and 20 (New name or description is moderated) for this call, and does not say what an empty text does or how long the text may be."
+  moderation:
+    type: enum
+    read: item:/state
+    read-only: true
+    values:
+      - { name: approved, wire: Approved }
+      - { name: pendingReview, wire: PendingReview }
+      - { name: unavailable, wire: UnAvailable }
+      - { name: rejected, wire: Rejected }
+      - { name: error, wire: Error }

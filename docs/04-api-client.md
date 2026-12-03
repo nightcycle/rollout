@@ -46,6 +46,7 @@ The spec lists the scopes each operation needs in `x-roblox-scopes`. Before appl
 - A 429 is retried after the `retry-after` delay, or with exponential backoff if there is none.
 - A 5xx or a network error on a read is retried up to three times.
 - A failed write is retried only if the operation is idempotent: `PUT`, `DELETE`, or a `PATCH` to a fixed path. A failed `POST` that creates something is never retried automatically, because it may have succeeded.
+- A request that is sent again after a transport error or a 500, 502, 503 or 504 may have been carried out by the attempt that failed. The sender says so with the final answer (`Answer::earlier_attempt_may_have_been_carried_out`; `SendError::may_have_been_carried_out` for an error), the client passes it on (`ClientError::Http`, `ClientError::may_have_been_carried_out`), and a caller that reads a status as proof of what became of a write, such as the data store backend for a save of state, uses it. A 429 does not count.
 
 Mantle had no retries (issue #158) and hit Roblox's throttling when creating many products (issue #126).
 

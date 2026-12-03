@@ -5,7 +5,7 @@ use serde_json::{Value, json};
 
 use super::*;
 
-fn kinds() -> [&'static str; 27] {
+fn kinds() -> [&'static str; 32] {
     [
         "experience",
         "place",
@@ -18,6 +18,7 @@ fn kinds() -> [&'static str; 27] {
         "playerAttribute",
         "serverAttribute",
         "scoringConfiguration",
+        "customSignal",
         "analyticsAlert",
         "logAttributeRule",
         "thumbnail",
@@ -34,6 +35,10 @@ fn kinds() -> [&'static str; 27] {
         "groupEvent",
         "adCreative",
         "adCampaign",
+        "homepageThumbnail",
+        "homepagePersonalization",
+        "creatorStoreProduct",
+        "localizedThumbnail",
     ]
 }
 
@@ -185,7 +190,16 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 "socialLinks.twitch.uri",
             ],
         ),
-        ("place", vec!["maxPlayers", "reservedSlots", "file"]),
+        // A place's scoring configuration: assigned and taken away live on the sandbox on 2026-12-02.
+        (
+            "place",
+            vec![
+                "maxPlayers",
+                "reservedSlots",
+                "file",
+                "scoringConfiguration",
+            ],
+        ),
         (
             "pass",
             vec!["name", "description", "forSale", "price", "icon"],
@@ -245,6 +259,29 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 "conditionalRules.rulesOrder",
             ],
         ),
+        // A thumbnail in another language: uploaded, its alt text written, replaced and removed
+        // live on the sandbox on 2026-12-02.
+        ("localizedThumbnail", vec!["language", "image", "altText"]),
+        // A player-numerical custom signal: made, and read back with its configuration, its type and
+        // the five fields of its type's configuration, live on the sandbox on 2026-12-02. Its weight is
+        // not one: Roblox ignores it in a signal's own calls. Its name: made in two configurations
+        // under one name, and changed by a replacement, live the same day.
+        (
+            "customSignal",
+            vec![
+                "scoringConfiguration",
+                "name",
+                "type",
+                "playerNumerical.playerAttribute",
+                "playerNumerical.aggregation",
+                "playerNumerical.comparison",
+                "playerNumerical.maxRelevantDifference",
+                "playerNumerical.constant",
+                "description",
+            ],
+        ),
+        // The configuration's own write of a custom weight, and its removal, ran live on 2026-12-02.
+        ("scoringConfiguration", vec!["customSignalWeights"]),
     ];
     let expected: BTreeSet<_> = expected
         .into_iter()
@@ -265,7 +302,7 @@ fn first_live_writes_verify_exactly_the_properties_that_round_tripped() {
                 .map(move |(name, _)| format!("{}.{name}", definition.kind))
         })
         .collect();
-    assert_eq!(expected.len(), 55);
+    assert_eq!(expected.len(), 69);
     assert_eq!(actual, expected);
 }
 
@@ -410,6 +447,7 @@ fn property_names_match_the_brief() {
             "reservedSlots",
             "allowCopying",
             "file",
+            "scoringConfiguration",
         ]
     );
     assert_eq!(
@@ -446,7 +484,8 @@ fn shapes_of_the_kinds() {
     let experience = get("experience");
     assert!(experience.singleton);
     assert_eq!(experience.read.len(), 6);
-    assert_eq!(get("place").read.len(), 3);
+    // The cloud and legacy reads, the history, and the matchmaking assignments.
+    assert_eq!(get("place").read.len(), 4);
     for kind in ["place", "pass", "product", "badge"] {
         let d = get(kind);
         assert!(!d.singleton, "{kind}");
@@ -766,6 +805,12 @@ fn failed_legacy_sources_preserve_all_cloud_reads_and_warn_once() {
         json!({ "displayName": "Start", "description": "A place", "serverSize": 12 }),
     );
     place_sources.insert("history", json!({ "placeVersions": [{ "version": 7 }] }));
+    // The place reads the configuration it uses from the map of assignments, by its own ID.
+    place_sources.set_item_id("7");
+    place_sources.insert(
+        "assignments",
+        json!({ "placeScoringConfigurations": { "7": { "id": "cfg" } } }),
+    );
 
     let reason = "this operation only accepts a cookie; set ROBLOSECURITY";
     for (kind, cloud, cloud_count, legacy_count, mut sources) in [
@@ -976,7 +1021,7 @@ fn builtin_write_targets_and_removal_policies() {
         ),
         (
             "place",
-            vec!["main", "legacy", "publish"],
+            vec!["main", "legacy", "publish", "assign", "unassign"],
             None,
             RemoveDef::None,
         ),
@@ -1029,11 +1074,23 @@ fn every_writable_builtin_property_has_a_write() {
     let mut found_exceptions = Vec::new();
     for definition in builtin().unwrap() {
         for (name, property) in &definition.properties {
+            // A property the create takes in a parameter is written by it, though no body holds it.
             let any_write = !property.write.is_empty()
                 || !property.write_when.is_empty()
-                || !property.flag_writes.is_empty();
+                || !property.flag_writes.is_empty()
+                || property.in_create_params;
             if property.read_only {
-                assert!(!any_write, "{}.{name} is read-only", definition.kind);
+                // The project never sets it, and no built-in definition writes it: a read-only value
+                // that a call replacing the item whole carries, with the value Roblox has ("A
+                // read-only value a whole call carries" in `docs/13`), was the scoring
+                // configuration's custom signal weights until the live check of 2026-12-02 showed
+                // they are set through that configuration's update. The format feature stays, with
+                // its own tests (`carried_tests.rs`); a built-in that uses it again changes this.
+                assert!(
+                    !any_write,
+                    "{}.{name} is read-only and has a write: no built-in carries a read-only value in a call",
+                    definition.kind
+                );
                 continue;
             }
             if let Some((kind, name, reason)) = unwritable

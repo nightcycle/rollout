@@ -824,6 +824,73 @@ fn scoring_calls() {
 }
 
 #[test]
+fn a_signals_weight_is_the_configurations_to_write_through_its_update() {
+    // Seen live on 2026-12-02: a signal's own create and update ignore the weight they are sent (a
+    // signal made with weight 1 was listed at 0.0), and the configuration's update with
+    // `customSignalWeights: {"skill": 1}` was taken, after which the signal was listed at 1.0. So the
+    // project sets a signal's weight here, and `customSignals.<name>.weight` only reports it.
+    let d = scoring();
+    let weights = d.property("customSignalWeights").unwrap();
+    assert!(!weights.read_only);
+    assert_eq!(weights.read_only_note, None);
+    assert_eq!(
+        weights.write,
+        [WriteRef {
+            target: "main".to_owned(),
+            pointer: "/customSignalWeights".to_owned(),
+        }]
+    );
+    // Not by the create: a configuration that is just made has no signal to give a weight to, and
+    // the update that follows a create carries what the create did not.
+    assert!(!weights.written_to_create() && weights.is_written());
+    assert_eq!(weights.write_targets(), ["main"]);
+    assert_eq!(weights.default, Some(json!({})));
+    assert_eq!(weights.each.as_deref(), Some("/weight"));
+    // rollout's own write ran live on 2026-12-02 (a weight set, then a map that left the signal out),
+    // and one thing about it was not tried.
+    assert_eq!(weights.verified, Verified::Verified);
+    let doubt = weights.doubt.as_deref().unwrap();
+    assert!(doubt.contains("2026-12-02"), "{doubt}");
+    assert!(
+        doubt.contains("leaves out keeps the weight it had"),
+        "{doubt}"
+    );
+    assert!(doubt.contains("does not exist yet"), "{doubt}");
+    // The update sends the project's map, as one value, beside the configuration's ID.
+    let (calls, left) = plan_update(
+        &d,
+        &desired(&[("customSignalWeights", json!({"skill": 1}))]),
+        &context(),
+    )
+    .unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(calls.len(), 1);
+    assert_eq!(calls[0].properties, ["customSignalWeights"]);
+    assert_eq!(
+        calls[0].body,
+        WriteBody::Json(json!({
+            "scoringConfigurationId": "abc",
+            "customSignalWeights": {"skill": 1}
+        }))
+    );
+    // A create carries none of it, and leaves it for the update that follows.
+    let (call, left) = plan_create(
+        &d,
+        &desired(&[
+            ("name", json!("Casual Play")),
+            ("customSignalWeights", json!({"skill": 1})),
+        ]),
+        &context(),
+    )
+    .unwrap();
+    assert_eq!(left, ["customSignalWeights"]);
+    assert_eq!(
+        call.body,
+        WriteBody::Json(json!({"universeId": 5, "name": "Casual Play"}))
+    );
+}
+
+#[test]
 fn matchmaking_updates_require_and_can_send_every_writable_field_together() {
     let examples = [
         (

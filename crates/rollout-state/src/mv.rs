@@ -24,9 +24,11 @@ pub enum MoveError {
     #[error("`{0}` is already bound in state; it would be overwritten")]
     AlreadyBound(String),
     /// A create for the address was started and its outcome is not recorded. Its entry stays at
-    /// the address, so moving the binding would separate the two.
+    /// the address, so moving the binding would separate the two. The address may be bound too (a
+    /// replacement was started, and it is bound to the item it would replace), and then `bind`
+    /// needs `--force` to adopt the new item, or the old ID again to keep the old one.
     #[error(
-        "`{0}` has a create whose outcome is not recorded, so it cannot be moved or moved onto. Settle it first: `rollout state bind {0} <id>` if the item exists on Roblox, or `rollout state unbind {0}` if it does not."
+        "`{0}` has a create whose outcome is not recorded, so it cannot be moved or moved onto. Settle it first. If {0} is not bound: `rollout state bind {0} <id>` if the item exists on Roblox, or `rollout state unbind {0}` if it does not. If {0} is bound to an item (a replacement was started: rollout state show says so): `rollout state bind {0} <id> --force` if the new item exists on Roblox (the item it is bound to then stays there, unmanaged), or `rollout state bind {0} <the ID it is bound to>` if it does not, which keeps the binding and clears the entry."
     )]
     Pending(String),
     #[error(transparent)]

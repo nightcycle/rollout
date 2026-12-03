@@ -7,13 +7,13 @@ rollout is infrastructure-as-code for Roblox experiences. You describe an experi
 - A Roblox experience that you can manage. rollout does not create experiences.
 - An Open Cloud API key for that experience. Most properties work with the key alone.
 - Optionally, the `.ROBLOSECURITY` cookie of your account. A few properties (marked 🍪 in the [coverage tables](../../README.md#what-rollout-implements-today)) cannot be read or written with a key. Prefer the key wherever it works; see [authentication](authentication.md).
-- A Rust toolchain, version 1.90 or later. There are no release downloads yet, so you build rollout from source.
+- [Rokit](https://github.com/rojo-rbx/rokit) to install rollout, or a Rust toolchain (1.90 or later) to build it from source.
 
 ## Pages
 
 | Page | What it covers |
 |---|---|
-| [Getting started](getting-started.md) | Build rollout, set credentials, import an experience, read a plan, change a value, apply it. |
+| [Getting started](getting-started.md) | Install rollout, set credentials, import an experience, read a plan, change a value, apply it. |
 | [Moving from Mantle](migrating-from-mantle.md) | Import a deployed Mantle experience, compare every configuration field, and account for differences in environments, state and commands. |
 | [The project file](project-file.md) | Everything `rollout.yml` accepts: environments, overrides, sections, labels, files, and what removing something does. |
 | [Resource reference](reference.md) | Every built-in kind, its properties, types, allowed values, defaults, cookie requirements and lifecycle, with generated YAML examples. |

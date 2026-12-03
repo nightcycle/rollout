@@ -56,7 +56,7 @@ The detailed rules are in [04-api-client.md](04-api-client.md).
 
 - Library crates return typed errors built with `thiserror`. Each error names the operation, the HTTP status and a short excerpt of the body.
 - No `unwrap`, `expect` or `panic!` outside tests. Clippy lints enforce it in CI. Mantle's open issues #88 and #106 were both about string errors and panics.
-- The binary turns errors into messages and exit codes. Exit code 0 means nothing failed, 1 means something failed, and 2 means the plan found changes, or a create an earlier run started that a person must settle, when run with `--detailed-exitcode`. `rollout apply` exits 1 while such a create is unsettled.
+- The binary turns errors into messages and exit codes. Exit code 0 means nothing failed, 1 means something failed, and 2 means the plan found changes, a create an earlier run started that a person must settle, or a change that commits money and could not be judged, when run with `--detailed-exitcode`. `rollout apply` exits 1 while such a create is unsettled, and when such a change could not be judged.
 
 ## How a command flows
 

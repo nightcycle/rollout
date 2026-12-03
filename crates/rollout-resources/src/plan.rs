@@ -30,6 +30,9 @@ pub struct WriteCall {
     /// ([`WriteCall::set_idempotency_key`]).
     pub idempotency: Option<String>,
     pub id_pointer: Option<String>,
+    /// The ID the new item has, when the create says it from the project's values (`id: [$property...]`):
+    /// those values joined by `/`, which the answer does not have to give.
+    pub new_id: Option<String>,
     pub identity_pointer: Option<String>,
     /// How to wait for the operation this call starts, with its parameters resolved.
     pub wait: Option<WaitCall>,
@@ -159,6 +162,9 @@ struct Entry<'a> {
     pointer: &'a str,
     /// Already in wire form; for a flag member, the boolean.
     value: Value,
+    /// Writing this value commits money: the property is marked `money`, and (for a list of values)
+    /// the project's value is one of them.
+    commits_money: bool,
 }
 
 /// The most positions a list in a body may have.
@@ -483,7 +489,7 @@ impl Shape {
     }
 }
 
-fn scalar_text(value: &Value) -> String {
+pub(crate) fn scalar_text(value: &Value) -> String {
     match value {
         Value::String(s) => s.clone(),
         Value::Number(n) => {
@@ -613,6 +619,12 @@ fn flag_on(desired: &Value, member: &str) -> bool {
     matches!(desired, Value::Array(items) if items.iter().any(|i| i.as_str() == Some(member)))
 }
 
+/// Whether `desired` is a value that the property's `unset` call takes away: the project sets the
+/// property to null, and the property has such a call.
+fn is_taken_away(property: &PropertyDef, desired: &Value) -> bool {
+    property.unset.is_some() && desired.is_null()
+}
+
 /// The entries target `name` gets from the given properties, in definition order.
 fn entries_for<'a>(
     definition: &'a Definition,
@@ -624,13 +636,18 @@ fn entries_for<'a>(
         let Some((_, desired)) = values.iter().find(|(n, _)| n == property_name) else {
             continue;
         };
+        // A property that is taken away by a call of its own is not written a null by the call that
+        // sets it ("Taking a value away with another call" in `docs/13`). A create has nothing to
+        // take away, and carries what the project sets as it always did.
+        let taken_away = name != "create" && is_taken_away(property, desired);
         for reference in &property.write {
-            if reference.target == name {
+            if reference.target == name && !taken_away {
                 out.push(Entry {
                     property: property_name,
                     definition: property,
                     pointer: &reference.pointer,
                     value: wire_value(property, desired),
+                    commits_money: property.commits_money(desired),
                 });
             }
         }
@@ -641,6 +658,23 @@ fn entries_for<'a>(
                     definition: property,
                     pointer: &reference.pointer,
                     value: Value::Bool(flag_on(desired, member)),
+                    commits_money: property.commits_money(desired),
+                });
+            }
+        }
+        // A `write-when` entry that names a field writes the value there, when this value is the
+        // one that chose the call. One that names none is the call itself, and writes no field.
+        for (key, reference) in &property.write_when {
+            if reference.target == name
+                && !reference.pointer.is_empty()
+                && matches_key(key, desired)
+            {
+                out.push(Entry {
+                    property: property_name,
+                    definition: property,
+                    pointer: &reference.pointer,
+                    value: wire_value(property, desired),
+                    commits_money: property.commits_money(desired),
                 });
             }
         }
@@ -890,6 +924,21 @@ fn build_call(
             }
         }
     };
+    // The ID the new item will have, when the project's values say it ("A create the list shows under
+    // another ID" in `docs/13`): each piece is the value of a property of the kind, as a parameter
+    // takes it.
+    let new_id = if target.id_from.is_empty() {
+        None
+    } else {
+        let mut pieces: Vec<String> = Vec::with_capacity(target.id_from.len());
+        for property in &target.id_from {
+            pieces.push(
+                crate::helpers::property_text(context.context, property)
+                    .map_err(|e| format!("target `{name}`: the new item's ID: {e}"))?,
+            );
+        }
+        Some(pieces.join("/"))
+    };
     Ok(WriteCall {
         target: name.to_owned(),
         op: target.op.clone(),
@@ -898,9 +947,10 @@ fn build_call(
         properties,
         costs_robux: target.costs_robux,
         // The call commits money when its target says so, or when it carries a money property.
-        spends_money: target.spends_money || entries.iter().any(|e| e.definition.money),
+        spends_money: target.spends_money || entries.iter().any(|e| e.commits_money),
         idempotency,
         id_pointer: target.id.clone(),
+        new_id,
         identity_pointer: target.identity.clone(),
         wait: match &target.wait {
             Some(wait) => Some(resolve_wait(name, wait, context)?),
@@ -992,7 +1042,7 @@ pub fn fresh_reads(definition: &Definition, target: &str) -> Vec<ReadRef> {
     let found = match target {
         "create" => definition.create.as_ref(),
         "remove" => match &definition.remove {
-            RemoveDef::Call(target) => Some(target),
+            RemoveDef::Call(target) => Some(&**target),
             RemoveDef::None | RemoveDef::Set(_) => None,
         },
         name => definition
@@ -1100,6 +1150,7 @@ pub fn finish_then(
         spends_money: false,
         idempotency: None,
         id_pointer: None,
+        new_id: None,
         identity_pointer: None,
         wait: None,
         then: None,
@@ -1264,13 +1315,34 @@ pub fn plan_create(
     check_names(definition, desired)?;
     let entries = entries_for(definition, desired, "create");
     let writers = writer_paths(definition, "create");
-    let call = build_call("create", create, (&entries, &writers), context)?;
+    let mut call = build_call("create", create, (&entries, &writers), context)?;
+    // A property the create takes only in a parameter (a language, in its path) is carried by it as
+    // much as one in its body, money included: a create that carries a property marked `money` is
+    // held without `--allow-spending` whichever way the value reaches the call ("A guard on
+    // spending" in `docs/13`).
+    if definition.properties.iter().any(|(name, property)| {
+        property.in_create_params
+            && desired
+                .iter()
+                .any(|(n, value)| n == name && property.commits_money(value))
+    }) {
+        call.spends_money = true;
+    }
+    // What the create carries in a parameter is carried by it, though no body field holds it.
+    call.properties = definition
+        .properties
+        .iter()
+        .filter(|(name, property)| {
+            call.properties.contains(name)
+                || (property.in_create_params && desired.iter().any(|(n, _)| n == name))
+        })
+        .map(|(name, _)| name.clone())
+        .collect();
     let left = definition
         .properties
         .iter()
         .filter(|(name, property)| {
-            desired.iter().any(|(n, _)| n == name)
-                && target_refs(property, "create").next().is_none()
+            desired.iter().any(|(n, _)| n == name) && !property.written_to_create()
         })
         .map(|(name, _)| name.clone())
         .collect();
@@ -1367,6 +1439,7 @@ pub fn plan_order(
         spends_money: false,
         idempotency: None,
         id_pointer: None,
+        new_id: None,
         identity_pointer: None,
         wait: None,
         then: None,
@@ -1380,9 +1453,11 @@ fn matches_key(key: &Value, desired: &Value) -> bool {
 }
 
 /// The calls that write these properties to an existing resource: one per update target that at
-/// least one of them writes to, and the calls a property's value chooses with `write-when`, all in
-/// the order the targets appear under `update` in the definition. Properties that no call carries
-/// are returned as the second value.
+/// least one of them writes to, the calls a property's value chooses with `write-when`, and the call
+/// that takes a value away (`unset`) for a property set to null, in
+/// the order the targets appear under `update` in the definition, except that a target marked
+/// `after-all` goes after every other one ("A call that goes last" in `docs/13`). Properties that
+/// no call carries are returned as the second value.
 pub fn plan_update(
     definition: &Definition,
     changed: &[(String, Value)],
@@ -1396,9 +1471,13 @@ pub fn plan_update(
     Ok((calls, left))
 }
 
-/// The update targets that would be called to write these properties, in the order they appear
-/// under `update`, and the properties that no call carries. A target is called when a property
-/// writes to it, or when a property's value chooses it with `write-when`.
+/// The update targets that would be called to write these properties, in the order they are called,
+/// and the properties that no call carries. A target is called when a property writes to it, or
+/// when a property's value chooses it with `write-when`.
+///
+/// The order is the order the targets appear under `update`, so that the author of a definition
+/// controls it by where each target is written, except that a target marked `after-all` goes after
+/// every one that is not, in the order they are written ("A call that goes last" in `docs/13`).
 ///
 /// Apply makes the calls one at a time with `plan_update_target`, so it can read what a call needs
 /// afresh immediately before making it.
@@ -1421,13 +1500,14 @@ pub fn update_targets(
         let Some((_, desired)) = changed.iter().find(|(n, _)| n == property_name) else {
             continue;
         };
-        let Some((_, target_name)) = property
+        let Some((_, chosen)) = property
             .write_when
             .iter()
             .find(|(key, _)| matches_key(key, desired))
         else {
             continue;
         };
+        let target_name = &chosen.target;
         carried.push(property_name);
         if targets.contains(target_name) {
             continue;
@@ -1439,14 +1519,38 @@ pub fn update_targets(
         }
         targets.push(target_name.clone());
     }
+    // A value that is taken away is the call of its own that the property names.
+    for (property_name, property) in &definition.properties {
+        let Some((_, desired)) = changed.iter().find(|(n, _)| n == property_name) else {
+            continue;
+        };
+        let Some(target_name) = property
+            .unset
+            .as_ref()
+            .filter(|_| is_taken_away(property, desired))
+        else {
+            continue;
+        };
+        carried.push(property_name);
+        if targets.contains(target_name) {
+            continue;
+        }
+        if !definition.update.iter().any(|(n, _)| n == target_name) {
+            return Err(format!(
+                "`{property_name}` is taken away by `{target_name}`, which is not an update target"
+            ));
+        }
+        targets.push(target_name.clone());
+    }
     // However a call was chosen, it runs where its target stands under `update`, so the author of
-    // a definition controls the order by where each target is written.
+    // a definition controls the order by where each target is written. A target that goes after
+    // all the others stands after them wherever it is written.
     targets.sort_by_key(|name| {
-        definition
-            .update
-            .iter()
-            .position(|(n, _)| n == name)
-            .unwrap_or(usize::MAX)
+        let at = definition.update.iter().position(|(n, _)| n == name);
+        let last = at
+            .and_then(|at| definition.update.get(at))
+            .is_some_and(|(_, target)| target.after_all.is_some());
+        (last, at.unwrap_or(usize::MAX))
     });
     let left = definition
         .properties
@@ -1457,6 +1561,21 @@ pub fn update_targets(
         .map(|(name, _)| name.clone())
         .collect();
     Ok((targets, left))
+}
+
+/// Whether writing `name` as `value` to an existing item goes through a call marked `even-if-unsaved`
+/// ("A call that is sent when the ID of a new item could not be saved" in `docs/13`): such a call is
+/// sent to a new item even when the save of its ID failed, and nothing else is.
+pub fn goes_out_unsaved(definition: &Definition, name: &str, value: &Value) -> bool {
+    let Ok((targets, _)) = update_targets(definition, &[(name.to_owned(), value.clone())]) else {
+        return false;
+    };
+    targets.iter().any(|target| {
+        definition
+            .update
+            .iter()
+            .any(|(n, t)| n == target && t.even_if_unsaved)
+    })
 }
 
 /// The one call that writes these properties through the update target `name`: the properties
@@ -1502,12 +1621,15 @@ pub fn plan_update_target(
         let chosen = property
             .write_when
             .iter()
-            .any(|(key, target_name)| target_name == name && matches_key(key, desired));
-        if chosen && !call.properties.contains(property_name) {
+            .any(|(key, reference)| reference.target == name && matches_key(key, desired));
+        // A value that is taken away is carried by the call of its own that the property names.
+        let taken_away =
+            property.unset.as_deref() == Some(name) && is_taken_away(property, desired);
+        if (chosen || taken_away) && !call.properties.contains(property_name) {
             call.properties.push(property_name.clone());
         }
         // A property whose value chooses the call is carried by it, whichever value chose it.
-        if chosen && property.money {
+        if (chosen || taken_away) && property.commits_money(desired) {
             call.spends_money = true;
         }
     }

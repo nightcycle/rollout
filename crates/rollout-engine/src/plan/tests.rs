@@ -987,3 +987,146 @@ async fn a_plan_lists_the_resources_it_holds_back_for_a_create_an_earlier_run_st
     assert!(!held_only.has_changes());
     assert_eq!(held_only.pending_creates(), ["passes.vip"]);
 }
+
+// Round 11, fix 1: a create an earlier run started is counted whatever the project says of it.
+
+#[tokio::test]
+async fn a_started_create_whose_label_left_the_project_is_counted_by_the_plan() {
+    // `vip` is not in the project any more, so no resource of the plan is the entry's: the entry
+    // is still there, and the plan says so.
+    let (client, _transport) = client();
+    let mut state = State::new();
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    let planned = run(&client, &["pass"], json!({}), &state).await.unwrap();
+    assert_eq!(planned.pending_creates(), ["passes.vip"]);
+    assert_eq!(
+        planned.unsettled,
+        [UnsettledCreate {
+            address: "passes.vip".to_owned(),
+            reason: "a create was started by an earlier run and not settled; its label is no longer in rollout.yml. Settle it. If Roblox has the item and rollout.yml names it under another label now: rollout state bind passes.<that label> <id>, then rollout state unbind passes.vip, in that order. If Roblox has it and the project should not: rollout state bind passes.vip <id>, and the next apply removes it as it removes anything taken out of rollout.yml. If Roblox does not have it: rollout state unbind passes.vip.".to_owned()
+        }]
+    );
+    // It is something to settle and not a change to carry out.
+    assert!(!planned.has_changes());
+    assert!(planned.resources.is_empty(), "{:?}", planned.resources);
+}
+
+#[tokio::test]
+async fn a_create_waits_in_a_section_whose_started_create_left_the_project_and_an_update_does_not()
+{
+    // `vip` became `vipPass`: the plan would create a pass for the new label. `plus` is bound, so
+    // its price is an update, and an update goes on.
+    let (client, transport) = client();
+    transport.push_json(200, pass_body("Plus", 100));
+    let mut state = bound("passes.plus", "555");
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    let planned = run(
+        &client,
+        &["pass"],
+        json!({"passes": {"plus": {"price": 300}, "vipPass": {"name": "VIP"}}}),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(find(&planned, "passes.plus").action, Action::Update);
+    let renamed = find(&planned, "passes.vipPass");
+    assert_eq!(renamed.action, Action::None);
+    assert!(renamed.changes.is_empty(), "{renamed:?}");
+    assert_eq!(
+        renamed.skipped,
+        [Skipped {
+            name: "(create)".to_owned(),
+            reason: "not created while passes.vip, a create an earlier run started, is unsettled: it may be this item under another label".to_owned()
+        }]
+    );
+    // It is a skip, and is not mistaken for the entry that needs settling.
+    assert!(!renamed.is_held_for_pending_create());
+    assert_eq!(planned.pending_creates(), ["passes.vip"]);
+}
+
+#[tokio::test]
+async fn a_section_with_two_started_creates_that_left_the_project_names_both() {
+    let (client, _transport) = client();
+    let mut state = State::new();
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    state.add_pending("passes.old", "2026-12-01T10:00:00Z");
+    let planned = run(
+        &client,
+        &["pass"],
+        json!({"passes": {"fresh": {"name": "Fresh"}}}),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(planned.pending_creates(), ["passes.old", "passes.vip"]);
+    assert_eq!(
+        find(&planned, "passes.fresh").skipped[0].reason,
+        "not created while passes.old, passes.vip, creates an earlier run started, are unsettled: one of them may be this item under another label"
+    );
+}
+
+#[tokio::test]
+async fn a_started_create_in_another_section_does_not_hold_this_sections_creates() {
+    // The entry is a pass's. A create in another section is nobody's duplicate.
+    let (client, _transport) = client();
+    let mut state = State::new();
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    let planned = run(
+        &client,
+        &["pass", "badge"],
+        json!({"badges": {"first": {"name": "First", "description": "d"}}}),
+        &state,
+    )
+    .await
+    .unwrap();
+    assert_eq!(find(&planned, "badges.first").action, Action::Create);
+    assert_eq!(planned.pending_creates(), ["passes.vip"]);
+}
+
+#[tokio::test]
+async fn a_bound_address_whose_replacement_was_started_is_counted_when_the_plan_is_no_replacement()
+{
+    // `vip` is bound to 555, and an earlier run started a replacement of it. The project has not
+    // changed in a way that replaces it now, so the plan is no create or replace, and nothing held
+    // the entry back: it is counted all the same.
+    let (client, transport) = client();
+    transport.push_json(200, pass_body("VIP", 499));
+    let mut state = bound("passes.vip", "555");
+    state.add_pending("passes.vip", "2026-12-01T10:00:00Z");
+    let planned = run(
+        &client,
+        &["pass"],
+        json!({"passes": {"vip": {"name": "VIP"}}}),
+        &state,
+    )
+    .await
+    .unwrap();
+    let vip = find(&planned, "passes.vip");
+    assert_eq!(vip.action, Action::None);
+    assert!(!vip.is_held_for_pending_create(), "{vip:?}");
+    assert_eq!(planned.pending_creates(), ["passes.vip"]);
+    // The old item is named, and so is what adopting the new one costs: `bind` needs `--force` for
+    // an address that is bound, and the old item then stays on Roblox.
+    assert_eq!(
+        planned.unsettled[0].reason,
+        "a replacement was started by an earlier run and not settled: it may have made a new item, and passes.vip is still bound to 555, the item it would replace. Settle it: rollout state bind passes.vip <id> --force if Roblox has the new item (555, which passes.vip is bound to now, then stays on Roblox, unmanaged), or rollout state bind passes.vip 555 if not."
+    );
+}
+
+#[tokio::test]
+async fn a_started_create_whose_create_the_plan_cannot_make_now_is_counted() {
+    // `bare` sets nothing Roblox requires, so the plan has no create for it, and nothing held the
+    // entry back. The item may exist, so the entry is counted.
+    let (client, _transport) = client();
+    let mut state = State::new();
+    state.add_pending("passes.bare", "2026-12-01T10:00:00Z");
+    let planned = run(&client, &["pass"], json!({"passes": {"bare": {}}}), &state)
+        .await
+        .unwrap();
+    assert!(!find(&planned, "passes.bare").skipped.is_empty());
+    assert_eq!(planned.pending_creates(), ["passes.bare"]);
+    assert_eq!(
+        planned.unsettled[0].reason,
+        "a create was started by an earlier run and not settled; the plan makes no create for it now, but the item may exist on Roblox. Settle it: rollout state bind passes.bare <id> if Roblox has it, or rollout state unbind passes.bare if not."
+    );
+}
