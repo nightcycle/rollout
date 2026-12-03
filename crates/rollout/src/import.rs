@@ -8,8 +8,8 @@ use clap::Args;
 use rollout_client::Credentials;
 use rollout_engine::import::{AdditionalImport, import_overrides, is_additional_import};
 use rollout_engine::{
-    AuthMode, Environment, ImportInput, ImportOptions, ImportResult, ImportedFile, LockSeen,
-    Placed, Project, SectionInclude, Staging, apply_to_state, import_staged, leaves_for,
+    AuthMode, ChosenFragment, Environment, ImportInput, ImportOptions, ImportResult, ImportedFile,
+    LockSeen, Placed, Project, SectionInclude, Staging, apply_to_state, import_staged, leaves_for,
     merge_into_written_for, remove_stale_staging, see_lock,
 };
 use rollout_http::{Clock, Transport};
@@ -188,11 +188,18 @@ async fn run_inner<T: Transport, C: Clock>(
         {
             target.overrides = Some(update.overrides);
         }
-        held = held_back(
+        let mut said = held_back(
             &update.new_labels,
             &context.section_includes,
             Wrote::Overrides(&context.environment.name),
         );
+        // And each resource of a fragment that it wrote overrides for, when a path that names a
+        // variable chose the fragment's file.
+        said.extend(held_to_values(
+            &context.origins.chosen_among(&update.written),
+            &context.environment.name,
+        ));
+        held = said;
         (result, update.written)
     } else {
         // An existing project names items Roblox cannot list; import reads those too.
@@ -835,6 +842,56 @@ fn held_back(new_labels: &[String], includes: &[SectionInclude], wrote: Wrote<'_
         said.push(text);
     }
     said
+}
+
+/// What import says of each resource of a fragment that an additional import wrote overrides for,
+/// when the include that found the fragment's file has a path that names a variable: `chosen` are
+/// those resources, with the values written for each ([`rollout_engine::Origins::chosen_among`]
+/// of the values the import wrote).
+///
+/// Import reads the project with the variables of whoever runs it, so it compares the environment
+/// with the file those values found. The plan finds another file under other values (the person's
+/// `TIER` is `silver` and CI's is `gold`; both folders define the label, so import has no new label
+/// to warn of), and what import wrote is the environment's to hold from then on: an override lies
+/// over the fragment's resource by its address, so that edits to the fragment no longer reach the
+/// environment for those values, and nothing says why. This is as true when the values are the
+/// plan's, since import cannot tell, so it is said for every override written for such a resource.
+///
+/// Import does not refuse and does not skip the override. One message for each resource, without
+/// `warning: `, in the order of the addresses.
+fn held_to_values(chosen: &[ChosenFragment], environment: &str) -> Vec<String> {
+    chosen
+        .iter()
+        .map(|resource| {
+            let found_by = &resource.found_by;
+            let variables: Vec<&str> = found_by.variables.iter().map(String::as_str).collect();
+            let which = if variables.len() == 1 {
+                "a variable"
+            } else {
+                "variables"
+            };
+            let named = if found_by.written == found_by.searched {
+                found_by.written.clone()
+            } else {
+                format!("{} (as {})", found_by.written, found_by.searched)
+            };
+            // The properties are the locations inside the resource; the resource's own address, when
+            // a whole one was written, stands for itself.
+            let prefix = format!("{}.", resource.address);
+            let properties: Vec<&str> = resource
+                .locations
+                .iter()
+                .map(|location| location.strip_prefix(prefix.as_str()).unwrap_or(location))
+                .collect();
+            let properties = quoted_names(&properties);
+            format!(
+                "{address} comes from {fragment}, which an include whose path names {which} found: {named}. Import wrote the values of {properties} into environments.{environment}.overrides. That would hold {environment} to these values: edits to the fragment would no longer reach {environment} for {properties}. Under other values of {names} the path may find other files, and a plan run with them would read those. Run rollout import with the values the plan uses.",
+                address = resource.address,
+                fragment = resource.fragment,
+                names = quoted_names(&variables),
+            )
+        })
+        .collect()
 }
 
 /// Names in backticks: `` `A` ``, `` `A` and `B` ``, `` `A`, `B` and `C` ``.

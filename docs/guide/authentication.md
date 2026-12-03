@@ -19,7 +19,7 @@ ROBLOSECURITY=<your cookie value>
 - For the cookie, paste the value only, without the `.ROBLOSECURITY=` prefix.
 - Surrounding spaces and one pair of quotes are stripped. An empty value counts as not set.
 - rollout reads `.env` from the folder you run it in, or a parent folder: the nearest folder that has the file. A variable already set in your shell or your CI settings wins over `.env`, and it does so by its exact name on every system: a name is matched with its case, so on Windows too a `rollout_api_key` in the shell is not `ROLLOUT_API_KEY`. It does not hide the one in `.env`, and it is not read in its place.
-- `.env` is for rollout's own variables: the two above, and the ones that an `$include` in `rollout.yml` names (see [the project file](project-file.md#the-value-and-the-path)). It is not put into the environment of the process, so a setting that something else reads from the environment, such as `HTTPS_PROXY` for the HTTP client, has to be set in the shell.
+- `.env` is for rollout's own variables: the two above, the ones that an `$include` in `rollout.yml` names (see [the project file](project-file.md#the-value-and-the-path)), and the ones that a secret's `{ env: NAME }` names (see [Secrets](project-file.md#secrets)). It is not put into the environment of the process, so a setting that something else reads from the environment, such as `HTTPS_PROXY` for the HTTP client, has to be set in the shell.
 
 Create the API key by following [Roblox's guide](https://create.roblox.com/docs/cloud/auth/api-keys). Run `rollout doctor` to see which scopes your project needs.
 

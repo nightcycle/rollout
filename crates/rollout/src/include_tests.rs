@@ -507,6 +507,104 @@ fn an_optional_include_that_misses_by_case_stops_plan_and_apply_and_removes_noth
     }
 }
 
+/// The nineteenth reading's first scenario: the same stop where the variable is inside a name that
+/// is a pattern (`seasonal/${SEASON}*/*.pass.yml`, which takes `winter` and `winter-2027`, or
+/// `seasonal/${SEASON}-*.pass.yml`). Round 21 gave the guess, and stopped, only at a name with no
+/// pattern in it: here the include was a note, the plan removed `gold` with exit 0, and `apply --yes`
+/// took it off sale.
+#[test]
+fn an_optional_include_that_misses_by_case_at_a_level_with_a_pattern_stops_plan_and_apply_and_removes_nothing()
+ {
+    for (path, bound, guess) in [
+        (
+            "seasonal/${SEASON}*/*.pass.yml",
+            "passes.gold",
+            "did you mean seasonal/winter/*.pass.yml?",
+        ),
+        (
+            "seasonal/${SEASON}-*.pass.yml",
+            "passes.winter-silver",
+            "did you mean seasonal/winter-silver.pass.yml?",
+        ),
+    ] {
+        let project = Project::with(&format!(
+            "passes:\n  vip:\n    price: 499\n  $include: {{ path: '{path}', optional: true }}\n"
+        ));
+        project.write("seasonal/winter/gold.pass.yml", "name: Gold\nprice: 999\n");
+        project.write(
+            "seasonal/winter-silver.pass.yml",
+            "name: Silver\nprice: 5\n",
+        );
+        project.write_state("production", &[("passes.vip", "555"), (bound, "556")]);
+        let capital = [("SEASON", "Winter")];
+        for args in [
+            &["plan", "--env", "production"][..],
+            &["apply", "--env", "production", "--yes"],
+        ] {
+            let result = project.run(args, FakeTransport::new(), &capital);
+            assert_eq!(
+                result.code, 1,
+                "{path} {args:?}: {}{}",
+                result.out, result.err
+            );
+            assert!(
+                result.err.contains(&format!(
+                    "passes.$include: {path} (as {}) matched no files; {guess}",
+                    path.replace("${SEASON}", "Winter")
+                )),
+                "{path} {args:?}: {}",
+                result.err
+            );
+            assert!(
+                !result.out.contains("remove"),
+                "{path} {args:?}: {}",
+                result.out
+            );
+            assert!(
+                result.requests().is_empty(),
+                "{path} {args:?}: {:?}",
+                result.urls()
+            );
+        }
+    }
+}
+
+/// The nineteenth reading's second scenario, end to end: `SEASON` pasted into CI settings with a
+/// zero-width space at its end, or a byte order mark at its start (a file saved by a Windows
+/// editor). Round 21 stopped a newline or a space there; these passed, the note read like the right
+/// path, and the plan removed `gold`.
+#[test]
+fn a_variable_with_a_format_character_stops_the_plan_and_names_the_variable_and_the_code_point_not_its_value()
+ {
+    let project = Project::with(
+        "passes:\n  $include: { path: 'seasonal/${SEASON:-none}/*.pass.yml', optional: true }\n",
+    );
+    project.write("seasonal/winter/gold.pass.yml", "name: Gold\nprice: 999\n");
+    project.write_state("production", &[("passes.gold", "556")]);
+    for (value, wanted) in [
+        ("winter\u{200B}", "a format character (U+200B) at its end"),
+        ("\u{FEFF}winter", "a format character (U+FEFF) at its start"),
+    ] {
+        let result = project.run(
+            &["plan", "--env", "production"],
+            FakeTransport::new(),
+            &[("SEASON", value)],
+        );
+        assert_eq!(result.code, 1, "{value:?}: {}{}", result.out, result.err);
+        assert!(
+            result.err.contains(&format!(
+                "passes.$include: seasonal/${{SEASON:-none}}/*.pass.yml: the environment variable `SEASON` has {wanted}"
+            )),
+            "{value:?}: {}",
+            result.err
+        );
+        // The value is not shown, and nothing was planned or sent.
+        assert!(!result.err.contains("winter"), "{value:?}: {}", result.err);
+        assert!(result.out.is_empty(), "{value:?}: {}", result.out);
+        assert!(result.requests().is_empty(), "{value:?}");
+    }
+}
+
 /// A value with a trailing line break (a secret pasted into CI settings with its newline) is not
 /// trimmed and not used: the include would find nothing, and `optional` would plan the removal.
 #[test]

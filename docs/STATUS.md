@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 05:27
+Last updated: 2026-12-03 06:21
 
 ## Progress
 
@@ -51,11 +51,11 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 22, the nineteenth reading's findings before 0.2.0: a miss by case at a pattern's level, format characters in a value, a warning for an override a variable chose, the deploy job's stop on a note | Claude Sonnet | M9 | 05:27 |
+| 0.2.0: pull request 8 to `main`, the tag `v0.2.0`, the release workflow, the draft | Claude (director) | M9 | 06:21 |
 
 ## Next
 
-1. Round 22; then 0.2.0 (version and notes are on `dev`): pull request 8 merged, the tag, and the owner's word to publish.
+1. 0.2.0: pull request 8 merged, the tag, the draft, and the owner's word to publish.
 2. The rest of `docs/14`'s order after matchmaking, each of which needs the definition format extended first: localization table entries, homepage-thumbnail uploads, asset history, config revisions, experiments. Live checks stay on the sandbox (decision 32).
 3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 
@@ -82,7 +82,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01.
 
 ## Known problems
 
-- **A project split into files** was judged fit to run unattended by the eighteenth reading, on three conditions of its own (`docs/09`); round 21 fixed what it found, and the nineteenth reading reads it.
+- **A project split into files** is fit to run unattended, by the nineteenth reading, on the earlier conditions and two more: the job stops on a plan that has a note (the deploy example does), and import is run with CI's values of the variables and its change read.
 - **Fit for unattended use in one arrangement, by the eighth, ninth and tenth reviews: state in a data store, and one job at a time.** The CI system must run one rollout job at a time for an environment, with every writer in that one group (the deploy job, `rollout import`, the `state` commands, a person's own apply), and the machines' clocks must agree to within a minute. The tenth review (received by 22:47) found nothing that makes the engine send a write wrongly or twice on its own, and four things a person's action can turn into harm; the one to know until round 11 lands: **settle a create a run left pending (`rollout state bind` or `unbind`) before renaming or removing its label**, or the next apply can create it a second time. A killed job's lock holds the next job off for up to eleven minutes: queue jobs rather than cancel them. **Not fit for jobs that overlap**: no lease can recall a request Roblox has already been sent. **Local state** only on one machine with a state directory that persists.
 - **What the lease cannot bound.** Every write to Roblox, every renewal of the lock and every save of state to a data store carries the lease's end as its limit, on both clocks (round 9). Not bounded, and harmless by the ninth review: the first look at the lock, taking it, the state read before the first write, and the release; each is a read or a conditional write. A request already sent cannot be recalled.
 - **The source language's icon and thumbnails are read and import only.** Roblox refuses the documented calls that would write them (seen live), and the owner decided against undocumented ones. The built-in definitions no longer offer those writes. One thumbnail uploaded during the live run is still on the sandbox; it can be deleted in Creator Hub.
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 06:21 | Claude (director) | Round 22 committed after the gate (3,609 tests), by a Claude Sonnet worker: the nineteenth reading's findings (`docs/09`). The 0.2.0 notes brought up to date. | Next: pull request 8 ready, CI, merge, the tag `v0.2.0`, and the draft; publishing waits for the owner's word. |
 | 2026-12-03 05:27 | Claude (director) | The nineteenth reading recorded (`docs/09`): round 21 fit to release as 0.2.0 once the notes are narrowed; three findings and documents for round 22, which started. CI passed on round 21 (`b7ef08f`) on every platform. The new `.env` reading checked against the sandbox. | A reviewer's binary runs inside the repository read its `.env` (nothing printed or sent): briefs must keep binary runs outside the repository, with a `.env` of made-up values. |
 | 2026-12-03 05:02 | Claude (director) | Round 21 committed after the gate (3,584 tests), by a Claude Sonnet worker: the eighteenth reading's four findings (`docs/09`). The 0.2.0 notes gained its changes, `.env` among them. The nineteenth reading started. | The round 21 worker replaced the director's `gate.sh` in the scratchpad with its own, which printed nothing; the director's gate is now `director-gate.sh`. `outputs` and `state unbind` still read the includes. |
 | 2026-12-03 03:56 | Claude (director) | The eighteenth reading recorded (`docs/09`): round 20 closes the seventeenth reading's blockers; four findings for round 21. CI on pull request 8 failed on macOS: APFS refuses a folder whose name is not text, and round 20's test unwrapped that; the director's `b6bdbb2` makes the test skip there. 0.2.0's version and notes committed (`25f2d29`). | Round 21 started. |

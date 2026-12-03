@@ -149,12 +149,56 @@ impl ProjectFiles for DiskFiles {
 }
 
 /// Where the resources of a resolved project came from, when it was a fragment: the address of a
-/// resource (`places.start`, `passes.vip`, or `experience` for a singleton) and the path of the
-/// fragment, from the project folder, written with `/`. A resource written in `rollout.yml` is not
-/// here.
+/// resource (`places.start`, `passes.vip`, or `experience` for a singleton), the path of the
+/// fragment, from the project folder, written with `/`, and the include that found it, whether it
+/// is under a label, under a section or under `experience`. A resource written in `rollout.yml` is
+/// not here.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Origins {
-    fragments: BTreeMap<String, String>,
+    fragments: BTreeMap<String, Origin>,
+}
+
+/// The fragment a resource came from, and the include that found it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct Origin {
+    path: String,
+    found_by: FoundBy,
+}
+
+/// The include that found the file of a resource: its path as it is written and as it was searched,
+/// and the variables its path names. What it finds depends on the variables, so under other values
+/// of them the same path may name another file, which holds another resource of the address.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FoundBy {
+    /// The path as it is written, with its variables: `shop/${TIER}/gold.pass.yml`.
+    pub written: String,
+    /// The path as it was searched, with its variables filled in: `shop/silver/gold.pass.yml`.
+    pub searched: String,
+    /// The names of the variables the path names, each once, in the order they are written:
+    /// `["TIER"]`. Empty when it names none.
+    pub variables: Vec<String>,
+}
+
+impl FoundBy {
+    /// Whether the path names a variable, so that another value of it may name another file.
+    pub fn names_a_variable(&self) -> bool {
+        !self.variables.is_empty()
+    }
+}
+
+/// A resource that came from a fragment whose file a path that names a variable found, and that
+/// some of the locations asked about fall inside: see [`Origins::chosen_among`].
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ChosenFragment {
+    /// The address of the resource: `passes.gold`, or `experience`.
+    pub address: String,
+    /// The fragment it came from, from the project folder, written with `/`.
+    pub fragment: String,
+    /// The include that found the fragment.
+    pub found_by: FoundBy,
+    /// The locations asked about that fall inside the resource, in the order they were given and as
+    /// they were given: `passes.gold.price`.
+    pub locations: Vec<String>,
 }
 
 impl Origins {
@@ -164,25 +208,79 @@ impl Origins {
 
     /// The fragment a resource came from.
     pub fn get(&self, address: &str) -> Option<&str> {
-        self.fragments.get(address).map(String::as_str)
+        self.fragments
+            .get(address)
+            .map(|origin| origin.path.as_str())
+    }
+
+    /// The include that found the fragment of a resource, under a label, under a section or under
+    /// `experience`.
+    pub fn found_by(&self, address: &str) -> Option<&FoundBy> {
+        self.fragments.get(address).map(|origin| &origin.found_by)
     }
 
     /// Every resource that came from a fragment, in the order of their addresses.
     pub fn iter(&self) -> impl Iterator<Item = (&str, &str)> {
         self.fragments
             .iter()
-            .map(|(address, path)| (address.as_str(), path.as_str()))
+            .map(|(address, origin)| (address.as_str(), origin.path.as_str()))
     }
 
-    /// Origins made of these `(address, path)` pairs, for a test of what reads them.
+    /// Origins made of these `(address, path)` pairs, for a test of what reads them. Each was found
+    /// by an include that is the path itself, and names no variable.
     #[cfg(test)]
     pub(super) fn of(entries: &[(&str, &str)]) -> Self {
         Self {
             fragments: entries
                 .iter()
-                .map(|(address, path)| ((*address).to_owned(), (*path).to_owned()))
+                .map(|(address, path)| {
+                    (
+                        (*address).to_owned(),
+                        Origin {
+                            path: (*path).to_owned(),
+                            found_by: FoundBy {
+                                written: (*path).to_owned(),
+                                searched: (*path).to_owned(),
+                                variables: Vec::new(),
+                            },
+                        },
+                    )
+                })
                 .collect(),
         }
+    }
+
+    /// Of these locations (`passes.gold.price`, `experience.visibility`, as the values an import
+    /// wrote are called), the resources that came from a fragment whose file a path that names a
+    /// variable found, each once and in the order of their addresses, with the locations that fall
+    /// inside it. A location that no such resource holds, because it is in no fragment or in one
+    /// that a path with no variable found, is left out: what it finds does not change with whoever
+    /// reads the project, and a resource that was found by a path that names a variable may be
+    /// another file under other values.
+    pub fn chosen_among(&self, locations: &[String]) -> Vec<ChosenFragment> {
+        let mut chosen: BTreeMap<&str, ChosenFragment> = BTreeMap::new();
+        for location in locations {
+            let Some((address, fragment)) = self.containing(location) else {
+                continue;
+            };
+            let Some(found_by) = self.found_by(address) else {
+                continue;
+            };
+            if !found_by.names_a_variable() {
+                continue;
+            }
+            chosen
+                .entry(address)
+                .or_insert_with(|| ChosenFragment {
+                    address: address.to_owned(),
+                    fragment: fragment.to_owned(),
+                    found_by: found_by.clone(),
+                    locations: Vec::new(),
+                })
+                .locations
+                .push(location.clone());
+        }
+        chosen.into_values().collect()
     }
 
     /// The resource that holds a location, such as `passes.vip.price` or `passes.vip`, and the
@@ -231,7 +329,7 @@ pub struct ResolvedProject {
     /// a fragment's `file` properties are made relative to the project folder. The environments,
     /// `auth` and `state` are the written project's.
     pub project: Project,
-    /// Which resources came from a fragment, and which.
+    /// Which resources came from a fragment, which, and the include that found it.
     pub origins: Origins,
     /// What resolution has to say that is no error: an include marked `optional` that found no
     /// file, as `badges/*/*.badge.yml (optional) matched no files`. One for each include that
@@ -332,8 +430,8 @@ impl Project {
                 continue;
             };
             let built = reader.read_section(key, &plan, &mut said)?;
-            for (address, path) in built.origins {
-                origins.fragments.insert(address, path);
+            for (address, origin) in built.origins {
+                origins.fragments.insert(address, origin);
             }
             sections.insert(key.clone(), built.section);
         }
@@ -455,6 +553,15 @@ impl Include {
 
     fn has_pattern(&self) -> bool {
         self.segments.iter().any(|segment| is_pattern(segment))
+    }
+
+    /// The include as it is kept with what it found: see [`FoundBy`].
+    fn found_by(&self) -> FoundBy {
+        FoundBy {
+            written: self.written.clone(),
+            searched: self.shown(),
+            variables: self.variables.clone(),
+        }
     }
 }
 
@@ -772,6 +879,47 @@ impl ExpandError {
     }
 }
 
+/// The characters of Unicode's general category Cf (Format), as the first and the last code point
+/// of each range, in order. Most of them show nothing: a soft hyphen, a zero-width space, a
+/// direction mark, a word joiner, a byte order mark. Rust has no test for the category and a
+/// library to ask would be a dependency for twenty ranges, so the list is here.
+///
+/// It is the list of the Unicode Character Database, `UnicodeData.txt`, for the characters of
+/// category `Cf`, as of Unicode 16.0 (the version of the tables of the Rust that builds this), and
+/// the same 21 ranges and 170 code points as Unicode 15.1. A character that a later version adds to
+/// the category is not refused until it is added here.
+const FORMAT_CHARACTERS: [(u32, u32); 21] = [
+    (0x00AD, 0x00AD),   // soft hyphen
+    (0x0600, 0x0605),   // Arabic number sign .. number mark above
+    (0x061C, 0x061C),   // Arabic letter mark
+    (0x06DD, 0x06DD),   // Arabic end of ayah
+    (0x070F, 0x070F),   // Syriac abbreviation mark
+    (0x0890, 0x0891),   // Arabic pound mark above, piastre mark above
+    (0x08E2, 0x08E2),   // Arabic disputed end of ayah
+    (0x180E, 0x180E),   // Mongolian vowel separator
+    (0x200B, 0x200F),   // zero width space .. right-to-left mark
+    (0x202A, 0x202E),   // left-to-right embedding .. right-to-left override
+    (0x2060, 0x2064),   // word joiner .. invisible plus
+    (0x2066, 0x206F),   // isolates, and the deprecated format characters
+    (0xFEFF, 0xFEFF),   // zero width no-break space: the byte order mark
+    (0xFFF9, 0xFFFB),   // interlinear annotation anchor .. terminator
+    (0x110BD, 0x110BD), // Kaithi number sign
+    (0x110CD, 0x110CD), // Kaithi number sign above
+    (0x13430, 0x1343F), // Egyptian hieroglyph format controls
+    (0x1BCA0, 0x1BCA3), // shorthand format letter overlap .. up step
+    (0x1D173, 0x1D17A), // musical symbol begin beam .. end phrase
+    (0xE0001, 0xE0001), // language tag
+    (0xE0020, 0xE007F), // tag space .. cancel tag
+];
+
+/// Whether a character is one of Unicode's format characters ([`FORMAT_CHARACTERS`]).
+fn is_format_character(character: char) -> bool {
+    let code = u32::from(character);
+    FORMAT_CHARACTERS
+        .iter()
+        .any(|&(first, last)| first <= code && code <= last)
+}
+
 /// What kind of character this is, for a message about a value that is not shown.
 fn kind_of_character(character: char) -> String {
     match character {
@@ -782,14 +930,18 @@ fn kind_of_character(character: char) -> String {
             format!("a white space character (U+{:04X})", u32::from(other))
         }
         other if other.is_control() => format!("a control character (U+{:04X})", u32::from(other)),
+        other if is_format_character(other) => {
+            format!("a format character (U+{:04X})", u32::from(other))
+        }
         other => format!("the character U+{:04X}", u32::from(other)),
     }
 }
 
 /// What is wrong with a variable's value as part of a path, if anything: white space at its start or
-/// its end, which a person cannot see and a path would keep, or a control character anywhere. It
-/// says what kind of character and where, as `has a space at its end`, and never shows the value:
-/// the variable may be a credential's, and the message is printed.
+/// its end, which a person cannot see and a path would keep, or a control character or a format
+/// character (which Unicode lists as a category of its own, and most of which show nothing)
+/// anywhere. It says what kind of character, with its code point, and where, as `has a space at its
+/// end`, and never shows the value: the variable may be a credential's, and the message is printed.
 fn problem_with_value(value: &str) -> Option<String> {
     let first = value.chars().next()?;
     if first.is_whitespace() {
@@ -800,17 +952,29 @@ fn problem_with_value(value: &str) -> Option<String> {
     {
         return Some(format!("has {} at its end", kind_of_character(last)));
     }
-    value
-        .chars()
-        .enumerate()
-        .find(|(_, character)| character.is_control())
-        .map(|(index, character)| {
-            format!(
+    let count = value.chars().count();
+    value.chars().enumerate().find_map(|(index, character)| {
+        if character.is_control() {
+            Some(format!(
                 "has {} at position {}",
                 kind_of_character(character),
                 index + 1
-            )
-        })
+            ))
+        } else if is_format_character(character) {
+            // The ends are said as they are for white space, since a byte order mark is at the
+            // start and a zero-width space pasted with a value is at its end.
+            let at = if index == 0 {
+                "its start".to_owned()
+            } else if index + 1 == count {
+                "its end".to_owned()
+            } else {
+                format!("position {}", index + 1)
+            };
+            Some(format!("has {} at {at}", kind_of_character(character)))
+        } else {
+            None
+        }
+    })
 }
 
 /// Whether text is a variable name: letters, digits and underscores, not starting with a digit.
@@ -847,9 +1011,9 @@ fn variables_named(text: &str) -> Vec<String> {
 
 /// Fill in `${NAME}` and `${NAME:-text}`. A variable that is not set, or is empty, is `text` when
 /// there is one and an error when there is not. A value with white space at its start or its end,
-/// or a control character anywhere, is an error that names the variable: it is not trimmed, and
-/// not used as it is. A `$` that does not start `${` is itself, and the text of a default runs to
-/// the first `}`: it is not filled in again.
+/// or a control character or a format character anywhere, is an error that names the variable: it
+/// is not trimmed, and not used as it is. A `$` that does not start `${` is itself, and the text of
+/// a default runs to the first `}`: it is not filled in again.
 fn expand_variables(
     text: &str,
     lookup: &dyn Fn(&str) -> Option<String>,
@@ -967,22 +1131,23 @@ fn join_path(folder: &str, name: &str) -> String {
 /// What reading a section made.
 struct Built {
     section: Value,
-    /// The address and fragment of each resource that came from one.
-    origins: Vec<(String, String)>,
+    /// The address of each resource that came from a fragment, with where it came from.
+    origins: Vec<(String, Origin)>,
 }
 
-/// A label with its properties, and the file they came from, `None` for `rollout.yml`.
+/// A label with its properties, and the file they came from and the include that found it, `None`
+/// for `rollout.yml`.
 struct Made {
     label: String,
     value: Value,
-    from: Option<String>,
+    from: Option<Origin>,
 }
 
 /// What an include of a path found.
 enum Found {
-    /// The files, in the order of their paths. When there are none, `near` is what a name of the
-    /// path would have found had case been ignored: the paths a system that ignores it would have
-    /// given, so that the error can say so.
+    /// The files, in the order of their paths. When there are none, `near` is what a name or a
+    /// pattern of the path would have found had case been ignored: the paths a system that ignores
+    /// it would have given, so that the error can say so.
     Files {
         files: Vec<String>,
         near: Vec<String>,
@@ -1020,7 +1185,13 @@ impl Reader<'_> {
                 rebase_files(definition, &mut value, folder_of(&path));
                 Ok(Built {
                     section: value,
-                    origins: vec![(key.to_owned(), path)],
+                    origins: vec![(
+                        key.to_owned(),
+                        Origin {
+                            path,
+                            found_by: include.found_by(),
+                        },
+                    )],
                 })
             }
             SectionPlan::Labels(definition, slots) => {
@@ -1045,7 +1216,10 @@ impl Reader<'_> {
                             made.push(Made {
                                 label: label.clone(),
                                 value,
-                                from: Some(path),
+                                from: Some(Origin {
+                                    path,
+                                    found_by: include.found_by(),
+                                }),
                             });
                         }
                         Slot::Files(includes) => {
@@ -1100,7 +1274,7 @@ impl Reader<'_> {
                 Ok(vec![Made {
                     label,
                     value,
-                    from: Some(path.to_owned()),
+                    from: Some(origin_of(path, include)),
                 }])
             }
             Held::Section => {
@@ -1116,7 +1290,7 @@ impl Reader<'_> {
                     made.push(Made {
                         label,
                         value,
-                        from: Some(path.to_owned()),
+                        from: Some(origin_of(path, include)),
                     });
                 }
                 Ok(made)
@@ -1147,10 +1321,10 @@ impl Reader<'_> {
             if !include.optional {
                 return Err(invalid(&include.location, missing(include, true, &near)));
             }
-            // `optional` allows an absence. A name that differs from one that is there only in
-            // case is not that: it is a mistake in the path or in a variable, and the plan that
-            // went on would read what the files hold as taken out of the project. It is an error,
-            // as the miss of an include that is not optional is.
+            // `optional` allows an absence. A name or a pattern that finds something only when case
+            // is ignored is not that: it is a mistake in the path or in a variable, and the plan
+            // that went on would read what the files hold as taken out of the project. It is an
+            // error, as the miss of an include that is not optional is.
             if !near.is_empty() {
                 return Err(invalid(&include.location, missed_by_case(include, &near)));
             }
@@ -1199,6 +1373,10 @@ impl Reader<'_> {
     /// find a fragment on one machine and nothing on another, and with `optional` the run that
     /// found nothing would plan to remove what the other made. Matched against the listing, a
     /// path finds the same files on every system, and a name that differs only in case is no match.
+    /// A pattern is matched exactly too. A name or a pattern that finds nothing in a folder, and
+    /// would have found something there had case been ignored, leaves a guess for the error
+    /// ([`near_by_case`]), at a level with a pattern in it as at a plain name: that is a mistake of
+    /// case, and not the absence that `optional` allows.
     ///
     /// A folder is listed whole, and an entry in it that cannot be examined (a link whose target is
     /// gone, a name that is not text) is an error only where its name could be the one the path is
@@ -1226,8 +1404,8 @@ impl Reader<'_> {
         };
         let segments = &include.segments;
         let mut level = vec![String::new()];
-        // What a name of the path would have found had case been ignored, as the paths a system
-        // that ignores it would have given: for the error that says so.
+        // What a name or a pattern of the path would have found had case been ignored, as the paths
+        // a system that ignores it would have given: for the error that says so.
         let mut near: Vec<String> = Vec::new();
         for (index, segment) in segments.iter().enumerate() {
             let last = index + 1 == segments.len();
@@ -1254,7 +1432,10 @@ impl Reader<'_> {
                 // In the order of their names, so that the entry an error names does not depend on
                 // the order the system lists a folder in.
                 listed.sort_by(|a, b| a.0.cmp(&b.0));
+                // The names of the path after this one, which a guess carries on the end.
+                let rest = segments[index + 1..].join("/");
                 if is_pattern(segment) {
+                    let found_before = next.len();
                     for (name, kind) in &listed {
                         // As in a shell, a name that starts with a dot is matched only by a
                         // pattern that starts with one: `.git` and an editor's leftovers are not
@@ -1275,6 +1456,12 @@ impl Reader<'_> {
                             _ => {}
                         }
                     }
+                    // The pattern found nothing it wants in this folder. What it would have found
+                    // had case been ignored is a guess for the error, and the reason that nothing
+                    // found here is a mistake of case and not an absence.
+                    if next.len() == found_before {
+                        near_by_case(&mut near, folder, &listed, (segment, &rest), &wanted);
+                    }
                     continue;
                 }
                 // The name written here: an entry called that, and one that cannot be examined is
@@ -1294,19 +1481,7 @@ impl Reader<'_> {
                         return Ok(Found::Folder);
                     }
                     Some(_) => {}
-                    None => {
-                        let rest = segments[index + 1..].join("/");
-                        for (name, kind) in &listed {
-                            if *kind == wanted && name.to_lowercase() == segment.to_lowercase() {
-                                let here = join_path(folder, name);
-                                near.push(if rest.is_empty() {
-                                    here
-                                } else {
-                                    format!("{here}/{rest}")
-                                });
-                            }
-                        }
-                    }
+                    None => near_by_case(&mut near, folder, &listed, (segment, &rest), &wanted),
                 }
             }
             level = next;
@@ -1365,6 +1540,37 @@ impl Reader<'_> {
     }
 }
 
+/// What a name, or a pattern, of a path would have found in a folder had case been ignored, added to
+/// `near` as the paths a system that ignores case would have given: each entry of the listing of
+/// the kind the path wants here that the name or pattern matches when both are lowered, as the
+/// folder and the rest of the path (`rest`, the names after this one) as written. A name with no
+/// pattern in it matches the entries that are the same name in another case. As in a shell, a name
+/// that starts with a dot is matched only by a pattern that starts with one, and an entry that
+/// cannot be examined is not one: nothing can be seen of it, so nothing is guessed from it (the
+/// walk has already stopped for one that the name or pattern matches as it is written).
+fn near_by_case(
+    near: &mut Vec<String>,
+    folder: &str,
+    listed: &[(String, EntryKind)],
+    (segment, rest): (&str, &str),
+    wanted: &EntryKind,
+) {
+    let segment_lowered = segment.to_lowercase();
+    for (name, kind) in listed {
+        if kind != wanted || (name.starts_with('.') && !segment.starts_with('.')) {
+            continue;
+        }
+        if glob_match(&segment_lowered, &name.to_lowercase()) {
+            let here = join_path(folder, name);
+            near.push(if rest.is_empty() {
+                here
+            } else {
+                format!("{here}/{rest}")
+            });
+        }
+    }
+}
+
 /// How an include found nothing: it matched no files, or names no file.
 fn how_it_missed(include: &Include) -> String {
     let named = include.named();
@@ -1375,9 +1581,9 @@ fn how_it_missed(include: &Include) -> String {
     }
 }
 
-/// What is said of an `optional` include that found nothing while a name of its path differs from
-/// one that is there only in case. `near` is what the path would have found had case been ignored,
-/// and is not empty.
+/// What is said of an `optional` include that found nothing while a name or a pattern of its path
+/// finds something when case is ignored. `near` is what the path would have found had case been
+/// ignored, and is not empty.
 fn missed_by_case(include: &Include, near: &[String]) -> String {
     let how = how_it_missed(include);
     let guess = did_you_mean(near).unwrap_or_default();
@@ -1386,8 +1592,8 @@ fn missed_by_case(include: &Include, near: &[String]) -> String {
     )
 }
 
-/// What is said of an include that found no file, or names none. `near` is what a name of the path
-/// would have found had case been ignored.
+/// What is said of an include that found no file, or names none. `near` is what a name or a pattern
+/// of the path would have found had case been ignored.
 fn missing(include: &Include, under_a_section: bool, near: &[String]) -> String {
     let how = how_it_missed(include);
     match (under_a_section, did_you_mean(near)) {
@@ -1402,9 +1608,9 @@ fn missing(include: &Include, under_a_section: bool, near: &[String]) -> String 
     }
 }
 
-/// The question that says what a name of a path would have found had case been ignored, as a
-/// system that ignores it would have found it: at most three of the paths, in order, and how many
-/// more there are. `None` when no name was near.
+/// The question that says what a name or a pattern of a path would have found had case been
+/// ignored, as a system that ignores it would have found it: at most three of the paths, in order,
+/// and how many more there are. `None` when nothing was near.
 fn did_you_mean(near: &[String]) -> Option<String> {
     let mut paths: Vec<&str> = near.iter().map(String::as_str).collect();
     paths.sort_unstable();
@@ -1422,6 +1628,14 @@ fn did_you_mean(near: &[String]) -> Option<String> {
     Some(format!("did you mean {}{rest}?", paths.join(", ")))
 }
 
+/// A fragment's path with the include that found it.
+fn origin_of(path: &str, include: &Include) -> Origin {
+    Origin {
+        path: path.to_owned(),
+        found_by: include.found_by(),
+    }
+}
+
 /// The labels in the order they are written, with the section they make. A label made twice is an
 /// error that names both files.
 fn assemble(key: &str, made: Vec<Made>) -> Result<Built, ProjectError> {
@@ -1429,23 +1643,24 @@ fn assemble(key: &str, made: Vec<Made>) -> Result<Built, ProjectError> {
     let mut origins = Vec::new();
     let mut first_from: BTreeMap<String, Option<String>> = BTreeMap::new();
     for Made { label, value, from } in made {
+        let path = from.as_ref().map(|origin| origin.path.clone());
         if let Some(earlier) = first_from.get(&label) {
             let address = format!("{key}.{label}");
-            let message = match (earlier, &from) {
+            let message = match (earlier, &path) {
                 (Some(a), Some(b)) if a == b => format!(
                     "{a} is included more than once, and defines this label each time; a label is defined in one file"
                 ),
                 _ => format!(
                     "this label is defined in {} and in {}; a label is defined in one file",
                     earlier.as_deref().unwrap_or("rollout.yml"),
-                    from.as_deref().unwrap_or("rollout.yml")
+                    path.as_deref().unwrap_or("rollout.yml")
                 ),
             };
             return Err(invalid(&address, message));
         }
-        first_from.insert(label.clone(), from.clone());
-        if let Some(path) = from {
-            origins.push((format!("{key}.{label}"), path));
+        first_from.insert(label.clone(), path);
+        if let Some(origin) = from {
+            origins.push((format!("{key}.{label}"), origin));
         }
         section.insert(label, value);
     }

@@ -10,8 +10,8 @@ use rollout_resources::Definition;
 use serde_json::{Map, Value, json};
 
 use super::{
-    DiskFiles, EntryKind, INCLUDE_KEY, Origins, Project, ProjectError, ProjectFiles,
-    ResolvedProject, SectionInclude,
+    ChosenFragment, DiskFiles, EntryKind, FoundBy, INCLUDE_KEY, Origins, Project, ProjectError,
+    ProjectFiles, ResolvedProject, SectionInclude,
 };
 use crate::merge_into_written_for;
 
@@ -647,6 +647,180 @@ fn a_value_with_white_space_at_an_end_or_a_control_character_is_an_error_that_na
 }
 
 #[test]
+fn a_value_with_a_format_character_anywhere_is_an_error_that_names_the_variable_the_code_point_and_where()
+ {
+    // The nineteenth reading's second finding: a character that Unicode calls a format is neither
+    // white space nor a control, and nobody can see most of them. A zero-width space is what chat and
+    // web pages put in pasted text, and a byte order mark is what a file saved by a Windows editor
+    // starts with. The path finds nothing, and an `optional` include turned that into a note that
+    // reads like the right path and a plan that removed what the fragments hold.
+    let files = Memory::new(&[("seasonal/winter/gold.pass.yml", "name: Gold\n")]);
+    for yaml in [
+        "passes:\n  $include: { path: 'seasonal/${SEASON}/*.pass.yml', optional: true }\n",
+        "passes:\n  $include: 'seasonal/${SEASON}/*.pass.yml'\n",
+        "passes:\n  gold:\n    $include: 'seasonal/${SEASON}/gold.pass.yml'\n",
+    ] {
+        for (value, wanted) in [
+            (
+                "winter\u{200B}",
+                "has a format character (U+200B) at its end",
+            ),
+            (
+                "\u{FEFF}winter",
+                "has a format character (U+FEFF) at its start",
+            ),
+            (
+                "winter\u{2060}",
+                "has a format character (U+2060) at its end",
+            ),
+            (
+                "winter\u{200E}",
+                "has a format character (U+200E) at its end",
+            ),
+            (
+                "win\u{00AD}ter",
+                "has a format character (U+00AD) at position 4",
+            ),
+            (
+                "win\u{200C}ter",
+                "has a format character (U+200C) at position 4",
+            ),
+            (
+                "wint\u{202E}er",
+                "has a format character (U+202E) at position 5",
+            ),
+            // The code point is four digits at least, and five or six where it needs them.
+            (
+                "win\u{E0020}ter",
+                "has a format character (U+E0020) at position 4",
+            ),
+            ("\u{200B}", "has a format character (U+200B) at its start"),
+            // The first of two is the one that is said.
+            (
+                "\u{200D}winter\u{200B}",
+                "has a format character (U+200D) at its start",
+            ),
+        ] {
+            let message = error_with(yaml, &files, &[("SEASON", value)]);
+            assert!(
+                message.contains("the environment variable `SEASON` "),
+                "{value:?}: {message}"
+            );
+            assert!(message.contains(wanted), "{value:?}: {message}");
+            // It says where the include is and that the value is not trimmed, and never shows it.
+            assert!(message.contains("$include"), "{value:?}: {message}");
+            assert!(message.contains("not trimmed"), "{value:?}: {message}");
+            assert!(!message.contains("winter"), "{value:?}: {message}");
+            assert!(!message.contains(value), "{value:?}: {message}");
+        }
+    }
+    // Nothing was read for it: the variables are checked before any file is.
+    assert_eq!(files.touched(), 0);
+}
+
+/// The category Cf (Format) of Unicode 16.0, as the Unicode Character Database lists it, the first
+/// and the last code point of each range: typed here once more, from the list and not from the code,
+/// so that a slip in either shows.
+const FORMAT_RANGES: [(u32, u32); 21] = [
+    (0x00AD, 0x00AD),
+    (0x0600, 0x0605),
+    (0x061C, 0x061C),
+    (0x06DD, 0x06DD),
+    (0x070F, 0x070F),
+    (0x0890, 0x0891),
+    (0x08E2, 0x08E2),
+    (0x180E, 0x180E),
+    (0x200B, 0x200F),
+    (0x202A, 0x202E),
+    (0x2060, 0x2064),
+    (0x2066, 0x206F),
+    (0xFEFF, 0xFEFF),
+    (0xFFF9, 0xFFFB),
+    (0x110BD, 0x110BD),
+    (0x110CD, 0x110CD),
+    (0x13430, 0x1343F),
+    (0x1BCA0, 0x1BCA3),
+    (0x1D173, 0x1D17A),
+    (0xE0001, 0xE0001),
+    (0xE0020, 0xE007F),
+];
+
+#[test]
+fn every_character_of_unicodes_format_category_is_refused_and_the_characters_beside_it_are_not() {
+    // The project and the definitions are made once: a value is tried for each of 170 code points.
+    let project =
+        parse("passes:\n  $include: { path: 'seasonal/${SEASON}/*.pass.yml', optional: true }\n");
+    let definitions = definitions();
+    let files = Memory::new(&[]);
+    // Whether a value that has this character in the middle of it is refused as one with a format
+    // character.
+    let refused = |character: char| {
+        let value = format!("win{character}ter");
+        let lookup = |name: &str| (name == "SEASON").then(|| value.clone());
+        match project.resolve_includes(&definitions, &files, &lookup) {
+            Err(error) => error.to_string().contains("has a format character"),
+            Ok(_) => false,
+        }
+    };
+    for (first, last) in FORMAT_RANGES {
+        for code in first..=last {
+            let character = char::from_u32(code).unwrap();
+            assert!(
+                refused(character),
+                "U+{code:04X} is a format character and is not refused"
+            );
+        }
+        // The code points on either side of a range are other characters (a space, a hyphen, a mark
+        // that is shown, one nobody has assigned), unless another range starts there.
+        for code in [first - 1, last + 1] {
+            if FORMAT_RANGES
+                .iter()
+                .any(|(other_first, other_last)| (*other_first..=*other_last).contains(&code))
+            {
+                continue;
+            }
+            let character = char::from_u32(code).unwrap();
+            assert!(
+                !refused(character),
+                "U+{code:04X} is no format character and is refused"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_value_with_letters_of_other_scripts_marks_and_emoji_is_part_of_the_path_as_it_is() {
+    // Only the category of formats is refused, and nothing beside it: a letter of another script, a
+    // mark that combines with the letter before it, a variation selector and an emoji are part of a
+    // name, and so is a space inside it, or the unassigned code point between two ranges.
+    let files = Memory::new(&[
+        ("seasonal/été/gold.pass.yml", "name: Gold\n"),
+        (
+            "seasonal/e\u{301}te\u{301}/silver.pass.yml",
+            "name: Silver\n",
+        ),
+        ("seasonal/شتاء/bronze.pass.yml", "name: Bronze\n"),
+        ("seasonal/\u{1F384}/tree.pass.yml", "name: Tree\n"),
+        ("seasonal/\u{2764}\u{FE0F}/heart.pass.yml", "name: Heart\n"),
+        ("seasonal/new\u{200A}year/spaced.pass.yml", "name: Spaced\n"),
+        ("seasonal/a\u{2065}b/gap.pass.yml", "name: Gap\n"),
+    ]);
+    let yaml = "passes:\n  $include: 'seasonal/${SEASON}/*.pass.yml'\n";
+    for (value, label) in [
+        ("été", "gold"),
+        ("e\u{301}te\u{301}", "silver"),
+        ("شتاء", "bronze"),
+        ("\u{1F384}", "tree"),
+        ("\u{2764}\u{FE0F}", "heart"),
+        ("new\u{200A}year", "spaced"),
+        ("a\u{2065}b", "gap"),
+    ] {
+        let found = resolve_with(yaml, &files, &[("SEASON", value)]).unwrap();
+        assert_eq!(labels(&found, "passes"), [label], "{value:?}");
+    }
+}
+
+#[test]
 fn the_value_of_a_variable_named_like_a_credential_is_never_printed() {
     let files = Memory::new(&[]);
     for name in ["ROLLOUT_API_KEY", "ROBLOSECURITY", "DEPLOY_TOKEN", "season"] {
@@ -1120,6 +1294,302 @@ fn an_optional_include_that_finds_nothing_for_no_such_reason_is_still_a_note() {
     );
 }
 
+// ------------------------------------------- the case of a name that is a pattern
+
+/// A season's folder and a season's file whose name starts with the season: what the nineteenth
+/// reading's first scenario names with a pattern.
+fn seasonal_files() -> Memory {
+    Memory::new(&[
+        ("seasonal/winter/gold.pass.yml", "name: Gold\n"),
+        ("seasonal/winter-silver.pass.yml", "name: Silver\n"),
+    ])
+}
+
+/// The two includes of that scenario with the variable inside a name that is a pattern, the
+/// folder's (`winter*`) and the file's (`winter-*.pass.yml`): each is the path as written, the label
+/// it finds under `SEASON=winter`, the path as it is searched under `SEASON=Winter`, and the guess
+/// that makes.
+const PATTERNS_WITH_A_VARIABLE: [(&str, &str, &str, &str); 2] = [
+    (
+        "seasonal/${SEASON}*/*.pass.yml",
+        "gold",
+        "seasonal/Winter*/*.pass.yml",
+        "seasonal/winter/*.pass.yml",
+    ),
+    (
+        "seasonal/${SEASON}-*.pass.yml",
+        "winter-silver",
+        "seasonal/Winter-*.pass.yml",
+        "seasonal/winter-silver.pass.yml",
+    ),
+];
+
+#[test]
+fn a_miss_only_by_case_at_a_level_with_a_pattern_is_an_error_with_the_guess_and_not_a_note() {
+    // `SEASON=Winter` where the folder is `winter`, with the variable inside a name that is a
+    // pattern. Round 21 found a near match only for a name with no `*` or `?` in it, so this was a
+    // note, the plan went on with no fragment and applied what its files' removal came to.
+    let files = seasonal_files();
+    for (path, label, searched, guess) in PATTERNS_WITH_A_VARIABLE {
+        for optional in [true, false] {
+            let yaml = format!("passes:\n  $include: {{ path: '{path}', optional: {optional} }}\n");
+            // Written as the files have it, the path finds them, and says nothing.
+            let found = resolve_with(&yaml, &files, &[("SEASON", "winter")]).unwrap();
+            assert_eq!(labels(&found, "passes"), [label], "{path}");
+            assert!(found.notes.is_empty(), "{path}: {:?}", found.notes);
+            // In another case it finds nothing and knows why: an error with the guess, as a name with
+            // no pattern in it gives, whether or not the include is optional.
+            let message = error_with(&yaml, &files, &[("SEASON", "Winter")]);
+            assert!(message.contains("passes.$include"), "{path}: {message}");
+            assert!(
+                message.contains(&format!(
+                    "{path} (as {searched}) matched no files; did you mean {guess}?"
+                )),
+                "{path} (optional {optional}): {message}"
+            );
+            if optional {
+                // It is optional already: it is told why this is not the absence `optional` allows.
+                assert!(!message.contains("write it as"), "{message}");
+                assert!(message.contains("`optional` allows"), "{message}");
+            } else {
+                assert!(
+                    message.contains(
+                        "If finding nothing is all right, write it as { path: ..., optional: true }"
+                    ),
+                    "{message}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn under_a_label_a_pattern_that_misses_only_by_case_gives_the_guess_too() {
+    let files = Memory::new(&[("maps/forest-run/map.place.yml", "name: Forest Run\n")]);
+    let folder = "places:\n  start:\n    $include: 'maps/${MAP}*/map.place.yml'\n";
+    let found = resolve_with(folder, &files, &[("MAP", "forest")]).unwrap();
+    assert_eq!(
+        found.origins.get("places.start"),
+        Some("maps/forest-run/map.place.yml")
+    );
+    let message = error_with(folder, &files, &[("MAP", "Forest")]);
+    assert!(message.contains("places.start.$include"), "{message}");
+    assert!(
+        message.contains(
+            "maps/${MAP}*/map.place.yml (as maps/Forest*/map.place.yml) matched no files; did you mean maps/forest-run/map.place.yml?"
+        ),
+        "{message}"
+    );
+    // The file's own name, as a pattern.
+    let file = "places:\n  start:\n    $include: 'maps/forest-run/${KIND}*.place.yml'\n";
+    let found = resolve_with(file, &files, &[("KIND", "map")]).unwrap();
+    assert_eq!(
+        found.origins.get("places.start"),
+        Some("maps/forest-run/map.place.yml")
+    );
+    let message = error_with(file, &files, &[("KIND", "Map")]);
+    assert!(
+        message.contains("matched no files; did you mean maps/forest-run/map.place.yml?"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_pattern_whose_own_letters_are_in_another_case_is_a_miss_by_case_too() {
+    // No variable in it: the letters written beside the `*`.
+    let files = Memory::new(&[
+        ("shop/vip.pass.yml", "price: 1\n"),
+        ("shop/gold.pass.yml", "price: 2\n"),
+    ]);
+    let message = error(
+        "passes:\n  $include: { path: 'shop/*.PASS.yml', optional: true }\n",
+        &files,
+    );
+    assert!(
+        message.contains(
+            "shop/*.PASS.yml matched no files; did you mean shop/gold.pass.yml, shop/vip.pass.yml?"
+        ),
+        "{message}"
+    );
+    // A `?` stands for one character, in whatever case.
+    let message = error(
+        "passes:\n  $include: { path: 'shop/V?P.pass.yml', optional: true }\n",
+        &files,
+    );
+    assert!(
+        message.contains("shop/V?P.pass.yml matched no files; did you mean shop/vip.pass.yml?"),
+        "{message}"
+    );
+    // A name with no pattern in it at the level above still gives the folder as it is there, and
+    // the rest of the path as written.
+    let message = error(
+        "passes:\n  $include: { path: 'SHOP/v?p.pass.yml', optional: true }\n",
+        &files,
+    );
+    assert!(
+        message.contains("did you mean shop/v?p.pass.yml?"),
+        "{message}"
+    );
+}
+
+#[test]
+fn a_pattern_that_misses_by_case_gives_one_answer_on_a_system_that_ignores_case_and_on_one_that_does_not()
+ {
+    let files = [
+        ("seasonal/winter/gold.pass.yml", "name: Gold\n"),
+        ("seasonal/winter-silver.pass.yml", "name: Silver\n"),
+    ];
+    for (path, _, _, _) in PATTERNS_WITH_A_VARIABLE {
+        for optional in [true, false] {
+            let yaml = format!("passes:\n  $include: {{ path: '{path}', optional: {optional} }}\n");
+            // As the files have it, in another case (an error, whatever the system), and a season
+            // that is not there at all (an absence, which `optional` allows and the other does not).
+            for (season, is_error) in [
+                ("winter", false),
+                ("Winter", true),
+                ("WINTER", true),
+                ("spring", !optional),
+            ] {
+                let variables = [("SEASON", season)];
+                let sensitive = resolve_on(&yaml, &Memory::new(&files), &variables);
+                let insensitive = resolve_on(&yaml, &IgnoresCase::new(&files), &variables);
+                assert_eq!(
+                    sensitive.is_err(),
+                    is_error,
+                    "{path} (optional {optional}) {season}"
+                );
+                assert_eq!(
+                    sensitive, insensitive,
+                    "{path} (optional {optional}) {season}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_pattern_that_matches_nothing_even_when_case_is_ignored_is_an_absence_and_a_note() {
+    let files = seasonal_files();
+    for (path, _, _, _) in PATTERNS_WITH_A_VARIABLE {
+        let yaml = format!("passes:\n  $include: {{ path: '{path}', optional: true }}\n");
+        let found = resolve_with(&yaml, &files, &[("SEASON", "spring")]).unwrap();
+        assert!(labels(&found, "passes").is_empty(), "{path}");
+        let searched = path.replace("${SEASON}", "spring");
+        assert_eq!(
+            found.notes,
+            [format!("{searched} (optional) matched no files")],
+            "{path}"
+        );
+    }
+}
+
+#[test]
+fn a_pattern_misses_by_case_only_for_an_entry_of_the_kind_it_wants_that_it_could_match() {
+    let yaml = "passes:\n  $include: { path: 'seasonal/${SEASON}*/*.pass.yml', optional: true }\n";
+    for files in [
+        // A file where a folder is wanted is nothing the path could have found.
+        Memory::new(&[("seasonal/winter", "a file, not a folder")]),
+        // A name that starts with a dot is not matched by a pattern that does not start with one,
+        // as in a shell, with or without case.
+        Memory::new(&[("seasonal/.winter/gold.pass.yml", "name: Gold\n")]),
+    ] {
+        let found = resolve_with(yaml, &files, &[("SEASON", "Winter")]).unwrap();
+        assert_eq!(
+            found.notes,
+            ["seasonal/Winter*/*.pass.yml (optional) matched no files"]
+        );
+    }
+    // A pattern that starts with a `*` does not match a name that starts with a dot either, as it
+    // would if case were all it lacked: `*INTER` is not near `.winter`, and is near `winter`.
+    let star = "passes:\n  $include: { path: 'seasonal/*INTER/*.pass.yml', optional: true }\n";
+    let hidden = Memory::new(&[("seasonal/.winter/gold.pass.yml", "name: Gold\n")]);
+    let found = resolve_with(star, &hidden, &[]).unwrap();
+    assert_eq!(
+        found.notes,
+        ["seasonal/*INTER/*.pass.yml (optional) matched no files"]
+    );
+    let shown = Memory::new(&[("seasonal/winter/gold.pass.yml", "name: Gold\n")]);
+    let message = error_with(star, &shown, &[]);
+    assert!(
+        message.contains("did you mean seasonal/winter/*.pass.yml?"),
+        "{message}"
+    );
+    // A pattern that starts with a dot may match one, so it is near.
+    let files = Memory::new(&[("seasonal/.winter/gold.pass.yml", "name: Gold\n")]);
+    let dotted =
+        "passes:\n  $include: { path: 'seasonal/.${SEASON}*/*.pass.yml', optional: true }\n";
+    let found = resolve_with(dotted, &files, &[("SEASON", "winter")]).unwrap();
+    assert_eq!(labels(&found, "passes"), ["gold"]);
+    let message = error_with(dotted, &files, &[("SEASON", "Winter")]);
+    assert!(
+        message.contains("did you mean seasonal/.winter/*.pass.yml?"),
+        "{message}"
+    );
+}
+
+#[test]
+fn an_entry_that_cannot_be_examined_and_matches_a_pattern_only_without_case_gives_no_guess() {
+    // `spring*` would match `Spring-sale` had case been ignored, but nothing can be seen of the
+    // entry (what it is, or what lies behind it), so nothing is guessed from it: the include finds
+    // nothing, as it did before, and says so in a note. Written with its case, the pattern matches
+    // it, and the walk stops there.
+    let files = WithUnexaminable {
+        files: Memory::new(&[("seasonal/winter/gold.pass.yml", "name: Gold\n")]),
+        entries: vec![("seasonal", "Spring-sale")],
+    };
+    let yaml = "passes:\n  $include: { path: 'seasonal/${SEASON}*/*.pass.yml', optional: true }\n";
+    let found = resolve_on(yaml, &files, &[("SEASON", "spring")]).unwrap();
+    assert_eq!(
+        found.notes,
+        ["seasonal/spring*/*.pass.yml (optional) matched no files"]
+    );
+    let message = error_on(yaml, &files, &[("SEASON", "Spring")]);
+    assert!(
+        message.contains(
+            "cannot read the folder seasonal: seasonal/Spring-sale is a link that cannot be followed"
+        ),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_guess_at_a_level_with_a_pattern_names_up_to_three_folders_and_how_many_more() {
+    let files = Memory::new(&[
+        ("seasonal/Winter-1/a.pass.yml", "price: 1\n"),
+        ("seasonal/Winter-2/a.pass.yml", "price: 1\n"),
+        ("seasonal/Winter-3/a.pass.yml", "price: 1\n"),
+        ("seasonal/Winter-4/a.pass.yml", "price: 1\n"),
+    ]);
+    let message = error(
+        "passes:\n  $include: 'seasonal/winter*/*.pass.yml'\n",
+        &files,
+    );
+    assert!(
+        message.contains(
+            "did you mean seasonal/Winter-1/*.pass.yml, seasonal/Winter-2/*.pass.yml, seasonal/Winter-3/*.pass.yml (and 1 more)?"
+        ),
+        "{message}"
+    );
+}
+
+#[test]
+fn the_guess_at_a_level_with_a_pattern_is_made_from_the_listings_the_walk_has_already_read() {
+    // No further read: the folders listed are the ones the walk lists, whether it comes to a guess,
+    // to a note or to the files, and no file is read for a path that finds none.
+    for (path, listed) in [
+        ("seasonal/${SEASON}*/*.pass.yml", vec!["", "seasonal"]),
+        ("seasonal/${SEASON}-*.pass.yml", vec!["", "seasonal"]),
+    ] {
+        let yaml = format!("passes:\n  $include: {{ path: '{path}', optional: true }}\n");
+        for season in ["Winter", "spring"] {
+            let files = seasonal_files();
+            let _ = resolve_with(&yaml, &files, &[("SEASON", season)]);
+            assert_eq!(*files.lists.borrow(), listed, "{path} {season}");
+            assert!(files.reads.borrow().is_empty(), "{path} {season}");
+        }
+    }
+}
+
 #[test]
 fn a_folder_beside_the_project_is_matched_with_its_case_too() {
     let files = Memory::new(&[("../shared/gold.pass.yml", "price: 2\n")]);
@@ -1561,6 +2031,164 @@ fn the_variables_a_path_names_are_each_kept_once_in_the_order_they_are_written()
         &files,
     );
     assert!(found.section_includes[0].variables.is_empty());
+}
+
+// ------------------------------- the include that found each resource's file (round 22)
+
+/// A project that has a fragment in each position, found by a path that names a variable or by one
+/// that names none: `gold` is a label whose file `TIER` names, a section's includes find a file of
+/// several labels (no variable), a file of one by a pattern (`SEASON`), and `experience` has a file
+/// that `TIER` names. `own` is written in `rollout.yml`.
+const CHOSEN_BY_VARIABLES: &str = "passes:\n  own:\n    price: 5\n  gold:\n    $include: shop/${TIER}/gold.pass.yml\n  $include:\n    - shop.passes.yml\n    - 'seasonal/${SEASON:-none}/*.pass.yml'\nexperience:\n  $include: game/${TIER}.experience.yml\n";
+
+fn files_chosen_by_variables() -> Memory {
+    Memory::new(&[
+        ("shop/silver/gold.pass.yml", "name: Gold\n"),
+        ("shop.passes.yml", "vip:\n  price: 1\nfresh:\n  price: 2\n"),
+        ("seasonal/summer/beach.pass.yml", "name: Beach\n"),
+        ("game/silver.experience.yml", "visibility: public\n"),
+    ])
+}
+
+fn found_by(written: &str, searched: &str, variables: &[&str]) -> FoundBy {
+    FoundBy {
+        written: written.to_owned(),
+        searched: searched.to_owned(),
+        variables: variables.iter().map(|name| (*name).to_owned()).collect(),
+    }
+}
+
+#[test]
+fn every_resource_of_a_fragment_keeps_the_include_that_found_its_file() {
+    // In every position: under a label, under a section (a file of several labels, and a file of
+    // one that a pattern found), and under `experience`. What was written, what was searched, and
+    // the variables the path names: the data an import that writes overrides needs to say which
+    // resources a variable chose.
+    let found = resolve_with(
+        CHOSEN_BY_VARIABLES,
+        &files_chosen_by_variables(),
+        &[("TIER", "silver"), ("SEASON", "summer")],
+    )
+    .unwrap();
+    let origins = &found.origins;
+    assert_eq!(
+        origins.found_by("passes.gold"),
+        Some(&found_by(
+            "shop/${TIER}/gold.pass.yml",
+            "shop/silver/gold.pass.yml",
+            &["TIER"]
+        ))
+    );
+    for label in ["passes.vip", "passes.fresh"] {
+        assert_eq!(
+            origins.found_by(label),
+            Some(&found_by("shop.passes.yml", "shop.passes.yml", &[])),
+            "{label}"
+        );
+    }
+    assert_eq!(
+        origins.found_by("passes.beach"),
+        Some(&found_by(
+            "seasonal/${SEASON:-none}/*.pass.yml",
+            "seasonal/summer/*.pass.yml",
+            &["SEASON"]
+        ))
+    );
+    assert_eq!(
+        origins.found_by("experience"),
+        Some(&found_by(
+            "game/${TIER}.experience.yml",
+            "game/silver.experience.yml",
+            &["TIER"]
+        ))
+    );
+    // A resource that `rollout.yml` holds was found by no include, and an address that is not a
+    // resource has none either.
+    assert_eq!(origins.found_by("passes.own"), None);
+    assert_eq!(origins.found_by("passes.gold.name"), None);
+    assert_eq!(origins.found_by("places.start"), None);
+    assert!(!origins.found_by("passes.vip").unwrap().names_a_variable());
+    assert!(origins.found_by("passes.gold").unwrap().names_a_variable());
+    // What `section_includes` keeps is as it was: the includes under a section, and not the one
+    // under a label or under `experience`, which add no label.
+    assert_eq!(found.section_includes.len(), 2);
+}
+
+#[test]
+fn chosen_among_names_each_resource_a_variable_chose_once_with_the_locations_inside_it() {
+    let found = resolve_with(
+        CHOSEN_BY_VARIABLES,
+        &files_chosen_by_variables(),
+        &[("TIER", "silver"), ("SEASON", "summer")],
+    )
+    .unwrap();
+    let asked: Vec<String> = [
+        "passes.gold.price",
+        "passes.vip.price",
+        "passes.beach.name",
+        "passes.gold.name",
+        "experience.visibility",
+        "passes.own.price",
+        "places.start.name",
+        "passes.fresh.price",
+    ]
+    .iter()
+    .map(|location| (*location).to_owned())
+    .collect();
+    let chosen = found.origins.chosen_among(&asked);
+    // In the order of the addresses, once each; `vip` and `fresh` were found by a path with no
+    // variable, `own` is in no fragment and `places.start` in no resource.
+    assert_eq!(
+        chosen
+            .iter()
+            .map(|resource| resource.address.as_str())
+            .collect::<Vec<_>>(),
+        ["experience", "passes.beach", "passes.gold"]
+    );
+    assert_eq!(
+        chosen[2],
+        ChosenFragment {
+            address: "passes.gold".to_owned(),
+            fragment: "shop/silver/gold.pass.yml".to_owned(),
+            found_by: found_by(
+                "shop/${TIER}/gold.pass.yml",
+                "shop/silver/gold.pass.yml",
+                &["TIER"]
+            ),
+            // In the order they were asked, and as they were asked.
+            locations: vec![
+                "passes.gold.price".to_owned(),
+                "passes.gold.name".to_owned()
+            ],
+        }
+    );
+    assert_eq!(chosen[1].fragment, "seasonal/summer/beach.pass.yml");
+    assert_eq!(chosen[1].locations, ["passes.beach.name"]);
+    assert_eq!(chosen[0].fragment, "game/silver.experience.yml");
+    assert_eq!(chosen[0].locations, ["experience.visibility"]);
+    // The address itself is inside the resource, and nothing asked is nothing chosen.
+    let whole = found.origins.chosen_among(&["passes.gold".to_owned()]);
+    assert_eq!(whole.len(), 1);
+    assert_eq!(whole[0].locations, ["passes.gold"]);
+    assert!(found.origins.chosen_among(&[]).is_empty());
+    // A project with no fragment, or none that a variable chose, has none.
+    let files = Memory::new(&[("shop.passes.yml", "vip:\n  price: 1\n")]);
+    let plain = resolved(
+        "passes:\n  own:\n    price: 5\n  $include: shop.passes.yml\n",
+        &files,
+    );
+    assert!(
+        plain
+            .origins
+            .chosen_among(&["passes.vip.price".to_owned(), "passes.own.price".to_owned()])
+            .is_empty()
+    );
+    assert!(
+        resolved("passes:\n  vip:\n    price: 1\n", &files)
+            .origins
+            .chosen_among(&["passes.vip.price".to_owned()])
+            .is_empty()
+    );
 }
 
 #[test]
