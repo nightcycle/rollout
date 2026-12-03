@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 02:02
+Last updated: 2026-12-03 02:04
 
 ## Progress
 
@@ -51,10 +51,11 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
+| The seventeenth reading, of round 19 (`2cd9504`) and project fragments (`1b42531`) | Claude Opus | M9 | 02:03 |
 
 ## Next
 
-1. Project fragments live, on the sandbox (plan and an import into a throwaway project with local state); then the seventeenth reading, of round 19 and the fragments together; then 0.2.0.
+1. The seventeenth reading's findings, if any; then 0.2.0 (the version, `CHANGELOG.md`, a pull request to `main`, the tag).
 2. The rest of `docs/14`'s order after matchmaking, each of which needs the definition format extended first: localization table entries, homepage-thumbnail uploads, asset history, config revisions, experiments. Live checks stay on the sandbox (decision 32).
 3. A dashboard, when one made in Creator Hub exists on the sandbox to import.
 
@@ -116,6 +117,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 02:04 | Claude (director) | Project fragments run against the sandbox, reads only (`docs/09`, "Project fragments"): a fragment under a label and an optional glob that found nothing planned with the note; import left the fragment's pass alone, wrote the rest and both `$include` entries back; the next plan had no changes. The seventeenth reading started at 02:03 on `1b42531`, building in `target/w-c`. | Import still downloads a file for a resource it leaves alone (an orphan in `assets/`); harmless, noted. |
 | 2026-12-03 02:02 | Claude (director) | Project fragments committed after the gate (3,512 tests), by a Claude Sonnet worker, as designed with the owner: `$include` under a label, a section or a singleton; `<name>.<kind>.yml` and `<name>.<section>.yml`; `${NAME}` and `${NAME:-default}` (an unset or empty variable is an error before any file is read); `*` and `?` within a segment; `optional` under a section, with a note in every plan; paths in a fragment from its own folder; a label in one file only; errors that name the fragment; import that writes only `rollout.yml`, with every `$include` as written. Its own decisions are Proposed rows in `docs/11`. | `optional` also covers a plain path under a section (a file only one environment has), not only a glob: the worker's choice, kept, to be told to the owner. `state` and `outputs` stop on a project that does not resolve, `state unlock --force` included. Not run live, not reviewed. |
 | 2026-12-03 01:07 | Claude (director) | Round 19 run live on the sandbox (`docs/09`, "Removals children first"): two signals, their configuration and the attribute they use removed in one apply, children first, with no warning; a signal Roblox lists with no label skipped at plan time with the bind that adopts it. `dev` holds `main`'s new pin (`dc24bb6`); the gate passed on the merge (3,399 tests). | Next is project fragments (0.2.0). Round 19 has not been read by a reviewer: read it with the fragments, before 0.2.0. |
 | 2026-12-03 01:00 | Claude (director) | Round 19 committed after the gate (3,399 tests), by a Claude Sonnet worker. Removals run after every create, update and replacement, in reverse order (children first), and the plan, `--json` and apply's report list them so. A create whose ID the project's values make (custom signals) is looked up at plan time: a skip, not a call, when another label holds the ID, when two labels make it, when Roblox lists it unmanaged (with the `state bind` that adopts it), or when the list cannot tell. A bound item of a list with a gap says it could not tell. A create's ID pieces are checked when definitions load. Pull request 6 (the pin moved to creator-docs `92a1139`) merged at 00:57 after its branch was updated and CI passed; issues 3 and 5 closed. A test of `live.yml`'s first line, broken by the director's `689eb23`, fixed by the worker. | Not run live, not read by a reviewer. A plan with an unbound custom-signal label now reads the kind's list, so a list that fails holds the create ("could not tell") where it used to be sent. |

@@ -852,6 +852,18 @@ With a binary built from `dc24bb6` (round 19, and the spec pinned to creator-doc
 
 So removals run last and children first, and a signal Roblox lists with no label is not created again, as round 19 says.
 
+### Project fragments, on 2026-12-03
+
+With a binary built from `1b42531`, against the sandbox, reads only: a throwaway project with `state: local`, so nothing was written to Roblox or to the sandbox's state. Its `rollout.yml` held the environment, `passes.rolloutTestPass: { $include: "passes/test.pass.yml" }` and `badges: { $include: { path: "badges/*/*.badge.yml", optional: true } }`; `passes/test.pass.yml` held the pass's six properties; there was no `badges/` folder.
+
+| Step | When | What was run | What it showed |
+|---|---|---|---|
+| F1 | 02:03 | `rollout plan`, before anything was bound | `note: badges/*/*.badge.yml (optional) matched no files`, and the pass, read from its fragment, planned as a create (the label was bound to nothing, and rollout does not adopt by name). Not applied. |
+| F2 | 02:04 | `rollout import` | The other resources written into `rollout.yml` (32 values) and bound in the local state, the pass bound too; `passes.rolloutTestPass comes from passes/test.pass.yml; import left it as it is`. Both `$include` entries were written back with their paths and `optional` as they were (in YAML's block form). The pass's icon was downloaded to `assets/` though the fragment does not set it, as import does for any resource it leaves alone. |
+| F3 | 02:04 | `rollout plan --detailed-exitcode` | `Plan: no changes`, exit 0, with the note. |
+
+The throwaway project, its local state and its downloads were deleted afterwards.
+
 ## Tests
 
 ### Unit tests
