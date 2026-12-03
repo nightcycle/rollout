@@ -587,6 +587,20 @@ While checking `.env`, three of its binary runs started in scratch folders insid
 
 The director checked the new `.env` reading against the sandbox at 05:02, with a binary built from `b7ef08f`: from a folder inside the repository's `target/`, with no credential in the shell, `rollout plan` found the repository's `.env` two folders up, read the key and the cookie from it, and planned the sandbox with no changes.
 
+**The twentieth reading** (received by 16:05 on 2026-12-03), of localization table entries (`5c1559f`), by a thirteenth Claude Opus agent new to the code (stopped once by a restart of the session, and resumed). It found no change to what an older kind reads, plans or sends, and, for `localizationEntries`, each reproduced but the third:
+
+| # | Finding |
+|---|---|
+| 1 | Import gives a found entry a label the project already uses (only state's labels count as taken), so the guide's stand-in `seed` can be bound to a real entry and taking it out deletes that entry; an unbound label of the project can be bound to another entry, which the next plan replaces. Custom signals share the second case. |
+| 2 | An ID bound by hand with an unescaped `/` has more pieces than the list's, so the removal built from its pieces names another entry, and is sent with nothing read first. |
+| 3 | A create sends only the parts of the identifier the project sets, while an update and a removal send all three, empty ones as `""`; no call names the entry's format. If Roblox takes a missing part and `""` apart, updates and removals miss. |
+| 4 | A replacement deletes the old entry before it reads back the new one; if Roblox matched keys more loosely than rollout, a key change would write the entry and then delete it. |
+| 5 | The guide's stand-in, left in the project, is created as an empty request, reported created, and bound to an ID no entry has. |
+| 6 | A table written in two cases is two tables to the list, and import gives each entry two labels. |
+| 7 | One table that cannot be read stops every entry of every table, with no word of why for an entry still in the project. |
+
+Its judgement: **the engine is still fit for projects that do not use `localizationEntries`**; the kind is **not yet fit for unattended use** (findings 1, 2 and 5), and **fit for a supervised live run on the sandbox**, with a throwaway table, a hand-written project and bindings rollout made, settling findings 3 and 4 there. All seven are in round 23.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.

@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 15:33
+Last updated: 2026-12-03 15:55
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The twentieth reading, of localization table entries | Claude Opus | M8 | 15:31 |
+| Round 23, the twentieth reading's findings in localization table entries: import labels, removals checked against the list, one shape for an entry, replacements that confirm first, empty creates skipped, one form for a table ID, a table that cannot be read | Claude Sonnet | M8 | 15:55 |
 
 ## Next
 
@@ -81,6 +81,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01.
 
 ## Known problems
 
+- **Do not use `localizationEntries` unattended yet** (the twentieth reading, 2026-12-03): import can bind a found entry to a label the project uses for another, and a removal built from a hand-bound ID can name another entry. Round 23 fixes them; the kind has not run live.
 - **A project split into files** is fit to run unattended, by the nineteenth reading, on the earlier conditions and two more: the job stops on a plan that has a note (the deploy example does), and import is run with CI's values of the variables and its change read.
 - **Fit for unattended use in one arrangement, by the eighth, ninth and tenth reviews: state in a data store, and one job at a time.** The CI system must run one rollout job at a time for an environment, with every writer in that one group (the deploy job, `rollout import`, the `state` commands, a person's own apply), and the machines' clocks must agree to within a minute. The tenth review (received by 22:47) found nothing that makes the engine send a write wrongly or twice on its own, and four things a person's action can turn into harm; the one to know until round 11 lands: **settle a create a run left pending (`rollout state bind` or `unbind`) before renaming or removing its label**, or the next apply can create it a second time. A killed job's lock holds the next job off for up to eleven minutes: queue jobs rather than cancel them. **Not fit for jobs that overlap**: no lease can recall a request Roblox has already been sent. **Local state** only on one machine with a state directory that persists.
 - **What the lease cannot bound.** Every write to Roblox, every renewal of the lock and every save of state to a data store carries the lease's end as its limit, on both clocks (round 9). Not bounded, and harmless by the ninth review: the first look at the lock, taking it, the state read before the first write, and the release; each is a read or a conditional write. A request already sent cannot be recalled.
@@ -117,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 15:55 | Claude (director) | The twentieth reading recorded (`docs/09`): no regression in older kinds; seven findings in localization table entries, two of them deletions nobody asked for. Round 23 started. The session restarted at about 15:36 and stopped the reading once; it was resumed. | The live run still waits for a table (Waiting on the project owner). |
 | 2026-12-03 15:33 | Claude (director) | The live run of localization entries held: making a table on the test account was refused by the session's permission check. The twentieth reading runs meanwhile. | The run needs a table ID from the owner, or the owner's word to make one. |
 | 2026-12-03 15:31 | Claude (director) | Localization table entries committed after the gate (3,730 tests; 33 kinds, 270 properties), by a Claude Sonnet worker: a kind `localizationEntries` whose entries name their table by ID, with three general format extensions (an ID made of escaped pieces with `$id.<n>`, a list made for each value the project and state name with `list.scope`, and a merged map Roblox keeps as a list with `as-list`, whose `null` takes an entry away). Four Proposed rows in `docs/11`. Nothing run live, nothing `verified`. | The twentieth reading and a live run on the sandbox started. The table for the run is made with a documented call and given to the sandbox with the cookie-only association call. |
 | 2026-12-03 13:58 | Claude (director) | **0.2.0 published** at 13:57 on the owner's "go and stop asking me"; GitHub's latest release is `v0.2.0`, and `rokit add nightcycle/rollout` in a scratch project installed it and ran it (`rollout 0.2.0`, spec `92a113929b`). Localization table entries started, the next item of `docs/14`'s order. | Do not end a report by asking the owner for a go-ahead on routine steps (merges, releases, the next item). |
