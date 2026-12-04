@@ -5,7 +5,9 @@
 # records the ID. The thumbnails the experience already has, made in Creator Hub or by hand, are
 # found by `rollout import` and adopted for a label with `rollout state bind <label> <ID> --file-is-current`:
 # nothing in Roblox's list says who made one, and Roblox re-encodes an uploaded image, so the image it
-# serves is never the project's file and no thumbnail is matched to a label by its bytes.
+# serves is never the file the project uploaded: import matches a found thumbnail to a label of the project
+# by bytes only when the label's file holds exactly what Roblox serves, which is a file an earlier import
+# downloaded (after state was lost, or in a second environment), never a file the person supplied.
 kind: homepageThumbnail
 section: homepageThumbnails
 parent: experience

@@ -3,8 +3,13 @@ use std::fmt;
 
 use serde_json::{Map, Value};
 
-/// Current state format version supported by this crate.
-pub const FORMAT: u64 = 1;
+/// Current state format version: the one this crate writes, and the newest it reads. It reads
+/// format 1 as well and writes it back as format 2 (a newer rollout migrates an older format on
+/// read). An older rollout refuses a state of a newer format, so rollout 0.3.0 refuses format 2.
+///
+/// Format 2 adds what rollout 0.3.0 would misread: a started create's `files` and `replaces`, the
+/// file identity `unread`, and records whose address holds a `~`.
+pub const FORMAT: u64 = 2;
 
 /// Non-fatal problem found while loading a [`State`].
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -202,7 +207,7 @@ impl State {
             return Err(StateError::NotAnObject);
         };
 
-        let mut format = FORMAT;
+        let format = FORMAT;
         let mut serial = 0u64;
         let mut written_by = String::new();
         let mut written_at = String::new();
@@ -221,7 +226,7 @@ impl State {
                         supported: FORMAT,
                     });
                 }
-                format = found;
+                // A state of an older format is read as it is and written as the current one.
             } else {
                 warnings.push(LoadWarning {
                     path: "format".to_owned(),
@@ -422,7 +427,8 @@ impl State {
     /// Convert this state into a JSON value with stable key ordering.
     pub fn to_value(&self) -> Value {
         let mut map = Map::new();
-        map.insert("format".to_owned(), Value::from(self.format));
+        // Always the current format, whatever format the state was read at.
+        map.insert("format".to_owned(), Value::from(FORMAT));
         map.insert("serial".to_owned(), Value::from(self.serial));
         map.insert(
             "writtenBy".to_owned(),

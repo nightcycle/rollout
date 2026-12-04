@@ -646,13 +646,10 @@ async fn import_checked<T: Transport, C: Clock>(
         // A create of this section that an earlier run started and nobody has settled, whose address
         // is bound to nothing, may have made any item here that state gives no label: while one
         // is there, import binds no new item in the section, whatever label it would get
-        // (`pendingCreates` in `docs/06`). An item named by the project (`id_is_label`) has no
-        // entry to be mistaken for, and no label to choose.
-        let unsettled = if definition.id_is_label() {
-            Vec::new()
-        } else {
-            unsettled_creates(input.state, &prefix)
-        };
+        // (`pendingCreates` in `docs/06`), and so is a started replacement, and a started create of a kind
+        // whose items have no ID made from the project ([`unsettled_creates`]). An item named by the
+        // project (`id_is_label`) has no entry to be mistaken for, and no label to choose.
+        let unsettled = unsettled_creates(definition, input.state, &prefix);
         // For a kind whose identity is a file: the labels of the project whose files a found item may hold.
         let file_labels = project_file_labels(
             definition,
@@ -1237,15 +1234,34 @@ fn project_labels_unbound(
 }
 
 /// The addresses of one section (`prefix` is `<section>.`) that have a create an earlier run started
-/// and never recorded, and that state binds to nothing: what such a create made may be any item
-/// Roblox has that state gives no label. A bound address with an entry is a replacement that was
-/// started, and what it stands for is known (the old item); see [`note_pending_creates`].
-fn unsettled_creates(state: &State, prefix: &str) -> Vec<String> {
+/// and never recorded, and whose new item import could not tell from any other item of the section.
+/// That is a create that state binds to nothing (what it made may be any item Roblox has that state
+/// gives no label), a replacement (the entry has `replaces`: the old item is known, and the new one is
+/// not), and any create of a kind whose items have no ID made from the project (no `id: label`, no ID
+/// the create makes from the project's values, see [`rollout_resources::new_item_id`]), whether or not
+/// the address is bound. Only a kind that names its items by the project (`id: label`) has none to hold.
+pub(crate) fn unsettled_creates(
+    definition: &Definition,
+    state: &State,
+    prefix: &str,
+) -> Vec<String> {
+    if definition.id_is_label() {
+        return Vec::new();
+    }
+    let ids_from_project = definition
+        .create
+        .as_ref()
+        .is_some_and(|create| !create.id_from.is_empty());
     state
         .pending
-        .keys()
-        .filter(|address| address.starts_with(prefix) && state.resource(address).is_none())
-        .cloned()
+        .iter()
+        .filter(|(address, entry)| {
+            address.starts_with(prefix)
+                && (state.resource(address).is_none()
+                    || entry.replaces.is_some()
+                    || !ids_from_project)
+        })
+        .map(|(address, _)| address.clone())
         .collect()
 }
 
@@ -1326,13 +1342,28 @@ fn note_pending_creates(state: &State, result: &mut ImportResult) {
         let same = state
             .resource(&binding.address)
             .is_some_and(|bound| bound.id == binding.id);
-        if same && state.is_pending(&binding.address) {
+        let Some(entry) = state.pending.get(&binding.address) else {
+            continue;
+        };
+        if same {
+            // What becomes of the old item when the new one is adopted: a replacement of a kind that
+            // keeps the old item until the new one is approved records it for removal, and any other
+            // create leaves it on Roblox, unmanaged.
+            let old_item = if entry.replaces.as_deref() == Some(binding.id.as_str()) {
+                format!(
+                    "{id} is then kept as a record (`{address}~old=<id>`) and removed once the new item is approved",
+                    id = binding.id,
+                    address = binding.address
+                )
+            } else {
+                format!("{id} then stays on Roblox, unmanaged", id = binding.id)
+            };
             result.warnings.push(Warning {
                 context: binding.address.clone(),
                 pointer: String::new(),
                 expected: "a create that was started to be settled".to_owned(),
                 found: format!(
-                    "import found item {id}, which {address} was already bound to, and that says nothing about the item a started replacement may have made, so the create is still pending in state and plans skip {address}. Adopt the new item with `rollout state bind {address} <id> --force` ({id} then stays on Roblox, unmanaged), clear the entry and keep the binding with `rollout state bind {address} {id}`, or forget both with `rollout state unbind {address}`",
+                    "import found item {id}, which {address} was already bound to, and that says nothing about the item a started replacement may have made, so the create is still pending in state and plans skip {address}. Adopt the new item with `rollout state bind {address} <id> --force` ({old_item}), clear the entry and keep the binding with `rollout state bind {address} {id}`, or forget both with `rollout state unbind {address}`",
                     id = binding.id,
                     address = binding.address
                 ),
@@ -1557,7 +1588,7 @@ async fn import_file<T: Transport, C: Clock>(
         .filter(|existing| recorded && *existing != path)
         .map(|existing| {
             format!(
-                "state already records the file {existing}, which the project names, for this property, so the record is left as it is (Roblox serves its own copy of the file, which may differ from it, and recording that would make the next plan upload {existing} again)"
+                "state already holds a file record for this property (the hash of the file that was uploaded or imported for it and the identity Roblox gave, not a path), and the project names {existing}, which that record may not be for, so the record is left as it is (Roblox serves its own copy of the file, which may differ from it, and recording that would make the next plan upload {existing} again)"
             )
         });
     if let Some(left) = &named_elsewhere

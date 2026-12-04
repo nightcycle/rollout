@@ -3194,25 +3194,36 @@ async fn plan_checked<T: Transport, C: Clock>(
                     )
                     .await
                     {
-                        Err(error) => Some(format!("the list could not be read ({error})")),
+                        Err(error) => {
+                            Some((format!("the list could not be read ({error})"), false))
+                        }
                         Ok(items) => match items.iter().find(|item| item.id == *entry) {
-                            None => Some(format!("the list does not show {entry}")),
+                            // Nothing the plan does brings the item back: only a person's command ends it.
+                            None => Some((format!("the list does not show {entry}"), true)),
                             Some(item) => {
                                 match crate::leftover::review_of(definition, &item.item) {
                                     crate::leftover::Review::Approved => None,
-                                    crate::leftover::Review::Pending(status) => Some(format!(
-                                        "the list shows {entry} as {status}, not approved yet"
+                                    // Review ends by itself, and a later plan sees the answer.
+                                    crate::leftover::Review::Pending(status) => Some((
+                                        format!(
+                                            "the list shows {entry} as {status}, not approved yet"
+                                        ),
+                                        false,
                                     )),
-                                    crate::leftover::Review::Refused(status) => Some(format!(
-                                        "the list shows {entry} as {status}, so Roblox refused it: change the image to make another replacement, and this item is removed once that one is approved"
+                                    // A refusal is not undone by waiting: a person changes the image.
+                                    crate::leftover::Review::Refused(status) => Some((
+                                        format!(
+                                            "the list shows {entry} as {status}, so Roblox refused it: change the image to make another replacement, and this item is removed once that one is approved"
+                                        ),
+                                        true,
                                     )),
                                 }
                             }
                         },
                     };
-                    why.map(|why| (format!(
+                    why.map(|(why, needs_a_person)| (format!(
                         "{address} records the item {old}, which is left from replacing {base}, and it is not removed yet: {why}. The next plan removes it once the list shows the item {base} is bound to approved. To keep {old} on Roblox, unmanaged, forget the record with rollout state unbind {address}; to have it removed now, forget the record and bind {old} to a label the project does not have (rollout state bind {section_key}.<a label the project does not have> {old}): the next plan removes it."
-                    ), false))
+                    ), needs_a_person))
                 } else if base_in_project && input.state.is_pending(base) {
                     Some((
                         format!(

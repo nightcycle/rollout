@@ -2764,6 +2764,44 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
     }
 
+    /// For a kind that keeps the old item of a replacement until the new one is approved
+    /// (`replace-after-listed`): record the old item, with the file records the label had for it, under
+    /// the address of a record, so that the next plan judges it and removes it once the new item is
+    /// approved, and say so in a sentence for the caller to add to its message. `None` for another kind,
+    /// for an answer that made no new item, and for an old item that another address of the section is
+    /// bound to: none of those is recorded for removal.
+    fn keep_old_after_unfinished_write(
+        &mut self,
+        definition: &Definition,
+        (rp, new_id, old_id, old_files): (
+            &ResourcePlan,
+            &str,
+            &str,
+            &BTreeMap<String, FileBinding>,
+        ),
+        work: &mut Work,
+    ) -> Option<String> {
+        let address = &rp.address;
+        if !definition
+            .create
+            .as_ref()
+            .is_some_and(|create| create.replace_after_listed)
+            || new_id == old_id
+            || self.other_binder(address, old_id).is_some()
+        {
+            return None;
+        }
+        let leftover = crate::leftover::leftover_address(self.state, address, new_id, false);
+        self.state.bind(&leftover, old_id);
+        for (property, binding) in old_files {
+            self.state.bind_file(&leftover, property, binding.clone());
+        }
+        work.unsaved = true;
+        Some(format!(
+            " The old item is recorded as {leftover}: the next plan removes it once the list shows {new_id} approved, so a later run asks again. To keep the old item instead, bind {address} back to it with rollout state bind {address} {old_id} --force (it gets the file record it had, and {new_id} is recorded for removal), or forget the record with rollout state unbind {leftover}: the item then stays on Roblox, unmanaged."
+        ))
+    }
+
     /// Replace an item: create the new one, which binds its ID in state at once, and only then
     /// remove the old one, by whatever the definition's `remove` says.
     async fn replace(
@@ -2797,9 +2835,22 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let new_id = result.id.clone().unwrap_or_default();
         if work.failed {
             let reason = result.error.take().unwrap_or_default();
-            result.error = Some(format!(
+            let mut message = format!(
                 "the new item (ID {new_id}) is recorded, but writing it failed, so the old item {old_id} was not removed: {reason}"
-            ));
+            );
+            // A kind that keeps the old item until the new one is approved records it, as the other
+            // paths that keep it do: nothing else would say that it is left.
+            if let Some(kept) = self.keep_old_after_unfinished_write(
+                definition,
+                (rp, &new_id, &old_id, &old_files),
+                work,
+            ) {
+                if !message.ends_with('.') {
+                    message.push('.');
+                }
+                message.push_str(&kept);
+            }
+            result.error = Some(message);
             return Ok(());
         }
         if work.blocked {
@@ -2809,14 +2860,21 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .iter()
                 .map(|s| format!("{} ({})", s.name, s.reason))
                 .collect();
-            fail(
-                result,
-                work,
-                format!(
-                    "the replacement is incomplete: the new item (ID {new_id}) is recorded, but not everything was written to it, so the old item {old_id} was not removed. Not written: {}",
-                    unwritten.join("; ")
-                ),
+            let mut message = format!(
+                "the replacement is incomplete: the new item (ID {new_id}) is recorded, but not everything was written to it, so the old item {old_id} was not removed. Not written: {}",
+                unwritten.join("; ")
             );
+            if let Some(kept) = self.keep_old_after_unfinished_write(
+                definition,
+                (rp, &new_id, &old_id, &old_files),
+                work,
+            ) {
+                if !message.ends_with('.') {
+                    message.push('.');
+                }
+                message.push_str(&kept);
+            }
+            fail(result, work, message);
             return Ok(());
         }
         // For an entry made of pieces, the old one is removed only once the table lists the new one and the
@@ -2841,6 +2899,18 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 result,
                 work,
             );
+            // A kind without a table that keeps the old item until the new one is approved records it
+            // too: `keep_old_entry` only says it was kept.
+            if !tabled
+                && let Some(kept) = self.keep_old_after_unfinished_write(
+                    definition,
+                    (rp, &new_id, &old_id, &old_files),
+                    work,
+                )
+                && let Some(error) = result.error.as_mut()
+            {
+                error.push_str(&kept);
+            }
             return Ok(());
         }
         let mut shown = false;

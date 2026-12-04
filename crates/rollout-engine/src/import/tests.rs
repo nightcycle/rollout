@@ -1746,10 +1746,10 @@ async fn an_entry_of_another_section_holds_nothing_here() {
 }
 
 #[tokio::test]
-async fn a_started_replacement_does_not_hold_the_section_and_a_bound_entry_is_not_named() {
-    // `passes.gold` is bound to pass 1 and has an entry: a replacement was started. Its address is
-    // bound, so what it made cannot be taken for a new item under another label by this rule (the
-    // address stands for pass 1). A new item beside it is imported as ever.
+async fn a_started_create_of_a_bound_address_holds_the_section_of_a_kind_with_no_project_made_id() {
+    // `passes.gold` is bound to pass 1 and has an entry: a create was started for a bound address (round
+    // 33: a pass has no ID the project makes, so a new item beside the old one cannot be told from what the
+    // create made). Pass 1 is read as usual; pass 2 is new, and is left out until the entry is settled.
     let (client, transport) = client();
     transport.push_json(200, pass_list(&[1, 2]));
     transport.push_json(200, a_pass(1, "Gold"));
@@ -1771,8 +1771,15 @@ async fn a_started_replacement_does_not_hold_the_section_and_a_bound_entry_is_no
         .iter()
         .map(|binding| binding.address.as_str())
         .collect();
-    assert_eq!(addresses, ["passes.gold", "passes.silver"]);
-    assert!(result.skipped.is_empty(), "{:?}", result.skipped);
+    assert_eq!(addresses, ["passes.gold"]);
+    assert_eq!(
+        result.skipped,
+        [SkippedImport {
+            address: "passes".to_owned(),
+            property: None,
+            reason: left_alone("passes.gold", "2 (\"Silver\")"),
+        }]
+    );
     // The replacement's entry is still said to be there, as before.
     assert!(
         result.warnings.iter().any(|w| w.context == "passes.gold"),
@@ -1782,10 +1789,10 @@ async fn a_started_replacement_does_not_hold_the_section_and_a_bound_entry_is_no
 }
 
 #[tokio::test]
-async fn an_entry_that_waits_is_named_and_one_that_is_bound_is_not() {
-    // Pass 1 is bound as `gold` with an entry (a replacement was started), and `passes.vipPass` has an
-    // entry and is bound to nothing: it is what holds the section. Pass 1 is read as usual, pass 2 is
-    // new and is left out.
+async fn an_entry_that_waits_is_named_with_the_one_that_is_bound() {
+    // Pass 1 is bound as `gold` with an entry (a create was started), and `passes.vipPass` has an
+    // entry and is bound to nothing: both hold the section, whatever the kind. Pass 1 is read as usual,
+    // pass 2 is new and is left out.
     let (client, transport) = client();
     transport.push_json(200, pass_list(&[1, 2]));
     transport.push_json(200, a_pass(1, "Gold"));
@@ -1811,7 +1818,7 @@ async fn an_entry_that_waits_is_named_and_one_that_is_bound_is_not() {
         [SkippedImport {
             address: "passes".to_owned(),
             property: None,
-            reason: left_alone("passes.vipPass", "2 (\"Silver\")"),
+            reason: "no new item imported while passes.gold and passes.vipPass, creates an earlier run started, are unsettled: the items they made may be among the items left out: 2 (\"Silver\"). Settle them as rollout plan says, then import again.".to_owned(),
         }]
     );
 }

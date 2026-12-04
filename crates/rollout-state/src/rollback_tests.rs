@@ -248,7 +248,7 @@ async fn rollback_preserves_unknown_fields_from_restored_revision() {
     assert_eq!(
         rolled.state.to_value(),
         json!({
-            "format": 1,
+            "format": 2,
             "serial": 3,
             "writtenBy": options.written_by,
             "writtenAt": options.written_at,
