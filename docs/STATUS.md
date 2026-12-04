@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 00:45
+Last updated: 2026-12-04 00:48
 
 ## Progress
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 00:48 | Claude (director) | Round 30 run live (`docs/09`, "… after round 30"): an upload recorded from the poll, no changes after; **an import after state was set aside did not match the thumbnail to its label, because Roblox serves a re-encoded image** (1024 by 576 palette PNG), so the next plan created it again. Told to the twenty-seventh reading. | Matching by bytes cannot work for images Roblox re-encodes: the next round needs another way for re-import and `state bind` to adopt a thumbnail without a second upload. |
 | 2026-12-04 00:45 | Claude (director) | Round 30 committed after the gate (3,927 tests): the twenty-sixth reading's recovery-path findings fixed (`docs/09`). State: a started create now keeps `files` and `replaces` (`docs/06`); a carried file record has identity `unread`. The twenty-seventh reading started. | `state bind` of a started upload is not run live. Check that 0.3.0 still reads state with the new keys before the next release. |
 | 2026-12-04 00:16 | Claude (director) | The twenty-sixth reading recorded (`docs/09`): ten findings, mostly in recovery paths (re-import, settling a started upload, a failed or orphaned old thumbnail); finding 2 settled by the live run. Fit for a supervised run, not unattended. Round 30 started. | |
 | 2026-12-04 00:03 | Claude (director) | Round 29 run live (`docs/09`, "Homepage-thumbnail uploads after round 29"): the image recorded from the poll; two replacements whose new thumbnail was `Reviewing` kept the old one, a plan held it, and once approved it was removed; the label removed. | A plan's `-` for a `~old` record is right only if the label's thumbnail is approved at that moment: match the list against state (by ID) before reading a live plan, as moderation changes in seconds. |

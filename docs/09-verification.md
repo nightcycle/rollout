@@ -1092,6 +1092,18 @@ With a binary built from `959091f`, against the sandbox, state local in a throwa
 
 Moderation of these plain images took seconds. Not tried: an image moderation rejects, a removal Roblox answers `false` or without a flag, a thumbnail the active configuration shows, and an upload whose poll does not finish.
 
+### Homepage-thumbnail uploads after round 30, on 2026-12-04
+
+With a binary built from `212fa23`, against the sandbox, state local in a throwaway project; one plain 1920 by 1080 RGB PNG (7,765 bytes) made for the run.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| W1 | 00:46 | `homepageThumbnails.hero` created | Made, recorded from the poll; no changes after; `Approved` at once. |
+| W2 | 00:47 | Local state set aside; `rollout import` | **Roblox serves a re-encoded image**: asset delivery gave a 1024 by 576 palette PNG (bit depth 1, 166 bytes), so its bytes are not the uploaded file's. Import named the thumbnail `homepageThumbnail`, wrote the download to `assets/`, and the next plan was `+ homepageThumbnails.hero (create)`: a second upload. |
+| W3 | 00:47 | State put back; the label taken out | Removed; the list empty after. |
+
+So matching a found thumbnail to a project label by the bytes of its file (round 30) and recording a file already at the import's path whose bytes match (round 29) never succeed for a homepage thumbnail: an import after state is lost binds by place, and a label whose file was uploaded is planned as a create. The plan shows it before anything is sent.
+
 ## Tests
 
 ### Unit tests
