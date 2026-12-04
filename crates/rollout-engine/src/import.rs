@@ -91,9 +91,12 @@ pub struct ImportResult {
     /// What import did that is worth saying and is not a skip: the value it wrote is not the one
     /// Roblox reports now. See [`ImportNote`].
     pub notes: Vec<ImportNote>,
-    /// What was found of each kind that is only observed: every item of it is bound (in `bindings`) and none
+    /// What was found of each kind that is only observed: the items shown are bound (in `bindings`) and none
     /// is in `sections`. See [`crate::observed`].
     pub observed: Vec<crate::observed::Observation>,
+    /// The addresses of a kind that is only observed that state binds and import found no longer shown, or no longer
+    /// listed: [`apply_to_state`] unbinds each, so that state holds what the plan shows and no more.
+    pub unbound: Vec<String>,
     pub warnings: Warnings,
 }
 
@@ -395,6 +398,7 @@ async fn import_checked<T: Transport, C: Clock>(
         skipped: Vec::new(),
         notes: Vec::new(),
         observed: Vec::new(),
+        unbound: Vec::new(),
         warnings: Warnings::new(),
     };
     for definition in input.definitions {
@@ -1338,9 +1342,11 @@ pub fn no_parent_bound_reason(section: &str, parent: &str) -> String {
     )
 }
 
-/// Import of a kind that is only observed ("A kind that is only observed" in `docs/13`): every item found is
-/// bound under its label, so that `rollout outputs` lists it, and none is written to the project. The
-/// report keeps the newest ones for the person to see.
+/// Import of a kind that is only observed ("A kind that is only observed" in `docs/13`): the items the plan would
+/// show are bound under their labels, so that `rollout outputs` lists them, and none is written to the project.
+/// State keeps only what is shown: whenever the read of a place (an asset's history) was complete, the items
+/// of the kind bound for that place and no longer shown are unbound. A read that was not complete (a place that
+/// could not be listed, a row with no ID, the pages the kind may read used up) changes nothing for its place.
 async fn import_observed<T: Transport, C: Clock>(
     client: &Client<T, C>,
     input: &ImportInput<'_>,
@@ -1349,12 +1355,25 @@ async fn import_observed<T: Transport, C: Clock>(
     result: &mut ImportResult,
 ) {
     let parent = definition.parent.as_deref().unwrap_or("item");
+    let prefix = format!("{section}.");
+    // What state binds of the kind now, a record of a half-done replacement apart (a kind of this sort has none).
+    let bound: Vec<(&String, &str)> = input
+        .state
+        .resources
+        .iter()
+        .filter(|(address, _)| address.starts_with(&prefix) && !crate::leftover::is_record(address))
+        .map(|(address, resource)| (address, resource.id.as_str()))
+        .collect();
     if observed_values(input.definitions, definition, input.state).is_some_and(|v| v.is_empty()) {
         result.skipped.push(SkippedImport {
             address: section.to_owned(),
             property: None,
             reason: no_parent_bound_reason(section, parent),
         });
+        // Nothing is bound for it any more, so nothing of the kind is kept.
+        result
+            .unbound
+            .extend(bound.iter().map(|(address, _)| (*address).clone()));
         return;
     }
     let observations = observe_kind(
@@ -1366,29 +1385,56 @@ async fn import_observed<T: Transport, C: Clock>(
         &mut result.warnings,
     )
     .await;
-    for observation in observations {
+    let mut kept: BTreeSet<String> = BTreeSet::new();
+    // The IDs the complete reads listed, shown or not: the items bound for a place that is known to be this one's.
+    let mut listed: BTreeSet<&str> = BTreeSet::new();
+    let mut every_place_complete = true;
+    for observation in &observations {
+        let place = observation
+            .place
+            .as_ref()
+            .map_or_else(String::new, |(property, value)| {
+                format!(" for {property} {value}")
+            });
         if let Some(why) = &observation.failed {
-            let place = observation
-                .place
-                .as_ref()
-                .map_or_else(String::new, |(property, value)| {
-                    format!(" for {property} {value}")
-                });
+            every_place_complete = false;
             result.skipped.push(SkippedImport {
                 address: section.to_owned(),
                 property: None,
                 reason: format!("could not be listed{place}: {why}"),
             });
+        } else if let Some(why) = &observation.incomplete {
+            every_place_complete = false;
+            result.skipped.push(SkippedImport {
+                address: section.to_owned(),
+                property: None,
+                reason: format!(
+                    "the list{place} was not read in full ({why}), so what state binds for it is left as it is"
+                ),
+            });
         } else {
-            result
-                .bindings
-                .extend(observation.items.iter().map(|(label, id)| Binding {
-                    address: format!("{section}.{label}"),
-                    id: id.clone(),
-                }));
+            for item in &observation.shown {
+                kept.insert(format!("{prefix}{}", item.label));
+                result.bindings.push(Binding {
+                    address: format!("{prefix}{}", item.label),
+                    id: item.id.clone(),
+                });
+            }
+            listed.extend(observation.items.iter().map(|(_, id)| id.as_str()));
         }
-        result.observed.push(observation);
     }
+    // What is bound and no longer shown goes: everything of it when every place was read in full (an asset the
+    // project dropped and a version Roblox stopped listing included), else only the items a complete read listed,
+    // the only ones known to belong to a place that was read in full.
+    result.unbound.extend(
+        bound
+            .iter()
+            .filter(|(address, id)| {
+                !kept.contains(address.as_str()) && (every_place_complete || listed.contains(id))
+            })
+            .map(|(address, _)| (*address).clone()),
+    );
+    result.observed.extend(observations);
 }
 
 fn item_name(definition: &Definition, sources: &Sources) -> Option<String> {
@@ -1891,6 +1937,9 @@ async fn fetch_source<T: Transport, C: Clock>(
 
 /// Record an import in state: bind every address to its ID and every imported file to its hash and identity.
 pub fn apply_to_state(state: &mut State, result: &ImportResult) {
+    for address in &result.unbound {
+        state.unbind(address);
+    }
     for binding in &result.bindings {
         state.bind(&binding.address, &binding.id);
     }

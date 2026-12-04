@@ -5,7 +5,7 @@
 # version is made by uploading to the asset (`asset.file`), and rolling back is a call of its own
 # that this kind does not make. So nothing here is written, and a project does not name a version:
 # `rollout plan` reports the newest versions of each asset state binds, and `rollout import` binds
-# every version it finds (so `rollout outputs` lists them) without writing them to rollout.yml.
+# the ones the plan shows (so `rollout outputs` lists them) without writing them to rollout.yml.
 kind: assetVersion
 section: assetVersions
 parent: asset
@@ -28,8 +28,10 @@ list:
   page: { param: pageToken, next: /nextPageToken }
 
 # What a person is shown: the newest five versions of each asset, ordered by the time each was made
-# (the document says nothing of the order the list comes in), and how many there are in all.
-observed: { sort: /createTime, show: 5 }
+# (the document says nothing of the order the list comes in), and how many there are in all. At most
+# three pages (150 versions) are read for each asset: when more remain the count is "at least" what was
+# read, and the newest shown are the newest of those.
+observed: { sort: /createTime, show: 5, pages: 3 }
 
 properties:
   # The asset the version belongs to, kept from the call that listed it.

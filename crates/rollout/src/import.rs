@@ -992,16 +992,27 @@ fn print_report_for(
         // A kind that is only observed: every item is bound and none is written, and a list of them all
         // would run to hundreds of labels. The newest are under "Observed" below.
         if definition.observed.is_some() {
+            // What state held of the kind and no longer shows is let go (what state keeps is what the plan shows).
+            let dropped = result
+                .unbound
+                .iter()
+                .filter(|address| address.starts_with(&prefix))
+                .count();
+            let dropped = if dropped == 0 {
+                String::new()
+            } else {
+                format!(", {dropped} no longer shown, unbound")
+            };
             if !labels.is_empty() {
                 let _ = writeln!(
                     out,
-                    "{section}: {} bound, none written to rollout.yml",
+                    "{section}: {} bound, none written to rollout.yml{dropped}",
                     labels.len()
                 );
             } else if no_parent_bound(result, definition, section) {
                 let _ = writeln!(
                     out,
-                    "{section}: none (no {parent} is bound in state to list them for; adopt one with rollout state bind)",
+                    "{section}: none (no {parent} is bound in state to list them for; adopt one with rollout state bind){dropped}",
                     parent = definition.parent.as_deref().unwrap_or("item")
                 );
             } else if not_listed {

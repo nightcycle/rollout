@@ -2110,3 +2110,38 @@ fn a_history_with_no_asset_bound_in_state_is_none_bound_and_asks_nothing() {
     assert!(result.out.contains("none bound in state"), "{}", result.out);
     assert!(result.requests.is_empty());
 }
+
+#[test]
+fn a_history_is_read_for_the_assets_the_plan_and_import_read_it_for() {
+    // `check` takes the assets from the one function the plan and import use: a record of a half-done replacement
+    // under the section is not an asset, and a similarly prefixed section is not the section.
+    let project = Project::with_project();
+    local_state(
+        &project,
+        "production",
+        &[
+            ("assets.logo", "123"),
+            ("assets.logo~old=999", "999"),
+            ("assetsOther.logo", "900002"),
+        ],
+    );
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "/assets/v1/assets/123/versions",
+        200,
+        json!({"assetVersions": [{
+            "path": "assets/123/versions/1", "createTime": "2026-12-01T10:01:00Z",
+            "published": true, "moderationResult": {"moderationState": "Approved"},
+            "creationContext": {"creator": {"userId": "42"}}
+        }]}),
+    );
+    let result = project.run(
+        &["--env", "production", "--kind", "assetVersion"],
+        transport.clone(),
+    );
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    let urls: Vec<String> = result.requests.iter().map(|r| r.url.clone()).collect();
+    assert_eq!(urls.len(), 1, "{urls:?}");
+    assert!(urls[0].contains("/assets/123/versions"), "{urls:?}");
+}

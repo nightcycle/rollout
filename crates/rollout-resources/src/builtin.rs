@@ -270,7 +270,7 @@ pub fn builtin_with_patches(
             });
         }
     }
-    FILES
+    let definitions = FILES
         .iter()
         .map(|(kind, text)| {
             let mut value: serde_json::Value = serde_yaml_ng::from_str(text)
@@ -282,7 +282,18 @@ pub fn builtin_with_patches(
                 .map_err(|error| DefinitionError::Yaml(error.to_string()))?;
             Definition::from_yaml_str(&patched)
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    // Rules that need the whole set: a kind listed for each item of its parent has a parent that has items.
+    if let Some(problem) = crate::definition::parent_problems(&definitions)
+        .into_iter()
+        .next()
+    {
+        return Err(DefinitionError::Invalid {
+            location: problem.location,
+            message: problem.message,
+        });
+    }
+    Ok(definitions)
 }
 
 /// The built-in definition of one kind, or `None` when there is no such kind.

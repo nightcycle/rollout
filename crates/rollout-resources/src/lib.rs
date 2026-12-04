@@ -21,10 +21,10 @@ mod writes;
 pub use builtin::{builtin, builtin_definition, builtin_with_patches};
 pub use contract::{ContractProblem, validate};
 pub use definition::{
-    AsList, Definition, DefinitionError, EnumValue, FixedLabel, Grade, IdPart, ImportSource,
-    LabelRule, ListDef, ListId, Money, ObservedDef, PageDef, ParamValue, PropertyDef, PropertyKind,
-    ReadRef, ScopeDef, SourceDef, Unlisted, Verified, filtered_by_list, filters_the_project_sets,
-    list_filters_resolve, list_item_matches, unlisted_values,
+    AsList, DEFAULT_OBSERVED_PAGES, Definition, DefinitionError, EnumValue, FixedLabel, Grade,
+    IdPart, ImportSource, LabelRule, ListDef, ListId, Money, ObservedDef, PageDef, ParamValue,
+    PropertyDef, PropertyKind, ReadRef, ScopeDef, SourceDef, Unlisted, Verified, filtered_by_list,
+    filters_the_project_sets, list_filters_resolve, list_item_matches, unlisted_values,
 };
 pub use desired::{
     Difference, add_only_extra, canonical_uuid, compare, is_variable_name, merge_extra,

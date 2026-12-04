@@ -898,6 +898,7 @@ fn an_empty_result() -> rollout_engine::ImportResult {
         skipped: Vec::new(),
         notes: Vec::new(),
         observed: Vec::new(),
+        unbound: Vec::new(),
         warnings: Default::default(),
     }
 }
@@ -2795,6 +2796,7 @@ properties: {}
             skipped: vec![skip.clone()],
             notes: Vec::new(),
             observed: Vec::new(),
+            unbound: Vec::new(),
             warnings: Default::default(),
         };
         let mut out = Vec::new();
@@ -2886,6 +2888,7 @@ fn the_report_lists_what_import_left_out_and_the_queued_values_it_wrote() {
             text: "Roblox has \"5000000\" now and \"3000000\" queued (from 2026-12-03T05:00:00Z); rollout.yml gets the queued value".to_owned(),
         }],
         observed: Vec::new(),
+        unbound: Vec::new(),
         warnings: Default::default(),
     };
     let mut out = Vec::new();
@@ -5139,4 +5142,45 @@ fn import_with_no_asset_bound_says_what_to_do_for_versions() {
         result.out
     );
     assert!(!router.urls().iter().any(|u| u.contains("/versions")));
+}
+
+#[test]
+fn import_lets_go_of_a_version_state_holds_and_roblox_no_longer_lists_and_says_so() {
+    let dir = Dir::local();
+    let mut seeded = State::new();
+    seeded.bind("assets.logo", "123");
+    seeded.bind("assetVersions.assets123Versions9", "assets/123/versions/9");
+    seeded.bind("assetVersions.assets777Versions1", "assets/777/versions/1");
+    runtime()
+        .block_on(FileStore::new(dir.state_dir("production")).write(&seeded, None))
+        .unwrap();
+    let router = scenario("100", "VIP");
+    router
+        .json_first(
+            "assets/v1/assets/123/versions",
+            json!({"assetVersions": [
+                {"path": "assets/123/versions/1", "createTime": "2026-12-01T10:01:00Z", "published": true}
+            ]}),
+        )
+        .json_first(
+            "assets/v1/assets/123?",
+            json!({"assetType": "Image", "displayName": "Logo", "description": "", "state": "Active"}),
+        );
+    let result = dir.import(
+        &["--env", "production", "--universe", "100", "--no-files"],
+        &router,
+    );
+    ok(&result);
+    let state = dir.state("production").unwrap();
+    assert!(state.resource("assetVersions.assets123Versions1").is_some());
+    // Version 9 is not listed any more, and asset 777 is not bound: what state held of them is let go.
+    assert!(state.resource("assetVersions.assets123Versions9").is_none());
+    assert!(state.resource("assetVersions.assets777Versions1").is_none());
+    assert!(
+        result.out.contains(
+            "assetVersions: 1 bound, none written to rollout.yml, 2 no longer shown, unbound"
+        ),
+        "{}",
+        result.out
+    );
 }

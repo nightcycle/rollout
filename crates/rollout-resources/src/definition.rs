@@ -58,7 +58,16 @@ pub struct ObservedDef {
     /// How many items the plan and import show for each value of the list's scope (or for the whole list,
     /// when it has none), the first ones after sorting. The rest are counted.
     pub show: usize,
+    /// The most pages of the list one value of its scope (or the whole list, with none) reads: a report is
+    /// bounded, and when more remain the count is "at least" what was read ([`DEFAULT_OBSERVED_PAGES`] when
+    /// the definition does not say).
+    pub pages: usize,
 }
+
+/// How many pages of its list an observed kind reads for each value of its scope when its definition does not
+/// say (`observed.pages`). Five pages bound a report at five calls for each item of the parent, whatever the
+/// size of a page; a kind whose pages are large, or whose items are many, says its own.
+pub const DEFAULT_OBSERVED_PAGES: usize = 5;
 
 impl Definition {
     /// Parse a definition strictly. Unknown keys and wrong types are errors.
@@ -70,15 +79,16 @@ impl Definition {
 
     /// For a list made once for each item of the kind's `parent` that state binds (`list.scope.of-parent`): the
     /// key of the section the parent's items are in, which state's addresses begin with. `None` for any other
-    /// kind, and when `definitions` has no kind of the parent's name.
+    /// kind, when `definitions` has no kind of the parent's name, and when that kind is a singleton.
     pub fn parent_section<'a>(&self, definitions: &'a [Definition]) -> Option<&'a str> {
         if !self.list.as_ref()?.scope.as_ref()?.of_parent {
             return None;
         }
         let parent = self.parent.as_deref()?;
         let found = definitions.iter().find(|d| d.kind == parent)?;
+        // A singleton has no items under its address ([`parent_problems`] refuses such a parent).
         if found.singleton {
-            return Some(found.kind.as_str());
+            return None;
         }
         Some(found.section.as_deref().unwrap_or(found.kind.as_str()))
     }
@@ -927,6 +937,12 @@ pub(crate) fn pieces_problems(definition: &Definition) -> Vec<CreateIdProblem> {
                 say(
                     "list.scope.of-parent",
                     "a list made for each item of the parent needs a `parent`".to_owned(),
+                );
+            }
+            if definition.observed.is_none() {
+                say(
+                    "list.scope.of-parent",
+                    "a list made for each item of the parent is for a kind that is only observed: its values are the parent's IDs, and a kind that is written is listed for its own, so the kind needs `observed`".to_owned(),
                 );
             }
         } else if !pieces {
@@ -1898,8 +1914,24 @@ fn parse_observed(value: &Value) -> Parsed<ObservedDef> {
         }
         None => return invalid(show_loc, "required key is missing"),
     };
+    let pages_loc = o.at("pages");
+    let pages = match o.raw("pages") {
+        Some(Value::Number(number)) => match number.as_u64() {
+            Some(n) if n >= 1 => n as usize,
+            _ => {
+                return invalid(pages_loc, "expected a whole number of one or more");
+            }
+        },
+        Some(other) => {
+            return invalid(
+                pages_loc,
+                format!("expected a whole number, found {}", describe(other)),
+            );
+        }
+        None => DEFAULT_OBSERVED_PAGES,
+    };
     o.finish()?;
-    Ok(ObservedDef { sort, show })
+    Ok(ObservedDef { sort, show, pages })
 }
 
 /// What is wrong with a kind that says `observed` ("A kind that is only observed" in `docs/13`): it is a report
@@ -1923,6 +1955,15 @@ pub(crate) fn observed_problems(definition: &Definition) -> Vec<CreateIdProblem>
         say(
             "observed",
             "a report is made of what the `list` returns, so the kind needs a `list`".to_owned(),
+        );
+    }
+    if let Some(list) = &definition.list
+        && let Some(scope) = &list.scope
+        && !scope.of_parent
+    {
+        say(
+            "list.scope",
+            "an observed kind is listed for each item of its parent, so a scope it has says `of-parent: true`: a value the project names would be a way to ask for a write".to_owned(),
         );
     }
     if definition.create.is_some() {
@@ -3355,4 +3396,35 @@ fn parse_imports(value: &Value, loc: &str, singleton: bool) -> Parsed<Vec<Import
         });
     }
     Ok(out)
+}
+
+/// What is wrong with a set of definitions taken together: a list made for each item of the parent
+/// (`list.scope.of-parent`) takes the parent's IDs from the addresses state holds under the parent's section,
+/// and state binds a singleton at its bare key (`experience`), with nothing under it to find. Loading the
+/// built-in set says the first of these ([`crate::builtin_with_patches`]).
+pub(crate) fn parent_problems(definitions: &[Definition]) -> Vec<CreateIdProblem> {
+    let mut out = Vec::new();
+    for definition in definitions {
+        let of_parent = definition
+            .list
+            .as_ref()
+            .and_then(|list| list.scope.as_ref())
+            .is_some_and(|scope| scope.of_parent);
+        let Some(parent) = definition.parent.as_deref().filter(|_| of_parent) else {
+            continue;
+        };
+        if definitions
+            .iter()
+            .any(|other| other.kind == parent && other.singleton)
+        {
+            out.push(CreateIdProblem {
+                location: "list.scope.of-parent".to_owned(),
+                message: format!(
+                    "`{}`: the parent `{parent}` is a singleton, and state binds it at one address with no items under it, so the list would never be made for anything",
+                    definition.kind
+                ),
+            });
+        }
+    }
+    out
 }

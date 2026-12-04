@@ -9,8 +9,8 @@ use rollout_client::{Client, CookiePolicy, Credentials};
 use rollout_engine::project::StateBackend;
 use rollout_engine::{
     AuthMode, ContextRead, EngineError, Environment, Head, Project, ReadContext, git_head,
-    list_items, read_context_full, read_sources, read_sources_status, select_environment,
-    select_environment_for_head,
+    list_items, observed_values, read_context_full, read_sources, read_sources_status,
+    select_environment, select_environment_for_head,
 };
 use rollout_http::{
     Clock, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
@@ -794,7 +794,7 @@ async fn check_kind<T: Transport, C: Clock>(
     // carry, which check knows only with a project ("A list made for each value" in `docs/13`).
     if let Some(list) = &definition.list
         && let Some(scope) = &list.scope
-        && let Some(section) = definition.parent_section(all)
+        && definition.parent_section(all).is_some()
     {
         // A list made for each item of the parent: the values are the IDs state binds under the parent's
         // section, which check knows only with a project.
@@ -807,21 +807,15 @@ async fn check_kind<T: Transport, C: Clock>(
             ));
             return report;
         };
-        let prefix = format!("{section}.");
-        let ids: Vec<&str> = match &project.state {
-            Ok(state) => state
-                .resources
-                .iter()
-                .filter(|(address, _)| address.starts_with(&prefix))
-                .map(|(_, resource)| resource.id.as_str())
-                .collect(),
+        // The values the plan and import list for, from the one function that makes them.
+        let values = match &project.state {
+            Ok(state) => observed_values(all, definition, state).unwrap_or_default(),
             Err(reason) => {
                 report.status = "unavailable";
                 report.reason = Some(reason.clone());
                 return report;
             }
         };
-        let values = scope_values(list, Vec::<&Value>::new(), ids);
         if values.is_empty() {
             report.status = "none bound in state";
             return report;

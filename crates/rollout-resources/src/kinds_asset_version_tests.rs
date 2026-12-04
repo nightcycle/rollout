@@ -107,7 +107,8 @@ fn the_shape_is_a_report_on_the_versions_of_each_asset() {
         definition.observed,
         Some(ObservedDef {
             sort: Some("/createTime".to_owned()),
-            show: 5
+            show: 5,
+            pages: 3
         })
     );
 }
@@ -334,13 +335,23 @@ fn a_list_for_the_parents_items_needs_no_id_of_pieces_and_a_parent() {
 
 #[test]
 fn the_property_the_list_keeps_must_read_the_kept_member() {
-    let text = inline("", "").replace("read: item:/asset", "read: item:/path");
+    let text = inline(
+        "observed: { show: 3 }
+",
+        "",
+    )
+    .replace("read: item:/asset", "read: item:/path");
     assert!(
         refused(&text).contains("list.scope.property"),
         "{}",
         refused(&text)
     );
-    let text = inline("", "").replace("property: asset", "property: elsewhere");
+    let text = inline(
+        "observed: { show: 3 }
+",
+        "",
+    )
+    .replace("property: asset", "property: elsewhere");
     assert!(
         refused(&text).contains("there is no property `elsewhere`"),
         "{}",
@@ -375,7 +386,8 @@ fn observed_says_how_many_to_show_and_what_orders_them() {
         definition.observed,
         Some(ObservedDef {
             sort: None,
-            show: 3
+            show: 3,
+            pages: DEFAULT_OBSERVED_PAGES
         })
     );
     let definition = load(&inline("observed: { sort: /createTime, show: 1 }\n", "")).unwrap();
@@ -480,6 +492,7 @@ fn the_contract_finds_a_sort_pointer_the_response_does_not_have() {
     definition.observed = Some(ObservedDef {
         sort: Some("/madeAt".to_owned()),
         show: 5,
+        pages: 3,
     });
     let problems = validate(&definition, &Spec::embedded().unwrap());
     assert_eq!(problems.len(), 1, "{problems:?}");
@@ -511,4 +524,81 @@ fn the_contract_finds_a_scope_parameter_the_operation_does_not_have() {
             .any(|p| p.kind == "unknown-parameter" && p.location == "list.scope.param"),
         "{problems:?}"
     );
+}
+
+// ------------------------------------------------- round 34: the two extensions only work together
+
+const NOTE_PROPERTY: &str =
+    "  published:\n    type: boolean\n    read: item:/published\n    write: create:/published\n";
+const NOTE_CREATE: &str = "create:\n  op: POST apis/assets/v1/assets/{assetId}/versions:rollback\n  params: { assetId: $property.asset }\n  body: json\n  id: /path\n";
+
+#[test]
+fn of_parent_without_observed_is_refused_at_loading() {
+    // A writable kind with `of-parent` listed for its own IDs and not the parent's.
+    let text = inline(&format!("{NOTE_CREATE}remove: none\n"), NOTE_PROPERTY)
+        .replace("    read-only: true\n", "    write: create:/assetVersion\n");
+    let message = refused(&text);
+    assert!(
+        message.contains("list.scope.of-parent") && message.contains("observed"),
+        "{message}"
+    );
+    // Without anything else wrong, `of-parent` alone is refused.
+    let message = refused(&inline("", ""));
+    assert!(message.contains("list.scope.of-parent"), "{message}");
+}
+
+#[test]
+fn observed_with_a_scope_that_is_not_of_parent_is_refused_at_loading() {
+    let text = "kind: entryReport\nsection: entryReports\nparent: experience\nid: pieces\nlabel: { from: item:/identifier/key }\nlist:\n  op: GET localizationtables/v1/localization-table/tables/{tableId}/entries\n  params: { gameId: $experience.id, entryFormat: Legacy }\n  scope: { param: tableId, property: table }\n  items: /data\n  id: [/table, /identifier/key]\nobserved: { show: 5 }\nproperties:\n  table: { type: uuid, read: item:/table, read-only: true }\n";
+    let message = refused(text);
+    assert!(
+        message.contains("list.scope") && message.contains("of-parent"),
+        "{message}"
+    );
+}
+
+#[test]
+fn an_observed_kind_with_the_scope_of_its_parent_loads() {
+    assert!(load(&inline("observed: { show: 2 }\n", "")).is_ok());
+    assert!(versions().observed.is_some());
+}
+
+#[test]
+fn a_set_of_definitions_refuses_of_parent_with_a_singleton_parent() {
+    let singleton = Definition::from_yaml_str(
+        "kind: universeThing\nsingleton: true\nread:\n  main:\n    op: GET apis/cloud/v2/universes/{universeId}\n    params: { universeId: $experience.id }\nproperties:\n  displayName:\n    type: string\n    read: main:/displayName\n",
+    )
+    .unwrap();
+    let child = load(
+        &inline("observed: { show: 2 }\n", "").replace("parent: asset", "parent: universeThing"),
+    )
+    .unwrap();
+    let problems = crate::definition::parent_problems(&[singleton, child]);
+    assert_eq!(problems.len(), 1, "{problems:?}");
+    assert_eq!(problems[0].location, "list.scope.of-parent");
+    assert!(
+        problems[0].message.contains("singleton"),
+        "{}",
+        problems[0].message
+    );
+    // The built-in set is whole.
+    assert!(crate::definition::parent_problems(&builtin().unwrap()).is_empty());
+}
+
+#[test]
+fn observed_pages_bounds_the_pages_read_and_has_a_default() {
+    // The default is the one the constant says; the asset version sets its own, three.
+    let definition = load(&inline("observed: { show: 3 }\n", "")).unwrap();
+    assert_eq!(definition.observed.unwrap().pages, DEFAULT_OBSERVED_PAGES);
+    let definition = load(&inline("observed: { show: 3, pages: 2 }\n", "")).unwrap();
+    assert_eq!(definition.observed.unwrap().pages, 2);
+    assert_eq!(versions().observed.unwrap().pages, 3);
+    for bad in [
+        "observed: { show: 3, pages: 0 }\n",
+        "observed: { show: 3, pages: -1 }\n",
+        "observed: { show: 3, pages: many }\n",
+    ] {
+        let message = refused(&inline(bad, ""));
+        assert!(message.starts_with("observed.pages"), "{bad}: {message}");
+    }
 }

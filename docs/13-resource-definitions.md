@@ -75,7 +75,7 @@ properties:
 | `create`, `update`, `remove` | no | How the resource is written. See "Writes". |
 | `order` | no | How the order of the kind's items is written. See "Order". |
 | `id` | no | `label` when an item's Roblox ID is the name it has in the project. See "Items named by the project". `pieces` when the ID is made of several texts, each of which may hold a `/` or be empty, and is taken apart again by the calls on the item. See "An ID made of pieces". |
-| `observed` | no | `{ sort, show }`: the kind is reported and never written. See "A kind that is only observed". |
+| `observed` | no | `{ sort, show, pages }`: the kind is reported and never written. See "A kind that is only observed". |
 | `example-label` | no | For a kind named by the project: a label that is valid for it, such as `es` for a language or `156` for a translator. The generated reference uses it in the kind's example. It changes nothing rollout does. |
 
 Unknown keys anywhere in a definition are an error, so a typo is caught. So are a `default` that does not fit its property's type, a `default` on a `file` property, and an empty list where one or more entries are needed.
@@ -368,19 +368,21 @@ Status: **Proposed**, written 2026-12-04 (see [11-decisions.md](11-decisions.md)
 
 Some lists are of one item's children (an asset's versions) and need the parent's ID, which nothing lists. `scope` may say `of-parent: true`: `{ param: assetId, property: asset, of-parent: true }`. The list is then made once for each ID state binds under the section of the kind's `parent` (records skipped), with the ID in `param`, and each item keeps it as the member `property`. The values are the parent's IDs as they are, not taken apart.
 
-- **Loading refuses.** `of-parent` without `parent` (`list.scope`). It drops the need for `id: pieces`, and the property rules of "A list made for each value" still apply to `property`.
-- **`check` and `import`** use the same values: with no project, or no parent bound, `check` says so and asks nothing.
+- **Only with `observed`.** The values are the parent's IDs, and a kind that is written is listed for its own: `of-parent` is for a kind that is only observed, and the two work only together.
+- **Loading refuses.** `of-parent` without `parent` (`list.scope`); `of-parent` without `observed` (`list.scope.of-parent`); `of-parent` with a parent that is a singleton, which state binds at one address with nothing under it (`list.scope.of-parent`, said when the set of built-in definitions is loaded, since only the set knows the parent). It drops the need for `id: pieces`, and the property rules of "A list made for each value" still apply to `property`.
+- **One function makes the values.** `plan`, `import` and `rollout check` take them from `observed_values`, which skips a record of a half-done replacement and any section that only starts like the parent's. With no project, or no parent bound, `check` says so and asks nothing.
 
 ### A kind that is only observed
 
 Status: **Proposed**, written 2026-12-04 (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
 
-`observed: { sort: /createTime, show: 5 }` makes a kind a report of what Roblox lists. `sort` is a pointer into an item to a time (newest first; an item whose time cannot be read comes last), `show` how many items the plan and import show (the rest are counted).
+`observed: { sort: /createTime, show: 5, pages: 3 }` makes a kind a report of what Roblox lists. `sort` is a pointer into an item to a time (newest first; an item whose time cannot be read comes last), `show` how many items the plan and import show (the rest are counted), and `pages` the most pages of the list read for each value of its scope (default 5, `DEFAULT_OBSERVED_PAGES`: at most five calls for each item of the parent, whatever the size of a page).
 
-- **Loading refuses.** A kind with `observed` and no `list`; with `create`, `update`, `remove`, `order`, `context`, `id: label` or `singleton`; with a property that is not `read-only: true` or has a `write`; a `sort` that does not start with `/` (`observed`).
+- **Loading refuses.** A kind with `observed` and no `list`; with `create`, `update`, `remove`, `order`, `context`, `id: label` or `singleton`; with a property that is not `read-only: true` or has a `write`; a `sort` that does not start with `/` (`observed`); a scope that is not `of-parent: true` (`list.scope`: a value the project names would be a way to ask for a write); a `pages` that is not a whole number of one or more (`observed.pages`).
 - **The contract** checks `observed.sort` against the response (`unknown-pointer` at `observed.sort`) and reports the rest as `bad-observed`.
 - **The plan** reads the list (one for each value of the scope), shows the newest `show` items of each place and their count, makes no resource and no removal for the kind, and refuses a `rollout.yml` section for it that is not empty. `apply` does not read it. A place whose list fails is reported with its reason and the others are read.
-- **Import** binds every item as `<section>.<label>` (the label state already has for the ID, else the label rule, numbered when taken) and writes no section. The README and reference say the kind is reported and never written, and its example is a comment.
+- **A read is bounded and says when it is not whole.** The list is read for at most `pages` pages for each value (one asset), the same bound for the plan and import. When more remain, or a row has no usable ID (`list.id` cannot be read), the count is "at least" what was read (`asset 123: at least 150 in all (only the first 3 pages were read, and the order Roblox lists them in is not documented, so these may not be the newest there are), the newest 5 of those read shown`) and the items shown are the newest of those read, since the document does not say in which order Roblox lists them. `Observation.incomplete` holds the reason (`"incomplete"` in the JSON form). A page that fails fails that value's list (`could not be listed`), and is never a count. A count is whole only when every page was read to its end and every row counted.
+- **Import** binds the items shown, as `<section>.<label>` (the label state already has for the ID, else the label rule, numbered when taken), and writes no section. **State keeps only what is shown**: whenever the read of a value was whole, every other binding of the kind for it is unbound (`ImportResult.unbound`, applied by `apply_to_state`), and when every value was whole, so is every binding of the kind that no listed value claims (an asset the project dropped, a version Roblox stopped listing). A read that was not whole changes nothing for its value: nothing is bound or unbound, and import says so among its skips. While some value was not read in full, a binding is unbound only if a whole read listed it, since an ID does not say which value it belongs to; the rest go at the next import that reads every value in full. With no parent bound, nothing of the kind is kept. The README and reference say the kind is reported and never written, and its example is a comment.
 
 ## Parameter values
 

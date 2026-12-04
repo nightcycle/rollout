@@ -297,7 +297,7 @@ async fn the_plan_shows_the_newest_five_of_an_assets_versions_and_how_many_there
             "assets123Versions3"
         ]
     );
-    // Import binds all seven; the plan only shows five.
+    // Every one read is kept in the report, for import to tell what it no longer shows; the plan shows five.
     assert_eq!(first.items.len(), 7);
     let second = &plan.observed[1];
     assert_eq!(second.place, Some(("asset".to_owned(), "456".to_owned())));
@@ -663,7 +663,7 @@ async fn apply_does_not_list_versions_and_sends_nothing_for_them() {
 // ----------------------------------------------------------------------------------- import
 
 #[tokio::test]
-async fn import_binds_every_version_and_writes_none_of_them_to_the_project() {
+async fn import_binds_the_versions_shown_and_writes_none_of_them_to_the_project() {
     let env = Env::new("import");
     env.versions("123", listing(run_of("123", 1, 7)));
     env.versions("456", listing(run_of("456", 1, 2)));
@@ -676,15 +676,20 @@ async fn import_binds_every_version_and_writes_none_of_them_to_the_project() {
         "{:?}",
         result.sections
     );
-    // Every version is bound, not only the ones shown: nine of them.
+    // The versions shown are bound and no others: five of the first asset and both of the second.
     let bindings: Vec<(&str, &str)> = result
         .bindings
         .iter()
         .filter(|b| b.address.starts_with("assetVersions."))
         .map(|b| (b.address.as_str(), b.id.as_str()))
         .collect();
-    assert_eq!(bindings.len(), 9, "{bindings:?}");
-    assert!(bindings.contains(&("assetVersions.assets123Versions1", "assets/123/versions/1")));
+    assert_eq!(bindings.len(), 7, "{bindings:?}");
+    assert!(bindings.contains(&("assetVersions.assets123Versions7", "assets/123/versions/7")));
+    assert!(
+        !bindings
+            .iter()
+            .any(|(address, _)| address.ends_with("assets123Versions1"))
+    );
     assert!(bindings.contains(&("assetVersions.assets456Versions2", "assets/456/versions/2")));
     // What is shown is the newest five of the first asset and both of the second.
     assert_eq!(result.observed.len(), 2);
@@ -830,6 +835,7 @@ fn a_report_of_a_place_that_failed_says_why_and_a_short_one_does_not_say_newest(
         shown: Vec::new(),
         items: Vec::new(),
         failed: Some("HTTP 500".to_owned()),
+        incomplete: None,
     };
     assert_eq!(failed.lines(), ["  asset 9: could not be listed: HTTP 500"]);
     let json = failed.to_json();
@@ -878,4 +884,251 @@ fn the_values_are_the_ids_state_binds_under_the_parents_section() {
     );
     // A kind that is not a report on its parent's items has no values to ask for.
     assert_eq!(observed_values(&defs, &defs[0], &state), None);
+}
+
+// ------------------------------------------------------------ round 34: what state keeps, the bound, whole or not
+
+/// The addresses of the versions state binds.
+fn kept_versions(state: &State) -> Vec<String> {
+    state
+        .resources
+        .keys()
+        .filter(|address| address.starts_with("assetVersions."))
+        .cloned()
+        .collect()
+}
+
+#[tokio::test]
+async fn import_binds_only_the_versions_the_plan_shows_and_state_holds_no_more_for_an_asset() {
+    // Finding 3: 2,500 versions of one asset, and state holds the five shown, not all of them.
+    let env = Env::new("keeps-shown");
+    env.versions("123", listing(run_of("123", 1, 7)));
+    let mut state = bound(&[("logo", "123")]);
+    let result = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &result);
+    let kept = kept_versions(&state);
+    assert_eq!(kept.len(), 5, "{kept:?}");
+    assert!(kept.contains(&"assetVersions.assets123Versions7".to_owned()));
+    assert!(!kept.contains(&"assetVersions.assets123Versions1".to_owned()));
+    env.assert_no_writes();
+}
+
+#[tokio::test]
+async fn a_second_import_unbinds_a_version_roblox_no_longer_lists_and_one_no_longer_shown() {
+    // Finding 1, a version that left the newest five or Roblox's list.
+    let env = Env::new("stale-versions");
+    env.versions("123", listing(run_of("123", 1, 5)));
+    let mut state = bound(&[("logo", "123")]);
+    let first = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &first);
+    assert_eq!(kept_versions(&state).len(), 5);
+
+    // Version 1 is gone, and a sixth has come: the newest five are 2 to 6 and nothing else is bound.
+    let env = Env::new("stale-versions-again");
+    env.versions("123", listing(run_of("123", 2, 6)));
+    let second = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &second);
+    let kept = kept_versions(&state);
+    assert_eq!(kept.len(), 5, "{kept:?}");
+    assert!(!kept.contains(&"assetVersions.assets123Versions1".to_owned()));
+    assert!(kept.contains(&"assetVersions.assets123Versions6".to_owned()));
+}
+
+#[tokio::test]
+async fn a_second_import_unbinds_the_versions_of_an_asset_state_no_longer_binds() {
+    // Finding 1, an asset that left the project.
+    let env = Env::new("stale-asset");
+    env.versions("123", listing(run_of("123", 1, 2)));
+    env.versions("456", listing(run_of("456", 1, 2)));
+    let mut state = bound(&[("logo", "123"), ("sfx", "456")]);
+    let first = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &first);
+    assert_eq!(kept_versions(&state).len(), 4);
+
+    state.unbind("assets.logo");
+    let env = Env::new("stale-asset-again");
+    env.versions("456", listing(run_of("456", 1, 2)));
+    let second = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &second);
+    let kept = kept_versions(&state);
+    assert_eq!(
+        kept,
+        [
+            "assetVersions.assets456Versions1",
+            "assetVersions.assets456Versions2"
+        ]
+    );
+
+    // No asset left: none of the versions stays.
+    state.unbind("assets.sfx");
+    let env = Env::new("stale-no-asset");
+    let third = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &third);
+    assert!(kept_versions(&state).is_empty());
+    assert!(env.requests().is_empty());
+}
+
+#[tokio::test]
+async fn an_import_whose_read_of_an_asset_was_not_complete_changes_nothing_for_that_asset() {
+    let env = Env::new("stale-incomplete");
+    env.versions("123", listing(run_of("123", 1, 3)));
+    env.versions("456", listing(run_of("456", 1, 3)));
+    let mut state = bound(&[("a", "123"), ("b", "456")]);
+    let first = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &first);
+    assert_eq!(kept_versions(&state).len(), 6);
+
+    // The second page of 123 fails; 456 is read in full and now lists 3 to 8, so 3 is listed and no longer shown,
+    // and 1 and 2 are no longer listed.
+    let env = Env::new("stale-incomplete-again");
+    env.page("123", "t2", 500, json!({"message": "boom"}));
+    env.versions("123", paged(run_of("123", 1, 3), "t2"));
+    env.versions("456", listing(run_of("456", 3, 8)));
+    let second = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &second);
+    let kept = kept_versions(&state);
+    let has = |label: &str| kept.contains(&format!("assetVersions.{label}"));
+    // Nothing of 123 changed.
+    assert!(
+        has("assets123Versions1") && has("assets123Versions3"),
+        "{kept:?}"
+    );
+    // 456's complete read took the one it lists and no longer shows, and bound the new ones shown.
+    assert!(!has("assets456Versions3"), "{kept:?}");
+    assert!(
+        has("assets456Versions8") && has("assets456Versions4"),
+        "{kept:?}"
+    );
+    // What Roblox stopped listing cannot be told from the other asset's while that one was not read in full:
+    // it is unbound by the next import in which every asset is read in full.
+    assert!(has("assets456Versions1"), "{kept:?}");
+    let env = Env::new("stale-incomplete-complete");
+    env.versions("123", listing(run_of("123", 1, 3)));
+    env.versions("456", listing(run_of("456", 3, 8)));
+    let third = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &third);
+    let kept = kept_versions(&state);
+    assert_eq!(kept.len(), 8, "{kept:?}");
+    assert!(
+        !kept.contains(&"assetVersions.assets456Versions1".to_owned()),
+        "{kept:?}"
+    );
+}
+
+/// The first page of an asset with `pages` pages of fifty versions (the first is the one `versions` routes).
+fn long_history(env: &Env, asset: &str, pages: u32) {
+    for page in (2..=pages).rev() {
+        let first = (page - 1) * 50 + 1;
+        let mut body = json!({"assetVersions": run_of_times(asset, first, first + 49)});
+        if page < pages {
+            body["nextPageToken"] = json!(format!("{asset}-p{}", page + 1));
+        }
+        env.page(asset, &format!("{asset}-p{page}"), 200, body);
+    }
+    env.versions(
+        asset,
+        json!({"assetVersions": run_of_times(asset, 1, 50), "nextPageToken": format!("{asset}-p2")}),
+    );
+}
+
+/// As `run_of`, with a time that holds for numbers past 59.
+fn run_of_times(asset: &str, first: u32, last: u32) -> Vec<Value> {
+    (first..=last)
+        .map(|n| {
+            version(
+                asset,
+                n,
+                &format!(
+                    "2026-12-{:02}T{:02}:{:02}:00Z",
+                    1 + n / 1440,
+                    (n / 60) % 24,
+                    n % 60
+                ),
+                true,
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_plan_for_an_asset_with_2500_versions_reads_no_more_pages_than_the_bound() {
+    // Finding 3.
+    let env = Env::new("bounded-plan");
+    long_history(&env, "123", 50);
+    let plan = run_plan(&env, json!({}), &bound(&[("logo", "123")])).await;
+    let calls = env.gets("assets/123/versions").len();
+    assert!(calls <= 3, "{calls} calls for one asset");
+    let seen = &plan.observed[0];
+    assert_eq!(seen.failed, None);
+    assert!(seen.total < 2_500, "{}", seen.total);
+    // The count is not shown as the whole, and the newest shown are those of the pages read.
+    let lines = seen.lines().join("\n");
+    assert!(lines.contains("at least"), "{lines}");
+    assert!(lines.contains("of those read"), "{lines}");
+    env.assert_no_writes();
+}
+
+#[tokio::test]
+async fn an_import_of_an_asset_with_2500_versions_holds_five_and_reads_no_more_pages_than_the_bound()
+ {
+    let env = Env::new("bounded-import");
+    long_history(&env, "123", 50);
+    let mut state = bound(&[("logo", "123")]);
+    let result = run_import(&env, &state).await;
+    assert!(env.gets("assets/123/versions").len() <= 3);
+    crate::import::apply_to_state(&mut state, &result);
+    assert!(
+        kept_versions(&state).len() <= 5,
+        "{:?}",
+        kept_versions(&state)
+    );
+}
+
+#[tokio::test]
+async fn a_row_with_no_path_is_never_shown_as_a_whole_count() {
+    // Finding 4.
+    let env = Env::new("row-no-path");
+    let mut broken = version("123", 4, "2026-12-01T10:04:00Z", true);
+    broken.as_object_mut().unwrap().remove("path");
+    let mut rows = run_of("123", 1, 3);
+    rows.push(broken);
+    env.versions("123", listing(rows));
+    let plan = run_plan(&env, json!({}), &bound(&[("logo", "123")])).await;
+    let seen = &plan.observed[0];
+    let lines = seen.lines();
+    assert!(lines[0].contains("at least 3"), "{lines:?}");
+    assert!(
+        !lines[0].contains("3 in all,") || lines[0].contains("at least"),
+        "{lines:?}"
+    );
+    assert!(lines[0].contains("no usable ID"), "{lines:?}");
+    assert!(
+        seen.to_json()["incomplete"].is_string(),
+        "{}",
+        seen.to_json()
+    );
+}
+
+#[tokio::test]
+async fn an_import_with_a_row_with_no_path_changes_nothing_for_that_asset() {
+    let env = Env::new("row-no-path-import");
+    env.versions("123", listing(run_of("123", 1, 3)));
+    let mut state = bound(&[("logo", "123")]);
+    let first = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &first);
+    assert_eq!(kept_versions(&state).len(), 3);
+
+    let env = Env::new("row-no-path-import-again");
+    let mut broken = version("123", 4, "2026-12-01T10:04:00Z", true);
+    broken.as_object_mut().unwrap().remove("path");
+    env.versions("123", listing(vec![broken, run_of("123", 3, 3).remove(0)]));
+    let second = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &second);
+    // Versions 1 and 2 are not listed this time, but the read was not complete, so they stay.
+    assert_eq!(
+        kept_versions(&state).len(),
+        3,
+        "{:?}",
+        kept_versions(&state)
+    );
 }

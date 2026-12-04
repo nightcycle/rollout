@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 04:39
+Last updated: 2026-12-04 05:04
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 34: the thirtieth reading's findings in asset history (bounded state and reads) | Claude Sonnet | M8 | 04:39 |
+| Round 34 live on the sandbox (read-only), then config revisions | Claude (director) | M8 | 05:04 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 05:04 | Claude (director) | Round 34 committed after the gate (4,067 tests): asset history keeps only what plan shows, reads at most `observed.pages` pages per asset, never shows a partial history as whole; loading refuses bad combinations of its two extensions (`docs/09`). No further reading: the thirtieth judged the kind fit for unattended use, and round 34 bounds it. | An asset with more versions than the page bound gets no new bindings (its read is not complete). |
 | 2026-12-04 04:39 | Claude (director) | The thirtieth reading recorded (`docs/09`): asset history fit for use, unattended included; five findings, none touching Roblox (stale bindings, unchecked combinations of the two extensions, unbounded reads and state, an undercount shown as whole, a damaged sentence). Round 34 started. | |
 | 2026-12-04 04:25 | Claude (director) | Asset history run live, read-only (`docs/09`, "Asset history, read-only"): listed in plan, bound by import, listed by outputs, never written to `rollout.yml`. The thirtieth reading started. | `rollout state bind` accepts an ID of any shape (the director bound `<id>` by mistake). |
 | 2026-12-04 04:23 | Claude (director) | Asset history committed after the gate (4,052 tests), by a Claude Sonnet worker: `assetVersion` (`resources/asset-version.yml`), an observed kind (reported, never written, refused in `rollout.yml`), listed for each bound asset (`list.scope.of-parent`), plan showing the newest five of each with a count (`observed`). 34 kinds. Not run live. | Rollback is not built: each version's ID is the path rollback takes. Rollback by number, and downloads of past versions, need path extraction (open in `docs/14`). |

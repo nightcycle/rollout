@@ -1,8 +1,9 @@
 //! A kind that is only observed: a report of what Roblox lists, read by the plan and by import
 //! ("A kind that is only observed" in `docs/13`).
 //!
-//! Nothing here writes. The plan shows the newest items and a count, and import binds every item (so
-//! that `rollout outputs` lists them) without writing any to `rollout.yml`.
+//! Nothing here writes. The plan shows the newest items and a count, and import binds the items shown (so that
+//! `rollout outputs` lists them) without writing any to `rollout.yml`. A read is bounded (`observed.pages`), and one
+//! that is not whole says so: the count is "at least" what was read.
 
 use std::collections::BTreeSet;
 
@@ -15,7 +16,9 @@ use rollout_resources::{
 use rollout_state::State;
 use serde_json::Value;
 
-use crate::reader::{ContextRead, EngineError, LiveItem, ReadContext, list_read_per_scope};
+use crate::reader::{
+    ContextRead, EngineError, ListRead, LiveItem, ReadContext, Shortfall, list_read_per_scope,
+};
 
 /// What was found of an observed kind for one value of its list's scope (an asset's versions), or for the
 /// whole list when it has no scope.
@@ -30,11 +33,17 @@ pub struct Observation {
     pub total: usize,
     /// The newest items, as many as the definition says to show, in the order shown.
     pub shown: Vec<ObservedItem>,
-    /// Every item, as the label it has (or would be given) and its ID, newest first: what import binds.
+    /// Every item read, as the label it has (or would be given) and its ID, newest first: import binds the ones shown
+    /// and, with `incomplete` empty, unbinds the others.
     pub items: Vec<(String, String)>,
     /// Why this place could not be listed. Then nothing else of it is known: `total` is 0 and no item is
     /// shown, and that says nothing of what Roblox has.
     pub failed: Option<String>,
+    /// Why what was read is not the whole of what Roblox lists here, when it is not: a row with no usable ID, or
+    /// the pages the kind may read used up. Then `total` is how many were read and counted, and "at least" is
+    /// what it says of how many there are; the items shown are the newest of those read. `None` when every page
+    /// was read to its end and every row counted.
+    pub incomplete: Option<String>,
 }
 
 /// One item of a report, with every value that can be read of it.
@@ -88,6 +97,7 @@ impl Observation {
             "total": self.total,
             "shown": shown,
             "failed": self.failed,
+            "incomplete": self.incomplete,
         })
     }
 
@@ -102,12 +112,20 @@ impl Observation {
         if let Some(why) = &self.failed {
             return vec![format!("  {place}: could not be listed: {why}")];
         }
-        let mut head = match self.total {
-            0 => format!("  {place}: none"),
-            n => format!("  {place}: {n} in all"),
+        // A read that was not whole is never given as a whole count: it says "at least", and why.
+        let mut head = match (&self.incomplete, self.total) {
+            (None, 0) => format!("  {place}: none"),
+            (None, n) => format!("  {place}: {n} in all"),
+            (Some(why), 0) => format!("  {place}: none read ({why})"),
+            (Some(why), n) => format!("  {place}: at least {n} in all ({why})"),
         };
         if self.total > self.shown.len() {
-            head.push_str(&format!(", the newest {} shown", self.shown.len()));
+            let of = if self.incomplete.is_some() {
+                " of those read"
+            } else {
+                ""
+            };
+            head.push_str(&format!(", the newest {}{of} shown", self.shown.len()));
         }
         let mut lines = vec![head];
         let here = self.place.as_ref().map(|(_, value)| value.as_str());
@@ -186,6 +204,7 @@ pub async fn observe_kind<T: Transport, C: Clock>(
         shown: Vec::new(),
         items: Vec::new(),
         failed: Some(why),
+        incomplete: None,
     };
     let mut ctx = ContextRead::default();
     let mut places: Vec<String> = Vec::new();
@@ -195,7 +214,7 @@ pub async fn observe_kind<T: Transport, C: Clock>(
                 return vec![failed(
                     None,
                     format!(
-                        "the kind's parent `{}` is not among the definitions, so there are no values to list for",
+                        "the kind's parent `{}` is not among the definitions (or is a singleton, which has no items), so there are no values to list for",
                         definition.parent.as_deref().unwrap_or("")
                     ),
                 )];
@@ -294,6 +313,7 @@ pub async fn observe_kind<T: Transport, C: Clock>(
             shown,
             items,
             failed: None,
+            incomplete: incomplete_of(&read, value.unwrap_or("")),
         });
     }
     out
@@ -326,4 +346,23 @@ fn label_for(
     let label = suggest_label(definition, &sources, taken);
     taken.insert(label.clone());
     label
+}
+
+/// Why a read of one place is not the whole of what Roblox lists there, from what the read fell short of
+/// ([`ListRead::shortfalls`], where a list with no scope is the place `""`). `None` when it was whole.
+fn incomplete_of(read: &ListRead, place: &str) -> Option<String> {
+    let reasons: Vec<String> = read
+        .shortfalls
+        .iter()
+        .filter(|(at, _)| at == place)
+        .map(|(_, shortfall)| match shortfall {
+            Shortfall::RowWithoutId => {
+                "a row of the list had no usable ID, so it is not counted".to_owned()
+            }
+            Shortfall::PageLimit(pages) => format!(
+                "only the first {pages} pages were read, and the order Roblox lists them in is not documented, so these may not be the newest there are"
+            ),
+        })
+        .collect();
+    (!reasons.is_empty()).then(|| reasons.join("; "))
 }
