@@ -240,7 +240,7 @@ fn a_patch_can_add_and_remove_a_caution_on_a_property_and_a_remove_call() {
 }
 
 #[test]
-fn the_seventeen_built_in_cautions_carry_their_sentences() {
+fn the_eighteen_built_in_cautions_carry_their_sentences() {
     let price = "Roblox's document says changing the price cancels all private server subscriptions, and unsetting it disables all active private servers.";
     let avatar = "Roblox's document lists, among this change's errors, a failure to shut down all instances of the game after changing the avatar type, which suggests the change shuts its servers down.";
     let language = "Roblox's document lists, among this change's errors, a failure to disable automatic translation status for languages, which suggests the change turns automatic translation off.";
@@ -256,6 +256,9 @@ fn the_seventeen_built_in_cautions_carry_their_sentences() {
     let archive = "Roblox's document says archiving a creative returns 409 if an enabled ad uses the asset; pause or archive that ad first.";
     // The document says nothing about getting a deleted thumbnail back, and the caution says so.
     let thumbnail = "Roblox's document does not say whether a deleted thumbnail can be recovered.";
+    // The homepage thumbnail's says the same, and that it does not say what a thumbnail the active
+    // personalization configuration shows is left as.
+    let homepage = "Roblox's document does not say that a deleted thumbnail can be recovered, or what deleting one that the active personalization configuration shows does to that configuration.";
     // Nor about getting a deleted custom signal back.
     let signal = "Roblox's document does not say whether a deleted custom signal can be recovered.";
     // Nor about getting a deleted localization entry back, or its translations.
@@ -293,6 +296,7 @@ fn the_seventeen_built_in_cautions_carry_their_sentences() {
         ("adCampaign", cancel),
         ("adCreative", archive),
         ("localizedThumbnail", thumbnail),
+        ("homepageThumbnail", homepage),
         ("customSignal", signal),
         ("localizationEntry", entry),
     ] {
@@ -301,7 +305,7 @@ fn the_seventeen_built_in_cautions_carry_their_sentences() {
         };
         assert_eq!(target.caution.as_deref(), Some(sentence), "{kind_name}");
     }
-    // Only these seventeen.
+    // Only these eighteen.
     let count: usize = builtin()
         .unwrap()
         .iter()
@@ -313,7 +317,7 @@ fn the_seventeen_built_in_cautions_carry_their_sentences() {
                 + usize::from(matches!(&d.remove, RemoveDef::Call(t) if t.caution.is_some()))
         })
         .sum();
-    assert_eq!(count, 17);
+    assert_eq!(count, 18);
 }
 
 // ------------------------------------------------------------------------------- part 2

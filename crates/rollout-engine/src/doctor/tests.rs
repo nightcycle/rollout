@@ -100,6 +100,7 @@ fn operations_used_on_builtin_definitions() {
         vec![
             "badge.icon (import)",
             "experience.icon (import)",
+            "homepageThumbnail.image (import)",
             "icon.image (import)",
             "localizedThumbnail.image (import)",
             "pass.icon (import)",

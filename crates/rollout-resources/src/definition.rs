@@ -5,7 +5,7 @@ use thiserror::Error;
 
 use crate::desired::{canonical_json, normalize_desired};
 use crate::helpers::context_text;
-use crate::member::{ID_SEGMENT, id_segments, split_id_segment};
+use crate::member::{ID_SEGMENT, ONLY_SEGMENT, id_segments, split_id_segment};
 use crate::writes::{
     BodyKind, OrderDef, RemoveDef, TargetDef, Targets, WriteRef, check_bodies, parse_create,
     parse_order, parse_remove, parse_update, parse_write, parse_write_ref, parse_write_when,
@@ -1188,6 +1188,15 @@ pub(crate) fn pointer_problem_with(text: &str, select: bool, ids: bool) -> Optio
                 "`$context.{name}` in `{segment}` is not a context value name"
             ));
         }
+    }
+    if text
+        .split('/')
+        .skip(1)
+        .any(|segment| segment == ONLY_SEGMENT)
+    {
+        return Some(format!(
+            "`{ONLY_SEGMENT}` as a segment stands for the one member of an object, and only `wait.operation` may use it"
+        ));
     }
     match id_segments(text) {
         0 => None,

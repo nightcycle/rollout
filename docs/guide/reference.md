@@ -1011,22 +1011,24 @@ adCampaigns:
 
 ## `homepageThumbnails`
 
-A homepage thumbnail of the experience: an image Roblox can show on its homepage, listed and reported.
+A homepage thumbnail of the experience: an image Roblox can show on its homepage.
 
-The label **is** the item's name or ID on Roblox, exactly as written in the project, such as `0f8fad5b-d9cb-469f-a165-70867728950e`.
+The label is your choice. `rollout import` derives a label from `item` at `/assetId`, in lower camel case.
 
 `rollout import` can discover items of this kind.
-rollout cannot create one.
-Removing one from the project only drops it from state.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`DELETE apis/thumbnail-personalization-api/v1/universes/{universeId}/thumbnails`), then drops it from state. Roblox's document does not say that a deleted thumbnail can be recovered, or what deleting one that the active personalization configuration shows does to that configuration.
 rollout does not manage the order of items.
 
 ```yaml
 homepageThumbnails:
-  "0f8fad5b-d9cb-469f-a165-70867728950e": {}
+  example:
+    image: "assets/example.png"
 ```
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
+| `image` | file | `png` |  | set at creation only; changing it replaces the item; in doubt: Roblox's document does not say which image types or sizes an upload accepts, what makes an upload fail, or whether a thumbnail whose image moderation rejects is still made; the upload's status has no failed state, and its aggregate status is a number the document does not explain. |
 | `assetId` | integer |  |  | read-only |
 | `moderation` | enum | `reviewing`, `rejected`, `approved`, `unspecified` |  | read-only |
 | `status` | enum | `active`, `spammy` |  | read-only |

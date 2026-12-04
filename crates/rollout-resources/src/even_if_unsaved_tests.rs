@@ -108,6 +108,8 @@ fn by_hand_create() -> TargetDef {
         judged_by_read: false,
         caution: None,
         not_found_is_not_gone: None,
+        confirmed_by: None,
+        replace_after_listed: false,
     }
 }
 

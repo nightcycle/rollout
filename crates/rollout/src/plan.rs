@@ -2115,3 +2115,103 @@ mod notes_tests {
         );
     }
 }
+
+#[cfg(test)]
+mod homepage_thumbnail_tests {
+    use rollout_engine::PropertyChange;
+    use rollout_resources::builtin_with_patches;
+
+    use super::*;
+
+    fn definitions() -> Vec<Definition> {
+        let mut all = builtin_with_patches(&[]).unwrap();
+        all.retain(|d| d.kind == "homepageThumbnail");
+        all
+    }
+
+    fn resource(action: Action, changes: Vec<PropertyChange>) -> ResourcePlan {
+        ResourcePlan {
+            address: "homepageThumbnails.hero".to_owned(),
+            kind: "homepageThumbnail".to_owned(),
+            id: Some("0f8fad5b-d9cb-469f-a165-70867728950e".to_owned()),
+            action,
+            changes,
+            skipped: vec![],
+            notes: vec![],
+            desired: vec![],
+            live: vec![],
+            defaulted: vec![],
+            sent_with: vec![],
+            uploads: vec![],
+            unjudged: vec![],
+        }
+    }
+
+    fn text(resource: ResourcePlan) -> String {
+        let plan = Plan {
+            universe: "100".to_owned(),
+            resources: vec![resource],
+            orders: vec![],
+            warnings: Default::default(),
+            contexts: Vec::new(),
+            lock: None,
+            unsettled: Vec::new(),
+        };
+        let mut output = Vec::new();
+        print_text(
+            &plan,
+            "production",
+            &definitions(),
+            &Undocumented::new(),
+            &mut output,
+        );
+        String::from_utf8(output).unwrap()
+    }
+
+    #[test]
+    fn an_upload_says_the_image_is_in_doubt_and_a_replacement_says_the_file_changed() {
+        let image = |from: Option<Value>, note: &str| PropertyChange {
+            name: "image".to_owned(),
+            from,
+            to: json!("art/hero.png"),
+            note: Some(note.to_owned()),
+        };
+        let shown = text(resource(
+            Action::Create,
+            vec![image(None, "not uploaded by rollout yet")],
+        ));
+        assert!(
+            shown.contains("+ homepageThumbnails.hero (create)"),
+            "{shown}"
+        );
+        assert!(shown.contains("art/hero.png"), "{shown}");
+        assert!(
+            shown.contains("in doubt: Roblox's document does not say which image types or sizes"),
+            "{shown}"
+        );
+        let shown = text(resource(
+            Action::Replace,
+            vec![image(Some(json!("9000")), "the local file changed")],
+        ));
+        assert!(
+            shown.contains("-/+ homepageThumbnails.hero (replace)"),
+            "{shown}"
+        );
+        assert!(shown.contains("the local file changed"), "{shown}");
+    }
+
+    #[test]
+    fn a_removal_says_that_a_thumbnail_the_active_configuration_shows_is_not_held() {
+        let shown = text(resource(Action::Remove, vec![]));
+        assert!(
+            shown.contains("- homepageThumbnails.hero (remove)"),
+            "{shown}"
+        );
+        assert!(
+            shown.contains(
+                "caution: Roblox's document does not say that a deleted thumbnail can be recovered, or what deleting one that the active personalization configuration shows does to that configuration."
+            ),
+            "{shown}"
+        );
+    }
+}

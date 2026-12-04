@@ -91,7 +91,7 @@ fn create_sends_one_document_a_file_and_waits_for_the_operation() {
     assert_eq!(wait.op, "GET apis/assets/v1/operations/{operationId}");
     assert_eq!(wait.operation, "/operationId");
     assert_eq!(wait.param, "operationId");
-    assert_eq!(wait.done, "/done");
+    assert_eq!(wait.done, crate::Done::Flag("/done".to_owned()));
     assert_eq!(wait.failed.as_deref(), Some("/error/message"));
     let (fields, files) = form(&call);
     assert_eq!(fields.len(), 1);
@@ -172,7 +172,7 @@ fn updating_the_file_uploads_a_new_version_and_reads_its_identity() {
     );
     let wait = call.wait.as_ref().unwrap();
     assert_eq!(wait.op, "GET apis/assets/v1/operations/{operationId}");
-    assert_eq!(wait.done, "/done");
+    assert_eq!(wait.done, crate::Done::Flag("/done".to_owned()));
     let (_, files) = form(call);
     assert_eq!(files.len(), 1);
     assert_eq!(files[0].field, "fileContent");

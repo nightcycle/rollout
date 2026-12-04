@@ -1020,6 +1020,64 @@ fn a_list_made_for_each_value_and_a_map_kept_as_a_list_say_so_in_the_reference()
 }
 
 #[test]
+fn a_homepage_thumbnail_is_made_by_an_upload_and_removed_by_a_delete_and_says_so_in_the_reference()
+{
+    let (page, _) = builtin_page().unwrap();
+    let section = page
+        .split("## `homepageThumbnails`")
+        .nth(1)
+        .unwrap()
+        .split(
+            "
+## ",
+        )
+        .next()
+        .unwrap();
+    // The label is the project's own: the ID is Roblox's to give, and import names a thumbnail after the kind.
+    assert!(
+        section.contains(
+            "The label is your choice. `rollout import` derives a label from `item` at `/assetId`"
+        ),
+        "{section}"
+    );
+    assert!(
+        !section.contains("The label **is** the item's name or ID"),
+        "{section}"
+    );
+    assert!(section.contains("rollout can create one."), "{section}");
+    // Removal calls the delete, with its caution, and does not only forget the label.
+    assert!(
+        section.contains("Removing one from the project calls Roblox to remove it (`DELETE apis/thumbnail-personalization-api/v1/universes/{universeId}/thumbnails`), then drops it from state. Roblox's document does not say that a deleted thumbnail can be recovered"),
+        "{section}"
+    );
+    assert!(!section.contains("only drops it from state"), "{section}");
+    // The example names a file, and the row says it is set at creation and replaces the thumbnail.
+    assert!(
+        section.contains("    image: \"assets/example.png\""),
+        "{section}"
+    );
+    let row = section
+        .lines()
+        .find(|line| line.starts_with("| `image` |"))
+        .unwrap();
+    assert!(
+        row.contains("set at creation only; changing it replaces the item; in doubt:"),
+        "{row}"
+    );
+    assert!(
+        row.contains("the upload's status has no failed state"),
+        "{row}"
+    );
+    for name in ["assetId", "moderation", "status", "personalizationStatus"] {
+        let row = section
+            .lines()
+            .find(|line| line.starts_with(&format!("| `{name}` |")))
+            .unwrap_or_else(|| panic!("no row for {name}"));
+        assert!(row.contains("read-only"), "{row}");
+    }
+}
+
+#[test]
 fn a_property_in_doubt_has_its_sentence_in_the_notes() {
     let mut definition = Definition::from_yaml_str(LABELLED).unwrap();
     for (name, property) in &mut definition.properties {

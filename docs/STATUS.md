@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 22:21
+Last updated: 2026-12-03 23:09
 
 ## Progress
 
@@ -51,7 +51,8 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Homepage-thumbnail uploads (`docs/14`), the next in its order | Claude Sonnet | M8 | 22:21 |
+| The twenty-fifth reading, of homepage-thumbnail uploads | Claude Opus | M8 | 23:09 |
+| Homepage-thumbnail uploads live on the sandbox: an upload, a changed file, a removal | Claude (director) | M8 | 23:09 |
 
 ## Next
 
@@ -118,6 +119,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 23:09 | Claude (director) | Homepage-thumbnail uploads committed after the gate (3,884 tests), by a Claude Sonnet worker: `homepageThumbnail` labels are the project's own (no longer `id: label`), with an `image` file uploaded one file a call, polled until its operation is finished (`wait.finished-in`, `$only`), replaced once the list shows the new one (`replace-after-listed`), and removed with an answer that says whether it was (`confirmed-by`). The director corrected a comment in `homepage-personalization.yml`. | **Not compatible with 0.3.0 projects that named thumbnails by ID**: they get a skip until re-imported; say so in the next notes. Not run live. |
 | 2026-12-03 22:21 | Claude (director) | **0.3.0 published** at 22:20: pull request 9 merged after CI passed (`773c197`), the tag `v0.3.0`, the release workflow passed, two archives checked against `SHA256SUMS`, the Windows binary prints `rollout 0.3.0`; `rokit add` in a scratch project installed it. M8 to 87% (localization table entries), overall about 95%. Homepage-thumbnail uploads started. | Each new kind has taken several readings and rounds; brief the worker with the lessons of localization entries (identity, replacements, several environments, the live run). |
 | 2026-12-03 21:26 | Claude (director) | Round 28 committed after the gate (3,844 tests), by a Claude Sonnet worker: the twenty-fourth reading's four findings (`docs/09`), its condition for 0.3.0 among them. | While other environments' tables cannot all be told, every removal and replacement in a tabled section is held, `~old` records and the environment's own table included, until overrides are given. |
 | 2026-12-03 20:51 | Claude (director) | The twenty-fourth reading recorded (`docs/09`): every earlier repro closed; release as 0.3.0 once its finding 1 is fixed; four findings, all in round 28. | After round 28: the gate, CI, the version 0.3.0, `CHANGELOG.md`, pull request to `main`, merge, tag, publish. |

@@ -5,8 +5,10 @@ use serde_json::Value;
 use crate::definition::{
     Expressions, Obj, ParamValue, Parsed, PropertyDef, describe, invalid, join,
     parse_param_value_with, parse_params_with, parse_read_ref, pointer_problem,
+    pointer_problem_with,
 };
 use crate::desired::normalize_desired;
+use crate::member::{ONLY_SEGMENT, count_segments, id_segments};
 
 /// How the body of a write call is built.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,6 +90,13 @@ pub struct TargetDef {
     /// item is gone, so the removal fails and the item stays in state. The sentence says what the
     /// 404 does mean here. `None`: a 404 is taken as the item already gone.
     pub not_found_is_not_gone: Option<String>,
+    /// Set on a `remove` call only ("A removal whose answer says whether it was made" in `docs/13`):
+    /// pointer, with one `$id` segment, to the flag in the answer that says whether this item was
+    /// removed. `false` there is a failed removal; `true` is a removed item.
+    pub confirmed_by: Option<String>,
+    /// Set on `create` only ("A replacement that waits for the list" in `docs/13`): a replacement made by this create removes the old item only once the kind's list
+    /// shows the new one.
+    pub replace_after_listed: bool,
 }
 
 /// The call made straight after a write. No property writes into it.
@@ -113,10 +122,22 @@ pub struct WaitDef {
     pub operation: String,
     /// The parameter of `op` that takes that ID.
     pub param: String,
-    /// Pointer that reads `true` when the operation has finished.
-    pub done: String,
-    /// Pointer to the reason, present when the operation finished by failing.
+    /// How the poll says the operation has finished.
+    pub done: Done,
+    /// Pointer to the reason, present when the operation finished by failing. With
+    /// [`Done::Member`], below the operation's member.
     pub failed: Option<String>,
+}
+
+/// How a poll says an operation has finished ("Waiting for an operation" in `docs/13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Done {
+    /// The value at this pointer reads `true`: `done`.
+    Flag(String),
+    /// The object at this pointer has a member named by the operation's ID, which holds the
+    /// operation's result: `finished-in`. The pointers of the target's `id`, `identity` and
+    /// `failed` are then read below that member.
+    Member(String),
 }
 
 /// A body field sent on every call: a constant, or an ID taken from the context.
@@ -428,6 +449,19 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
             "`not-found-is-not-gone` is only allowed on `remove`",
         );
     }
+    let confirmed_loc = o.at("confirmed-by");
+    let confirmed_by = confirmed_pointer(&mut o)?;
+    if confirmed_by.is_some() && role != TargetRole::Remove {
+        return invalid(confirmed_loc, "`confirmed-by` is only allowed on `remove`");
+    }
+    let replace_loc = o.at("replace-after-listed");
+    let replace_after_listed = o.boolean("replace-after-listed")?.unwrap_or(false);
+    if replace_after_listed && !is_create {
+        return invalid(
+            replace_loc,
+            "`replace-after-listed` is only allowed on `create`",
+        );
+    }
     let mask_loc = o.at("mask");
     let mask = o.string("mask")?;
     if mask.is_some() && !matches!(body, BodyKind::Json | BodyKind::Multipart) {
@@ -551,6 +585,8 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         judged_by_read,
         caution,
         not_found_is_not_gone,
+        confirmed_by,
+        replace_after_listed,
     })
 }
 
@@ -622,10 +658,28 @@ fn parse_wait(value: &Value, loc: &str) -> Parsed<WaitDef> {
     let op = o.required_string("op")?;
     let params = parse_params_with(o.raw("params"), &o.at("params"), PLAIN)?;
     let operation_loc = o.at("operation");
-    let operation = non_empty_pointer(o.pointer("operation")?, operation_loc)?;
+    let operation = non_empty_pointer(operation_pointer(&mut o)?, operation_loc)?;
     let param = o.required_string("param")?;
     let done_loc = o.at("done");
-    let done = non_empty_pointer(o.pointer("done")?, done_loc)?;
+    let finished_loc = o.at("finished-in");
+    let flag = o.pointer("done")?;
+    let member = o.pointer("finished-in")?;
+    let done = match (flag, member) {
+        (Some(flag), None) => Done::Flag(non_empty_pointer(Some(flag), done_loc)?),
+        (None, Some(map)) => Done::Member(non_empty_pointer(Some(map), finished_loc)?),
+        (None, None) => {
+            return invalid(
+                done_loc,
+                "a wait needs `done` (a flag that reads true) or `finished-in` (a map of the finished operations, by ID)",
+            );
+        }
+        (Some(_), Some(_)) => {
+            return invalid(
+                finished_loc,
+                "`done` and `finished-in` cannot be used together: a wait ends by one of them",
+            );
+        }
+    };
     let failed_loc = o.at("failed");
     let failed = match o.pointer("failed")? {
         Some(pointer) if pointer.is_empty() => {
@@ -642,6 +696,62 @@ fn parse_wait(value: &Value, loc: &str) -> Parsed<WaitDef> {
         done,
         failed,
     })
+}
+
+/// `wait.operation`: a pointer in which one segment may be `$only`, the one member of an object.
+fn operation_pointer(o: &mut Obj<'_>) -> Parsed<Option<String>> {
+    let loc = o.at("operation");
+    match o.raw("operation") {
+        None => Ok(None),
+        Some(Value::String(text)) => {
+            if count_segments(text, ONLY_SEGMENT) > 1 {
+                return invalid(
+                    loc,
+                    format!("a pointer has one `{ONLY_SEGMENT}` segment at most"),
+                );
+            }
+            // Everything else of the pointer is checked as any pointer is.
+            let plain = text.replace(&format!("/{ONLY_SEGMENT}"), "/only");
+            match pointer_problem(&plain, false) {
+                None => Ok(Some(text.clone())),
+                Some(message) => invalid(loc, message),
+            }
+        }
+        Some(other) => invalid(
+            loc,
+            format!(
+                "expected a JSON pointer such as /name, found {}",
+                describe(other)
+            ),
+        ),
+    }
+}
+
+/// `confirmed-by`: a pointer with exactly one `$id` segment.
+fn confirmed_pointer(o: &mut Obj<'_>) -> Parsed<Option<String>> {
+    let loc = o.at("confirmed-by");
+    match o.raw("confirmed-by") {
+        None => Ok(None),
+        Some(Value::String(text)) => {
+            if let Some(message) = pointer_problem_with(text, false, true) {
+                return invalid(loc, message);
+            }
+            if id_segments(text) != 1 {
+                return invalid(
+                    loc,
+                    "`confirmed-by` names the flag for this item with one `$id` segment, such as /$id: the member of the answer whose key is the item's ID",
+                );
+            }
+            Ok(Some(text.clone()))
+        }
+        Some(other) => invalid(
+            loc,
+            format!(
+                "expected a JSON pointer such as /$id, found {}",
+                describe(other)
+            ),
+        ),
+    }
 }
 
 fn non_empty_pointer(pointer: Option<String>, loc: String) -> Parsed<String> {

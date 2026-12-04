@@ -491,7 +491,7 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
     assert!(block.contains(
-        "33 kinds, 270 properties: 171 documented, 24 probed, 75 verified, 23 in doubt."
+        "33 kinds, 271 properties: 172 documented, 24 probed, 75 verified, 24 in doubt."
     ));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
@@ -514,6 +514,7 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
             "adCampaigns.status",
             "adCampaigns.targeting",
             "adCampaigns.video.source",
+            "homepageThumbnails.image",
             "homepagePersonalizations.thumbnails",
             "creatorStoreProducts.published",
             "creatorStoreProducts.basePrice.currencyCode",
@@ -527,7 +528,7 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
             "localizationEntries.translations"
         ]
     );
-    assert_eq!(block.matches(", in doubt |").count(), 23);
+    assert_eq!(block.matches(", in doubt |").count(), 24);
 }
 
 #[test]
@@ -663,8 +664,8 @@ fn the_homepage_and_creator_store_kinds_say_what_they_can_do_and_show_no_cookie_
     for (section, lifecycle, rows) in [
         (
             "homepageThumbnails",
-            "Can be listed. rollout cannot create one. rollout cannot update one. Removing one only drops it from state.",
-            4,
+            "Can be listed and created. rollout cannot update one. Removing one calls Roblox, then drops it from state.",
+            5,
         ),
         (
             "homepagePersonalizations",

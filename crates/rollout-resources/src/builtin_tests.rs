@@ -1175,7 +1175,18 @@ fn builtin_writes_validate_and_use_exact_spec_field_spelling() {
                 );
             }
             let responses = rollout_spec::response_fields(&spec, transport);
-            for pointer in target.id.iter().chain(target.identity.iter()) {
+            // With `finished-in`, the ID is below a member of a map in the poll's answer, which the
+            // flattened fields leave out: the contract check above reads it there.
+            let in_member = target
+                .wait
+                .as_ref()
+                .is_some_and(|w| matches!(w.done, crate::Done::Member(_)));
+            for pointer in target
+                .id
+                .iter()
+                .chain(target.identity.iter())
+                .filter(|_| !in_member)
+            {
                 assert!(
                     responses.contains_key(pointer),
                     "{}.{name}: {pointer}",
@@ -1226,7 +1237,16 @@ fn builtin_writes_validate_and_use_exact_spec_field_spelling() {
                         reference.pointer
                     );
                     if matches!(property.kind, PropertyKind::File { .. }) {
-                        assert!(fields[&reference.pointer].contains("(binary)"));
+                        // A form field typed as a list of binary parts (an upload that takes several files)
+                        // is filled by one part.
+                        assert!(
+                            fields[&reference.pointer].contains("(binary)")
+                                || fields
+                                    .get(&format!("{}/[]", reference.pointer))
+                                    .is_some_and(|kind| kind.contains("(binary)")),
+                            "{}.{property_name}",
+                            definition.kind
+                        );
                     }
                 }
             }

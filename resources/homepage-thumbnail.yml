@@ -1,15 +1,19 @@
-# A homepage thumbnail of the experience: an image Roblox can show on its homepage, listed and reported.
+# A homepage thumbnail of the experience: an image Roblox can show on its homepage.
 # The format is documented in docs/13-resource-definitions.md.
 #
-# No upload: repeated file parts, and results found by file name and then operation ID, are beyond the format.
+# Roblox gives a thumbnail its ID when the upload finishes, so a label is the project's own and state
+# records the ID. The thumbnails the experience already has, made in Creator Hub or by hand, are
+# adopted by `rollout import` or `rollout state bind`; nothing in Roblox's list says who made one.
 kind: homepageThumbnail
 section: homepageThumbnails
 parent: experience
-id: label
-example-label: "0f8fad5b-d9cb-469f-a165-70867728950e"
 
-# The label is the thumbnail's ID, as Roblox gives it. No operation reads one thumbnail, so every
-# property reads from `item`.
+# A thumbnail has no name, and its ID is a UUID: import names one `homepageThumbnail`, then
+# `homepageThumbnail2`, and so on, from an asset ID that is a number and gives no name.
+label:
+  from: item:/assetId
+
+# No operation reads one thumbnail, so every property reads from `item`.
 list:
   op: GET apis/thumbnail-personalization-api/v1/universes/{universeId}/thumbnails
   params: { universeId: $experience.id }
@@ -17,10 +21,43 @@ list:
   id: /homepageThumbnailId
   page: { param: nextCursor, next: /nextCursor }
 
-# The spec does not say a deletion can be undone, and rollout cannot upload one again: removal only forgets the label.
-remove: none
+# One image for each upload: the answer is a map from the file's name to the operation that
+# processes it, and the poll lists the finished operations by ID, each with the thumbnail it made.
+create:
+  op: POST apis/thumbnail-personalization-api/v1/universes/{universeId}/thumbnails/uploads
+  params: { universeId: $experience.id }
+  body: multipart
+  wait:
+    op: GET apis/thumbnail-personalization-api/v1/universes/{universeId}/thumbnails/uploads/status
+    params: { universeId: $experience.id }
+    operation: /fileToOperationIdDict/$only
+    param: operationIds
+    finished-in: /uploadThumbnailStatusDict
+  id: /homepageThumbnailId
+  # A replaced thumbnail is removed only once the list shows the one that replaced it.
+  replace-after-listed: true
+
+# The answer says, for each ID asked about, whether it was removed.
+remove:
+  op: DELETE apis/thumbnail-personalization-api/v1/universes/{universeId}/thumbnails
+  params: { universeId: $experience.id, homepageThumbnailIds: $id }
+  body: none
+  confirmed-by: /$id
+  caution: "Roblox's document does not say that a deleted thumbnail can be recovered, or what deleting one that the active personalization configuration shows does to that configuration."
 
 properties:
+  # Roblox has no call that changes an image: a new image is a new thumbnail with a new ID.
+  image:
+    type: file
+    read: item:/assetId
+    extension: png
+    write: create:/files
+    recreate: true
+    import:
+      - op: GET apis/asset-delivery-api/v1/assetId/{assetId}
+        params: { assetId: $value }
+        location: /location
+    doubt: "Roblox's document does not say which image types or sizes an upload accepts, what makes an upload fail, or whether a thumbnail whose image moderation rejects is still made; the upload's status has no failed state, and its aggregate status is a number the document does not explain."
   assetId:
     type: integer
     read: item:/assetId

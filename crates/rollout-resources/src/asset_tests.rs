@@ -353,7 +353,7 @@ fn a_wait_parses_with_each_key_and_reaches_the_call() {
     assert_eq!(wait.op, "GET apis/assets/v1/operations/{operationId}");
     assert_eq!(wait.operation, "/operationId");
     assert_eq!(wait.param, "operationId");
-    assert_eq!(wait.done, "/done");
+    assert_eq!(wait.done, crate::Done::Flag("/done".to_owned()));
     assert_eq!(wait.failed.as_deref(), Some("/error/message"));
     assert!(wait.params.is_empty());
     // `failed` is optional, and an update target may wait too.
@@ -366,7 +366,7 @@ fn a_wait_parses_with_each_key_and_reaches_the_call() {
     assert_eq!(carried.op, wait.op);
     assert_eq!(carried.operation, "/operationId");
     assert_eq!(carried.param, "operationId");
-    assert_eq!(carried.done, "/done");
+    assert_eq!(carried.done, crate::Done::Flag("/done".to_owned()));
     assert_eq!(carried.failed.as_deref(), Some("/error/message"));
     let (calls, _) = plan_update(&def, &values, &context()).unwrap();
     assert!(calls[0].wait.is_some());

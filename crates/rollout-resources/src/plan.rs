@@ -6,7 +6,7 @@ use serde_json::{Map, Value};
 use crate::definition::{AsList, Definition, ParamValue, PropertyDef, PropertyKind, ReadRef};
 use crate::helpers::{FreshValue, ParamContext, fresh_value, resolve_params};
 use crate::writes::{
-    BodyKind, FixedValue, RemoveDef, TargetDef, ThenDef, WHOLE_BODY, WaitDef, WriteRef,
+    BodyKind, Done, FixedValue, RemoveDef, TargetDef, ThenDef, WHOLE_BODY, WaitDef, WriteRef,
     is_position, segments,
 };
 
@@ -118,8 +118,8 @@ pub struct WaitCall {
     pub operation: String,
     /// The parameter of `op` that takes that ID.
     pub param: String,
-    /// Pointer that reads `true` when the operation has finished.
-    pub done: String,
+    /// How the poll says the operation has finished.
+    pub done: Done,
     /// Pointer to the reason, when the operation finished by failing.
     pub failed: Option<String>,
 }

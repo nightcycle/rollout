@@ -39,6 +39,8 @@ mod group_event_tests;
 #[cfg(test)]
 mod homepage_store_tests;
 #[cfg(test)]
+mod homepage_upload_tests;
+#[cfg(test)]
 mod icon_tests;
 #[cfg(test)]
 mod idempotency_tests;
