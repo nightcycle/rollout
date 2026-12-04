@@ -1239,6 +1239,23 @@ With a binary built from `2cabedf`, against the sandbox; reads only. `rollout pl
 
 **A probe of the list**, the same day at 05:50, read-only, by the director with the API key, printing counts and version numbers only. **`Skip` does not page**: Roblox takes the newest `MaxPageSize` revisions and then skips within them. With three revisions: `MaxPageSize=2` gave versions 3 and 2; `MaxPageSize=2&Skip=1` gave version 2 alone (an offset of rows would give 2 and 1); `MaxPageSize=2&Skip=2`, `MaxPageSize=1&Skip=1` and `MaxPageSize=2&Skip=3` gave none. So a second page is always empty, and the offset paging of `2cabedf` would call a history of more than 50 whole at 50. **`SortOrder` orders only the page**: `MaxPageSize=2&SortOrder=SORT_ORDER_ASCENDING` gave versions 2 and 3, the newest two. `MaxPageSize=1000` was accepted and gave all three; a cap below that cannot be seen with three revisions. Every `revisionId` was a JSON string. A repository with nothing published (`LeaderboardsConfig`) answered 404. After round 35 (`3a18032`, 06:33) the same plan made one call per config (`MaxPageSize=100`) and listed the three revisions as `inExperienceConfig3`, `inExperienceConfig2` and `inExperienceConfig1`, "3 in all", no changes; `rollout patch check` showed the new patch active. After round 36 (`701b2fc`, 07:12) the plan was the same, no changes.
 
+### Draft experiments, on 2026-12-04
+
+With a binary built from `df17b07`, against the sandbox, in the earlier test project (state in a data store), from 08:59 to 09:05. Two drafts were added to `rollout.yml`, planned, applied, updated and discarded, each step planned and read first. **Created, updated (a whole PATCH, exposure 10 to 20) and discarded**, each waiting for its operation; the next plan after the discards had no changes. Roblox refused the first creates, and each refusal is a rule the spec does not state, read from Roblox's own message:
+
+- **A name** "must start with a letter, may include letters, numbers, underscores (_) and periods (.), and be at most 100 characters" (`rollout test A` was refused; `rolloutTestA` was taken).
+- **A duration** "must be between 14 and 60 days" (86,400 seconds was refused; 1,209,600 was taken).
+- **A variant's config key must be published** in the experience's config first ("Publish the config before experimenting on it"). With a `rolloutTest` entry added to `configs.InExperienceConfig` in the same project, one apply published the config before it created the experiments.
+- **The baseline variant's value must be left unset** ("The control defers to the published config value"); the control was taken with `configEntry: { key: rolloutTest }` and no `entryValue`.
+
+What was found wrong in rollout:
+
+- **A create whose operation failed leaves its "started, not recorded" mark**, so the next plan holds it ("a previous run started creating … and did not record the outcome") until `rollout state unbind` clears it, after every refusal, although Roblox's answer said the create failed. An unattended job cannot recover from a refused create.
+- **The variants read back with fields the project did not write**: `variantId: ""` and `description: ""` on every variant, and `entryValue: null` on the control. So every plan shows both drafts' variants as a change, and every apply sends a whole update.
+- The director re-ran an apply to read a message it had cut, which sent the two refused creates again (nothing was made); every later write's output was kept in a file.
+
+Also seen: **the list's `skip` pages** (with two experiments, `maxPageSize=1&skip=1` gave the second, and the two pages together were the list); a discarded experiment is not in the default list; `stateFilters=EXPERIMENT_STATE_DELETED` was refused with 400 ("not valid"). The `rolloutTest` entry stays in the sandbox's config for the next run.
+
 ## Tests
 
 ### Unit tests
