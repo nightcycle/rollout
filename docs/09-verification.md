@@ -708,6 +708,18 @@ It also found that rollout 0.3.0 reads state written by this code but loses a st
 
 Round 31, committed at 01:41 on 2026-12-04 after the gate (3,957 tests), fixed all four, each behaviour with a test seen to fail first but the guards and the new command-line output its report names: `rollout state bind … --file-is-current` adopts a thumbnail by recording the project's files as the item's (identity `unread`); import lists each project label with a file it left unbound, with the commands that adopt, and no longer promises a match by bytes for an image the person supplied; a record whose label is in the project but bound to nothing is held, and a record that needs a person is a `(held record)` note; a replacement keeps the label's old file record with its `~old` record, and binding the label back restores it and records the new item as `~dropped`, which the next plan removes; an `unread` identity is noted by the plan and replaced with the live one by the first apply that reads the item, for every kind with files.
 
+**The twenty-eighth reading** (received by 01:59 on 2026-12-04), of the four commits to round 31 (`1619275`), by a twenty-first Claude Opus agent new to the code, told of the live adoption run. Findings 2, 3 and 4 of the reading before it are closed, and 1 is documented with its way out (`--file-is-current`). It found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | Any `rollout import` overwrites a bound label's file record with one for its own download when the project names the file at another path, so the next plan replaces the thumbnail (an upload, then a deletion), with no note to stop an unattended job. Older than these commits; for a thumbnail it happens every time (the live run's X4). |
+| 2 | A `~old` record made by `rollout state bind <label> <new> --force` from a started replacement keeps no file record, so binding the label back uploads the old image again and deletes the thumbnail the person meant to keep. |
+| 3 | A `~dropped` record is removed with no check that a label is bound to its ID again, so changing one's mind deletes the label's own thumbnail. |
+| 4 | Import writes a `~dropped` record into `rollout.yml` as a label, which every command then refuses. |
+| 5 | Localization entries: binding a label back now also records the new entry as `~dropped`, which the next plan deletes, and the hold's advice no longer works as written. |
+
+On 0.3.0: nothing this code writes is refused; a 0.3.0 save drops a started create's `files` and `replaces`; 0.3.0 refuses a project with a thumbnail `image`, and never deletes a thumbnail. Its judgement: **fit for a supervised run on the sandbox; not for unattended use** (findings 1 to 3); the engine fit for everything else but finding 5 and the older import fault. All five are in round 32.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.

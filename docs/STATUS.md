@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 01:45
+Last updated: 2026-12-04 01:59
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The twenty-eighth reading, of round 31 | Claude Opus | M8 | 01:41 |
+| Round 32: the twenty-eighth reading's five findings (import over a bound file, records) | Claude Sonnet | M8 | 01:59 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 01:59 | Claude (director) | The twenty-eighth reading recorded (`docs/09`): five findings, the worst any import over a bound file (the live run's X4, older than thumbnails); three in round 31's `~dropped` records. Fit for a supervised run, not unattended. Round 32 started. | |
 | 2026-12-04 01:45 | Claude (director) | Round 31's adoption run live (`docs/09`, "Adopting a homepage thumbnail after round 31"): import's note, `--file-is-current`, and the apply that records the identity all work, with no upload. **A second import over an adopted label replaced its file record with one for its own download**, so the next plan was a replacement. Told to the twenty-eighth reading. | Fix in the next round: import must not replace the file record of a label whose project already names another file. |
 | 2026-12-04 01:41 | Claude (director) | Round 31 committed after the gate (3,957 tests): `rollout state bind --file-is-current`, import's note for unbound labels with files, held records as notes, `~dropped` records, and `unread` identities read by the next apply (`docs/09`). | An apply with no change now saves state when it records an identity. |
 | 2026-12-04 01:03 | Claude (director) | The twenty-seventh reading recorded (`docs/09`): four findings, the worst the live run's (re-import never matches a re-encoded image); state written now is misread by 0.3.0. Round 31 started. | Release notes: do not run 0.3.0 against state this version wrote. |
