@@ -1389,6 +1389,18 @@ Round 45, committed at 16:49 on 2026-12-04 after the gate (4,411 tests, one run 
 
 What it settles: a config changed and taken away in part while an experiment runs, its own key held, and a completion with its config in one apply with no failure, all as built. Left: apply's silence about an item it found already as the project asks.
 
+**The thirty-sixth reading** (Claude Opus, of `3ae70b6` to `6c8a72e`, on a snapshot; 4,411 tests pass there) found it **not fit for unattended use** in a project that manages in-game config experiments. The director ran its repros at 17:12 and saw the first two:
+
+| # | Finding | Harm | Round 46 |
+|---|---|---|---|
+| 1 | After a completion in the Creator Hub, the next deploy publishes the project's old value over the winner, with no note to stop on: round 41's `moves-on` made the experiment's note informational, and the config's update is ordinary. Also when the project says `completed` with `completeWith`, and when the experiment is taken out of the project | Rolls a winner back for every player | A change that would undo a completed experiment's rolled-out value is a held write; so is the forget of that experiment |
+| 2 | A key the approved plan held is published when the experiment ends before the call (the whole overwrite goes), and the report still calls it held; likewise a plan held for a pending draft that is gone at apply | Sends what the plan said it would not | Nothing is sent for the item; it fails with "changed since the plan" |
+| 3 | The reset after `EmptyDraft` sends no hash, so it can delete a draft made in that moment | Discards someone's draft (one round trip's window) | The reset quotes the hash |
+| 4 | rollout's own draft left by a failed publish holds every later deploy until a person clears it | Stops safely, but cannot clear itself | A draft holding exactly rollout's change is published |
+| — | An entry named `null` is offered again every run; a pending description edit is published with rollout's change | Minor | `null` equals absent; the description documented |
+
+It found sound: the thirty-fifth reading's nine fixes; the order of a completion, a start and the config; the draft checks before and after the `PATCH`; the format extensions confined to their kinds; the thread and the boxing; no regression for projects without experiments.
+
 ## Tests
 
 ### Unit tests
