@@ -1,5 +1,26 @@
 # Changelog
 
+## 0.5.0 (2026-12-04)
+
+Update with `rokit update nightcycle/rollout`. State is unchanged from 0.4.0, and 0.4.0 and 0.5.0 can share it: 0.4.0 leaves the new history bindings alone.
+
+### Added
+
+- **An asset's history.** `rollout plan` lists, under "Observed", the newest five versions of each asset state binds, with whether each is published, when it was made, its moderation and who made it, and how many there are in all. `rollout import` binds those five in state (`assetVersions.<label>`), so `rollout outputs` lists them; they are never written to `rollout.yml`, and rollout never writes to a version. See [An asset's history](docs/guide/project-file.md#an-assets-history).
+- **A config's history.** The same for each config's published revisions: version, time, publisher, message and deployment result, labelled by repository and version (`inExperienceConfig3`). Rollback and restore are not built. See [A config's history](docs/guide/project-file.md#a-configs-history).
+- Definition format: a kind that is only observed (`observed`, with `show`, `sort`, `pages` and `newest-first`), a list made once for each item of the parent (`list.scope.of-parent`), a list that is one page (`list.page: { size }`), a list that pages by offset and proves its end against a total (`list.page: { offset, size, total }`), and a label made of several fields. See `docs/13-resource-definitions.md`.
+
+### Changed
+
+- **A list read only in part never makes a create.** When a list ends without proving it is whole (a full single page, an offset list short of its total), the plan holds the create of an item it does not show ("could not tell whether … exists") instead of creating it again.
+- A patch file that ships with rollout takes `Skip` out of the config revision list: Roblox applies it within the first page, so it cannot page.
+
+### Known limits
+
+- **Every `rollout plan` reads every history**: one call for each config and up to three for each asset, on lists Roblox limits to 100 calls a minute. There is no way yet to leave them out.
+- An asset's history reads at most 150 versions; past that the plan says "at least 150", and import leaves that asset's bindings as they are, because Roblox does not document the order of the list. A config's history reads one page of 100, newest first.
+- Both ran on the sandbox with reads only, on an asset with one version and a config with three revisions: a longer history has not been seen.
+
 ## 0.4.0 (2026-12-04)
 
 Update with `rokit update nightcycle/rollout`.

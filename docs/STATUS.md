@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 07:11
+Last updated: 2026-12-04 07:12
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 36 live on the sandbox (read-only), then 0.5.0 | Claude (director) | M8 | 07:11 |
+| Release 0.5.0 (asset and config history) | Claude (director) | M8 | 07:12 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 07:12 | Claude (director) | Round 36 read live, read-only, no changes. Version 0.5.0 and its changelog; release started. | |
 | 2026-12-04 07:11 | Claude (director) | Round 36 committed after the gate (4,175 tests): the plan holds a create when a list was read in part; `observed.newest-first` keeps state matching plan for config revisions (`docs/09`). | A bound item no longer in the project is planned as Remove without the list, as before; apply's removal confirmation honours a partial read. |
 | 2026-12-04 06:52 | Claude (director) | The thirty-second reading recorded (`docs/09`): 0.5.0 releasable, unattended included; three findings, the first a create the plan would send for a written kind given a one-page or offset list by a patch. Round 36 started for the first two. | Finding 3 (every plan reads every history, no way to skip) is a known limit for the changelog. |
 | 2026-12-04 06:33 | Claude (director) | Round 35 read live, read-only: labels `inExperienceConfig3` to `1`, one call per config, the patch active. The thirty-second reading started, of rounds 34 and 35 (shared label and list code) before 0.5.0. | |
