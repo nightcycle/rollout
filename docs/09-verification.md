@@ -1207,6 +1207,10 @@ With a binary built from `3ffe949`, against the sandbox; reads only, nothing wri
 
 After round 34 (`b725944`, 05:04) the same plan read the asset's history as before ("1 in all"), no changes. Not seen: an asset with more versions than a page (50), or the order Roblox lists them in. The director first bound the literal text `<id>` by mistake (its wrapper masks IDs in output): `rollout state bind` accepted it, and the reads then answered HTTP 400.
 
+### Config revision history, read-only, on 2026-12-04
+
+With a binary built from `2cabedf`, against the sandbox; reads only. `rollout plan` in the earlier test project (state in a data store), whose config `InExperienceConfig` is bound: **three revisions listed**, versions 3, 2 and 1, newest first, each with its time, publisher, message ("Published by rollout", from the first live writes) and `deploymentResult: Published`, `autoRestoreToVersion: -1`; plan with no changes. `SortOrder=SORT_ORDER_DESCENDING` was accepted. **A revision's ID is a number**, so its label falls back to the kind's name, numbered (`configRevision`, `configRevision2`, `configRevision3`), which says nothing of which revision is which. Not seen: more than one page, or a repository with nothing published.
+
 ## Tests
 
 ### Unit tests

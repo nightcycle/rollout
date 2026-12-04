@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 05:35
+Last updated: 2026-12-04 05:36
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Config revision history live on the sandbox (read-only), then its reading | Claude (director), Claude Opus | M8 | 05:35 |
+| The thirty-first reading, of config revision history and offset paging | Claude Opus | M8 | 05:36 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 05:36 | Claude (director) | Config revision history run live, read-only (`docs/09`): three revisions, newest first; revision IDs are numbers, so labels fall back to `configRevision`, `configRevision2`, …. The thirty-first reading started. | A label made from the version (`version3`) would need the label rule to take a prefix. |
 | 2026-12-04 05:35 | Claude (director) | Config revision history committed after the gate (4,144 tests), by a Claude Sonnet worker: `configRevision` (`resources/config-revision.yml`), an observed kind like asset history, with a general offset paging (`list.page: { offset, size }`). 35 kinds. Not run live. | The spec gives no maximum page size; a cap below 50 would look like a short last page. |
 | 2026-12-04 05:05 | Claude (director) | Round 34's asset history read live, read-only, as before. Config revision history started: an observed kind like asset history, with a general offset paging. | |
 | 2026-12-04 05:04 | Claude (director) | Round 34 committed after the gate (4,067 tests): asset history keeps only what plan shows, reads at most `observed.pages` pages per asset, never shows a partial history as whole; loading refuses bad combinations of its two extensions (`docs/09`). No further reading: the thirtieth judged the kind fit for unattended use, and round 34 bounds it. | An asset with more versions than the page bound gets no new bindings (its read is not complete). |
