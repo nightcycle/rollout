@@ -661,6 +661,19 @@ Its judgement: **release `dev` as 0.3.0 once finding 1 is fixed, with a test**; 
 
 Round 28, committed at 21:26 after the gate (3,844 tests), fixed all four, each with a test seen to fail first but one (a direct test of the group hold's advice for a bound update, which a plan cannot reach): a `~refused` record is judged by the label it was made for, as state binds it now, and removed only when that label's entry is listed and its plan has no change and no skip; a label reverted to the old entry is told to take it back; while other environments' tables cannot all be told, a removal or replacement in a section that has tables is held and import binds nothing there; the group hold names `rollout state unbind` for a binding to another environment's item.
 
+**The twenty-fifth reading** (received by 23:26 on 2026-12-03), of homepage-thumbnail uploads (`b541d1e`) alone, by an eighteenth Claude Opus agent new to the code. It found no regression in waits, removals or replacements of other kinds. It found, each reproduced but finding 6:
+
+| # | Finding |
+|---|---|
+| 1 | The upload is recorded only if the list read after it shows the new thumbnail; otherwise the next plan uploads the same image again and deletes the first, and with a list that lags every apply uploads once more. The poll's member has `assetId` to record it from. |
+| 2 | A replacement deletes the old, approved thumbnail as soon as the new one is listed, even when the new one is `Rejected`. |
+| 3 | A 0.3.0 project: a label still in the file is no change (not a create, as the decision row says), and a label taken out, which 0.3.0 only forgot, is now a deletion. |
+| 4 | Re-import with the image already on disk records no file, so the rebound label plans a replacement (an upload and a deletion). |
+| 5 | A removal whose answer has no flag for the thumbnail forgets the label without a word, though `docs/13` says the next plan would notice. |
+| 6 | The decision row says a removal of a thumbnail the active configuration shows is warned of; nothing reads it. |
+
+Its judgement: **fit for a supervised live run on the sandbox** (everything harmful shows in the plan first), **not for unattended use** until findings 1, 2 and 5 are fixed; the engine still fit for everything else. All six are in round 29.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.

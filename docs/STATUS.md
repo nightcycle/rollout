@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 23:12
+Last updated: 2026-12-03 23:26
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The twenty-fifth reading, of homepage-thumbnail uploads | Claude Opus | M8 | 23:09 |
+| Round 29: the twenty-fifth reading's six findings in homepage-thumbnail uploads | Claude Sonnet | M8 | 23:26 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 23:26 | Claude (director) | The twenty-fifth reading recorded (`docs/09`): six findings in homepage-thumbnail uploads, the worst an upload recorded only when the list shows it (a second upload and a deletion follow), and a replacement that deletes the approved old thumbnail when the new one is rejected. Fit for a supervised run, not unattended. Round 29 started on all six. | The next release notes must say a 0.3.0 project's thumbnails, named by ID, are re-imported, and that removing a thumbnail label now deletes the thumbnail. |
 | 2026-12-03 23:12 | Claude (director) | Homepage-thumbnail uploads run live (`docs/09`, "Homepage-thumbnail uploads"): an upload, a replacement and a removal, each confirmed by the list. | Mark `image` verified in the round after the twenty-fifth reading. |
 | 2026-12-03 23:09 | Claude (director) | Homepage-thumbnail uploads committed after the gate (3,884 tests), by a Claude Sonnet worker: `homepageThumbnail` labels are the project's own (no longer `id: label`), with an `image` file uploaded one file a call, polled until its operation is finished (`wait.finished-in`, `$only`), replaced once the list shows the new one (`replace-after-listed`), and removed with an answer that says whether it was (`confirmed-by`). The director corrected a comment in `homepage-personalization.yml`. | **Not compatible with 0.3.0 projects that named thumbnails by ID**: they get a skip until re-imported; say so in the next notes. Not run live. |
 | 2026-12-03 22:21 | Claude (director) | **0.3.0 published** at 22:20: pull request 9 merged after CI passed (`773c197`), the tag `v0.3.0`, the release workflow passed, two archives checked against `SHA256SUMS`, the Windows binary prints `rollout 0.3.0`; `rokit add` in a scratch project installed it. M8 to 87% (localization table entries), overall about 95%. Homepage-thumbnail uploads started. | Each new kind has taken several readings and rounds; brief the worker with the lessons of localization entries (identity, replacements, several environments, the live run). |
