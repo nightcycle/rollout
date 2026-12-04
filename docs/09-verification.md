@@ -676,6 +676,23 @@ Its judgement: **fit for a supervised live run on the sandbox** (everything harm
 
 Round 29, committed at 00:00 on 2026-12-04 after the gate (3,901 tests), fixed all six, each code fix with a test seen to fail first: the upload is recorded from the poll's `assetId` (`identity`), so no list read decides it; a replacement removes the old thumbnail only once the list shows the new one `Approved` (`approved-when`), and otherwise keeps it as a `~old` record (now general) that a later plan removes once the label's thumbnail is approved, or holds while it is not; a removal answer with no flag, or no body, is warned of and read against the list as `false` is; import that finds a file at its path with no record downloads Roblox's bytes and records the file only if they are the same; a removal of a thumbnail the active configuration shows is warned of at plan and apply (`warn-when`); the decision rows, the contract (`replace-after-listed` refused with `remove: none` or `id: label`) and `image` marked `verified` (the live run above).
 
+**The twenty-sixth reading** (received by 00:16 on 2026-12-04), of both commits (`b541d1e` and round 29, `959091f`), by a nineteenth Claude Opus agent new to the code. Findings 1, 2 and 5 of the reading before it are closed, 4 and 6 only in part; it found no regression in older kinds. It found, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | A replacement answered with the old ID records the old item as `~old` while the label binds it too; the next plan deletes the label's own thumbnail. |
+| 2 | The upload is recorded from the poll's `assetId`, which nothing compares with the list's. **Settled by the live run after round 29**: the plan straight after the upload had no changes, so the two are the same. |
+| 3 | Re-import names thumbnails by their place in the list; with the order changed, both are planned as replacements. |
+| 4 | A renamed label is uploaded again after state is lost and re-imported. |
+| 5 | Settling a started upload with `rollout state bind`, as the plan says, leads to a second upload and a deletion (a rebind clears file records); `bind --force` for a replacement leaves the old thumbnail unmanaged. |
+| 6 | A replacement deletes a thumbnail the active configuration shows with no warning. |
+| 7 | A replacement whose deletion of the old thumbnail fails (`false`, no flag, 5xx) loses track of it. |
+| 8 | A `~old` record waits for ever once its label is taken out of the project, and the old thumbnail stays. |
+| 9 | No guard for a record whose label is bound to the old thumbnail again. |
+| 10 | A 404 to the delete forgets the label without reading the list. |
+
+And five passages of the documents that say more than the code does. Its judgement: **fit for a supervised run on the sandbox; not for unattended use** (findings 1, 2, 7 and 8, and every documented recovery uploads again); the engine still fit for everything else. All but finding 2 are in round 30.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
