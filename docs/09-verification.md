@@ -1182,6 +1182,17 @@ With a binary built from `caee3d6`, against the sandbox; two plain 1920 by 1080 
 | Z3 | 03:14 | The file changed: a replacement | The new thumbnail `Reviewing`: the old one kept as `hero~old`; once the new one was `Approved`, the next apply removed it. |
 | Z4 | 03:15 | The label taken out | The plan named only it; removed; the list empty after. |
 
+### Asset history, read-only, on 2026-12-04
+
+With a binary built from `3ffe949`, against the sandbox; reads only, nothing written to Roblox.
+
+| Step | When | What was run | What it showed |
+|---|---|---|---|
+| H1 | 04:24 | `rollout plan` in the earlier test project (state in a data store), whose asset `rolloutTest` is bound | **The asset's versions listed**: one in all, labelled `assets<id>Versions1` with the ID `assets/<id>/versions/1`, `published: true`, a `createTime`, `moderation: approved`, the creator; plan with no changes. |
+| H2 | 04:25 | A throwaway project with local state: `assets: {logo: {}}`, `rollout state bind assets.logo <the asset's ID>`, `rollout import --no-files` | `assetVersions: 1 bound, none written to rollout.yml`; the next plan showed it under "Observed" with no changes; `rollout outputs` listed it; `rollout.yml` had no `assetVersions`. |
+
+Not seen: an asset with more versions than a page (50), or the order Roblox lists them in. The director first bound the literal text `<id>` by mistake (its wrapper masks IDs in output): `rollout state bind` accepted it, and the reads then answered HTTP 400.
+
 ## Tests
 
 ### Unit tests

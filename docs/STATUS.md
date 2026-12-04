@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 04:23
+Last updated: 2026-12-04 04:25
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Asset history live on the sandbox (read-only), then its reading | Claude (director), Claude Opus | M8 | 04:23 |
+| The thirtieth reading, of asset history | Claude Opus | M8 | 04:25 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 04:25 | Claude (director) | Asset history run live, read-only (`docs/09`, "Asset history, read-only"): listed in plan, bound by import, listed by outputs, never written to `rollout.yml`. The thirtieth reading started. | `rollout state bind` accepts an ID of any shape (the director bound `<id>` by mistake). |
 | 2026-12-04 04:23 | Claude (director) | Asset history committed after the gate (4,052 tests), by a Claude Sonnet worker: `assetVersion` (`resources/asset-version.yml`), an observed kind (reported, never written, refused in `rollout.yml`), listed for each bound asset (`list.scope.of-parent`), plan showing the newest five of each with a count (`observed`). 34 kinds. Not run live. | Rollback is not built: each version's ID is the path rollback takes. Rollback by number, and downloads of past versions, need path extraction (open in `docs/14`). |
 | 2026-12-04 04:04 | Claude (director) | **0.4.0 published** at 04:04: pull request 10 merged after CI passed (`eebd5e1`), the tag `v0.4.0`, the release workflow passed, two archives checked against `SHA256SUMS`, the Windows binary prints `rollout 0.4.0`; `rokit add` in a scratch project installed it. M8 to 89%, overall about 95%. Asset history started at 03:50. | 0.4.0's notes say state format 2 is refused by 0.3.0. |
 | 2026-12-04 03:15 | Claude (director) | Round 33 run live (`docs/09`, "… after round 33"): format 1 data-store state read; local state written at format 2; import over an upload, a replacement held for review then finished, a removal. 0.4.0 started. | |
