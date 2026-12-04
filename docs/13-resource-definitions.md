@@ -76,6 +76,7 @@ properties:
 | `order` | no | How the order of the kind's items is written. See "Order". |
 | `id` | no | `label` when an item's Roblox ID is the name it has in the project. See "Items named by the project". `pieces` when the ID is made of several texts, each of which may hold a `/` or be empty, and is taken apart again by the calls on the item. See "An ID made of pieces". |
 | `observed` | no | `{ sort, show, pages }`: the kind is reported and never written. See "A kind that is only observed". |
+| `only-when` | no | `{ property, is, text }`: an update or a removal of an item is made only while the property, read from Roblox, has the value `is`. See "A write that waits for the item's state". |
 | `example-label` | no | For a kind named by the project: a label that is valid for it, such as `es` for a language or `156` for a translator. The generated reference uses it in the kind's example. It changes nothing rollout does. |
 
 Unknown keys anywhere in a definition are an error, so a typo is caught. So are a `default` that does not fit its property's type, a `default` on a `file` property, and an empty list where one or more entries are needed.
@@ -374,7 +375,7 @@ Some lists are of one item's children (an asset's versions) and need the parent'
 
 ### A list that pages by offset
 
-Status: **Proposed**, written 2026-12-04 and changed the same day, after a live probe, to need a total (see [11-decisions.md](11-decisions.md)). No list rollout ships uses it: Roblox's one list that took a `Skip` (a config repository's revisions) does not page by it, and reads one page ("A list that is one page"). It is for a list whose response gives the number of rows it has in all (§22, experiments, gives `/total`), and is tested on its own with a made-up definition.
+Status: **Proposed**, written 2026-12-04 and changed the same day, after a live probe, to need a total (see [11-decisions.md](11-decisions.md)). The `experiment` kind (§22) uses it, and it is tested on its own with a made-up definition too. Roblox's other list that takes a `Skip` (a config repository's revisions) does not page by it, and reads one page ("A list that is one page"); whether the experiments list's `skip` pages is not known yet (a probe needs two experiments), so a read that cannot reach the total is reported as not whole and nothing is taken as absent from it. It is for a list whose response gives the number of rows it has in all (experiments give `/total`).
 
 Some lists give no next cursor: the call takes a page size and a number of rows to skip, and the response says how many rows there are. `page` may say so, in place of `param` and `next`:
 
@@ -1159,7 +1160,7 @@ create:
 - If the write's own response already reads as done, no progress call is made.
 - rollout asks after 1 second, then 2, 4, 8, and every 15 from then on, for at most 5 minutes. If the operation has not finished by then, the resource is reported as failed, with the operation's ID in the message, and nothing is recorded in state for it: the item may yet appear on Roblox, and `rollout state bind` can adopt it.
 - A failed operation is a failed write, with the reason Roblox gave.
-- `wait` is allowed on `create` and on update targets. Its `params` are resolved when the write is prepared, so on `create` they cannot use `$id`: the item has none yet.
+- `wait` is allowed on `create`, on update targets and on `remove` ("A removal that waits for its operation"). Its `params` are resolved when the write is prepared, so on `create` they cannot use `$id`: the item has none yet.
 
 #### An operation that is a member of a map
 
@@ -1186,6 +1187,32 @@ create:
 - **A finished operation that gave no ID.** The member is there and has no usable ID at `id`: the create is failed with `... the create call succeeded, but its response has no usable ID at `/homepageThumbnailId`, so the new resource could not be recorded (the finished operation said {...})`, where the member is given as compact JSON cut to 200 characters. Roblox's document has no failed state for an upload, and `homepageThumbnailId` is nullable there, so this is how rollout reads one that failed. Nothing is bound and the create stays recorded as started: the upload may have made an asset, and a person settles it.
 - **An operation that never finishes** is the existing case: after five minutes the resource fails with the operation's ID, nothing is bound, and the create stays recorded. For a map of operations the new item's ID is only in the poll's answer, so the message cannot give it: look the operation up with `rollout api` (`GET .../thumbnails/uploads/status?operationIds=<id>`), or list the thumbnails, and adopt the one that is not bound with `rollout state bind`.
 - **The contract.** `finished-in` is in the response of `op` and is a map where the spec types it (`bad-wait` at `<target>.wait.finished-in`: `/x is string in the response of op: finished-in names a map, whose members are the finished operations`). The target's `id`, `identity` and `failed` pointers and the wait's `failed` are checked in the schema of the map's members (`additionalProperties`), not at the top of the response (`unknown-pointer` at `create.id`, `bad-wait` at `create.wait.failed`). The `$only` pointer is checked in the upload's response as a member of the map it names (`bad-wait` at `create.wait.operation`).
+
+#### A removal that waits for its operation
+
+Status: **Proposed**, written 2026-12-04 for discarding an experiment (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+Roblox answers the discard of an experiment with an operation, as it does a create and an update, and the experiment is only discarded once the operation is done. `wait` is therefore allowed on a `remove` call, with the same keys, the same polling and the same contract checks:
+
+```yaml
+remove:
+  op: DELETE apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments/{experimentId}
+  params: { universeId: $experience.id, experimentId: $id }
+  body: none
+  wait:
+    op: GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/operations/{operationId}
+    params: { universeId: $experience.id }
+    operation: /operation/operationId
+    param: operationId
+    done: /operation/done
+    failed: /operation/error
+```
+
+- **The item is forgotten once the operation is done.** The removal is a made call only when the poll says done and reports no failure; only then does state drop the label. The poll starts after 1 second, then 2, 4, 8 and every 15, for at most 5 minutes, as for a create. If the answer to the removal already reads as done, no poll is made.
+- **A failed operation, and one that never finishes,** fail the resource, with Roblox's reason (`operation <id> failed: <reason>`) or the operation's ID (`operation <id> had not finished after 5 minutes. The item may still be on Roblox: its label stays bound, and the next run asks again`), and state keeps the label bound.  The experiment may have been discarded by then, and the next run's read says so.
+- **`failed` may name an object.** The reason is that value as text (an object as JSON), and its being there at all says the operation failed; `/operation/error` is the whole error, so an operation whose error carries a type and a code and no message is still a failure.
+- **Where it is not allowed.** `then` is still refused on `remove`, and so is `wait` together with `confirmed-by` (`remove.wait`: the answer `confirmed-by` reads is the removal's own, and a wait replaces it with the finished operation). `remove: { set: ... }` and `remove: none` have no call to wait for.
+- **The contract** checks the wait of a removal as any wait (`bad-wait` at `remove.wait.op`, `.param`, `.operation`, `.done` and `.failed`); the poll's operation is among the operations the definition names, so a poll the spec lacks is refused.
 
 ### A form field that takes several files
 
@@ -1251,6 +1278,33 @@ create:
 ### A removal that warns
 
 A `remove` call may say `warn-when: { at: <pointer>, is: <value>, text: <sentence> }`. When the row of the item in the kind's list has the value `is` at the pointer `at`, the plan prints `text` as a note under the removal and the apply puts it in the resource's notes. It holds nothing: it is for a removal the document does not say Roblox refuses, and whose effect on another resource it does not say (`homepageThumbnail` says that a thumbnail the active personalization configuration shows is being removed). A replacement removes the old item too, so the plan puts the warning under a replacement whose old item has the value, as a note named `(replace)` (`the old item <ID> is removed by this replacement: <text>`), and the apply puts it in the replacement's notes (round 30). The pointer is read in the list's row (the contract checks it, `unknown-pointer` at `remove.warn-when.at`), and loading refuses the key on `create` and on an update target.
+
+### A write that waits for the item's state
+
+Status: **Proposed**, written 2026-12-04 for draft experiments (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+An experiment can be changed or discarded only while it is a draft. Nothing the project says should ever write one that is scheduled, running, completed or cancelled, and what decides it is a value read from Roblox, not a value the project writes (`write-when` is chosen by the value being written; `money` guards what a change commits). A kind says so with a top-level `only-when`:
+
+```yaml
+only-when:
+  property: state
+  is: draft
+  text: "Roblox's document describes an experiment as a draft until it is started or scheduled, and rollout writes only drafts."
+```
+
+| Key | Meaning |
+|---|---|
+| `property` | A property of the kind with a `read` from a source (not from `item`, the list's row, since the guard is read again before the call). Its value is read from Roblox. It is usually `read-only`. |
+| `is` | The value the property must read for a call to be made, in the form the project uses (an enum value's name). It goes through the check the project's own values go through, so a value the property cannot have is refused when the definition is loaded. |
+| `text` | One sentence saying why, shown after the reason in every hold. |
+
+- **What it guards.** Every call on an item that already exists: each update target, a `remove` call and `remove: { set: ... }`. A `create` is never guarded, since there is nothing to read; a created item is a draft by the document, and the guard is not applied to it in the run that made it.
+- **The plan.** The property is read for each bound item whatever the project sets. An item whose property reads another value, or cannot be read (the read failed, or the field is missing, null, or not one of the enum's values), is held: every change of the item becomes a skip with the reason (`held: state is running, and rollout writes only while it is draft: <text>`; `held: state could not be read, so rollout cannot tell whether it is draft, and it writes nothing it cannot judge: <text>`; `held: state is not set on Roblox, ...`), the action is `none`, and when the project asks for no change a note named after the property says the same, so that the plan reports an item it leaves alone. A removal of such an item is a resource of no action with a skip named `(remove)`, and state keeps the label bound. An item whose read says 404 is not held: it is not there, and the removal finds it gone, as for any kind.
+- **The apply.** The property is read again, afresh, immediately before the update calls and before the removal, so an item that left the state between the plan and the call is held, with the reason, and nothing is sent (the outcome is `skipped`, with a skip for each change). A read that cannot be made at that point holds the call too.
+- **The report.** A held resource is not a failure: the run goes on, and the next run holds it again until the state is the one named. Taking a non-draft experiment out of the project leaves it bound and held, and rollout state unbind forgets it without touching Roblox.
+- **Loading refuses.** A `property` that the kind lacks, that has no `read`, that reads from `item`, or is a file or a sealed value (`only-when.property`); an `is` that is missing, `null` or not a value of the property (`only-when.is`); a `text` that is missing or empty (`only-when.text`); a kind with no `update` and no `remove` (`only-when`); a kind with a `recreate` property, since the old item of a replacement is removed without a read of its state (`properties.<p>.recreate`); another key (`only-when.<key>`).
+- **The contract** reports the same for a definition built another way (`bad-guard` at `only-when.property`, `only-when` and `properties.<p>.recreate`); the property's own read is checked against the spec as any property's is.
+- **The model.** `Definition::only_when` is `Some(WriteGuard { property, is, text })`, and `WriteGuard::hold_reason(&Observed)` gives the reason (or `None`) that the plan and the apply both use, so that they say the same.
 
 ### A change Roblox applies later
 
@@ -1499,4 +1553,5 @@ The rules behind all three:
 - a `wait` ends by `done` or `finished-in`, and with `finished-in` the target's `id`, `identity` and `failed` and the wait's `failed` are fields of a member of the map it names (`bad-wait` at `<target>.wait.finished-in`, `unknown-pointer` at `<target>.id`); `$only` is a segment of `wait.operation`, and a member of a map of the upload's response (`bad-wait` at `<target>.wait.operation`); loading refuses it in any other pointer;
 - `confirmed-by` is a pointer with one `$id` segment in the answer of a `remove` call, to a boolean (`unknown-pointer` and `flag-not-boolean` at `remove.confirmed-by`); loading refuses it elsewhere;
 - `replace-after-listed` is on `create` of a kind with a `list`, a `remove` call and an ID that is not its label (`bad-write` at `create.replace-after-listed`; loading refuses it on any other target); `approved-when` is with it, and its pointer, like that of `warn-when` on `remove`, is a field of the list's row (`bad-write` at `create.approved-when`, `unknown-pointer` at `create.approved-when.at` and `remove.warn-when.at`);
-- a `file` property may fill a form field the spec types as a list of binary parts, and a property that is not a file may not (`bad-write` at `properties.<p>.write`).
+- a `file` property may fill a form field the spec types as a list of binary parts, and a property that is not a file may not (`bad-write` at `properties.<p>.write`);
+- an `only-when` names a property of the kind with a `read` from a source, no file or sealed value, and the kind has a call to hold and no `recreate` property (`bad-guard` at `only-when.property`, `only-when` and `properties.<p>.recreate`); a `remove` call's `wait` is checked as any wait (`bad-wait` at `remove.wait.<key>`).

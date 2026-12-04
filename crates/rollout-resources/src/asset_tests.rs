@@ -443,9 +443,16 @@ fn wait_parse_errors_have_locations() {
 }
 
 #[test]
-fn wait_is_refused_on_remove_and_on_order() {
+fn wait_is_allowed_on_remove_and_refused_on_order() {
+    // A discard that answers with an operation waits for it (experiments); `then` still is not allowed there.
     let text = "kind: thing\nsingleton: true\nread:\n  m: { op: GET x/ID }\nremove:\n  op: DELETE x\n  body: none\n  wait: { op: GET y, operation: /a, param: p, done: /d }\nproperties: {}\n";
-    assert_eq!(parse_err(text).0, "remove.wait");
+    let definition = Definition::from_yaml_str(text).unwrap();
+    let RemoveDef::Call(call) = &definition.remove else {
+        unreachable!("the removal is a call");
+    };
+    assert!(call.wait.is_some());
+    let text = "kind: thing\nsingleton: true\nread:\n  m: { op: GET x/ID }\nremove:\n  op: DELETE x\n  body: none\n  then: { op: POST z, body: none }\nproperties: {}\n";
+    assert_eq!(parse_err(text).0, "remove.then");
     let text = "kind: thing\nsection: things\nlist: { op: GET x, items: /a, id: /b }\nlabel: { from: 'item:/n' }\nread:\n  m: { op: GET x/ID }\norder:\n  op: POST o\n  ids: /ids\n  wait: { op: GET y, operation: /a, param: p, done: /d }\nproperties: {}\n";
     assert_eq!(parse_err(text).0, "order.wait");
 }

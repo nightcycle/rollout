@@ -55,7 +55,7 @@ pub struct TargetDef {
     /// Body fields sent on every call: pointer to value, in file order.
     pub fixed: Vec<(String, FixedValue)>,
     /// How to wait for the operation this call starts ("Waiting for an operation" in `docs/13`).
-    /// Only `create` and update targets have one.
+    /// `create`, an update target and `remove` (a discard that is an operation) have one.
     pub wait: Option<Box<WaitDef>>,
     /// A call made straight after this one ("A follow-up call" in `docs/13`). Only `create` and
     /// update targets have one.
@@ -455,7 +455,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         return invalid(body_loc, "a `remove` call has `body: none` or `body: json`");
     }
     if role == TargetRole::Remove {
-        for key in ["mask", "id", "identity", "costs-robux", "wait", "then"] {
+        for key in ["mask", "id", "identity", "costs-robux", "then"] {
             if o.raw(key).is_some() {
                 return invalid(o.at(key), format!("`{key}` is not allowed on `remove`"));
             }
@@ -577,6 +577,12 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     }
     let wait_loc = o.at("wait");
     let wait_value = o.raw("wait");
+    if wait_value.is_some() && confirmed_by.is_some() {
+        return invalid(
+            wait_loc,
+            "`wait` and `confirmed-by` cannot be used together on `remove`: `confirmed-by` reads the answer of the removal itself, and a wait replaces it with the finished operation",
+        );
+    }
     let then_loc = o.at("then");
     let then_value = o.raw("then");
     o.finish()?;

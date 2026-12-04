@@ -132,6 +132,18 @@ fn lifecycle(definition: &Definition) -> String {
         // A call can delete or archive; the format does not declare which.
         RemoveDef::Call(_) => "Removing one calls Roblox, then drops it from state.".to_owned(),
     });
+    // A kind that writes an item only in one state ("A write that waits for the item's state" in docs/13).
+    if let Some(guard) = &definition.only_when {
+        sentences.push(format!(
+            "An update or a removal is made only while `{}` reads {}; an item in any other state, or one whose `{}` cannot be read, is held and reported.",
+            guard.property,
+            match &guard.is {
+                serde_json::Value::String(text) => format!("`{text}`"),
+                other => format!("`{other}`"),
+            },
+            guard.property
+        ));
+    }
     sentences.join(" ")
 }
 

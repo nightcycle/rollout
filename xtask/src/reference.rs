@@ -322,6 +322,16 @@ rollout never creates, changes or removes one.",
             said
         }
     });
+    // A kind that writes an item only in one state ("A write that waits for the item's state" in docs/13).
+    if let Some(guard) = &definition.only_when {
+        lines.push(format!(
+            "rollout updates or removes one only while {} reads {}: an item in any other state, or one whose {} cannot be read, is held and reported, and nothing is sent for it. {}",
+            code(&guard.property),
+            code(&yaml_value(&guard.is)),
+            code(&guard.property),
+            guard.text
+        ));
+    }
     lines.push(
         if definition.order.is_some() {
             "The order of items matters: rollout writes them in project order."

@@ -45,6 +45,23 @@ pub struct Definition {
     /// The kind is a report: Roblox's record of something, shown by the plan and by import and never
     /// written ("A kind that is only observed" in `docs/13`).
     pub observed: Option<ObservedDef>,
+    /// The state an existing item must be in for any call on it to be made ("A write that waits for
+    /// the item's state" in `docs/13`): every update and removal of an item whose state is not the
+    /// one named, or cannot be read, is held with a note and nothing is sent for it.
+    pub only_when: Option<WriteGuard>,
+}
+
+/// What a kind's `only-when` says: a property read from Roblox, the value it must have for a call on
+/// an existing item to be made, and the sentence that says why ("A write that waits for the item's
+/// state" in `docs/13`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct WriteGuard {
+    /// The property whose live value is read, before the plan and again before the call.
+    pub property: String,
+    /// The value it must read, in the form the project uses (an enum value's name).
+    pub is: Value,
+    /// One sentence saying why nothing else is written, shown in the hold's note.
+    pub text: String,
 }
 
 /// What a kind's `observed` key says: how much of the report a person is shown ("A kind that is only
@@ -1572,6 +1589,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let order_value = o.raw("order");
     let id_value = o.raw("id");
     let observed_value = o.raw("observed");
+    let only_when_value = o.raw("only-when");
     let example_label = match o.raw("example-label") {
         None => None,
         Some(Value::String(text)) => Some(text.clone()),
@@ -1688,6 +1706,9 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     }
 
     let observed = observed_value.map(parse_observed).transpose()?;
+    let only_when = only_when_value
+        .map(|v| parse_only_when(v, &properties))
+        .transpose()?;
     let definition = Definition {
         kind,
         section,
@@ -1705,7 +1726,11 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         id,
         example_label,
         observed,
+        only_when,
     };
+    if let Some(problem) = write_guard_problems(&definition).into_iter().next() {
+        return invalid(problem.location, problem.message);
+    }
     if let Some(problem) = observed_problems(&definition).into_iter().next() {
         return invalid(problem.location, problem.message);
     }
@@ -2099,6 +2124,140 @@ fn parse_observed(value: &Value) -> Parsed<ObservedDef> {
         pages,
         newest_first,
     })
+}
+
+impl WriteGuard {
+    /// Why a call on an item is held, given what its `property` reads as, or `None` when the item is in the
+    /// state the guard names. A value that is another one, and a value that cannot be read, both hold the
+    /// call: rollout writes only what it can judge (read before write).
+    pub fn hold_reason(&self, observed: &crate::observe::Observed) -> Option<String> {
+        use crate::observe::Observed;
+        let wanted = match &self.is {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        match observed {
+            Observed::Known(value) if crate::desired::value_eq(value, &self.is) => None,
+            Observed::Known(Value::Null) | Observed::Absent => Some(format!(
+                "held: {} is not set on Roblox, and rollout writes only while it is {wanted}: {}",
+                self.property, self.text
+            )),
+            Observed::Known(value) => {
+                let found = match value {
+                    Value::String(text) => text.clone(),
+                    other => other.to_string(),
+                };
+                Some(format!(
+                    "held: {} is {found}, and rollout writes only while it is {wanted}: {}",
+                    self.property, self.text
+                ))
+            }
+            Observed::Unknown => Some(format!(
+                "held: {} could not be read, so rollout cannot tell whether it is {wanted}, and it writes nothing it cannot judge: {}",
+                self.property, self.text
+            )),
+        }
+    }
+}
+
+/// `only-when`: `{ property: state, is: draft, text: "..." }` ("A write that waits for the item's state" in
+/// `docs/13`). `is` goes through the check the project's own values do, so a value the property cannot have is
+/// refused here, with the property's own message.
+fn parse_only_when(value: &Value, properties: &[(String, PropertyDef)]) -> Parsed<WriteGuard> {
+    let mut o = Obj::new(value, "only-when")?;
+    let property = o.required_string("property")?;
+    let is_loc = o.at("is");
+    let is = o.raw("is").cloned();
+    let text_loc = o.at("text");
+    let text = o.required_string("text")?;
+    o.finish()?;
+    if text.trim().is_empty() {
+        return invalid(text_loc, "the sentence that says why is empty");
+    }
+    let Some(is) = is else {
+        return invalid(is_loc, "required key is missing");
+    };
+    let Some((_, def)) = properties.iter().find(|(name, _)| *name == property) else {
+        return invalid(
+            "only-when.property",
+            format!("there is no property `{property}`"),
+        );
+    };
+    let is = match normalize_desired(&property, def, &is) {
+        Ok(Value::Null) => return invalid(is_loc, "a guard needs a value, and `null` is none"),
+        Ok(canonical) => canonical,
+        Err(message) => return invalid(is_loc, message),
+    };
+    Ok(WriteGuard { property, is, text })
+}
+
+/// What is wrong with a kind that says `only-when`: the property is one the kind reads (not from a
+/// list row, which the call's own read does not see), the kind has something to hold, and no property
+/// replaces an item, since the old item of a replacement is removed without a read of its state.
+pub(crate) fn write_guard_problems(definition: &Definition) -> Vec<CreateIdProblem> {
+    let mut out = Vec::new();
+    let Some(guard) = &definition.only_when else {
+        return out;
+    };
+    let mut say = |location: &str, message: String| {
+        out.push(CreateIdProblem {
+            location: location.to_owned(),
+            message,
+        });
+    };
+    match definition.property(&guard.property) {
+        None => say(
+            "only-when.property",
+            format!("there is no property `{}`", guard.property),
+        ),
+        Some(property) => {
+            if property.read.is_empty() || matches!(property.kind, PropertyKind::Flags { .. }) {
+                say(
+                    "only-when.property",
+                    format!(
+                        "`{}` has no `read`: a guard is the value Roblox has now",
+                        guard.property
+                    ),
+                );
+            } else if property.read.iter().any(|read| read.source == "item") {
+                say(
+                    "only-when.property",
+                    format!(
+                        "`{}` is read from `item`, the list's row, and a guard is read again before the call: read it from a source",
+                        guard.property
+                    ),
+                );
+            }
+            if matches!(
+                property.kind,
+                PropertyKind::File { .. } | PropertyKind::Sealed { .. }
+            ) {
+                say(
+                    "only-when.property",
+                    format!(
+                        "`{}` is a file or a sealed value, which is never compared",
+                        guard.property
+                    ),
+                );
+            }
+        }
+    }
+    if definition.update.is_empty() && matches!(definition.remove, RemoveDef::None) {
+        say(
+            "only-when",
+            "the kind has no `update` and no `remove`, so there is no call for the guard to hold"
+                .to_owned(),
+        );
+    }
+    for (name, property) in &definition.properties {
+        if property.recreate {
+            say(
+                &format!("properties.{name}.recreate"),
+                "a kind with `only-when` has no `recreate` property: a replacement removes the old item without reading its state".to_owned(),
+            );
+        }
+    }
+    out
 }
 
 /// What is wrong with a kind that says `observed` ("A kind that is only observed" in `docs/13`): it is a report

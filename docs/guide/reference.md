@@ -1197,6 +1197,45 @@ localizationEntries:
 | `example` | string |  | `""` | Roblox leaves it out while unset; in doubt: Roblox's document does not say what an empty example does, or whether it clears one. A new example and a changed one ran live on 2026-12-03. |
 | `translations` | json |  | `{}` | a map that Roblox keeps as a list: rollout sets the entries the project lists, leaves every other entry as Roblox has it, and takes away an entry the project sets to `null`; Roblox leaves it out while unset; in doubt: Roblox's document does not say what an update does to a translation it leaves out, what the deletion flag does to a translation the entry does not have (rollout sends none: a locale the entry lacks is no change), or whether a translation's text may be empty. Seen live on 2026-12-03: a translation was made, changed and taken away through rollout and read back; a deletion sent with no text was refused (HTTP 500, An unknown error occurred) and the same deletion with the translation's text took it away, so rollout sends the text Roblox has beside the flag; an update that took a translation away and set the entry's example in one call did not write the example, so the translations to take away go in a call of their own, after the call that carries the other changes; and a create with a translation whose locale was not one of the experience's languages was answered 200 with the entry listed in failedEntriesAndTranslations (errorCode 0, LocalizationTargetNotSupported) while the entry was made with no translations, so a translation's locale must be one of the experience's languages (languages.<locale> in the project). The answer lists the entries and translations that failed, each with an error code and a message; rollout reads the entry back to see what was made, binds an entry the list shows, confirms each property the read shows written, and reports each it does not show as not written, with that error. |
 
+## `experiments`
+
+A draft experiment: an A/B test of in-game configs (or of matchmaking) that is made, changed and discarded from the project.
+
+The label is your choice. `rollout import` derives a label from `item` at `/name`, in lower camel case.
+
+`rollout import` can discover items of this kind.
+rollout can create one.
+Removing one from the project calls Roblox to remove it (`DELETE apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments/{experimentId}`), then drops it from state. Roblox's document says a discarded experiment's record is retained with the state Deleted, so the experiment is not erased from Roblox.
+rollout updates or removes one only while `state` reads `draft`: an item in any other state, or one whose `state` cannot be read, is held and reported, and nothing is sent for it. Roblox's document describes an experiment as a draft until it is started or scheduled, and rollout writes only drafts: a scheduled, running, completed or cancelled experiment is changed on Roblox, not from the project.
+rollout does not manage the order of items.
+
+```yaml
+experiments:
+  example:
+    name: "..."
+    description: "..."
+    exposurePercent: 1
+    durationSeconds: 1
+    productType: inGameConfigs
+    universeGoalMetric: averageSessionTime
+    inGameConfigVariants: {}
+    matchmakingVariants: {}
+    targetingRule: {}
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `name` | string |  |  | written together with `description`, `exposurePercent`, `durationSeconds`, `productType`, `universeGoalMetric`, `inGameConfigVariants`, `matchmakingVariants`, `targetingRule`; in doubt: The spec lists an invalid-experiment-name error and does not say what makes a name valid, and most fields described as required are not required in the schemas. |
+| `description` | string |  |  | written together with `name`, `exposurePercent`, `durationSeconds`, `productType`, `universeGoalMetric`, `inGameConfigVariants`, `matchmakingVariants`, `targetingRule`; Roblox leaves it out while unset |
+| `exposurePercent` | integer |  |  | written together with `name`, `description`, `durationSeconds`, `productType`, `universeGoalMetric`, `inGameConfigVariants`, `matchmakingVariants`, `targetingRule`; in doubt: The spec gives no range for the exposure and no default, and says an invalid duration is an error of its own, so a value outside what Roblox accepts may be refused.; caution: Inferred, not from Roblox's document: the share of players in an experiment decides who sees its variants once it runs, so a draft's value matters when it is started. |
+| `durationSeconds` | integer |  |  | written together with `name`, `description`, `exposurePercent`, `productType`, `universeGoalMetric`, `inGameConfigVariants`, `matchmakingVariants`, `targetingRule`; in doubt: The spec lists an invalid-duration error and does not say which durations are valid. |
+| `productType` | enum | `inGameConfigs`, `matchmaking` |  | written together with `name`, `description`, `exposurePercent`, `durationSeconds`, `universeGoalMetric`, `inGameConfigVariants`, `matchmakingVariants`, `targetingRule`; in doubt: The spec lists an unexpected-product-type error for matchmaking, so the variants of the other product type may be refused when this one is set. |
+| `universeGoalMetric` | enum | `averageSessionTime`, `playtimePerUser`, `day1Retention`, `day7Retention`, `payerConversionRate`, `averageRevenuePerUser`, `averageRevenuePerPayingUser` |  | written together with `name`, `description`, `exposurePercent`, `durationSeconds`, `productType`, `inGameConfigVariants`, `matchmakingVariants`, `targetingRule` |
+| `inGameConfigVariants` | json |  |  | written together with `name`, `description`, `exposurePercent`, `durationSeconds`, `productType`, `universeGoalMetric`, `matchmakingVariants`, `targetingRule`; Roblox leaves it out while unset; in doubt: The spec lists a missing-baseline error (exactly one variant must be the baseline), says weights need not total 100, and does not require any field of a variant, so a variant that leaves one out may be refused or read back with fields the project did not write.; caution: Inferred, not from Roblox's document: the variants' config entries are what players in the experiment are given once it runs.; a whole value: lists and maps are compared and written as one piece |
+| `matchmakingVariants` | json |  |  | written together with `name`, `description`, `exposurePercent`, `durationSeconds`, `productType`, `universeGoalMetric`, `inGameConfigVariants`, `targetingRule`; Roblox leaves it out while unset; in doubt: The spec lists matchmaking errors for overlapping runtime, unbalanced or non-positive weights, duplicate places, places the variants do not all cover and a control variant that must match the current configuration, and none of them is checked here.; caution: Inferred, not from Roblox's document: the places a matchmaking variant lists decide how players are matched once the experiment runs.; a whole value: lists and maps are compared and written as one piece |
+| `targetingRule` | json |  |  | written together with `name`, `description`, `exposurePercent`, `durationSeconds`, `productType`, `universeGoalMetric`, `inGameConfigVariants`, `matchmakingVariants`; Roblox leaves it out while unset; in doubt: The spec lists an invalid-targeting-criteria error and a targeting-not-allowed error, and does not say when targeting is allowed.; caution: Inferred, not from Roblox's document: the targeting rule decides which players can be in the experiment once it runs.; a whole value: lists and maps are compared and written as one piece |
+| `state` | enum | `draft`, `scheduled`, `running`, `completed`, `cancelled`, `deleted` |  | read-only |
+
 ## Not in this page
 
 What has been proven live is in the [README coverage table](../../README.md#what-rollout-implements-today).

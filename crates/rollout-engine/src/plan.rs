@@ -921,6 +921,13 @@ async fn plan_existing<T: Transport, C: Clock>(
         }
     }
     needed_properties.extend(listed.iter().copied());
+    // The property a guard reads is read whatever the project sets: a write is held by what Roblox has now
+    // ("A write that waits for the item's state" in `docs/13`).
+    if let Some(guard) = &definition.only_when
+        && !needed_properties.contains(&guard.property.as_str())
+    {
+        needed_properties.push(&guard.property);
+    }
     let mut names = sources_needed(definition, Some(&needed_properties));
     if let Some(source) = identify
         && !names.iter().any(|n| n == source)
@@ -1230,6 +1237,30 @@ async fn plan_existing<T: Transport, C: Clock>(
                 name: change.name,
                 reason,
             });
+        }
+    }
+    // An item not in the state the guard names is reported and not written: every change is held, with the
+    // reason, and the plan says so even when the project asks for nothing. An item that is not there (the
+    // read said 404) has nothing to hold.
+    if !gone
+        && let Some(guard) = &definition.only_when
+        && let Some(property) = definition.property(&guard.property)
+    {
+        let observed = observe_property(&guard.property, property, &sources, address, warnings);
+        if let Some(reason) = guard.hold_reason(&observed) {
+            if changes.is_empty() {
+                notes.push(Note {
+                    name: guard.property.clone(),
+                    text: reason,
+                });
+            } else {
+                for change in changes.drain(..) {
+                    skipped.push(Skipped {
+                        name: change.name,
+                        reason: reason.clone(),
+                    });
+                }
+            }
         }
     }
     note_missing_credentials(client, definition, &mut changes, replacing);
@@ -2164,6 +2195,51 @@ pub const HELD_RECORD_NOTE: &str = "(held record)";
 /// What the kind's `warn-when` says of the item `id`, when the list shows it as the rule names: a
 /// thumbnail the active configuration shows is said so wherever it is removed, under a removal and
 /// under the replacement that removes it.
+/// Why the removal of the item `id` is held, when the kind has an `only-when` and the item's state, read afresh,
+/// is not the one it names or cannot be read. `None` when the item may be removed, and when the read says the
+/// item is not there (404): the removal then finds it gone, as for any kind.
+async fn removal_hold<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    definition: &Definition,
+    input: &PlanInput<'_>,
+    (cache, warnings): (&mut ContextCache, &mut Warnings),
+    id: &str,
+) -> Option<String> {
+    let guard = definition.only_when.as_ref()?;
+    if matches!(definition.remove, rollout_resources::RemoveDef::None) {
+        return None;
+    }
+    let property = definition.property(&guard.property)?;
+    let needed = [guard.property.as_str()];
+    let names = sources_needed(definition, Some(&needed));
+    let context = ReadContext {
+        experience_id: input.universe,
+        parent_id: parent_id(definition, input),
+    };
+    let context_id = definition.singleton.then_some(id);
+    let ctx = if reading_uses_context(definition, Some(&needed)) {
+        cache
+            .get(client, definition, context_id, &context, warnings)
+            .await
+            .clone()
+    } else {
+        cache.without_context()
+    };
+    let (sources, statuses) = read_sources_status(
+        client, definition, id, &context, &ctx, None, &names, warnings,
+    )
+    .await;
+    if property.read.iter().any(|read| {
+        statuses
+            .iter()
+            .any(|(name, status)| *name == read.source && *status == 404)
+    }) {
+        return None;
+    }
+    let observed = observe_property(&guard.property, property, &sources, id, warnings);
+    guard.hold_reason(&observed)
+}
+
 async fn removal_warning<T: Transport, C: Clock>(
     client: &Client<T, C>,
     definition: &Definition,
@@ -3396,6 +3472,30 @@ async fn plan_checked<T: Transport, C: Clock>(
                         id = bound.id
                     ),
                 });
+            }
+            // A kind that writes only an item in one state does not remove one in another, or one whose state
+            // cannot be read: the removal is held, and the binding stays ("A write that waits for the item's
+            // state" in `docs/13`).
+            if let Some(reason) = removal_hold(
+                client,
+                definition,
+                input,
+                (&mut cache, &mut warnings),
+                &bound.id,
+            )
+            .await
+            {
+                resources.push(skipped_resource(
+                    definition,
+                    address,
+                    Some(&bound.id),
+                    &Vec::new(),
+                    vec![Skipped {
+                        name: "(remove)".to_owned(),
+                        reason,
+                    }],
+                ));
+                continue;
             }
             // A thumbnail the active personalization configuration shows is said so under its removal.
             if let Some(text) = removal_warning(

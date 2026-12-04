@@ -7,7 +7,7 @@ use rollout_spec::{Method, Spec, request_fields, response_fields};
 use crate::definition::{
     Definition, IdPart, KEY_ID, ListDef, Money, PIECES_ID, PROPERTY_PLACES, ParamValue,
     PropertyKind, ReadRef, context_name, create_id_problems, example_label_problem,
-    money_name_problems, observed_problems, pieces_problems,
+    money_name_problems, observed_problems, pieces_problems, write_guard_problems,
 };
 use crate::map_fields::{MEMBER, member_fields};
 use crate::member::{ID_SEGMENT, ONLY_SEGMENT, split_id_segment};
@@ -195,6 +195,8 @@ pub fn validate(definition: &Definition, spec: &Spec) -> Vec<ContractProblem> {
     );
     if let RemoveDef::Call(target) = &definition.remove {
         ops.push(&target.op);
+        // A discard that answers with an operation is waited for.
+        ops.extend(target.wait.iter().map(|w| w.op.as_str()));
     }
     if let Some(order) = &definition.order {
         ops.push(&order.op);
@@ -355,6 +357,12 @@ impl Checker<'_> {
         // says the first of these of a definition made from text; this is for one built another way.
         for problem in observed_problems(definition) {
             self.problem("bad-observed", &problem.location, problem.message);
+        }
+        // What a kind that holds its writes to a state needs ("A write that waits for the item's state" in
+        // `docs/13`). Loading says the first of these of a definition made from text; this is for one built
+        // another way.
+        for problem in write_guard_problems(definition) {
+            self.problem("bad-guard", &problem.location, problem.message);
         }
         if let Some(list) = &definition.list {
             self.check_op(&list.op, "list");

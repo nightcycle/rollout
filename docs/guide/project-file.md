@@ -711,6 +711,65 @@ rollout apply --env production --yes --allow-spending
 
 A CI job that may create a campaign, change its budget, schedule or creatives, or resume it must pass `--allow-spending` itself: see [Continuous deployment](continuous-deployment.md).
 
+## Experiments
+
+Status: **Proposed**, built 2026-12-04, not run against Roblox. Draft experiments only: **starting, scheduling and completing an experiment are not built.**
+
+An experiment is an A/B test of in-game configs (or of matchmaking). rollout makes, changes and discards **draft** experiments from `rollout.yml`, under `experiments`, and nothing else: a draft has not started, so it affects no player. What you do with one after that (start it, schedule it, complete it and roll out a variant) you do on Roblox.
+
+```yaml
+experiments:
+  greeting:
+    name: Greeting test
+    description: Which greeting keeps players
+    exposurePercent: 20            # the share of players in the experiment
+    durationSeconds: 604800        # seven days
+    productType: inGameConfigs
+    universeGoalMetric: day1Retention
+    inGameConfigVariants:
+      - variantMeta: { label: control, isBaseline: true, weight: 50 }
+        configEntry: { key: welcome, entryValue: Hello }
+      - variantMeta: { label: friendly, isBaseline: false, weight: 50 }
+        configEntry: { key: welcome, entryValue: Hi there! }
+    targetingRule:                 # reverse Polish notation: level >= 10
+      - operand: { attributeReference: level }
+      - operand: { literalValue: { integerValue: 10 } }
+      - operator: OPERATOR_GTE
+```
+
+```
+rollout plan --env production
+```
+
+```
+rollout plan: production (universe 5678901234)
+
++ experiments.greeting (create)
+    name: Greeting test
+    description: Which greeting keeps players
+    exposurePercent: 20
+    ...
+
+Plan: 1 to create.
+```
+
+- **What is written.** The name, description, exposure, duration, product type, goal metric, the variants of an in-game configs experiment (`inGameConfigVariants`: each variant's label, baseline flag, weight and config entry), the variants of a matchmaking experiment (`matchmakingVariants`, with the places of each) and the targeting rule. The variants and the rule are written as Roblox reads them, as one piece each, so a change to one variant sends the whole list. **`state` is only reported**: it is read from Roblox and cannot be set (the project is refused if it sets it), and import leaves it out. A draft has no variant IDs (Roblox assigns them when the experiment runs), so a variant is told apart by its `label`, and you do not write `variantId`.
+- **The label is yours; the name is a property.** `experiments.greeting` is the address rollout keeps in state. Roblox gives the experiment its own ID when the create finishes. Renaming the experiment is a change to `name`, not a new experiment.
+- **Create, update and discard each wait for Roblox.** All three answer with an operation, which rollout polls (after 1 second, then 2, 4, 8 and every 15, for up to 5 minutes) until it is done, and a failure Roblox reports is the resource's error (`operation <id> failed: ...`). The ID of a new experiment is taken from the finished operation, and the label is bound to it only then. An operation that never finishes fails the resource and binds nothing; the experiment may still appear, and `rollout state bind` adopts it. A discard that never finishes keeps the label bound, and the next run asks again.
+- **An update sends the whole experiment.** Roblox's document says the update is a full replacement of the mutable fields, so rollout sends every property above on each update: your value where `rollout.yml` has one, otherwise what Roblox has now. Nothing you leave out of `rollout.yml` is cleared. If Roblox cannot be read for a property you left out, the update is skipped (read before write).
+- **Only a draft is ever written.** Before it changes or discards an experiment, rollout reads its `state`. A **scheduled, running, completed or cancelled** experiment is reported and never written: an edit or a discard of it is held, with the reason, in the plan and again by `rollout apply` (which reads the state a second time just before the call, so an experiment started after the plan is not written either). So is any write when the state **cannot be read** (the read failed, or the field is missing or unknown). A hold is not a failure; the next run holds it again until the experiment is a draft.
+
+  ```
+  ~ experiments.greeting
+      ? name: skipped (held: state is running, and rollout writes only while it is draft: Roblox's document describes an experiment as a draft until it is started or scheduled, and rollout writes only drafts: a scheduled, running, completed or cancelled experiment is changed on Roblox, not from the project.)
+  ```
+
+  A removal is held the same way (`? (remove): skipped (held: ...)`) and the label stays bound; `rollout state unbind experiments.greeting` forgets it without touching Roblox.
+- **Removing a draft discards it.** Taking a label out of `rollout.yml` sends the discard, waits for it, and then forgets the label. **Roblox keeps a record of a discarded experiment with the state Deleted** (its document says so), so it is not erased: the plan prints a caution under the removal. The list leaves a Deleted record out, so `rollout import` does not bind it and a project is not asked to hold it.
+- **What import does.** `rollout import` binds every experiment Roblox lists except a Deleted one, as `experiments.<label>` (the label comes from the name, in lower camel case), and writes it to `rollout.yml` like any other kind, a running or completed one included: it is yours to see, and every later change to it is held. The list is read by offset with the total Roblox gives (100 at a time); a read that does not reach the total is not taken as the whole list, and a bound experiment the list does not show is not taken as gone. Whether Roblox's `skip` pages on this list is to be probed.
+- **Not built.** Starting, scheduling and completing: they act on players now or later, and completing rolls a variant out. Their calls are not sent by anything, and a project cannot hold them as a value.
+- **Doubts.** Everything here is from Roblox's document and none has been run. The document says exactly one variant must be the baseline, weights need not total 100, and most fields it describes as required are not required in the schemas; rollout checks none of that and passes on the error Roblox gives. A draft read back may carry fields you did not write (a `variantId` of null, a null entry description), which the plan would show as a change each run: write them as the plan shows them. The README lists each doubt.
+
 ## Removing a resource
 
 When a label is in state but not in your file, plan shows `- address (remove)` and apply removes it. Deleting a whole section from the file removes every label in it. Leaving out the `experience` section removes nothing. It only means nothing is managed there.

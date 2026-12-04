@@ -491,7 +491,7 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
     assert!(block.contains(
-        "35 kinds, 287 properties: 187 documented, 24 probed, 76 verified, 24 in doubt."
+        "36 kinds, 297 properties: 197 documented, 24 probed, 76 verified, 31 in doubt."
     ));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
@@ -525,10 +525,17 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
             "localizationEntries.table",
             "localizationEntries.key",
             "localizationEntries.example",
-            "localizationEntries.translations"
+            "localizationEntries.translations",
+            "experiments.name",
+            "experiments.exposurePercent",
+            "experiments.durationSeconds",
+            "experiments.productType",
+            "experiments.inGameConfigVariants",
+            "experiments.matchmakingVariants",
+            "experiments.targetingRule"
         ]
     );
-    assert_eq!(block.matches(", in doubt |").count(), 24);
+    assert_eq!(block.matches(", in doubt |").count(), 31);
 }
 
 #[test]
@@ -771,4 +778,38 @@ fn the_effective_spec_gives_the_thumbnails_of_other_languages_the_credentials_th
     let key = delete.transports.iter().find(|t| t.auth.api_key).unwrap();
     assert_eq!(key.scopes, ["legacy-universe:manage"]);
     assert!(delete.transports.iter().any(|t| t.auth.cookie));
+}
+
+#[test]
+fn a_kind_that_writes_only_in_one_state_says_so_after_its_lifecycle_and_others_do_not() {
+    let mut definition = Definition::from_yaml_str(
+        r#"
+kind: other
+section: others
+label: { from: item:/name }
+list: { op: GET apis/key, items: /items, id: /id }
+read: { main: { op: GET apis/key } }
+create: { op: GET apis/key, body: json, id: /id }
+update: { main: { op: GET apis/key, body: json } }
+remove: { op: GET apis/key, body: none }
+only-when: { property: state, is: draft, text: Only a draft. }
+properties:
+  name: { type: string, read: main:/name, write: [create:/name, main:/name] }
+  state:
+    type: enum
+    read: main:/state
+    read-only: true
+    values: [{ name: draft, wire: DRAFT }, { name: running, wire: RUNNING }]
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        lifecycle(&definition),
+        "Can be listed, created and updated. Removing one calls Roblox, then drops it from state. An update or a removal is made only while `state` reads `draft`; an item in any other state, or one whose `state` cannot be read, is held and reported."
+    );
+    definition.only_when = None;
+    assert_eq!(
+        lifecycle(&definition),
+        "Can be listed, created and updated. Removing one calls Roblox, then drops it from state."
+    );
 }

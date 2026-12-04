@@ -1408,3 +1408,29 @@ fn a_property_the_create_takes_in_a_parameter_is_written_and_in_the_example() {
     );
     assert!(!text.contains("read-only"), "{text}");
 }
+
+#[test]
+fn a_kind_that_writes_only_in_one_state_says_which_and_why_and_a_kind_without_the_key_does_not() {
+    let guarded = CAMPAIGN
+        .replace(
+            "update: { main: { op: GET apis/key, body: json } }
+",
+            "update: { main: { op: GET apis/key, body: json } }
+only-when: { property: state, is: draft, text: Only a draft is written. }
+",
+        )
+        .replace(
+            "properties:
+",
+            "properties:
+  state: { type: enum, read: main:/state, read-only: true, values: [{ name: draft, wire: DRAFT }, { name: running, wire: RUNNING }] }
+",
+        );
+    let text = section_text(&guarded);
+    assert!(
+        text.contains("rollout updates or removes one only while `state` reads `draft`: an item in any other state, or one whose `state` cannot be read, is held and reported, and nothing is sent for it. Only a draft is written.
+"),
+        "{text}"
+    );
+    assert!(!section_text(CAMPAIGN).contains("only while"));
+}

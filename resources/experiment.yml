@@ -1,0 +1,183 @@
+# A draft experiment: an A/B test of in-game configs (or of matchmaking) that is made, changed and discarded from the project.
+# The format is documented in docs/13-resource-definitions.md.
+#
+# Only a draft is ever written. An experiment that is scheduled, running, completed or cancelled is
+# reported and never changed or discarded by rollout (`only-when` below), and so is one whose state
+# cannot be read. Starting, scheduling and completing an experiment are not built: they act on
+# players at once (`:start`) or later, and they are not a value the project can hold.
+#
+# Credentials: every operation takes an API key (universe:read, universe:write) or a cookie.
+#
+# Roblox answers a create, an update and a discard with an operation, which is polled until it is
+# done (`wait`). The ID of a new experiment comes from the finished operation. A discard keeps the
+# record with the state EXPERIMENT_STATE_DELETED: the list leaves such a record out (`except`), so
+# import does not bind it, and the item read of a bound one reports the state `deleted`.
+kind: experiment
+section: experiments
+parent: experience
+
+# What import suggests for a label. The project's own label is the experiment's address; the name
+# is a property.
+label:
+  from: item:/name
+
+# Roblox lists by offset and says how many experiments it has in all (`total`), so the list is whole
+# when the rows read reach it. The spec gives no largest page size (it types maxPageSize as an int32
+# with no maximum); 100 is the page the other lists here use. Whether `skip` pages on this list has
+# not been probed (the config revision list's `Skip` does not page), so a read that does not reach
+# the total is reported as not whole and nothing is taken as absent from it.
+list:
+  op: GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments
+  params: { universeId: $experience.id, maxPageSize: 100 }
+  items: /experiments
+  id: /id
+  page: { offset: skip, size: maxPageSize, total: /total }
+  # A discarded experiment keeps its record with this state ("The experiment record is retained
+  # with state Deleted"): it is not an experiment of the project.
+  except: { /state: EXPERIMENT_STATE_DELETED }
+
+read:
+  main:
+    op: GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments/{experimentId}
+    params: { universeId: $experience.id, experimentId: $id }
+
+# Nothing but a draft is written: update and discard are held, with the reason, for any other state,
+# and for one that cannot be read.
+only-when:
+  property: state
+  is: draft
+  text: "Roblox's document describes an experiment as a draft until it is started or scheduled, and rollout writes only drafts: a scheduled, running, completed or cancelled experiment is changed on Roblox, not from the project."
+
+create:
+  op: POST apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments
+  params: { universeId: $experience.id }
+  body: json
+  # The ID is in the finished operation (the response of the poll). Roblox's document says the
+  # create answers with an operation describing the async call.
+  id: /operation/experiment/id
+  wait:
+    op: GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/operations/{operationId}
+    params: { universeId: $experience.id }
+    operation: /operation/operationId
+    param: operationId
+    done: /operation/done
+    # The whole error object: its type, code and message say why, and any of them being there says the operation failed.
+    failed: /operation/error
+
+# Roblox's document says the payload is a full replacement of the mutable experiment fields, so a
+# field left out may be cleared: the call is `whole`, and carries every property of the kind, with
+# the project's value, else the live one.
+update:
+  main:
+    op: PATCH apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments/{experimentId}
+    params: { universeId: $experience.id, experimentId: $id }
+    body: json
+    whole: true
+    wait:
+      op: GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/operations/{operationId}
+      params: { universeId: $experience.id }
+      operation: /operation/operationId
+      param: operationId
+      done: /operation/done
+      failed: /operation/error
+
+# A discard is an operation too: it is waited for, and the experiment is forgotten only once it is done.
+# What Roblox keeps is the record, with the state EXPERIMENT_STATE_DELETED.
+remove:
+  op: DELETE apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments/{experimentId}
+  params: { universeId: $experience.id, experimentId: $id }
+  body: none
+  wait:
+    op: GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/operations/{operationId}
+    params: { universeId: $experience.id }
+    operation: /operation/operationId
+    param: operationId
+    done: /operation/done
+    failed: /operation/error
+  caution: "Roblox's document says a discarded experiment's record is retained with the state Deleted, so the experiment is not erased from Roblox."
+
+properties:
+  name:
+    type: string
+    read: main:/experiment/name
+    write: [create:/name, main:/name]
+    doubt: "The spec lists an invalid-experiment-name error and does not say what makes a name valid, and most fields described as required are not required in the schemas."
+  description:
+    type: string
+    read: main:/experiment/description
+    omitted-when-unset: true
+    write: [create:/description, main:/description]
+  # The share of players who are in the experiment. The spec types it as an integer and gives no range.
+  exposurePercent:
+    type: integer
+    read: main:/experiment/exposurePercent
+    write: [create:/exposurePercent, main:/exposurePercent]
+    caution: "Inferred, not from Roblox's document: the share of players in an experiment decides who sees its variants once it runs, so a draft's value matters when it is started."
+    doubt: "The spec gives no range for the exposure and no default, and says an invalid duration is an error of its own, so a value outside what Roblox accepts may be refused."
+  # How long the experiment runs, in seconds.
+  durationSeconds:
+    type: integer
+    read: main:/experiment/durationSeconds
+    write: [create:/durationSeconds, main:/durationSeconds]
+    doubt: "The spec lists an invalid-duration error and does not say which durations are valid."
+  productType:
+    type: enum
+    read: main:/experiment/experimentConfiguration/productType
+    write: [create:/experimentConfiguration/productType, main:/experimentConfiguration/productType]
+    values:
+      - { name: inGameConfigs, wire: EXPERIMENT_PRODUCT_TYPE_IN_GAME_CONFIGS }
+      - { name: matchmaking, wire: EXPERIMENT_PRODUCT_TYPE_MATCHMAKING }
+    doubt: "The spec lists an unexpected-product-type error for matchmaking, so the variants of the other product type may be refused when this one is set."
+  universeGoalMetric:
+    type: enum
+    read: main:/experiment/universeMetricConfiguration/goalMetric
+    write: [create:/universeGoalMetric, main:/universeGoalMetric]
+    values:
+      - { name: averageSessionTime, wire: UNIVERSE_EXPERIMENT_METRIC_AVERAGE_SESSION_TIME }
+      - { name: playtimePerUser, wire: UNIVERSE_EXPERIMENT_METRIC_PLAYTIME_PER_USER }
+      - { name: day1Retention, wire: UNIVERSE_EXPERIMENT_METRIC_DAY_1_RETENTION }
+      - { name: day7Retention, wire: UNIVERSE_EXPERIMENT_METRIC_DAY_7_RETENTION }
+      - { name: payerConversionRate, wire: UNIVERSE_EXPERIMENT_METRIC_PAYER_CONVERSION_RATE }
+      - { name: averageRevenuePerUser, wire: UNIVERSE_EXPERIMENT_METRIC_AVERAGE_REVENUE_PER_USER }
+      - { name: averageRevenuePerPayingUser, wire: UNIVERSE_EXPERIMENT_METRIC_AVERAGE_REVENUE_PER_PAYING_USER }
+  # The variants of an in-game configs experiment, as Roblox reads them: a list of objects, each
+  # with `variantMeta` ({ label, isBaseline, weight }) and `configEntry` ({ key, entryValue,
+  # description }). Roblox assigns the variant IDs only when the experiment runs, so a draft's
+  # variants are told apart by their label, and a project does not write `variantId`.
+  inGameConfigVariants:
+    type: json
+    read: main:/experiment/experimentConfiguration/inGameConfigExperimentConfiguration/variants
+    omitted-when-unset: true
+    write: [create:/experimentConfiguration/inGameConfigExperimentConfiguration/variants, main:/experimentConfiguration/inGameConfigExperimentConfiguration/variants]
+    caution: "Inferred, not from Roblox's document: the variants' config entries are what players in the experiment are given once it runs."
+    doubt: "The spec lists a missing-baseline error (exactly one variant must be the baseline), says weights need not total 100, and does not require any field of a variant, so a variant that leaves one out may be refused or read back with fields the project did not write."
+  # The variants of a matchmaking experiment: each has `variantMeta` and a list of
+  # `placeMatchmakingConfigs` ({ placeId, matchmakingScoringConfigId, usePlatformDefault }).
+  matchmakingVariants:
+    type: json
+    read: main:/experiment/experimentConfiguration/matchmakingExperimentConfiguration/variants
+    omitted-when-unset: true
+    write: [create:/experimentConfiguration/matchmakingExperimentConfiguration/variants, main:/experimentConfiguration/matchmakingExperimentConfiguration/variants]
+    caution: "Inferred, not from Roblox's document: the places a matchmaking variant lists decide how players are matched once the experiment runs."
+    doubt: "The spec lists matchmaking errors for overlapping runtime, unbalanced or non-positive weights, duplicate places, places the variants do not all cover and a control variant that must match the current configuration, and none of them is checked here."
+  # The rule that picks who is in the experiment, as Roblox reads it: `tokens`, a list in reverse
+  # Polish notation of operands (an `attributeReference` or a `literalValue`) and operators.
+  targetingRule:
+    type: json
+    read: main:/experiment/targetingCriteria/rule/tokens
+    omitted-when-unset: true
+    write: [create:/targetingCriteria/rule/tokens, main:/targetingCriteria/rule/tokens]
+    caution: "Inferred, not from Roblox's document: the targeting rule decides which players can be in the experiment once it runs."
+    doubt: "The spec lists an invalid-targeting-criteria error and a targeting-not-allowed error, and does not say when targeting is allowed."
+  # Where the experiment is in its life. Only a draft is written; the rest are reported.
+  state:
+    type: enum
+    read: main:/experiment/state
+    read-only: true
+    values:
+      - { name: draft, wire: EXPERIMENT_STATE_DRAFT }
+      - { name: scheduled, wire: EXPERIMENT_STATE_SCHEDULED }
+      - { name: running, wire: EXPERIMENT_STATE_RUNNING }
+      - { name: completed, wire: EXPERIMENT_STATE_COMPLETED }
+      - { name: cancelled, wire: EXPERIMENT_STATE_CANCELLED }
+      - { name: deleted, wire: EXPERIMENT_STATE_DELETED }

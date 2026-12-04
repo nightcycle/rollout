@@ -2061,8 +2061,27 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     .await?;
             }
             Action::Update => {
+                // The state is read afresh, and again by the kind's guard, so an item that left the state a
+                // write needs between the plan and this call is not written ("A write that waits for the
+                // item's state" in `docs/13`).
+                let held = match rp.id.as_deref() {
+                    Some(id) if !rp.changes.is_empty() => {
+                        self.guard_hold(definition, id, ctx).await
+                    }
+                    _ => None,
+                };
                 match rp.id.as_deref() {
                     Some(_) if rp.changes.is_empty() => {}
+                    Some(_) if held.is_some() => {
+                        for change in &rp.changes {
+                            skip(
+                                &mut result,
+                                &mut work,
+                                &change.name,
+                                held.clone().unwrap_or_default(),
+                            );
+                        }
+                    }
                     Some(id) => {
                         let values: Vec<(String, Value)> = rp
                             .changes
@@ -2111,7 +2130,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 // What the plan said under the removal (a thumbnail the active configuration shows) is
                 // said again in the result.
                 result.notes.extend(rp.notes.iter().cloned());
-                match (&definition.remove, rp.id.as_deref()) {
+                let held = match rp.id.as_deref() {
+                    Some(id) if !matches!(definition.remove, RemoveDef::None) => {
+                        self.guard_hold(definition, id, ctx).await
+                    }
+                    _ => None,
+                };
+                if let Some(reason) = held {
+                    skip(&mut result, &mut work, RESOURCE_REMOVE, reason);
+                } else {
+                    match (&definition.remove, rp.id.as_deref()) {
                 (RemoveDef::Set(values), Some(id)) => {
                     work.removal = true;
                     // The values that remove the item are the project's values for the calls
@@ -2148,6 +2176,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     ),
                 }),
                 _ => {}
+                }
                 }
             }
         }
@@ -3554,6 +3583,31 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         (out, gone)
     }
 
+    /// Why a call on the item `id` is held, when the kind's `only-when` names a state and the item's, read afresh, is
+    /// another or cannot be read ("A write that waits for the item's state" in `docs/13`). `None` when the kind
+    /// has no guard and when the item is in the state.
+    async fn guard_hold(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        ctx: &ContextRead,
+    ) -> Option<String> {
+        let guard = definition.only_when.as_ref()?;
+        let property = definition.property(&guard.property)?;
+        let (sources, _) = self
+            .read_again_showing(definition, id, ctx, &[guard.property.as_str()])
+            .await;
+        let place = format!("{} {id}", definition.kind);
+        let observed = observe_property(
+            &guard.property,
+            property,
+            &sources,
+            &place,
+            &mut self.warnings,
+        );
+        guard.hold_reason(&observed)
+    }
+
     /// Read what a call's `$read` values name, afresh, for the item `id`.
     async fn fresh(
         &mut self,
@@ -4456,10 +4510,19 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         loop {
             let delay = WAIT_STEPS.get(step).copied().unwrap_or(WAIT_EVERY);
             if waited + delay > WAIT_LIMIT {
-                return Err(format!(
-                    "operation {operation} had not finished after {} minutes. The item may still appear on Roblox; if it does, `rollout state bind` can adopt it",
-                    WAIT_LIMIT / 60
-                ));
+                // A removal that has not finished may yet have been made, and the label stays bound; a create
+                // that has not finished may yet make an item that nothing is bound to.
+                return Err(if call.target == "remove" {
+                    format!(
+                        "operation {operation} had not finished after {} minutes. The item may still be on Roblox: its label stays bound, and the next run asks again",
+                        WAIT_LIMIT / 60
+                    )
+                } else {
+                    format!(
+                        "operation {operation} had not finished after {} minutes. The item may still appear on Roblox; if it does, `rollout state bind` can adopt it",
+                        WAIT_LIMIT / 60
+                    )
+                });
             }
             if !self.keep_lock().await {
                 return Err(self.lost_while_waiting(call, operation));

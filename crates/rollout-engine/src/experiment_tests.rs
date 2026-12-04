@@ -1,0 +1,1415 @@
+//! Tests for the experiment kind, through the engine, over the built-in definition: the list by offset with its
+//! total, a create, an update and a discard that each wait for their operation, and the guard that writes nothing
+//! but a draft ("A write that waits for the item's state" in `docs/13`).
+//!
+//! None of this has been run against Roblox. Every client is over a `RoutedTransport` with a `FakeClock` and every
+//! store is a memory store: nothing here can open a connection or sleep. Each test uses a directory of its own.
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
+
+use rollout_http::testing::{FakeClock, RoutedTransport};
+use rollout_http::{Body, HttpRequest, Method};
+use rollout_resources::Definition;
+use rollout_state::{MemoryStore, State};
+use serde_json::{Map, Value, json};
+
+use crate::apply::{ApplyInput, ApplyOptions, ApplyReport, Outcome, ResourceResult, apply};
+use crate::import::{ImportInput, ImportOptions, ImportResult, apply_to_state, import};
+use crate::plan::{Action, Plan, PlanInput};
+use crate::reader::{ContextRead, ReadContext, Shortfall, list_read};
+use crate::testing::{RoutedClient, definition, plan, routed_client_with_clock};
+
+const BASE: &str = "/experimentation/universes/100";
+const LIST: &str = "/experimentation/universes/100/experiments?maxPageSize=100";
+const DRAFT: &str = "EXPERIMENT_STATE_DRAFT";
+
+/// A directory of its own for each call: tests run in parallel.
+fn dir(name: &str) -> PathBuf {
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let unique = format!(
+        "{name}-{}-{}",
+        std::process::id(),
+        NEXT.fetch_add(1, Ordering::Relaxed)
+    );
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/w-engine-experiment-tests")
+        .join(unique);
+    // A process ID comes round again, so clear whatever an earlier run left here.
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn definitions() -> Vec<Definition> {
+    vec![definition("experiment")]
+}
+
+struct Env {
+    client: RoutedClient,
+    transport: RoutedTransport,
+    clock: FakeClock,
+    dir: PathBuf,
+}
+
+impl Env {
+    fn new(name: &str) -> Self {
+        let (client, transport, clock) = routed_client_with_clock();
+        Self {
+            client,
+            transport,
+            clock,
+            dir: dir(name),
+        }
+    }
+
+    fn get(&self, fragment: &str, status: u16, body: Value) {
+        self.transport
+            .route_json(Method::Get, fragment, status, body);
+    }
+
+    fn get_times(&self, fragment: &str, status: u16, body: Value, times: usize) {
+        self.transport
+            .route_json_times(Method::Get, fragment, status, body, times);
+    }
+
+    fn send(&self, method: Method, fragment: &str, body: Value) {
+        self.transport.route_json(method, fragment, 200, body);
+    }
+
+    fn send_times(&self, method: Method, fragment: &str, body: Value, times: usize) {
+        self.transport
+            .route_json_times(method, fragment, 200, body, times);
+    }
+
+    /// The list, in one page, with the total it says it has.
+    fn list(&self, rows: Vec<Value>, total: usize) {
+        self.get(LIST, 200, json!({"experiments": rows, "total": total}));
+    }
+
+    fn read(&self, id: &str, body: Value) {
+        self.get(&format!("{BASE}/experiments/{id}"), 200, body);
+    }
+
+    fn requests(&self) -> Vec<HttpRequest> {
+        self.transport.requests()
+    }
+
+    /// `METHOD path` of each request that changes something, in order, with the path after `/experimentation`.
+    fn writes(&self) -> Vec<String> {
+        self.requests()
+            .into_iter()
+            .filter(|r| r.method != Method::Get)
+            .map(|r| {
+                let path = r.url.split("/experimentation").nth(1).unwrap_or(&r.url);
+                format!("{} {path}", r.method)
+            })
+            .collect()
+    }
+
+    /// `METHOD path` of every request, in order.
+    fn sequence(&self) -> Vec<String> {
+        self.requests()
+            .into_iter()
+            .map(|r| {
+                let path = r
+                    .url
+                    .split("/experimentation/universes/100")
+                    .nth(1)
+                    .unwrap_or(&r.url);
+                format!("{} {path}", r.method)
+            })
+            .collect()
+    }
+
+    fn assert_no_writes(&self) {
+        let writes = self.writes();
+        assert!(
+            writes.is_empty(),
+            "requests that change something: {writes:?}"
+        );
+        self.assert_matched();
+    }
+
+    fn assert_matched(&self) {
+        let unmatched: Vec<String> = self
+            .transport
+            .unmatched()
+            .iter()
+            .map(|r| format!("{} {}", r.method, r.url))
+            .collect();
+        assert!(unmatched.is_empty(), "matched no route: {unmatched:?}");
+    }
+
+    /// The JSON body of the request that changes something at `index`.
+    fn body_of(&self, method: Method, containing: &str) -> Value {
+        let request = self
+            .requests()
+            .into_iter()
+            .find(|r| r.method == method && r.url.contains(containing))
+            .unwrap_or_else(|| panic!("no {method} {containing}"));
+        match request.body.as_ref().unwrap() {
+            Body::Json(value) => value.clone(),
+            other => panic!("expected JSON, found {other:?}"),
+        }
+    }
+
+    fn slept(&self) -> Vec<u64> {
+        self.clock.sleeps().iter().map(Duration::as_secs).collect()
+    }
+}
+
+fn variants() -> Value {
+    json!([
+        {
+            "variantMeta": {"label": "control", "isBaseline": true, "weight": 50},
+            "configEntry": {"key": "welcome", "entryValue": "Hello"}
+        },
+        {
+            "variantMeta": {"label": "friendly", "isBaseline": false, "weight": 50},
+            "configEntry": {"key": "welcome", "entryValue": "Hi there!"}
+        }
+    ])
+}
+
+fn targeting() -> Value {
+    json!([
+        {"operand": {"attributeReference": "level"}},
+        {"operand": {"literalValue": {"integerValue": 10}}},
+        {"operator": "OPERATOR_GTE"}
+    ])
+}
+
+/// What the project says of the first draft.
+fn greeting() -> Value {
+    json!({
+        "name": "Greeting test",
+        "description": "Which greeting keeps players",
+        "exposurePercent": 20,
+        "durationSeconds": 604_800,
+        "productType": "inGameConfigs",
+        "universeGoalMetric": "day1Retention",
+        "inGameConfigVariants": variants(),
+        "targetingRule": targeting(),
+    })
+}
+
+/// What the project says of the second draft: less of it.
+fn layout() -> Value {
+    json!({
+        "name": "Layout test",
+        "exposurePercent": 10,
+        "durationSeconds": 86_400,
+        "productType": "inGameConfigs",
+        "universeGoalMetric": "averageSessionTime",
+        "inGameConfigVariants": [
+            {
+                "variantMeta": {"label": "base", "isBaseline": true, "weight": 70},
+                "configEntry": {"key": "layout", "entryValue": 1}
+            },
+            {
+                "variantMeta": {"label": "wide", "isBaseline": false, "weight": 30},
+                "configEntry": {"key": "layout", "entryValue": 2}
+            }
+        ]
+    })
+}
+
+/// What `GET .../experiments/{id}` answers: the experiment in the state, with the project's values for `which`.
+fn body(id: &str, state: &str, which: &Value) -> Value {
+    let mut experiment = json!({
+        "id": id,
+        "name": which["name"],
+        "state": state,
+        "exposurePercent": which["exposurePercent"],
+        "durationSeconds": which["durationSeconds"],
+        "experimentConfiguration": {
+            "productType": "EXPERIMENT_PRODUCT_TYPE_IN_GAME_CONFIGS",
+            "inGameConfigExperimentConfiguration": {"variants": which["inGameConfigVariants"]}
+        },
+        "universeMetricConfiguration": {"goalMetric": if which["universeGoalMetric"] == "day1Retention" {
+            "UNIVERSE_EXPERIMENT_METRIC_DAY_1_RETENTION"
+        } else {
+            "UNIVERSE_EXPERIMENT_METRIC_AVERAGE_SESSION_TIME"
+        }}
+    });
+    if let Some(description) = which.get("description") {
+        experiment["description"] = description.clone();
+    }
+    if let Some(rule) = which.get("targetingRule") {
+        experiment["targetingCriteria"] = json!({"rule": {"tokens": rule}});
+    }
+    json!({"experiment": experiment})
+}
+
+/// One row of the list, with the fields the document lists.
+fn row(id: &str, name: &str, state: &str) -> Value {
+    json!({
+        "id": id, "name": name, "state": state, "createdTime": "2026-12-04T10:00:00Z",
+        "durationSeconds": 604_800, "productType": "EXPERIMENT_PRODUCT_TYPE_IN_GAME_CONFIGS"
+    })
+}
+
+/// An operation as Roblox answers one: not done, done with the experiment, or done with an error.
+fn pending(id: &str) -> Value {
+    json!({"operation": {"operationId": id, "status": "OPERATION_STATUS_PENDING", "done": false}})
+}
+
+fn finished(id: &str, experiment: Value) -> Value {
+    json!({"operation": {"operationId": id, "done": true, "experiment": experiment}})
+}
+
+fn failed(id: &str, message: &str) -> Value {
+    json!({"operation": {
+        "operationId": id, "done": true,
+        "error": {"errorType": "EXPERIMENT_API_ERROR_TYPE_MUST_HAVE_EXACTLY_ONE_BASELINE_VARIANT", "errorMessage": message}
+    }})
+}
+
+fn bound(pairs: &[(&str, &str)]) -> State {
+    let mut state = State::new();
+    for (label, id) in pairs {
+        state.bind(&format!("experiments.{label}"), id);
+    }
+    state
+}
+
+fn sections(project: Value) -> Map<String, Value> {
+    project.as_object().cloned().unwrap()
+}
+
+async fn run_plan(env: &Env, project: Value, state: &State) -> Plan {
+    let defs = definitions();
+    let sections = sections(project);
+    plan(
+        &env.client,
+        &PlanInput {
+            definitions: &defs,
+            sections: &sections,
+            state,
+            universe: "100",
+            project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
+        },
+    )
+    .await
+    .unwrap()
+}
+
+struct Applied {
+    report: ApplyReport,
+    state: State,
+}
+
+async fn run_apply(env: &Env, project: Value, state: State) -> Applied {
+    let defs = definitions();
+    let sections = sections(project);
+    let input = ApplyInput {
+        definitions: &defs,
+        sections: &sections,
+        universe: "100",
+        project_dir: &env.dir,
+        other_tables: &[],
+        unknown_tables: &[],
+        options: ApplyOptions {
+            allow_purchases: false,
+            allow_spending: false,
+            publish: false,
+            written_by: "test",
+            written_at: "2026-12-04T00:00:00Z",
+            lock_owner: "me",
+            now: 1_000,
+            lock_seconds: 600,
+        },
+    };
+    let store = MemoryStore::new();
+    let mut state = state;
+    let mut version = None;
+    let report = apply(&env.client, &input, &mut state, &mut version, &store)
+        .await
+        .unwrap();
+    Applied { report, state }
+}
+
+fn result<'a>(applied: &'a Applied, address: &str) -> &'a ResourceResult {
+    applied
+        .report
+        .resources
+        .iter()
+        .find(|r| r.address == address)
+        .unwrap()
+}
+
+fn resource<'a>(plan: &'a Plan, address: &str) -> &'a crate::plan::ResourcePlan {
+    plan.resources
+        .iter()
+        .find(|r| r.address == address)
+        .unwrap()
+}
+
+async fn run_import(env: &Env, state: &State) -> ImportResult {
+    let defs = definitions();
+    import(
+        &env.client,
+        &ImportInput {
+            definitions: &defs,
+            universe: "100",
+            project_dir: &env.dir,
+            other_tables: &[],
+            unknown_tables: &[],
+            state,
+            options: ImportOptions {
+                download_files: false,
+                overwrite_files: false,
+            },
+        },
+    )
+    .await
+    .unwrap()
+}
+
+/// `n` rows of the list with IDs `exp-<first>` to `exp-<first + n - 1>`.
+fn rows(first: usize, n: usize) -> Vec<Value> {
+    (first..first + n)
+        .map(|i| row(&format!("exp-{i}"), &format!("Experiment {i}"), DRAFT))
+        .collect()
+}
+
+async fn read_list(env: &Env) -> crate::reader::ListRead {
+    let defs = definitions();
+    let mut warnings = rollout_lenient::Warnings::new();
+    list_read(
+        &env.client,
+        &defs[0],
+        &ReadContext {
+            experience_id: "100",
+            parent_id: None,
+        },
+        &ContextRead::default(),
+        &mut warnings,
+    )
+    .await
+    .unwrap()
+}
+
+// ------------------------------------------------------------------------------ the list
+
+#[tokio::test]
+async fn a_list_that_reaches_its_total_is_whole_and_takes_one_call() {
+    let env = Env::new("whole");
+    env.list(rows(1, 3), 3);
+    let read = read_list(&env).await;
+    assert!(read.complete);
+    assert_eq!(read.items.len(), 3);
+    assert_eq!(read.shortfalls, []);
+    // The size asked for is the largest the other lists use, and no offset is sent for the first page.
+    assert_eq!(env.sequence(), ["GET /experiments?maxPageSize=100"]);
+}
+
+#[tokio::test]
+async fn a_list_longer_than_a_page_is_followed_by_offset_until_the_total() {
+    let env = Env::new("two-pages");
+    env.get_times(
+        LIST,
+        200,
+        json!({"experiments": rows(1, 100), "total": 130}),
+        1,
+    );
+    env.get(
+        &format!("{LIST}&skip=100"),
+        200,
+        json!({"experiments": rows(101, 30), "total": 130}),
+    );
+    let read = read_list(&env).await;
+    assert!(read.complete, "{:?}", read.shortfalls);
+    assert_eq!(read.items.len(), 130);
+    assert_eq!(
+        env.sequence(),
+        [
+            "GET /experiments?maxPageSize=100",
+            "GET /experiments?maxPageSize=100&skip=100"
+        ]
+    );
+    env.assert_matched();
+}
+
+#[tokio::test]
+async fn a_list_short_of_its_total_is_not_whole_and_a_page_with_nothing_new_ends_it() {
+    // A page of two rows when five are said to be there: a server that caps its pages below what was asked for.
+    let env = Env::new("short");
+    env.list(rows(1, 2), 5);
+    let read = read_list(&env).await;
+    assert!(!read.complete);
+    assert_eq!(read.items.len(), 2);
+    assert!(
+        matches!(read.shortfalls.as_slice(), [(_, Shortfall::Unproven(why))] if why.contains("5")),
+        "{:?}",
+        read.shortfalls
+    );
+    assert_eq!(env.sequence(), ["GET /experiments?maxPageSize=100"]);
+
+    // A server that ignores `skip` answers the first page again: the read stops at the page with nothing new.
+    let env = Env::new("ignored");
+    env.get(
+        LIST,
+        200,
+        json!({"experiments": rows(1, 100), "total": 250}),
+    );
+    let read = read_list(&env).await;
+    assert!(!read.complete);
+    assert_eq!(read.items.len(), 100);
+    assert_eq!(env.sequence().len(), 2, "{:?}", env.sequence());
+    assert!(env.sequence()[1].contains("skip=100"));
+    assert!(!read.shortfalls.is_empty());
+}
+
+#[tokio::test]
+async fn a_list_short_of_its_total_holds_a_bound_experiment_it_does_not_show_as_unknown_not_gone() {
+    // The list shows one of two bound experiments and says five exist: the other may be on a page not read, so the
+    // plan neither forgets it nor plans anything for it (its own read still says what it is).
+    let env = Env::new("not-whole");
+    env.list(vec![row("exp-1", "Greeting test", DRAFT)], 5);
+    env.read("exp-1", body("exp-1", DRAFT, &greeting()));
+    env.read("exp-2", body("exp-2", DRAFT, &layout()));
+    let state = bound(&[("greeting", "exp-1"), ("layout", "exp-2")]);
+    let planned = run_plan(
+        &env,
+        json!({"experiments": {"greeting": greeting(), "layout": layout()}}),
+        &state,
+    )
+    .await;
+    assert_eq!(
+        resource(&planned, "experiments.greeting").action,
+        Action::None
+    );
+    assert_eq!(
+        resource(&planned, "experiments.layout").action,
+        Action::None
+    );
+    env.assert_no_writes();
+}
+
+// -------------------------------------------------------------------- plan, apply and import
+
+fn two_drafts() -> Value {
+    json!({"experiments": {"greeting": greeting(), "layout": layout()}})
+}
+
+#[tokio::test]
+async fn a_project_with_two_new_drafts_plans_two_creates_and_sends_nothing() {
+    let env = Env::new("plan-two");
+    env.list(vec![], 0);
+    let planned = run_plan(&env, two_drafts(), &State::new()).await;
+    for label in ["greeting", "layout"] {
+        let one = resource(&planned, &format!("experiments.{label}"));
+        assert_eq!(one.action, Action::Create);
+        assert!(one.skipped.is_empty(), "{:?}", one.skipped);
+    }
+    env.assert_no_writes();
+}
+
+#[tokio::test]
+async fn two_drafts_are_created_each_waiting_for_its_operation_and_bound_by_the_id_it_finished_with()
+ {
+    let env = Env::new("create-two");
+    env.list(vec![], 0);
+    // The first create is answered with an operation that is not done, the second with one that is not either.
+    env.send_times(
+        Method::Post,
+        &format!("{BASE}/experiments"),
+        pending("op-1"),
+        1,
+    );
+    env.send(
+        Method::Post,
+        &format!("{BASE}/experiments"),
+        pending("op-2"),
+    );
+    // The first poll is not done; the next is. The ID is only in the finished operation.
+    env.get_times(&format!("{BASE}/operations/op-1"), 200, pending("op-1"), 1);
+    env.get(
+        &format!("{BASE}/operations/op-1"),
+        200,
+        finished(
+            "op-1",
+            body("exp-1", DRAFT, &greeting())["experiment"].clone(),
+        ),
+    );
+    env.get(
+        &format!("{BASE}/operations/op-2"),
+        200,
+        finished(
+            "op-2",
+            body("exp-2", DRAFT, &layout())["experiment"].clone(),
+        ),
+    );
+    env.read("exp-1", body("exp-1", DRAFT, &greeting()));
+    env.read("exp-2", body("exp-2", DRAFT, &layout()));
+    let applied = run_apply(&env, two_drafts(), State::new()).await;
+    assert!(applied.report.succeeded(), "{:?}", applied.report.resources);
+    for (label, id) in [("greeting", "exp-1"), ("layout", "exp-2")] {
+        let address = format!("experiments.{label}");
+        let one = result(&applied, &address);
+        assert_eq!(one.outcome, Outcome::Created, "{one:?}");
+        assert!(one.unconfirmed.is_empty(), "{:?}", one.unconfirmed);
+        assert_eq!(applied.state.resource(&address).unwrap().id, id);
+    }
+    assert_eq!(
+        env.writes(),
+        [
+            "POST /universes/100/experiments",
+            "POST /universes/100/experiments"
+        ]
+    );
+    // What was sent: the project's values at the fields Roblox reads them from.
+    let first = env.body_of(Method::Post, "/experiments");
+    assert_eq!(first["name"], json!("Greeting test"));
+    assert_eq!(first["exposurePercent"], json!(20));
+    assert_eq!(first["durationSeconds"], json!(604_800));
+    assert_eq!(
+        first["universeGoalMetric"],
+        json!("UNIVERSE_EXPERIMENT_METRIC_DAY_1_RETENTION")
+    );
+    assert_eq!(
+        first["experimentConfiguration"],
+        json!({
+            "productType": "EXPERIMENT_PRODUCT_TYPE_IN_GAME_CONFIGS",
+            "inGameConfigExperimentConfiguration": {"variants": variants()}
+        })
+    );
+    assert_eq!(
+        first["targetingCriteria"],
+        json!({"rule": {"tokens": targeting()}})
+    );
+    // The first operation was polled twice (after 1 second, then 2), and the second once: the clock slept 1, 2, 1.
+    assert_eq!(env.slept(), [1, 2, 1]);
+    let polls = env
+        .sequence()
+        .iter()
+        .filter(|s| s.contains("/operations/"))
+        .count();
+    assert_eq!(polls, 3);
+    env.assert_matched();
+}
+
+#[tokio::test]
+async fn a_create_whose_own_answer_is_done_makes_no_poll() {
+    let env = Env::new("create-done");
+    env.list(vec![], 0);
+    env.send(
+        Method::Post,
+        &format!("{BASE}/experiments"),
+        finished(
+            "op-1",
+            body("exp-1", DRAFT, &greeting())["experiment"].clone(),
+        ),
+    );
+    env.read("exp-1", body("exp-1", DRAFT, &greeting()));
+    let applied = run_apply(
+        &env,
+        json!({"experiments": {"greeting": greeting()}}),
+        State::new(),
+    )
+    .await;
+    assert_eq!(
+        result(&applied, "experiments.greeting").outcome,
+        Outcome::Created
+    );
+    assert_eq!(
+        applied.state.resource("experiments.greeting").unwrap().id,
+        "exp-1"
+    );
+    assert!(env.sequence().iter().all(|s| !s.contains("/operations/")));
+    assert!(env.slept().is_empty());
+}
+
+#[tokio::test]
+async fn a_create_whose_operation_fails_is_a_failed_write_with_roblox_s_reason_and_binds_nothing() {
+    let env = Env::new("create-fails");
+    env.list(vec![], 0);
+    env.send(
+        Method::Post,
+        &format!("{BASE}/experiments"),
+        pending("op-1"),
+    );
+    env.get(
+        &format!("{BASE}/operations/op-1"),
+        200,
+        failed("op-1", "Exactly one variant must be the baseline"),
+    );
+    let applied = run_apply(
+        &env,
+        json!({"experiments": {"greeting": greeting()}}),
+        State::new(),
+    )
+    .await;
+    let one = result(&applied, "experiments.greeting");
+    assert_eq!(one.outcome, Outcome::Failed);
+    let error = one.error.as_deref().unwrap();
+    assert!(error.contains("operation op-1 failed"), "{error}");
+    assert!(
+        error.contains("Exactly one variant must be the baseline"),
+        "{error}"
+    );
+    assert!(
+        error.contains("MUST_HAVE_EXACTLY_ONE_BASELINE_VARIANT"),
+        "{error}"
+    );
+    assert!(applied.state.resource("experiments.greeting").is_none());
+    assert_eq!(env.writes(), ["POST /universes/100/experiments"]);
+}
+
+#[tokio::test]
+async fn a_create_whose_operation_never_finishes_fails_after_five_minutes_and_binds_nothing() {
+    let env = Env::new("create-never");
+    env.list(vec![], 0);
+    env.send(
+        Method::Post,
+        &format!("{BASE}/experiments"),
+        pending("op-1"),
+    );
+    env.get(&format!("{BASE}/operations/op-1"), 200, pending("op-1"));
+    let applied = run_apply(
+        &env,
+        json!({"experiments": {"greeting": greeting()}}),
+        State::new(),
+    )
+    .await;
+    let one = result(&applied, "experiments.greeting");
+    assert_eq!(one.outcome, Outcome::Failed);
+    let error = one.error.as_deref().unwrap();
+    assert!(
+        error.contains("operation op-1 had not finished after 5 minutes"),
+        "{error}"
+    );
+    assert!(applied.state.resource("experiments.greeting").is_none());
+    let slept = env.slept();
+    assert_eq!(&slept[..4], [1, 2, 4, 8]);
+    assert_eq!(slept.iter().sum::<u64>(), 300);
+    assert_eq!(env.writes(), ["POST /universes/100/experiments"]);
+}
+
+#[tokio::test]
+async fn a_finished_create_with_no_id_is_a_failure_that_binds_nothing() {
+    let env = Env::new("create-no-id");
+    env.list(vec![], 0);
+    env.send(
+        Method::Post,
+        &format!("{BASE}/experiments"),
+        pending("op-1"),
+    );
+    env.get(
+        &format!("{BASE}/operations/op-1"),
+        200,
+        json!({"operation": {"operationId": "op-1", "done": true}}),
+    );
+    let applied = run_apply(
+        &env,
+        json!({"experiments": {"greeting": greeting()}}),
+        State::new(),
+    )
+    .await;
+    let one = result(&applied, "experiments.greeting");
+    assert_eq!(one.outcome, Outcome::Failed);
+    assert!(
+        one.error
+            .as_deref()
+            .unwrap()
+            .contains("no usable ID at `/operation/experiment/id`"),
+        "{:?}",
+        one.error
+    );
+    assert!(applied.state.resource("experiments.greeting").is_none());
+}
+
+fn renamed() -> Value {
+    let mut project = greeting();
+    project["name"] = json!("Greeting test v2");
+    project["exposurePercent"] = json!(30);
+    project
+}
+
+fn project_of(one: Value) -> Value {
+    json!({"experiments": {"greeting": one}})
+}
+
+#[tokio::test]
+async fn an_update_sends_the_whole_body_waits_for_its_operation_and_is_confirmed_by_a_read() {
+    let env = Env::new("update");
+    env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+    // The plan reads the draft, the guard reads it again before the call, and the read that confirms sees the change.
+    env.get_times(
+        &format!("{BASE}/experiments/exp-1"),
+        200,
+        body("exp-1", DRAFT, &greeting()),
+        2,
+    );
+    env.read("exp-1", body("exp-1", DRAFT, &renamed()));
+    env.send(
+        Method::Patch,
+        &format!("{BASE}/experiments/exp-1"),
+        pending("op-7"),
+    );
+    env.get_times(&format!("{BASE}/operations/op-7"), 200, pending("op-7"), 1);
+    env.get(
+        &format!("{BASE}/operations/op-7"),
+        200,
+        finished(
+            "op-7",
+            body("exp-1", DRAFT, &renamed())["experiment"].clone(),
+        ),
+    );
+    let state = bound(&[("greeting", "exp-1")]);
+    let applied = run_apply(&env, project_of(renamed()), state).await;
+    let one = result(&applied, "experiments.greeting");
+    assert_eq!(one.outcome, Outcome::Updated, "{one:?}");
+    // The call is the whole body, so every property it carries is written, the project's two and the six it took from Roblox.
+    assert_eq!(
+        one.written,
+        [
+            "name",
+            "description",
+            "exposurePercent",
+            "durationSeconds",
+            "productType",
+            "universeGoalMetric",
+            "inGameConfigVariants",
+            "targetingRule"
+        ]
+    );
+    assert!(one.unconfirmed.is_empty(), "{:?}", one.unconfirmed);
+    assert_eq!(env.writes(), ["PATCH /universes/100/experiments/exp-1"]);
+    // The document says the PATCH replaces the mutable fields: everything is sent, the project's value where it says
+    // one, and Roblox's own where it does not (here, nothing is left out that the experiment has).
+    let sent = env.body_of(Method::Patch, "/experiments/exp-1");
+    assert_eq!(sent["name"], json!("Greeting test v2"));
+    assert_eq!(sent["exposurePercent"], json!(30));
+    assert_eq!(sent["description"], json!("Which greeting keeps players"));
+    assert_eq!(sent["durationSeconds"], json!(604_800));
+    assert_eq!(
+        sent["universeGoalMetric"],
+        json!("UNIVERSE_EXPERIMENT_METRIC_DAY_1_RETENTION")
+    );
+    assert_eq!(
+        sent["experimentConfiguration"],
+        json!({
+            "productType": "EXPERIMENT_PRODUCT_TYPE_IN_GAME_CONFIGS",
+            "inGameConfigExperimentConfiguration": {"variants": variants()}
+        })
+    );
+    assert_eq!(
+        sent["targetingCriteria"],
+        json!({"rule": {"tokens": targeting()}})
+    );
+    assert!(sent.get("state").is_none() && sent.get("id").is_none());
+    assert_eq!(env.slept(), [1, 2]);
+    env.assert_matched();
+}
+
+#[tokio::test]
+async fn an_update_carries_what_the_project_leaves_unset_from_what_roblox_has() {
+    // The project sets only the name: the rest of the body is read from the draft, so nothing is cleared.
+    let env = Env::new("update-live");
+    env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+    env.get_times(
+        &format!("{BASE}/experiments/exp-1"),
+        200,
+        body("exp-1", DRAFT, &greeting()),
+        2,
+    );
+    env.read("exp-1", body("exp-1", DRAFT, &renamed()));
+    env.send(
+        Method::Patch,
+        &format!("{BASE}/experiments/exp-1"),
+        finished(
+            "op-7",
+            body("exp-1", DRAFT, &renamed())["experiment"].clone(),
+        ),
+    );
+    let only_the_name = json!({"name": "Greeting test v2"});
+    let applied = run_apply(
+        &env,
+        project_of(only_the_name),
+        bound(&[("greeting", "exp-1")]),
+    )
+    .await;
+    assert_eq!(
+        result(&applied, "experiments.greeting").outcome,
+        Outcome::Updated
+    );
+    let sent = env.body_of(Method::Patch, "/experiments/exp-1");
+    assert_eq!(sent["name"], json!("Greeting test v2"));
+    assert_eq!(sent["exposurePercent"], json!(20));
+    assert_eq!(sent["durationSeconds"], json!(604_800));
+    assert_eq!(
+        sent["experimentConfiguration"]["inGameConfigExperimentConfiguration"]["variants"],
+        variants()
+    );
+    assert_eq!(sent["targetingCriteria"]["rule"]["tokens"], targeting());
+    // What the experiment does not have is left out, not sent as nothing.
+    assert!(
+        sent["experimentConfiguration"]
+            .get("matchmakingExperimentConfiguration")
+            .is_none()
+    );
+}
+
+#[tokio::test]
+async fn an_update_whose_operation_fails_or_never_finishes_is_a_failed_resource() {
+    for (name, poll, expected) in [
+        (
+            "update-fails",
+            failed("op-7", "Weights unbalanced"),
+            "operation op-7 failed",
+        ),
+        (
+            "update-never",
+            pending("op-7"),
+            "had not finished after 5 minutes",
+        ),
+    ] {
+        let env = Env::new(name);
+        env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+        env.get_times(
+            &format!("{BASE}/experiments/exp-1"),
+            200,
+            body("exp-1", DRAFT, &greeting()),
+            2,
+        );
+        env.read("exp-1", body("exp-1", DRAFT, &greeting()));
+        env.send(
+            Method::Patch,
+            &format!("{BASE}/experiments/exp-1"),
+            pending("op-7"),
+        );
+        env.get(&format!("{BASE}/operations/op-7"), 200, poll);
+        let applied = run_apply(&env, project_of(renamed()), bound(&[("greeting", "exp-1")])).await;
+        let one = result(&applied, "experiments.greeting");
+        assert_eq!(one.outcome, Outcome::Failed, "{name}: {one:?}");
+        assert!(
+            one.error.as_deref().unwrap().contains(expected),
+            "{name}: {:?}",
+            one.error
+        );
+        // The binding stays: the experiment is still there.
+        assert_eq!(
+            applied.state.resource("experiments.greeting").unwrap().id,
+            "exp-1"
+        );
+    }
+}
+
+fn nothing() -> Value {
+    json!({"experiments": {}})
+}
+
+#[tokio::test]
+async fn a_discard_waits_for_its_operation_and_state_forgets_the_experiment_once_it_is_done() {
+    let env = Env::new("discard");
+    env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+    env.read("exp-1", body("exp-1", DRAFT, &greeting()));
+    env.send(
+        Method::Delete,
+        &format!("{BASE}/experiments/exp-1"),
+        pending("op-9"),
+    );
+    env.get_times(&format!("{BASE}/operations/op-9"), 200, pending("op-9"), 1);
+    let mut gone = body("exp-1", "EXPERIMENT_STATE_DELETED", &greeting())["experiment"].clone();
+    gone["state"] = json!("EXPERIMENT_STATE_DELETED");
+    env.get(
+        &format!("{BASE}/operations/op-9"),
+        200,
+        finished("op-9", gone),
+    );
+    let state = bound(&[("greeting", "exp-1")]);
+    let planned = run_plan(&env, nothing(), &state).await;
+    assert_eq!(
+        resource(&planned, "experiments.greeting").action,
+        Action::Remove
+    );
+    let applied = run_apply(&env, nothing(), state).await;
+    assert!(applied.report.succeeded(), "{:?}", applied.report.resources);
+    assert_eq!(
+        result(&applied, "experiments.greeting").outcome,
+        Outcome::Removed
+    );
+    assert!(applied.state.resource("experiments.greeting").is_none());
+    assert_eq!(env.writes(), ["DELETE /universes/100/experiments/exp-1"]);
+    // The operation was polled until it was done, after the DELETE.
+    let seq = env.sequence();
+    let delete = seq.iter().position(|s| s.starts_with("DELETE")).unwrap();
+    let polls: Vec<usize> = seq
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| s.contains("/operations/op-9"))
+        .map(|(i, _)| i)
+        .collect();
+    assert_eq!(polls.len(), 2, "{seq:?}");
+    assert!(polls.iter().all(|i| *i > delete));
+    assert_eq!(env.slept(), [1, 2]);
+    env.assert_matched();
+}
+
+#[tokio::test]
+async fn a_discard_whose_operation_fails_or_never_finishes_keeps_the_experiment_bound() {
+    for (name, poll, expected) in [
+        (
+            "discard-fails",
+            failed("op-9", "Not allowed"),
+            "operation op-9 failed",
+        ),
+        (
+            "discard-never",
+            pending("op-9"),
+            "had not finished after 5 minutes. The item may still be on Roblox: its label stays bound",
+        ),
+    ] {
+        let env = Env::new(name);
+        env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+        env.read("exp-1", body("exp-1", DRAFT, &greeting()));
+        env.send(
+            Method::Delete,
+            &format!("{BASE}/experiments/exp-1"),
+            pending("op-9"),
+        );
+        env.get(&format!("{BASE}/operations/op-9"), 200, poll);
+        let applied = run_apply(&env, nothing(), bound(&[("greeting", "exp-1")])).await;
+        let one = result(&applied, "experiments.greeting");
+        assert_eq!(one.outcome, Outcome::Failed, "{name}: {one:?}");
+        assert!(
+            one.error.as_deref().unwrap().contains(expected),
+            "{name}: {:?}",
+            one.error
+        );
+        assert_eq!(
+            applied.state.resource("experiments.greeting").unwrap().id,
+            "exp-1",
+            "{name}"
+        );
+        assert_eq!(env.writes(), ["DELETE /universes/100/experiments/exp-1"]);
+    }
+}
+
+#[tokio::test]
+async fn a_discard_of_an_experiment_roblox_no_longer_has_is_forgotten_after_one_delete() {
+    // The read says 404: there is nothing to hold, and the removal finds it gone, as for any kind.
+    let env = Env::new("discard-gone");
+    env.list(vec![], 0);
+    env.get(
+        &format!("{BASE}/experiments/exp-1"),
+        404,
+        json!({"message": "not found"}),
+    );
+    env.send(
+        Method::Delete,
+        &format!("{BASE}/experiments/exp-1"),
+        json!({}),
+    );
+    let state = bound(&[("greeting", "exp-1")]);
+    let planned = run_plan(&env, nothing(), &state).await;
+    assert_eq!(
+        resource(&planned, "experiments.greeting").action,
+        Action::Remove
+    );
+}
+
+// ------------------------------------------------------------------------- only drafts are written
+
+const NOT_DRAFTS: [(&str, &str); 5] = [
+    ("EXPERIMENT_STATE_SCHEDULED", "scheduled"),
+    ("EXPERIMENT_STATE_RUNNING", "running"),
+    ("EXPERIMENT_STATE_COMPLETED", "completed"),
+    ("EXPERIMENT_STATE_CANCELLED", "cancelled"),
+    ("EXPERIMENT_STATE_DELETED", "deleted"),
+];
+
+#[tokio::test]
+async fn an_update_of_an_experiment_that_is_not_a_draft_is_held_with_the_reason_and_nothing_is_sent()
+ {
+    for (wire, name) in NOT_DRAFTS {
+        let env = Env::new(&format!("held-update-{name}"));
+        env.list(vec![row("exp-1", "Greeting test", wire)], 1);
+        env.read("exp-1", body("exp-1", wire, &greeting()));
+        let state = bound(&[("greeting", "exp-1")]);
+        let planned = run_plan(&env, project_of(renamed()), &state).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert_eq!(one.action, Action::None, "{name}");
+        assert!(one.changes.is_empty(), "{name}");
+        let skipped: Vec<&str> = one.skipped.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(skipped, ["name", "exposurePercent"], "{name}");
+        for held in &one.skipped {
+            assert!(
+                held.reason.starts_with(&format!(
+                    "held: state is {name}, and rollout writes only while it is draft"
+                )),
+                "{name}: {}",
+                held.reason
+            );
+        }
+        let applied = run_apply(&env, project_of(renamed()), state).await;
+        assert!(applied.report.succeeded(), "{name}");
+        let one = result(&applied, "experiments.greeting");
+        // The plan already holds it, so apply has nothing to try and reports the plan's holds.
+        assert_eq!(one.outcome, Outcome::Unchanged, "{name}: {one:?}");
+        assert_eq!(one.skipped.len(), 2, "{name}: {one:?}");
+        assert!(one.written.is_empty(), "{name}");
+        assert_eq!(
+            applied.state.resource("experiments.greeting").unwrap().id,
+            "exp-1"
+        );
+        env.assert_no_writes();
+    }
+}
+
+#[tokio::test]
+async fn a_held_experiment_that_the_project_leaves_as_it_is_says_its_state_in_a_note() {
+    let env = Env::new("held-note");
+    env.list(
+        vec![row("exp-1", "Greeting test", "EXPERIMENT_STATE_RUNNING")],
+        1,
+    );
+    env.read(
+        "exp-1",
+        body("exp-1", "EXPERIMENT_STATE_RUNNING", &greeting()),
+    );
+    let state = bound(&[("greeting", "exp-1")]);
+    let planned = run_plan(&env, project_of(greeting()), &state).await;
+    let one = resource(&planned, "experiments.greeting");
+    assert_eq!(one.action, Action::None);
+    assert!(one.skipped.is_empty());
+    assert_eq!(one.notes.len(), 1, "{:?}", one.notes);
+    assert_eq!(one.notes[0].name, "state");
+    assert!(
+        one.notes[0].text.starts_with("held: state is running"),
+        "{}",
+        one.notes[0].text
+    );
+    env.assert_no_writes();
+}
+
+#[tokio::test]
+async fn a_discard_of_an_experiment_that_is_not_a_draft_is_held_and_it_stays_bound() {
+    for (wire, name) in NOT_DRAFTS {
+        let env = Env::new(&format!("held-discard-{name}"));
+        env.list(vec![row("exp-1", "Greeting test", wire)], 1);
+        env.read("exp-1", body("exp-1", wire, &greeting()));
+        let state = bound(&[("greeting", "exp-1")]);
+        let planned = run_plan(&env, nothing(), &state).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert_eq!(one.action, Action::None, "{name}");
+        assert_eq!(one.skipped.len(), 1, "{name}");
+        assert_eq!(one.skipped[0].name, "(remove)");
+        assert!(
+            one.skipped[0].reason.starts_with(&format!(
+                "held: state is {name}, and rollout writes only while it is draft"
+            )),
+            "{name}: {}",
+            one.skipped[0].reason
+        );
+        let applied = run_apply(&env, nothing(), state).await;
+        assert!(applied.report.succeeded(), "{name}");
+        assert_eq!(
+            result(&applied, "experiments.greeting").outcome,
+            Outcome::Unchanged,
+            "{name}"
+        );
+        assert_eq!(
+            applied.state.resource("experiments.greeting").unwrap().id,
+            "exp-1",
+            "{name}"
+        );
+        env.assert_no_writes();
+    }
+}
+
+#[tokio::test]
+async fn a_write_is_held_when_the_state_cannot_be_read_and_nothing_is_sent() {
+    // The read answers 500, or has no state, or has a state the definition does not know: three ways a state is unknown.
+    let mut no_state = body("exp-1", DRAFT, &greeting());
+    no_state["experiment"]
+        .as_object_mut()
+        .unwrap()
+        .remove("state");
+    let mut odd_state = body("exp-1", DRAFT, &greeting());
+    odd_state["experiment"]["state"] = json!("EXPERIMENT_STATE_SOMETHING_NEW");
+    let reads: [(&str, u16, Value); 3] = [
+        ("unreadable", 500, json!({"message": "unavailable"})),
+        ("missing", 200, no_state),
+        ("odd", 200, odd_state),
+    ];
+    for (name, status, answer) in reads {
+        // An update.
+        let env = Env::new(&format!("unread-update-{name}"));
+        env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+        env.get(&format!("{BASE}/experiments/exp-1"), status, answer.clone());
+        let state = bound(&[("greeting", "exp-1")]);
+        let planned = run_plan(&env, project_of(renamed()), &state).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert_eq!(one.action, Action::None, "{name}");
+        assert!(one.changes.is_empty(), "{name}");
+        assert!(!one.skipped.is_empty(), "{name}");
+        let applied = run_apply(&env, project_of(renamed()), state).await;
+        assert_eq!(
+            result(&applied, "experiments.greeting").outcome,
+            Outcome::Unchanged,
+            "{name}"
+        );
+        env.assert_no_writes();
+
+        // A discard.
+        let env = Env::new(&format!("unread-discard-{name}"));
+        env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+        env.get(&format!("{BASE}/experiments/exp-1"), status, answer);
+        let state = bound(&[("greeting", "exp-1")]);
+        let planned = run_plan(&env, nothing(), &state).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert_eq!(one.action, Action::None, "{name}");
+        assert_eq!(one.skipped[0].name, "(remove)", "{name}");
+        assert!(
+            one.skipped[0]
+                .reason
+                .starts_with("held: state could not be read")
+                || one.skipped[0].reason.starts_with("held: state is not set"),
+            "{name}: {}",
+            one.skipped[0].reason
+        );
+        let applied = run_apply(&env, nothing(), state).await;
+        assert_eq!(
+            result(&applied, "experiments.greeting").outcome,
+            Outcome::Unchanged,
+            "{name}"
+        );
+        assert_eq!(
+            applied.state.resource("experiments.greeting").unwrap().id,
+            "exp-1"
+        );
+        env.assert_no_writes();
+    }
+}
+
+#[tokio::test]
+async fn an_experiment_that_left_the_draft_state_after_the_plan_is_not_written() {
+    // The plan sees a draft. The guard reads again just before the call and sees it running.
+    let env = Env::new("raced-update");
+    env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+    env.get_times(
+        &format!("{BASE}/experiments/exp-1"),
+        200,
+        body("exp-1", DRAFT, &greeting()),
+        1,
+    );
+    env.read(
+        "exp-1",
+        body("exp-1", "EXPERIMENT_STATE_RUNNING", &greeting()),
+    );
+    let applied = run_apply(&env, project_of(renamed()), bound(&[("greeting", "exp-1")])).await;
+    let one = result(&applied, "experiments.greeting");
+    assert_eq!(one.outcome, Outcome::Skipped, "{one:?}");
+    assert!(
+        one.skipped
+            .iter()
+            .all(|s| s.reason.starts_with("held: state is running")),
+        "{:?}",
+        one.skipped
+    );
+    env.assert_no_writes();
+
+    let env = Env::new("raced-discard");
+    env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+    env.get_times(
+        &format!("{BASE}/experiments/exp-1"),
+        200,
+        body("exp-1", DRAFT, &greeting()),
+        1,
+    );
+    env.read(
+        "exp-1",
+        body("exp-1", "EXPERIMENT_STATE_SCHEDULED", &greeting()),
+    );
+    let applied = run_apply(&env, nothing(), bound(&[("greeting", "exp-1")])).await;
+    let one = result(&applied, "experiments.greeting");
+    assert_eq!(one.outcome, Outcome::Skipped, "{one:?}");
+    assert_eq!(one.skipped[0].name, "(remove)");
+    assert!(
+        one.skipped[0]
+            .reason
+            .starts_with("held: state is scheduled")
+    );
+    assert_eq!(
+        applied.state.resource("experiments.greeting").unwrap().id,
+        "exp-1"
+    );
+    env.assert_no_writes();
+}
+
+#[tokio::test]
+async fn a_project_with_a_draft_and_a_running_experiment_writes_the_draft_and_only_reports_the_other()
+ {
+    let env = Env::new("mixed");
+    env.list(
+        vec![
+            row("exp-1", "Greeting test", DRAFT),
+            row("exp-2", "Layout test", "EXPERIMENT_STATE_RUNNING"),
+        ],
+        2,
+    );
+    env.get_times(
+        &format!("{BASE}/experiments/exp-1"),
+        200,
+        body("exp-1", DRAFT, &greeting()),
+        2,
+    );
+    env.read("exp-1", body("exp-1", DRAFT, &renamed()));
+    env.read(
+        "exp-2",
+        body("exp-2", "EXPERIMENT_STATE_RUNNING", &layout()),
+    );
+    env.send(
+        Method::Patch,
+        &format!("{BASE}/experiments/exp-1"),
+        finished(
+            "op-7",
+            body("exp-1", DRAFT, &renamed())["experiment"].clone(),
+        ),
+    );
+    let mut other = layout();
+    other["exposurePercent"] = json!(90);
+    let project = json!({"experiments": {"greeting": renamed(), "layout": other}});
+    let applied = run_apply(
+        &env,
+        project,
+        bound(&[("greeting", "exp-1"), ("layout", "exp-2")]),
+    )
+    .await;
+    assert_eq!(
+        result(&applied, "experiments.greeting").outcome,
+        Outcome::Updated
+    );
+    assert_eq!(
+        result(&applied, "experiments.layout").outcome,
+        Outcome::Unchanged
+    );
+    assert!(!result(&applied, "experiments.layout").skipped.is_empty());
+    assert_eq!(env.writes(), ["PATCH /universes/100/experiments/exp-1"]);
+}
+
+// --------------------------------------------------------------------------------------- import
+
+#[tokio::test]
+async fn import_binds_what_the_list_shows_writes_it_to_the_project_and_leaves_discarded_records_out()
+ {
+    let env = Env::new("import");
+    env.list(
+        vec![
+            row("exp-1", "Greeting test", DRAFT),
+            row("exp-2", "Layout test", DRAFT),
+            row("exp-3", "Old test", "EXPERIMENT_STATE_RUNNING"),
+            row("exp-4", "Discarded test", "EXPERIMENT_STATE_DELETED"),
+        ],
+        4,
+    );
+    env.read("exp-1", body("exp-1", DRAFT, &greeting()));
+    env.read("exp-2", body("exp-2", DRAFT, &layout()));
+    env.read(
+        "exp-3",
+        body("exp-3", "EXPERIMENT_STATE_RUNNING", &layout()),
+    );
+    let imported = run_import(&env, &State::new()).await;
+    // A discarded record is not an experiment of the project: it is not bound, and nothing is written for it.
+    let mut addresses: Vec<&str> = imported
+        .bindings
+        .iter()
+        .map(|b| b.address.as_str())
+        .collect();
+    addresses.sort_unstable();
+    assert_eq!(
+        addresses,
+        [
+            "experiments.greetingTest",
+            "experiments.layoutTest",
+            "experiments.oldTest"
+        ]
+    );
+    let ids: Vec<&str> = imported.bindings.iter().map(|b| b.id.as_str()).collect();
+    assert!(!ids.contains(&"exp-4"), "{ids:?}");
+    let written = imported.sections["experiments"].as_object().unwrap();
+    assert_eq!(written.len(), 3);
+    let greeting_written = &written["greetingTest"];
+    assert_eq!(greeting_written["name"], json!("Greeting test"));
+    assert_eq!(greeting_written["exposurePercent"], json!(20));
+    assert_eq!(greeting_written["productType"], json!("inGameConfigs"));
+    assert_eq!(
+        greeting_written["universeGoalMetric"],
+        json!("day1Retention")
+    );
+    assert_eq!(greeting_written["inGameConfigVariants"], variants());
+    assert_eq!(greeting_written["targetingRule"], targeting());
+    // The state is only reported, so it is not written to the project; a running experiment is bound and written
+    // like the drafts, and every later write to it is held.
+    assert!(greeting_written.get("state").is_none());
+    assert_eq!(written["oldTest"]["name"], json!("Layout test"));
+    assert!(imported.skipped.is_empty(), "{:?}", imported.skipped);
+    env.assert_no_writes();
+}
+
+#[tokio::test]
+async fn after_an_import_the_plan_has_nothing_to_change_and_an_edit_of_the_running_one_is_held() {
+    let env = Env::new("import-plan");
+    env.list(
+        vec![
+            row("exp-1", "Greeting test", DRAFT),
+            row("exp-3", "Old test", "EXPERIMENT_STATE_RUNNING"),
+        ],
+        2,
+    );
+    env.read("exp-1", body("exp-1", DRAFT, &greeting()));
+    env.read(
+        "exp-3",
+        body("exp-3", "EXPERIMENT_STATE_RUNNING", &layout()),
+    );
+    let imported = run_import(&env, &State::new()).await;
+    let mut state = State::new();
+    apply_to_state(&mut state, &imported);
+    let project = json!({"experiments": imported.sections["experiments"].clone()});
+    let planned = run_plan(&env, project.clone(), &state).await;
+    for one in &planned.resources {
+        assert_eq!(
+            one.action,
+            Action::None,
+            "{}: {:?}",
+            one.address,
+            one.skipped
+        );
+        assert!(one.skipped.is_empty(), "{}: {:?}", one.address, one.skipped);
+    }
+    // Editing the running experiment in the project is held, with its state.
+    let mut edited = project;
+    edited["experiments"]["oldTest"]["exposurePercent"] = json!(99);
+    let planned = run_plan(&env, edited, &state).await;
+    let held = resource(&planned, "experiments.oldTest");
+    assert_eq!(held.action, Action::None);
+    assert_eq!(held.skipped[0].name, "exposurePercent");
+    assert!(held.skipped[0].reason.starts_with("held: state is running"));
+    env.assert_no_writes();
+}
+
+// ------------------------------------------------------------------------- a draft left alone
+
+#[tokio::test]
+async fn the_plan_reads_the_state_of_a_draft_it_leaves_alone_without_asking_for_a_change() {
+    let env = Env::new("draft-clean");
+    env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+    env.read("exp-1", body("exp-1", DRAFT, &greeting()));
+    let planned = run_plan(
+        &env,
+        project_of(greeting()),
+        &bound(&[("greeting", "exp-1")]),
+    )
+    .await;
+    let one = resource(&planned, "experiments.greeting");
+    assert_eq!(one.action, Action::None);
+    assert!(one.skipped.is_empty() && one.notes.is_empty() && one.changes.is_empty());
+    env.assert_no_writes();
+}

@@ -305,7 +305,8 @@ fn the_eighteen_built_in_cautions_carry_their_sentences() {
         };
         assert_eq!(target.caution.as_deref(), Some(sentence), "{kind_name}");
     }
-    // Only these eighteen.
+    // Only these eighteen, and the five a draft experiment has (its exposure, its two sets of variants and its
+    // targeting rule, and the discard: `kinds_experiment_tests` pins them).
     let count: usize = builtin()
         .unwrap()
         .iter()
@@ -317,7 +318,7 @@ fn the_eighteen_built_in_cautions_carry_their_sentences() {
                 + usize::from(matches!(&d.remove, RemoveDef::Call(t) if t.caution.is_some()))
         })
         .sum();
-    assert_eq!(count, 18);
+    assert_eq!(count, 23);
 }
 
 // ------------------------------------------------------------------------------- part 2

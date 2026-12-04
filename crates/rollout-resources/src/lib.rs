@@ -24,8 +24,8 @@ pub use definition::{
     AsList, DEFAULT_OBSERVED_PAGES, Definition, DefinitionError, EnumValue, FixedLabel, Grade,
     IdPart, ImportSource, LabelRule, ListDef, ListId, Money, ObservedDef, OffsetPage, OnePage,
     PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, ScopeDef, SourceDef, Unlisted,
-    Verified, filtered_by_list, filters_the_project_sets, list_filters_resolve, list_item_matches,
-    unlisted_values,
+    Verified, WriteGuard, filtered_by_list, filters_the_project_sets, list_filters_resolve,
+    list_item_matches, unlisted_values,
 };
 pub use desired::{
     Difference, add_only_extra, canonical_uuid, compare, is_variable_name, merge_extra,
@@ -165,6 +165,8 @@ mod kinds_config_tests;
 mod kinds_dashboard_tests;
 #[cfg(test)]
 mod kinds_events_tests;
+#[cfg(test)]
+mod kinds_experiment_tests;
 #[cfg(test)]
 mod kinds_group_event_tests;
 #[cfg(test)]

@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 08:12
+Last updated: 2026-12-04 08:58
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Experiments (`docs/14` §22): drafts only (create, update, discard), lifecycle after | Claude Sonnet | M8 | 08:12 |
+| Experiments live on the sandbox: two drafts created, one updated, both discarded | Claude (director) | M8 | 08:58 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 08:58 | Claude (director) | Draft experiments committed after the gate (4,216 tests), by a Claude Sonnet worker: `experiment` (`resources/experiment.yml`), offset list with `/total`, create, whole update and discard each waiting for its operation; two general extensions, `wait` on `remove` and a kind-level `only-when` guard (only drafts written; anything else held). 36 kinds. Not run live. | A draft read back may carry fields the project did not write (a null variant ID), so a plan may show a change each run; the live run will tell. |
 | 2026-12-04 08:12 | Claude (director) | **0.5.0 released** (pull request #13, tag on `904d314`): five builds, checksums checked, the Windows binary run, published as latest, installed through Rokit. A read-only probe of the sandbox's experiment list: it answers, holds none, and gives `total`. Experiments started, drafts only. | Whether the experiment list's `skip` pages needs two experiments: probe it after the first live drafts. |
 | 2026-12-04 07:12 | Claude (director) | Round 36 read live, read-only, no changes. Version 0.5.0 and its changelog; release started. | |
 | 2026-12-04 07:11 | Claude (director) | Round 36 committed after the gate (4,175 tests): the plan holds a create when a list was read in part; `observed.newest-first` keeps state matching plan for config revisions (`docs/09`). | A bound item no longer in the project is planned as Remove without the list, as before; apply's removal confirmation honours a partial read. |
