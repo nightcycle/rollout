@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 15:12
+Last updated: 2026-12-04 15:41
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 43: config writes while an experiment runs; a completion before the config update it would follow | Claude Sonnet | M8 | 14:59 |
+| Round 43 live on the sandbox (a config changed in part while an experiment runs; completion and config in one apply) | Claude (director) | M8 | 15:41 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 15:41 | Claude (director) | Round 43 committed after the gate (4,391 tests): `blocked-by` on config; partial updates while an experiment runs; a draft with unpublished changes holds the update; completion before config (`docs/09`). The owner's no-flag decision recorded as Decided in the `docs/11` lifecycle row. | Next: run round 43 live, then the thirty-sixth reading of rounds 40 to 43, then 0.7.0. |
 | 2026-12-04 15:12 | Claude (director) | **The owner decided: no flag on `apply`** for starting, scheduling or completing an experiment (asked with the recommendation "no flag: the plan's caution and the pull request show it"; answered "sounds good to me"). | Record it as Decided in the `docs/11` experiment-lifecycle row once round 43 (which edits `docs/11`) is committed. |
 | 2026-12-04 14:59 | Claude (director) | Round 42 committed after the gate (4,376 tests): the command runs on a 16 MB thread; the apply path's futures boxed (create-then-start 288 KB in debug); a forget reads as a forget (`docs/09`). Round 43 started. | A `gone-when` removal still prints the discard caution and reads `removed`; left as it is. |
 | 2026-12-04 14:43 | Claude (director) | Rounds 40 and 41 run live (`docs/09`, "After rounds 40 and 41"): all as built, but a debug build's apply overflowed its stack after a create and start (round 42), and **Roblox refuses every config overwrite while an in-game config experiment runs** (a `PATCH` of other keys is accepted). | Round 43, after 42: config writes while an experiment runs, and a completion before the config update it would follow. The sandbox is back to its base project; three completed experiments stay on Roblox, unbound. |

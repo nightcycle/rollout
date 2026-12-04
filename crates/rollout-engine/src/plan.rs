@@ -4513,6 +4513,16 @@ async fn plan_checked<T: Transport, C: Clock>(
         contexts.extend(cache.values().map(|v| (definition.kind.clone(), v)));
     }
     check_sent(input.definitions, &resources)?;
+    // A completion goes before the update of the config it frees, and a config that a running experiment would make
+    // Roblox refuse is planned in part ("A write that is refused while another item runs" in `docs/13`).
+    crate::blocked::judge_plan(
+        client,
+        input.definitions,
+        input.universe,
+        &mut resources,
+        &mut warnings,
+    )
+    .await;
     let unsettled = unsettled_creates(input.state, &resources, &checked);
     Ok(Plan {
         universe: input.universe.to_owned(),

@@ -79,6 +79,7 @@ properties:
 | `only-when` | no | `{ property, is, unset-passes, text }`, or a list of them that must all be met: an update or a removal of an item is made only while each property, read from Roblox, has one of the values `is` (a value or a list; a value that is not set passes with `unset-passes: true`). A hold is a note of the plan. See "A write that waits for the item's state". |
 | `gone-when` | no | `{ property, is }`: a value that, read from Roblox, says the item is no longer on Roblox, as a 404 does; a removal of such an item only forgets it. See "An item that is gone". |
 | `forget-when` | no | `{ property, is, text }`: a value that, read from Roblox, says an item is finished (`state` is `completed` or `cancelled`): Roblox keeps it, and a removal of it only forgets it, with nothing sent and no note a job stops on. See "An item that is finished". |
+| `blocked-by` | no | `{ kind, repositories, running, uses, property, call, draft, freed-by, text, doubt }`: what Roblox refuses a whole write of an item for while another kind's item runs, and the partial call made instead. See "A write that is refused while another item runs". |
 | `example-label` | no | For a kind named by the project: a label that is valid for it, such as `es` for a language or `156` for a translator. The generated reference uses it in the kind's example. It changes nothing rollout does. |
 
 Unknown keys anywhere in a definition are an error, so a typo is caught. So are a `default` that does not fit its property's type, a `default` on a `file` property, and an empty list where one or more entries are needed.
@@ -1521,6 +1522,38 @@ forget-when:
 - **Only a removal is told so.** An experiment the project still names is not forgotten: a `completed` experiment with `state: completed` is no change.
 - **A `gone-when` or a 404 comes first**: an item that is not on Roblox is forgotten with the words for that.
 - **Loading refuses** a condition as `only-when`'s are (`forget-when.property`, `.is`, `.text`), `unset-passes` (`forget-when.unset-passes`), and a kind with no `remove` call (`forget-when`); a kind with `forget-when` may not have a `recreate` property. **The contract** reports `bad-guard` at the same places. The model is `Definition::forget_when`, an `Option<WriteGuard>`.
+
+#### A write that is refused while another item runs
+
+Status: **Proposed**, written 2026-12-04 after the live run of the experiment lifecycle (round 43; see [11-decisions.md](11-decisions.md)). What Roblox refuses was seen live on 2026-12-04; rollout's own partial update has not been run.
+
+While an in-game config experiment ran, Roblox refused `PUT .../draft:overwrite` of `InExperienceConfig` (`HTTP 400: Configuration is used by active experiment <id>.`) even when the only change was a key the experiment does not use, because the overwrite carries every key. A `PATCH .../draft` of only such a key, then the publish, were accepted; a `PATCH` of the experiment's own key was refused with the same message. A kind says so in data, with a top-level `blocked-by`:
+
+```yaml
+blocked-by:
+  kind: experiment                     # the kind whose items block
+  repositories: [InExperienceConfig]   # the IDs of this kind's items it applies to
+  running: { at: /state, is: EXPERIMENT_STATE_RUNNING }   # a row of that kind's list is a blocker when the value at `at` is one of `is`
+  uses: { from: [inGameConfigVariants], key: /configEntry/key }   # properties of that kind with the elements, and the key each uses
+  property: entries                    # the map property of this kind whose keys they use
+  call: { whole: overwrite, partial: patch }   # update targets: the one a blocked item is not written by, and the one called instead
+  draft:                               # what the partial call merges into
+    source: draft
+    empty: [/entries, /conditionalRules/rules, /conditionalRules/rulesOrder]
+    text: "..."
+  freed-by: { property: state, is: completed }   # a plan's change of that kind's item to one of these ends the block
+  text: "Roblox's message ..."
+  doubt: "Not seen live: ..."
+```
+
+- **Which experiments block.** The ones Roblox lists as running at the moment (`running`, on a row of the other kind's list), **whether or not the project manages them**, that have a variant whose config entry names a key (`uses`). A matchmaking experiment names no key and blocks nothing here. Whether a scheduled experiment blocks the overwrite, and whether a matchmaking one does, were not seen: the `doubt` says so, and only running ones are counted. If the list or a running experiment's variants cannot be read, a warning says so and the update is made as before, whole, which Roblox then refuses with its own message.
+- **The call.** With none blocking, the `whole` call is made, as ever. With one blocking, the `partial` call is made in its place: the properties written to it (here `entries`) are sent as only the entries that differ from what Roblox has, an entry the project no longer has as `null` (the spec: "A key not included will not be changed. To indicate deletion, set key to null."), and nothing else. A property that is not written to the partial call (the rules) is **held**, with the reason and the `doubt`: the spec says an omitted or empty `conditionalRules` leaves the rules alone, and whether a non-empty one is accepted while an experiment runs was not tried.
+- **A held key.** A changed entry whose key a blocking experiment uses is held (a skip and a `(held write)` note): `held: entries.rolloutTest is used by running experiment exp-1 (RunningTest), and Roblox refuses a change to it until the experiment ends. <text>`. The other entries of the same change go.
+- **A partial update publishes only what the project asked for.** The partial call merges into the draft that is there, and the publish publishes all of it. `draft.source` is read before the call and the call is held when any pointer of `draft.empty` holds something (a missing field, null, `{}` and `[]` are nothing), or when the draft cannot be read: `held: the draft of InExperienceConfig holds changes that are not published (at /entries) ...`. Otherwise the call carries the `draftHash` from that same read (`$read.draft:/draftHash`), so a draft changed in between is refused, not merged, and apply reports the refusal as a failure of the item. The `then` call publishes with the hash the partial call answered.
+- **Judged twice.** The plan judges it from a read of the list, and says `updated in part, not overwritten, while exp-1 (RunningTest) is running: sets a and takes away b; ...` as a note, with the change showing only the entries sent. Apply judges it again just before the call, from a fresh read of the list, of the published entries and of the draft, and builds the call it finds: with nothing blocking any more, the whole call with the project's entries.
+- **A completion goes first.** A resource of the other kind whose plan has a change of `freed-by`'s property to one of its values (a completion) goes before the first update of this kind in the plan, and its experiment is not counted as blocking: a config whose only collision was an experiment completed in the same run is planned and written whole. Every other kind keeps the order of the kinds, so a start (a draft with `state: running`) stays after the config update.
+- **Loading refuses** a missing key or an unknown one (`blocked-by.<key>`), a `property` that is not a `json` property that reads (`blocked-by.property`), a `call` naming a target that is not an update target, the same target twice, or a partial target that is `whole` or that the property is not written to (`blocked-by.call`, `.call.partial`), and a `draft.source` that is not under `read` (`blocked-by.draft.source`). **The contract** reports the same as `bad-blocked-by` for a definition built another way, and `unknown-pointer` at `blocked-by.draft.empty` for a pointer that is not in the response of the source's operation. Whether the other kind and its properties exist is a matter of the project's kinds (a test checks the built-in ones). The model is `Definition::blocked_by`, an `Option<BlockedBy>`, and `update_targets_in(definition, changed, partial)` gives the calls for either way.
+- **Not built.** Taking the rules in part, the same for other kinds of block, and a scheduled experiment's block.
 
 #### A call that publishes an entry
 

@@ -56,6 +56,43 @@ pub struct Definition {
     /// project, it is only forgotten, with nothing sent ("An item that is finished" in `docs/13`). A condition as
     /// `only-when`'s are; `unset-passes` is not used.
     pub forget_when: Option<WriteGuard>,
+    /// What Roblox refuses a whole write of this kind while it holds, and how the kind is changed in part meanwhile
+    /// ("A write that is refused while another item runs" in `docs/13`).
+    pub blocked_by: Option<BlockedBy>,
+}
+
+/// What a kind's `blocked-by` says: which items of another kind block a whole write of this kind's items, which
+/// entries they use, which call is made in part instead, and what to check before it ("A write that is refused while
+/// another item runs" in `docs/13`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct BlockedBy {
+    /// The kind whose items block (`experiment`). Its definition is the project's: its list, its reads.
+    pub kind: String,
+    /// The IDs of this kind's items it applies to (`InExperienceConfig`); no other item is ever blocked.
+    pub repositories: Vec<String>,
+    /// A row of the other kind's list is a blocker when the value at `at` is one of `is` (the wire form).
+    pub running_at: String,
+    pub running_is: Vec<String>,
+    /// The properties of the other kind that hold the elements which use an entry, and the pointer in an element to the
+    /// key of the entry it uses.
+    pub uses_from: Vec<String>,
+    pub uses_key: String,
+    /// The map property of this kind whose keys a blocker uses (`entries`).
+    pub property: String,
+    /// The update target a blocked item is not written by (`overwrite`), and the one that is called in its place (`patch`).
+    pub whole: String,
+    pub partial: String,
+    /// What the partial call merges into: the source read for it, the pointers in it that must be empty, and the sentence.
+    pub draft_source: String,
+    pub draft_empty: Vec<String>,
+    pub draft_text: String,
+    /// A property of the other kind and the values a plan's change to it ends the block with (`state`: `completed`): the
+    /// other kind's item goes before this kind's updates, and no longer blocks them.
+    pub freed_property: String,
+    pub freed_is: Vec<Value>,
+    /// Roblox's own words for the refusal, and what is not known of the rest (a property the partial call does not carry).
+    pub text: String,
+    pub doubt: String,
 }
 
 /// One condition of a kind's `only-when`: a property read from Roblox, the values it may have for a
@@ -1693,6 +1730,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let only_when_value = o.raw("only-when");
     let gone_when_value = o.raw("gone-when");
     let forget_when_value = o.raw("forget-when");
+    let blocked_by_value = o.raw("blocked-by");
     let example_label = match o.raw("example-label") {
         None => None,
         Some(Value::String(text)) => Some(text.clone()),
@@ -1830,6 +1868,9 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
             "a finished item is told by a value Roblox gives, so `unset-passes` has no meaning here",
         );
     }
+    let blocked_by = blocked_by_value
+        .map(|v| parse_blocked_by(v, &properties, &update, &read))
+        .transpose()?;
     let definition = Definition {
         kind,
         section,
@@ -1850,6 +1891,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         only_when,
         gone_when,
         forget_when,
+        blocked_by,
     };
     if let Some(problem) = write_guard_problems(&definition).into_iter().next() {
         return invalid(problem.location, problem.message);
@@ -2616,6 +2658,157 @@ fn check_inputs(
         }
     }
     Ok(())
+}
+
+/// A text or a list of texts, as `blocked-by` takes them (`is: EXPERIMENT_STATE_RUNNING`).
+fn texts_of(value: Option<&Value>, loc: &str) -> Parsed<Vec<String>> {
+    let items: Vec<&Value> = match value {
+        None => return invalid(loc, "required key is missing"),
+        Some(Value::Array(items)) => items.iter().collect(),
+        Some(single) => vec![single],
+    };
+    if items.is_empty() {
+        return invalid(loc, "needs a value, and the list is empty");
+    }
+    items
+        .into_iter()
+        .map(|item| match item {
+            Value::String(text) if !text.is_empty() => Ok(text.clone()),
+            other => invalid(loc, format!("expected text, found {}", describe(other))),
+        })
+        .collect()
+}
+
+/// `blocked-by` ("A write that is refused while another item runs" in `docs/13`). The other kind is the project's, so
+/// what is checked here is this definition's own half: the property is a map it reads, the two calls are different
+/// update targets, the partial one carries the property and not as a whole call, and the draft is a source it reads.
+fn parse_blocked_by(
+    value: &Value,
+    properties: &[(String, PropertyDef)],
+    update: &[(String, TargetDef)],
+    read: &[(String, SourceDef)],
+) -> Parsed<BlockedBy> {
+    let mut o = Obj::new(value, "blocked-by")?;
+    let kind = o.required_string("kind")?;
+    let repositories_loc = o.at("repositories");
+    let repositories = texts_of(o.raw("repositories"), &repositories_loc)?;
+    let running_loc = o.at("running");
+    let running_value = o.raw("running");
+    let uses_loc = o.at("uses");
+    let uses_value = o.raw("uses");
+    let property_loc = o.at("property");
+    let property = o.required_string("property")?;
+    let call_loc = o.at("call");
+    let call_value = o.raw("call");
+    let draft_loc = o.at("draft");
+    let draft_value = o.raw("draft");
+    let freed_loc = o.at("freed-by");
+    let freed_value = o.raw("freed-by");
+    let text_loc = o.at("text");
+    let text = o.required_string("text")?;
+    let doubt = o.required_string("doubt")?;
+    o.finish()?;
+    if text.trim().is_empty() {
+        return invalid(text_loc, "the sentence is empty");
+    }
+    fn need<'v>(value: Option<&'v Value>, loc: &str) -> Parsed<&'v Value> {
+        value.map_or_else(|| invalid(loc.to_owned(), "required key is missing"), Ok)
+    }
+    let mut running = Obj::new(need(running_value, &running_loc)?, &running_loc)?;
+    let running_at = running.required_pointer("at")?;
+    let running_is_loc = running.at("is");
+    let running_is = texts_of(running.raw("is"), &running_is_loc)?;
+    running.finish()?;
+    let mut uses = Obj::new(need(uses_value, &uses_loc)?, &uses_loc)?;
+    let uses_from_loc = uses.at("from");
+    let uses_from = texts_of(uses.raw("from"), &uses_from_loc)?;
+    let uses_key = uses.required_pointer("key")?;
+    uses.finish()?;
+    let mut call = Obj::new(need(call_value, &call_loc)?, &call_loc)?;
+    let whole = call.required_string("whole")?;
+    let partial = call.required_string("partial")?;
+    call.finish()?;
+    let mut draft = Obj::new(need(draft_value, &draft_loc)?, &draft_loc)?;
+    let draft_source = draft.required_string("source")?;
+    let empty_loc = draft.at("empty");
+    let draft_empty = texts_of(draft.raw("empty"), &empty_loc)?;
+    let draft_text = draft.required_string("text")?;
+    draft.finish()?;
+    let mut freed = Obj::new(need(freed_value, &freed_loc)?, &freed_loc)?;
+    let freed_property = freed.required_string("property")?;
+    let freed_is_loc = freed.at("is");
+    let freed_is: Vec<Value> = texts_of(freed.raw("is"), &freed_is_loc)?
+        .into_iter()
+        .map(Value::String)
+        .collect();
+    freed.finish()?;
+    for pointer in draft_empty.iter().chain([&running_at, &uses_key]) {
+        if let Some(message) = pointer_problem(pointer, false) {
+            return invalid(draft_loc, message);
+        }
+    }
+    match properties.iter().find(|(name, _)| *name == property) {
+        Some((_, def)) if matches!(def.kind, PropertyKind::Json) && !def.read.is_empty() => {}
+        _ => {
+            return invalid(
+                property_loc,
+                format!("`{property}` must be a `json` property of the kind that reads a map"),
+            );
+        }
+    }
+    let target = |name: &str| update.iter().find(|(n, _)| n == name).map(|(_, t)| t);
+    if whole == partial {
+        return invalid(call_loc, "`whole` and `partial` name the same call");
+    }
+    for (key, name) in [("whole", &whole), ("partial", &partial)] {
+        if target(name).is_none() {
+            return invalid(
+                join(&call_loc, key),
+                format!("`{name}` is not an update target"),
+            );
+        }
+    }
+    if target(&partial).is_some_and(|t| t.whole) {
+        return invalid(
+            join(&call_loc, "partial"),
+            "the partial call is not `whole`: it carries only the entries that change",
+        );
+    }
+    if !properties
+        .iter()
+        .any(|(name, def)| *name == property && def.write.iter().any(|w| w.target == partial))
+    {
+        return invalid(
+            join(&call_loc, "partial"),
+            format!(
+                "`{property}` is not written to `{partial}`: the partial call would carry nothing"
+            ),
+        );
+    }
+    if !read.iter().any(|(name, _)| *name == draft_source) {
+        return invalid(
+            join(&draft_loc, "source"),
+            format!("there is no source `{draft_source}` under `read`"),
+        );
+    }
+    Ok(BlockedBy {
+        kind,
+        repositories,
+        running_at,
+        running_is,
+        uses_from,
+        uses_key,
+        property,
+        whole,
+        partial,
+        draft_source,
+        draft_empty,
+        draft_text,
+        freed_property,
+        freed_is,
+        text,
+        doubt,
+    })
 }
 
 /// `gone-when`: `{ property: state, is: deleted }`. `is` goes through the check the project's own values do.

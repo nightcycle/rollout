@@ -3,6 +3,7 @@
 //! See `docs/02-architecture.md` and `docs/07-project-and-cli.md`.
 
 pub mod apply;
+mod blocked;
 pub mod companions;
 pub mod doctor;
 mod groups;
@@ -103,6 +104,8 @@ mod round26_tests;
 mod round27_tests;
 #[cfg(test)]
 mod round28_tests;
+#[cfg(test)]
+mod round43_tests;
 #[cfg(test)]
 mod scheduled_tests;
 #[cfg(test)]

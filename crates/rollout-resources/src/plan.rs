@@ -1796,10 +1796,33 @@ pub fn update_targets(
     definition: &Definition,
     changed: &[(String, Value)],
 ) -> Result<(Vec<String>, Vec<String>), String> {
+    update_targets_in(definition, changed, false)
+}
+
+/// As [`update_targets`], for an item written in whole (`partial` false) or in part (`partial` true). A kind with
+/// `blocked-by` has two calls for the same properties: the whole one, which a blocked item is not written by, and the
+/// partial one, which is called in its place and carries only what it writes ("A write that is refused while another
+/// item runs" in `docs/13`). A property the partial call does not write is then one that no call carries.
+pub fn update_targets_in(
+    definition: &Definition,
+    changed: &[(String, Value)],
+    partial: bool,
+) -> Result<(Vec<String>, Vec<String>), String> {
     check_names(definition, changed)?;
     let mut targets: Vec<String> = Vec::new();
     let mut carried: Vec<&str> = Vec::new();
+    // The call a blocked item is not written by, or the one that is called only for a blocked item.
+    let unused: Option<&str> = definition.blocked_by.as_ref().map(|blocked| {
+        if partial {
+            blocked.whole.as_str()
+        } else {
+            blocked.partial.as_str()
+        }
+    });
     for (name, _) in &definition.update {
+        if unused == Some(name.as_str()) {
+            continue;
+        }
         let entries = entries_for(definition, changed, name);
         if entries.is_empty() {
             continue;

@@ -20,7 +20,7 @@ use rollout_resources::{
     member_of, missing_required, observe_property, observe_scheduled, plan_create, plan_order,
     plan_remove, plan_update_target, property_unavailable, property_value, reading_uses_context,
     reads_item, reported_failure, resolve_params, scope_values, sealed_variable, sent_with,
-    sources_needed, then_reads, through_member, unlisted_values, update_targets,
+    sources_needed, then_reads, through_member, unlisted_values, update_targets_in,
     writing_uses_context,
 };
 use rollout_state::{
@@ -1034,6 +1034,9 @@ struct Work {
     /// the plan skipped them, or a guard held them just before. A call that waits for the item's other changes
     /// (`after-changes`) waits for these too ("A move that waits for the item's other changes" in `docs/13`).
     held_before: Vec<String>,
+    /// The item is written in part ("A write that is refused while another item runs" in `docs/13`): the kind's call
+    /// for a blocked item replaces the whole one, and carries only the entries that change.
+    partial: bool,
 }
 
 /// What reading an item's table before a removal says of the item, for a kind whose ID is made of pieces.
@@ -2166,12 +2169,22 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         for (name, reason) in &held_changes {
                             skip(&mut result, &mut work, name, reason.clone());
                         }
-                        let values: Vec<(String, Value)> = rp
+                        let mut values: Vec<(String, Value)> = rp
                             .changes
                             .iter()
                             .filter(|c| !held_changes.iter().any(|(name, _)| *name == c.name))
                             .map(|c| (c.name.clone(), c.to.clone()))
                             .collect();
+                        // A kind that Roblox refuses to overwrite while another item runs is judged again just before
+                        // the call, from a fresh read: the whole call, or the partial one with its holds.
+                        Box::pin(self.judge_blocked(
+                            definition,
+                            (rp, id, ctx),
+                            &mut values,
+                            &mut result,
+                            &mut work,
+                        ))
+                        .await;
                         let mut unread = unread_names(&rp.skipped);
                         let live = match &guard {
                             Some((_, sources)) => {
@@ -3259,6 +3272,131 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             .map(|(other, _)| other.clone())
     }
 
+    /// Judge, just before an update's calls, whether the item is one Roblox refuses to overwrite while another item
+    /// runs (`blocked-by`: the experiments Roblox lists as running now, read afresh), and shape `values` for it: with
+    /// nothing blocking, the whole call with the project's entries as they are; with something blocking, the partial
+    /// call with only the entries that change against what Roblox has now, each change to a key a running experiment
+    /// uses held, and every property the partial call does not carry held.
+    async fn judge_blocked(
+        &mut self,
+        definition: &Definition,
+        (rp, id, ctx): (&ResourcePlan, &str, &ContextRead),
+        values: &mut Vec<(String, Value)>,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let Some(blocked) = crate::blocked::applies(definition, id) else {
+            return;
+        };
+        let held_entries = rp.skipped.iter().any(|s| s.name == blocked.property);
+        if values.is_empty() && !held_entries {
+            return;
+        }
+        let desired = rp
+            .desired
+            .iter()
+            .find(|(name, _)| *name == blocked.property)
+            .and_then(|(_, value)| value.as_object().cloned());
+        let blockers = match crate::blocked::running(
+            self.client,
+            self.input.definitions,
+            blocked,
+            self.input.universe,
+            &mut self.warnings,
+        )
+        .await
+        {
+            Ok(list) => list,
+            Err(why) => {
+                self.warnings.push(Warning {
+                    context: rp.address.clone(),
+                    pointer: String::new(),
+                    expected: "the experiments that are running to be readable".to_owned(),
+                    found: format!(
+                        "{why}: the update is made as if none were running, and Roblox refuses it if one is"
+                    ),
+                });
+                Vec::new()
+            }
+        };
+        if blockers.is_empty() {
+            // The whole call carries the project's entries as they are, whatever the plan said of them.
+            if let Some(desired) = desired {
+                match values
+                    .iter_mut()
+                    .find(|(name, _)| *name == blocked.property)
+                {
+                    Some(slot) => slot.1 = Value::Object(desired),
+                    None if held_entries => {
+                        values.push((blocked.property.clone(), Value::Object(desired)));
+                    }
+                    None => {}
+                }
+            }
+            return;
+        }
+        // What Roblox has now, and what the partial call carries.
+        let sources =
+            Box::pin(self.read_again(definition, id, ctx, &[blocked.property.as_str()])).await;
+        let live = match definition.property(&blocked.property) {
+            Some(property) => observe_property(
+                &blocked.property,
+                property,
+                &sources,
+                &rp.address,
+                &mut self.warnings,
+            ),
+            None => Observed::Unknown,
+        };
+        let live: Result<Option<Map<String, Value>>, String> = match live {
+            Observed::Known(Value::Object(map)) => Ok(Some(map)),
+            Observed::Known(Value::Null) | Observed::Absent => Ok(None),
+            _ => Err(format!(
+                "held: {} could not be read just before the update, so rollout cannot tell which entries change while a running experiment forbids the overwrite",
+                blocked.property
+            )),
+        };
+        let mut kept: Vec<(String, Value)> = Vec::new();
+        for (name, value) in values.drain(..) {
+            if name == blocked.property {
+                continue;
+            }
+            let carried = update_targets_in(definition, &[(name.clone(), value.clone())], true)
+                .is_ok_and(|(targets, _)| !targets.is_empty());
+            if carried {
+                kept.push((name, value));
+            } else {
+                let reason = crate::blocked::held_property_reason(blocked, &name, &blockers);
+                skip(result, work, &name, reason);
+            }
+        }
+        *values = kept;
+        work.partial = true;
+        let Some(desired) = desired else {
+            return;
+        };
+        match live {
+            Err(reason) => skip(result, work, &blocked.property, reason),
+            Ok(live) => {
+                let shaped = crate::blocked::shape(&desired, live.as_ref(), &blockers);
+                for (key, users) in &shaped.held {
+                    let reason =
+                        crate::blocked::held_key_reason(blocked, &blocked.property, key, users);
+                    skip(result, work, &blocked.property, reason);
+                }
+                if !shaped.sets.is_empty() {
+                    result.notes.push(Note {
+                        name: blocked.property.clone(),
+                        text: crate::blocked::partial_note(blocked, &blockers, &shaped.sets),
+                    });
+                    work.values
+                        .push((blocked.property.clone(), shaped.expected));
+                    values.push((blocked.property.clone(), Value::Object(shaped.sets)));
+                }
+            }
+        }
+    }
+
     /// Write these properties to an existing resource through its update targets.
     ///
     /// Each property goes with the ones that must be written with it, and those with theirs
@@ -3296,6 +3434,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let unjudged = work.unjudged.clone();
         let mut values: Vec<(String, Value)> = Vec::new();
         for (name, value) in wanted {
+            // A partial call carries what it writes and nothing along with it: the whole call's companions are not
+            // sent, and the rules it does not carry were held before the calls began.
+            if work.partial {
+                if !values.iter().any(|(have, _)| have == name) {
+                    values.push((name.clone(), value.clone()));
+                }
+                continue;
+            }
             match together(definition, name, value, known) {
                 Ok(group) => {
                     for (n, v) in group {
@@ -3319,7 +3465,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         if values.is_empty() {
             return;
         }
-        let (mut targets, mut left) = match update_targets(definition, values) {
+        let (mut targets, mut left) = match update_targets_in(definition, values, work.partial) {
             Ok(found) => found,
             Err(message) => {
                 fail(result, work, message);
@@ -3416,6 +3562,37 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             carries: &carries,
         };
         for (at, name) in targets.iter().enumerate() {
+            // The partial call merges into the draft that is there, and the publish after it publishes all of it: the
+            // draft is read just before, and a draft that holds changes that are not published holds the call. The
+            // hash the call quotes comes from the same read.
+            let mut draft_fresh: Vec<FreshValue> = Vec::new();
+            let draft_source = definition
+                .blocked_by
+                .as_ref()
+                .filter(|blocked| work.partial && blocked.partial == *name)
+                .map(|blocked| blocked.draft_source.clone());
+            if let (Some(blocked), Some(_)) = (definition.blocked_by.as_ref(), &draft_source) {
+                let reads = fresh_reads(definition, name);
+                let draft = crate::blocked::read_draft(
+                    self.client,
+                    definition,
+                    blocked,
+                    id,
+                    self.input.universe,
+                    (&reads, &ctx.values),
+                    &mut self.warnings,
+                )
+                .await;
+                if let Some(reason) = crate::blocked::draft_reason(blocked, id, &draft) {
+                    for property in calls.carried_by(name) {
+                        skip(result, work, property, reason.clone());
+                    }
+                    work.blocked = true;
+                    note_unmade(&mut unmade, calls.carried_by(name));
+                    continue;
+                }
+                draft_fresh = draft.fresh;
+            }
             // A call that has a guard of its own is judged by what Roblox says of the item now, read just before
             // the call, after the calls before it were made and waited for: a start for a draft that is still
             // one, a completion for one still running ("A guard of one call" in `docs/13`). It holds for a new
@@ -3488,8 +3665,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 }
             }
             // What the call quotes from the item is read now, not taken from the plan.
-            let reads = fresh_reads(definition, name);
-            let fresh = Box::pin(self.fresh(definition, id, ctx, &reads)).await;
+            let reads: Vec<ReadRef> = fresh_reads(definition, name)
+                .into_iter()
+                .filter(|read| draft_source.as_deref() != Some(read.source.as_str()))
+                .collect();
+            let mut fresh = Box::pin(self.fresh(definition, id, ctx, &reads)).await;
+            fresh.extend(draft_fresh);
             let context = ParamContext {
                 id: Some(id),
                 experience_id: Some(self.input.universe),

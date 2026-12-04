@@ -365,6 +365,41 @@ impl Checker<'_> {
         for problem in write_guard_problems(definition) {
             self.problem("bad-guard", &problem.location, problem.message);
         }
+        // What a kind that Roblox refuses to overwrite while another item runs names ("A write that is refused while
+        // another item runs" in `docs/13`): its own half, for a definition built another way, and the pointers the
+        // draft is judged by, which are in the response of the source's operation.
+        if let Some(blocked) = &definition.blocked_by {
+            let has_target = |name: &str| definition.update.iter().any(|(n, _)| n == name);
+            if !has_target(&blocked.whole) || !has_target(&blocked.partial) {
+                self.problem(
+                    "bad-blocked-by",
+                    "blocked-by.call",
+                    "`whole` and `partial` must name update targets".to_owned(),
+                );
+            }
+            if definition.property(&blocked.property).is_none() {
+                self.problem(
+                    "bad-blocked-by",
+                    "blocked-by.property",
+                    format!("there is no property `{}`", blocked.property),
+                );
+            }
+            if definition.source(&blocked.draft_source).is_none() {
+                self.problem(
+                    "unknown-source",
+                    "blocked-by.draft.source",
+                    format!("there is no source `{}`", blocked.draft_source),
+                );
+            } else {
+                for pointer in &blocked.draft_empty {
+                    let reference = ReadRef {
+                        source: blocked.draft_source.clone(),
+                        pointer: pointer.clone(),
+                    };
+                    self.check_ref(&reference, "blocked-by.draft.empty", false);
+                }
+            }
+        }
         // The properties that are values for another property's call ("A value for the call another property
         // chooses" in `docs/13`). Loading says the first of these; this is for a definition built another way.
         for problem in input_problems(definition) {

@@ -120,7 +120,7 @@ fn config_matches_the_pinned_spec_and_is_named_by_the_project() {
             .iter()
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>(),
-        ["published"]
+        ["published", "draft"]
     );
     // Published state decides existence; a missing draft must not mean a missing repository.
     let published = definition.source("published").unwrap();
@@ -140,7 +140,7 @@ fn config_matches_the_pinned_spec_and_is_named_by_the_project() {
             .iter()
             .map(|(name, _)| name.as_str())
             .collect::<Vec<_>>(),
-        ["overwrite"]
+        ["overwrite", "patch"]
     );
     // A repository with nothing published answers 404 to every read (seen live), so its first
     // publish is planned as a create: the same overwrite and follow-up as an update.
@@ -241,19 +241,24 @@ fn properties_have_matching_read_and_write_bindings() {
                 pointer: pointer.to_owned()
             }]
         );
-        assert_eq!(
-            property.write,
-            [
-                WriteRef {
-                    target: "create".to_owned(),
-                    pointer: pointer.to_owned(),
-                },
-                WriteRef {
-                    target: "overwrite".to_owned(),
-                    pointer: pointer.to_owned(),
-                },
-            ]
-        );
+        let mut written = vec![
+            WriteRef {
+                target: "create".to_owned(),
+                pointer: pointer.to_owned(),
+            },
+            WriteRef {
+                target: "overwrite".to_owned(),
+                pointer: pointer.to_owned(),
+            },
+        ];
+        // Round 43: only the entries have a partial call (`blocked-by`); the rules are held while an experiment runs.
+        if name == "entries" {
+            written.push(WriteRef {
+                target: "patch".to_owned(),
+                pointer: pointer.to_owned(),
+            });
+        }
+        assert_eq!(property.write, written);
     }
     let version = definition.property("configVersion").unwrap();
     assert_eq!(version.kind, PropertyKind::Integer);
@@ -373,7 +378,14 @@ fn entries_update_overwrites_the_whole_map_without_an_optional_hash() {
     assert!(!call.costs_robux);
     assert!(call.then.is_some());
     // Overwrite's optional hash is omitted as instructed; $read and missing-fresh-read tests do not apply.
-    assert!(definition.source("draft").is_none());
+    // The draft is read only for the partial call (round 43), which no property reads from.
+    assert!(definition.source("draft").is_some());
+    assert!(
+        definition
+            .properties
+            .iter()
+            .all(|(_, p)| p.read.iter().all(|r| r.source != "draft"))
+    );
     assert!(definition.update[0].1.fixed.is_empty());
     assert!(fresh_reads(&definition, "overwrite").is_empty());
     assert!(then_reads(call.then.as_ref().unwrap()).is_empty());

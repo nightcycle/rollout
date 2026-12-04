@@ -11,6 +11,12 @@ read:
     op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}
     params: { universeId: $experience.id, repository: $id }
 
+  # The draft, read only for a write made in part (`blocked-by` below): what it holds that is not published, and the hash a
+  # partial update must quote. Not read for the properties, and not read when nothing blocks the overwrite.
+  draft:
+    op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft
+    params: { universeId: $experience.id, repository: $id }
+
 # A repository with nothing published answers 404 to every read (seen live on 2026-12-01). Its
 # first publish uses the same two calls as any other and was accepted live on 2026-12-01.
 create:
@@ -44,6 +50,55 @@ update:
         /deploymentStrategy: Immediate
         /message: Published by rollout
 
+  # The partial update, called in place of the overwrite while an experiment runs (`blocked-by` below): the spec says "A key
+  # not included will not be changed. To indicate deletion, set key to null.", so it carries only the entries that
+  # change, a removed one as null, and the hash of the draft it was made against, so that a draft changed in between is
+  # refused and not merged. Seen live on 2026-12-04 (14:40): a PATCH of only a key no experiment uses, then the publish,
+  # were accepted while an experiment ran. It carries no `conditionalRules`: the spec says an omitted or empty one leaves the
+  # published rules as they are, and whether a non-empty one is accepted while an experiment runs was not tried, so a
+  # change to the rules is held (`blocked-by.doubt`).
+  patch:
+    op: PATCH apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft
+    params: { universeId: $experience.id, repository: $id }
+    body: json
+    fixed:
+      /draftHash: $read.draft:/draftHash
+    then:
+      op: POST apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/publish
+      params: { universeId: $experience.id, repository: $id }
+      body: json
+      fixed:
+        /draftHash: $response:/draftHash
+        /deploymentStrategy: Immediate
+        /message: Published by rollout
+
+# What Roblox refuses while an in-game config experiment runs. Seen live on 2026-12-04 (14:39 to 14:41), with an experiment
+# running on the key rolloutTest: `PUT .../draft:overwrite` of InExperienceConfig was refused with "HTTP 400: Configuration
+# is used by active experiment <id>." even when the only change was a key the experiment does not use (the overwrite carries
+# every key); a PATCH of the draft with only such a key, then the publish, were accepted; a PATCH of the experiment's own key
+# was refused with the same message. With no experiment running, the overwrite was accepted. So while a running experiment
+# has a variant whose config entry is in the repository, the update is made in part (`patch` for `overwrite`): only the
+# entries that change, and a change to an entry the experiment uses is held. The experiments are the ones Roblox lists as
+# running, whether or not the project manages them; an experiment the same plan completes (`freed-by`) is not counted, and
+# its item goes before this kind's updates. Judged again just before the call at apply.
+blocked-by:
+  kind: experiment
+  repositories: [InExperienceConfig]
+  # A row of the experiment list. Only a running experiment was seen to block (live, 2026-12-04).
+  running: { at: /state, is: EXPERIMENT_STATE_RUNNING }
+  uses: { from: [inGameConfigVariants], key: /configEntry/key }
+  property: entries
+  call: { whole: overwrite, partial: patch }
+  # PATCH merges into the draft that is there and the publish publishes all of it, where the overwrite replaced it: a draft
+  # that holds changes that are not published (someone's edits in the Creator Hub) is not published by rollout.
+  draft:
+    source: draft
+    empty: [/entries, /conditionalRules/rules, /conditionalRules/rulesOrder]
+    text: "The spec says the draft holds 'the current draft changes', and a partial update merges into it and publishes the whole draft."
+  freed-by: { property: state, is: completed }
+  text: "Roblox's message, 2026-12-04: \"Configuration is used by active experiment <id>.\" (HTTP 400, for the overwrite of a repository whose key a running experiment uses, and for a PATCH of that key)."
+  doubt: "Not seen live: whether a scheduled experiment blocks the overwrite (only running ones are counted); whether a matchmaking experiment does (its variants name no config entry, so it blocks nothing here); whether a PATCH that carries conditionalRules is accepted while an experiment runs (a change to the rules is held while one does); and what a draft with nothing unpublished reads as (an absent, null or empty entries and rules all count as nothing)."
+
 # No repository delete exists; removing it only drops it from state, without resetting its draft.
 remove: none
 
@@ -53,7 +108,7 @@ properties:
     verified: verified
     type: json
     read: published:/entries
-    write: [create:/entries, overwrite:/entries]
+    write: [create:/entries, overwrite:/entries, patch:/entries]
   conditionalRules.rules:
     # With no rules, conditionalRules reads back as null, seen live on 2026-12-01.
     default: {}
