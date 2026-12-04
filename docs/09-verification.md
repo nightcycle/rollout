@@ -736,6 +736,18 @@ Its judgement: **fit for a supervised run on the sandbox** (no import while an u
 
 Round 33, committed at 03:13 on 2026-12-04 after the gate (3,991 tests), fixed all five, each code fix with a test seen to fail first but one path its report names (a replacement of a kind with no table whose create's answer listed a failure): a started create holds its section in import when it has `replaces` or its kind's items have no ID made from the project, and its warning names the `~old` record; **state format 2**, which this version reads alongside 1 and always writes, and which 0.3.0 refuses ("state format 2 is newer than supported format 1", for the data store and the local file alike, traced in the tag's code); a record held for a `Rejected` or vanished new item is a `(held record)` note; a replacement of a `replace-after-listed` kind that keeps the old item after a failed or blocked write keeps it as a record; the documents agree with the code on import and bytes. The director judged a sixth reading not worth its cost for this kind: what is left needs lost state, a rejected image or an older rollout, and is named in the release notes.
 
+**The thirtieth reading** (received by 04:39 on 2026-12-04), of asset history (`3ffe949`) alone, by a twenty-third Claude Opus agent new to the code. **Nothing it found sends a write or reaches a removal, replacement or forget path**, and a failed history never fails a plan, an import or `--detailed-exitcode`. It found, each reproduced but the documents:
+
+| # | Finding |
+|---|---|
+| 1 | Version bindings are a snapshot from the last import: a version Roblox stops listing, or an asset the project drops, stays bound, and `rollout outputs` lists it. |
+| 2 | `list.scope.of-parent` and `observed` work only together; loading accepts other combinations (a writable kind with `of-parent`, a singleton parent, `observed` with another scope) that read the wrong values or nothing. No built-in kind is affected. |
+| 3 | Every plan reads every page of every bound asset's history to show five: 3 assets with 2,500 versions each made 150 calls, and import bound 7,503 addresses (691 KB of state). |
+| 4 | A history with a row that has no `/path` is shown as whole ("3 in all") though one was not read. |
+| 5 | A sentence of `docs/14` §8 damaged by the edit. |
+
+Its judgement: **fit for use, unattended included**; the engine still fit for everything else; finding 2 closed before a second kind uses either extension. All five are in round 34.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
