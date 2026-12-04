@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 10:33
+Last updated: 2026-12-04 10:43
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The thirty-fourth reading, of rounds 37 and 38 before 0.6.0 | Claude Opus | M8 | 10:29 |
+| Round 39: the thirty-fourth reading's findings, then 0.6.0 | Claude Sonnet | M8 | 10:43 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 10:43 | Claude (director) | The thirty-fourth reading recorded (`docs/09`): no write to a non-draft; not yet releasable (a started experiment's assigned variant IDs stop every deploy; the whole PATCH can still clear a field set after the plan). Round 39 started for all four and a cosmetic warning. | |
 | 2026-12-04 10:33 | Claude (director) | Round 38 run live (`docs/09`): a draft at rest is `OPERATIONAL_STATUS_READY`; an update passed the guard; a discard made outside rollout reads 404, is a plan note the deploy job stops on, and is forgotten with no call once the label goes; the list empty after. | Apply's warning for a forget has an empty property name (`experiments.expB: : …`). |
 | 2026-12-04 10:29 | Claude (director) | Round 38 committed after the gate (4,262 tests): several guard conditions (`operationalStatus` ready or unset), `gone-when`, fresh values in the whole PATCH, held writes as notes (`docs/09`). Its live run and the thirty-fourth reading started. | `operationalStatus` of a draft at rest has not been seen live. |
 | 2026-12-04 09:54 | Claude (director) | Round 37 run live (`docs/09`): two drafts created with a clean plan after; a bad name stopped at plan; a create Roblox refused left no mark; an update; both discarded; the list empty. | |

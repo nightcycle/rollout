@@ -793,6 +793,17 @@ Round 37, committed at 09:51 on 2026-12-04 after the gate (4,242 tests), fixed w
 
 Round 38, committed at 10:29 on 2026-12-04 after the gate (4,262 tests), fixed the thirty-third reading's findings 1 to 5, each with a test seen to fail first but those its report names: **`only-when` may hold several conditions**, each with one or more values and whether an unset value passes, and `experiment` now writes only a draft whose new read-only `operationalStatus` is ready or unset; **`gone-when`** says a read value means the item is gone (`state: deleted`), and a gone item, or one whose read answers 404, is forgotten by a removal with no call, while a label the project still names is skipped with a note that says how to make it again; **the whole PATCH carries the values the guard read just before it**, a kind with no such read unchanged and its window a known limit of `whole`; **a held write is a note** (`(held write)`), so the example deploy job stops on it, and an item the project asks nothing of is no such note.
 
+**The thirty-fourth reading** (received by 10:43 on 2026-12-04), of rounds 37 and 38 together before 0.6.0, by a twenty-seventh Claude Opus agent new to the code. It found nothing that writes to, starts or discards an experiment that is not a draft, the cleared create mark never retrying a POST, `unset-is` never hiding a member the project names, and no regression in any other kind; and, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | The whole PATCH refreshes only the fields the plan saw set: a field the project leaves out that was unset at plan time and set in the Creator Hub before the call (a description, a targeting rule) is left out of the full replacement, so it is cleared. |
+| 2 | (Needs a project patch.) The 404 rule ignores `not-found-is-not-gone`: an ad campaign given a guard by a patch would be forgotten with no cancel while it may still spend. |
+| 3 | `check` is judged on every value, even one rollout will never send: an imported running experiment whose name breaks the rule stops every plan of the project. |
+| 4 | A draft rollout made and then started reads back with the `variantId`s Roblox assigns, so its variants differ, the change is held, and the hold is a note that stops every unattended deploy; the guide says the opposite. From the spec's wording, not seen live. |
+
+Its judgement: **not yet releasable as 0.6.0** for findings 4 and 1; with both fixed and tested, and 2 closed, it could ship. All four are in round 39, with the forget warning's empty property name.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
