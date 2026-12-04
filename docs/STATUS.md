@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 00:48
+Last updated: 2026-12-04 01:03
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| The twenty-seventh reading, of round 30 | Claude Opus | M8 | 00:45 |
+| Round 31: adopting a thumbnail without a second upload, and the twenty-seventh reading's findings | Claude Sonnet | M8 | 01:03 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 01:03 | Claude (director) | The twenty-seventh reading recorded (`docs/09`): four findings, the worst the live run's (re-import never matches a re-encoded image); state written now is misread by 0.3.0. Round 31 started. | Release notes: do not run 0.3.0 against state this version wrote. |
 | 2026-12-04 00:48 | Claude (director) | Round 30 run live (`docs/09`, "… after round 30"): an upload recorded from the poll, no changes after; **an import after state was set aside did not match the thumbnail to its label, because Roblox serves a re-encoded image** (1024 by 576 palette PNG), so the next plan created it again. Told to the twenty-seventh reading. | Matching by bytes cannot work for images Roblox re-encodes: the next round needs another way for re-import and `state bind` to adopt a thumbnail without a second upload. |
 | 2026-12-04 00:45 | Claude (director) | Round 30 committed after the gate (3,927 tests): the twenty-sixth reading's recovery-path findings fixed (`docs/09`). State: a started create now keeps `files` and `replaces` (`docs/06`); a carried file record has identity `unread`. The twenty-seventh reading started. | `state bind` of a started upload is not run live. Check that 0.3.0 still reads state with the new keys before the next release. |
 | 2026-12-04 00:16 | Claude (director) | The twenty-sixth reading recorded (`docs/09`): ten findings, mostly in recovery paths (re-import, settling a started upload, a failed or orphaned old thumbnail); finding 2 settled by the live run. Fit for a supervised run, not unattended. Round 30 started. | |
