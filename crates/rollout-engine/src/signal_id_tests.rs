@@ -579,7 +579,7 @@ async fn a_rename_onto_a_listed_name_no_label_holds_is_skipped_with_the_forced_b
         the_skips(a),
         [(
             "(create)",
-            "Roblox has the customSignal cfg-0/rank already and no label stands for it, so customSignals.a is not replaced and the customSignal it is bound to stays. To finish the replacement with it, run rollout state bind customSignals.a cfg-0/rank --force, which makes the label stand for it, and then rollout state bind customSignals.a~old cfg-0/skill, which records cfg-0/skill, the customSignal the label is bound to now, as one no label stands for: the next apply removes it, once the list shows cfg-0/rank (to keep cfg-0/skill on Roblox unmanaged, leave the second command out). Or change what makes the ID (the scoringConfiguration and the name) to make another one."
+            "Roblox has the customSignal cfg-0/rank already and no label stands for it, so customSignals.a is not replaced and the customSignal it is bound to stays. To finish the replacement with it, run rollout state bind customSignals.a cfg-0/rank --force, which makes the label stand for it, and then rollout state bind customSignals.a~old=cfg-0/rank cfg-0/skill, which records cfg-0/skill, the customSignal the label is bound to now, as one no label stands for: the next apply removes it, once the list shows cfg-0/rank (to keep cfg-0/skill on Roblox unmanaged, leave the second command out). Or change what makes the ID (the scoringConfiguration and the name) to make another one."
         )]
     );
     let applying = Env::with(roblox);

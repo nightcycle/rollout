@@ -512,6 +512,10 @@ pub struct ListRead {
     /// of those values are not here and are not shown to be gone, so `complete` is false. Only
     /// [`list_read_per_scope`] gives any; [`list_read`] fails on the first.
     pub unlisted: Vec<(String, String)>,
+    /// In a list in groups ("A list in groups" in `docs/13`), what each group the response had keeps of itself
+    /// (`list.keep`, as name and value), a group with no items included: the places Roblox has, whether or not
+    /// anything is in them. Empty for a list that is not in groups.
+    pub groups: Vec<Vec<(String, Value)>>,
 }
 
 impl ListRead {
@@ -648,6 +652,8 @@ struct PageRows<'v> {
     /// `rows` says something only when this is `None`. Roblox leaves an empty list out, so a list that
     /// is not there is no rows and proves nothing of any item.
     gap: Option<Gap>,
+    /// What each group of the page keeps of itself (`list.keep`), for every group, an empty one included.
+    groups: Vec<Vec<(String, Value)>>,
 }
 
 /// What a list found at one place that holds items: the array of them, or, in a list over a map's
@@ -719,6 +725,7 @@ fn page_rows<'v>(
                         })
                         .collect(),
                     gap: None,
+                    groups: Vec::new(),
                 },
                 Held::Absent => PageRows {
                     rows: Vec::new(),
@@ -726,6 +733,7 @@ fn page_rows<'v>(
                         pointer: items_pointer.to_owned(),
                         group: None,
                     }),
+                    groups: Vec::new(),
                 },
                 Held::Wrong => {
                     return Err(format!("`{}` in the response is not a {noun}", list.items));
@@ -742,6 +750,7 @@ fn page_rows<'v>(
                     pointer: groups_pointer.to_owned(),
                     group: None,
                 }),
+                groups: Vec::new(),
             });
         }
         Lookup::Unknown => {
@@ -750,6 +759,7 @@ fn page_rows<'v>(
     };
     let mut rows = Vec::new();
     let mut gap: Option<Gap> = None;
+    let mut places: Vec<Vec<(String, Value)>> = Vec::new();
     for (index, group) in groups.iter().enumerate() {
         // A group is an object. One that is null, or anything else, could hold the items of the kind
         // and says nothing: the list fails, with the group's position, and is never partial.
@@ -760,6 +770,18 @@ fn page_rows<'v>(
                 describe_shape(group)
             ));
         }
+        // What the group keeps of itself, whether or not it holds an item: the place exists.
+        places.push(
+            list.keep
+                .iter()
+                .filter(|(_, pointer)| pointer != KEY_ID)
+                .filter_map(|(name, pointer)| {
+                    group
+                        .pointer(pointer)
+                        .map(|kept| (name.clone(), kept.clone()))
+                })
+                .collect(),
+        );
         let here = format!("{context} group {}", index + 1);
         let items = match items_at(list, group, items_pointer, here, warnings) {
             Held::Items(items) => items,
@@ -799,7 +821,11 @@ fn page_rows<'v>(
             });
         }
     }
-    Ok(PageRows { rows, gap })
+    Ok(PageRows {
+        rows,
+        gap,
+        groups: places,
+    })
 }
 
 /// What a value is, in a word, for a message: `null`, `text`, `a number`, `true or false`, `a list`.
@@ -909,6 +935,7 @@ async fn list_read_with<T: Transport, C: Clock>(
         items_whole: true,
         gap: None,
         unlisted: Vec::new(),
+        groups: Vec::new(),
     };
     for value in values {
         let mut params = base.clone();
@@ -942,6 +969,11 @@ async fn list_read_with<T: Transport, C: Clock>(
         merged.items_whole &= one.items_whole;
         if merged.gap.is_none() {
             merged.gap = one.gap;
+        }
+        for kept in one.groups {
+            if !merged.groups.contains(&kept) {
+                merged.groups.push(kept);
+            }
         }
     }
     Ok(merged)
@@ -988,6 +1020,8 @@ async fn read_pages<T: Transport, C: Clock>(
     let mut complete = true;
     let mut items_whole = true;
     let mut gap: Option<Gap> = None;
+    // What each group of a list in groups keeps of itself, for every page.
+    let mut kept_groups: Vec<Vec<(String, Value)>> = Vec::new();
     let mut seen_cursors: BTreeSet<String> = BTreeSet::new();
     // For each cursor, how many pages had been read when it was first followed: the page it asked
     // for is the one at that number. With `page_was_empty`, this says whether the way round to a
@@ -1024,6 +1058,7 @@ async fn read_pages<T: Transport, C: Clock>(
             warnings,
         )
         .map_err(list_error)?;
+        kept_groups.extend(std::mem::take(&mut page.groups));
         // What an item of a list made for each value keeps of the call it came from: the value, as a
         // member named like the property, so that a piece of the ID and a property can read it.
         if let Some((name, value)) = scope_member {
@@ -1095,6 +1130,7 @@ async fn read_pages<T: Transport, C: Clock>(
                 items_whole,
                 gap,
                 unlisted: Vec::new(),
+                groups: kept_groups,
             });
         };
         // A missing or null cursor, or an empty one, is the end. A cursor of any other type is a
@@ -1122,6 +1158,7 @@ async fn read_pages<T: Transport, C: Clock>(
                 items_whole,
                 gap,
                 unlisted: Vec::new(),
+                groups: kept_groups,
             });
         };
         if !seen_cursors.insert(next.clone()) {
@@ -1153,6 +1190,7 @@ async fn read_pages<T: Transport, C: Clock>(
                 items_whole,
                 gap,
                 unlisted: Vec::new(),
+                groups: kept_groups,
             });
         }
         followed_at.insert(next.clone(), page_was_empty.len());

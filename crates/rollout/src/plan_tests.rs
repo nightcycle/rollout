@@ -1735,8 +1735,17 @@ fn what_can_be_judged_or_commits_no_money_is_as_clean_for_detailed_exitcode_as_i
 fn a_plan_of_localization_entries_prints_the_translations_and_what_roblox_keeps() {
     let table = "3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10";
     let other = "9a8b7c6d-1111-2222-3333-444455556666";
+    // Each environment has a table of its own, as the guide says: staging's is given as an override, so
+    // production's entries are not held for a table both name.
+    let staging_table = "bbbbbbbb-0000-4000-8000-000000000002";
+    let base = BASE.replace(
+        "    branches: [no-such-branch-abc]\n",
+        &format!(
+            "    branches: [no-such-branch-abc]\n    overrides:\n      localizationEntries:\n        play: {{ table: \"{staging_table}\" }}\n        fresh: {{ table: \"{staging_table}\" }}\n"
+        ),
+    );
     let project = Project::with_yml(&format!(
-        "{BASE}localizationEntries:
+        "{base}localizationEntries:
   play:
     table: \"{table}\"
     key: Play
@@ -1837,10 +1846,10 @@ fn entry_page() -> Value {
     }]})
 }
 
-/// A table that the shared section names is the first environment's: a plan for the second holds its entries
-/// and says it needs a table of its own, while the first environment's plan is what it was.
+/// A table that the shared section names is every environment's: a plan holds the entries in it in each of them,
+/// the first environment in the file included, and says each needs a table of its own.
 #[test]
-fn a_second_environment_does_not_plan_changes_in_the_first_ones_table() {
+fn an_environment_does_not_plan_changes_in_a_table_another_environment_names() {
     let project = Project::with_yml(&project_text(&format!(
         "localizationEntries:\n  play:\n    table: {SHARED_TABLE}\n    key: Play\n    source: Play\n    translations: {{ es: Jugar ya }}\n"
     )));
@@ -1848,26 +1857,27 @@ fn a_second_environment_does_not_plan_changes_in_the_first_ones_table() {
     project.write_state("production", &[("localizationEntries.play", &id)]);
     project.write_state("staging", &[("localizationEntries.play", &id)]);
 
-    let transport = FakeTransport::new();
-    transport.push_json(200, entry_page());
-    let staging = project.plan(&["--env", "staging", "--detailed-exitcode"], transport);
-    assert_eq!(staging.code, 0, "{}{}", staging.out, staging.err);
-    assert!(
-        staging
-            .out
-            .contains("which the environment production names too"),
-        "{}",
-        staging.out
-    );
-    assert!(
-        staging
-            .out
-            .contains("Each environment needs a table of its own")
-    );
-
-    let transport = FakeTransport::new();
-    transport.push_json(200, entry_page());
-    let production = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
-    assert_eq!(production.code, 2, "{}{}", production.out, production.err);
-    assert!(production.out.contains("Jugar ya"), "{}", production.out);
+    for (environment, other) in [("staging", "production"), ("production", "staging")] {
+        let transport = FakeTransport::new();
+        transport.push_json(200, entry_page());
+        let held = project.plan(&["--env", environment, "--detailed-exitcode"], transport);
+        assert_eq!(held.code, 0, "{environment}: {}{}", held.out, held.err);
+        assert!(
+            held.out
+                .contains("a table that is named by the environments production and staging"),
+            "{environment} ({other}): {}",
+            held.out
+        );
+        assert!(
+            held.out
+                .contains("Each environment needs a table of its own"),
+            "{environment}: {}",
+            held.out
+        );
+        assert!(
+            !held.out.contains("Jugar ya"),
+            "{environment}: {}",
+            held.out
+        );
+    }
 }

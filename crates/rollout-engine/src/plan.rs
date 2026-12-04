@@ -1943,7 +1943,7 @@ async fn refuse_known_id<T: Transport, C: Clock>(
     if shown {
         let reason = if replacing {
             let old = plan.id.clone().unwrap_or_default();
-            let leftover = crate::leftover::leftover_address(input.state, &address);
+            let leftover = crate::leftover::leftover_address(input.state, &address, &id);
             format!(
                 "Roblox has the {kind} {id} already and no label stands for it, so {address} is not replaced and the {kind} it is bound to stays. To finish the replacement with it, run rollout state bind {address} {id} --force, which makes the label stand for it, and then rollout state bind {leftover} {old}, which records {old}, the {kind} the label is bound to now, as one no label stands for: the next apply removes it, once the list shows {id} (to keep {old} on Roblox unmanaged, leave the second command out). Or change what makes the ID ({}) to make another one.",
                 ids.the_and
@@ -1967,6 +1967,27 @@ async fn refuse_known_id<T: Transport, C: Clock>(
         };
         let reason = format!(
             "Roblox lists the {kind} {twin}, which differs from {id} only in case. It is not known whether Roblox compares the parts of an identifier without case, and if it does the create would be written into {twin}, which nobody asked to change: {this}{stays}. It is held until it is known how Roblox compares keys. Change what makes the ID ({}) so that it differs by more than case.",
+            ids.the_and
+        );
+        return skip(plan, CREATE_SKIP, reason);
+    }
+    // Another label of the section makes an ID that differs from this one only in case: the same doubt, and the
+    // second create would be written into the entry the first made. Both are held, each naming the other.
+    if definition.id_is_pieces()
+        && let Some((other, other_id)) = section.made.iter().find(|(label, made)| {
+            *label != address && **made != id && made.to_lowercase() == id.to_lowercase()
+        })
+    {
+        let (this, stays) = if replacing {
+            (
+                format!("{address} is not replaced"),
+                format!(" and the {kind} it is bound to stays"),
+            )
+        } else {
+            (format!("nothing is created for {address}"), String::new())
+        };
+        let reason = format!(
+            "{other} would make the {kind} {other_id}, which differs from {id} only in case. It is not known whether Roblox compares the parts of an identifier without case, and if it does the second create would be written into the entry the first made, which nobody asked to change: {this}{stays}, and {other} is held for the same reason. They are held until it is known how Roblox compares keys. Change what makes the ID ({}) of one of them so that it differs by more than case.",
             ids.the_and
         );
         return skip(plan, CREATE_SKIP, reason);
@@ -2064,17 +2085,47 @@ fn hold_for_pending(state: &State, mut plan: ResourcePlan) -> ResourcePlan {
     plan
 }
 
-/// The label a record of a half-done replacement belongs to (`address` is that record, see [`crate::leftover`])
-/// and the ID that label is bound to, when the project still has the label: the new entry the old one waits for.
+/// What a record of a half-done replacement waits for (`address` is that record, see [`crate::leftover`]): the
+/// address of the label it was made for and the ID of the entry the replacement made, which the old entry
+/// waits for. A record says the entry itself; one written before it did is read by its label, which gives the
+/// entry only while the project still has the label and state binds it. `None` for an address that is no record.
 fn leftover_new_entry(
     state: &State,
     parsed: &[(String, String, Desired)],
     address: &str,
-) -> Option<(String, String)> {
-    let base = crate::leftover::leftover_of(address)?;
-    parsed.iter().find(|(_, label, _)| label == base)?;
-    let new = state.resource(base)?;
-    Some((base.to_owned(), new.id.clone()))
+) -> Option<(String, Option<String>)> {
+    let record = crate::leftover::leftover_of(address)?;
+    let new = match record.new {
+        Some(new) => Some(new.to_owned()),
+        None => parsed
+            .iter()
+            .find(|(_, label, _)| label == record.base)
+            .and_then(|_| state.resource(record.base))
+            .map(|bound| bound.id.clone()),
+    };
+    Some((record.base.to_owned(), new))
+}
+
+/// Why a record of a half-done replacement is not removed yet, and what to do: `old` is the entry it records,
+/// `waiting` what it waits for (`new` is the entry the replacement made, when that is known) and `section` the
+/// section of its address.
+fn leftover_hold_reason(
+    address: &str,
+    old: &str,
+    (base, new): (&str, Option<&str>),
+    section: &str,
+) -> String {
+    let wait = match new {
+        Some(new) => format!(
+            "the table does not list the new entry {new}, so nothing says the old entry is a row of its own. Once the table lists {new} the next plan removes {old}"
+        ),
+        None => format!(
+            "this record does not say which entry replaced it, and {base} is not a label of the project that state binds, so nothing says the new entry was made. It stays until it is settled by hand"
+        ),
+    };
+    format!(
+        "{address} records the entry {old}, which is left from replacing {base}, and it is not removed yet: {wait}. If the new entry was never made, bind the label to the old one again with rollout state bind {base} {old} --force and forget this record with rollout state unbind {address}; if {old} should stay on Roblox unmanaged, forget the record with rollout state unbind {address}; to have {old} removed now, without waiting, forget the record with rollout state unbind {address} and bind {old} to a label the project does not have (rollout state bind {section}.<a label the project does not have> {old}): the next plan removes it."
+    )
 }
 
 /// Whether the project has a label for `address` in the section of that name.
@@ -2391,6 +2442,14 @@ async fn plan_checked<T: Transport, C: Clock>(
                     message: "a label cannot be empty".to_owned(),
                 });
             }
+            // The record of a replacement left half done is an address of the label with `~old` after it: no
+            // label may hold the character, so a label and a record never meet.
+            if label.contains(crate::leftover::RESERVED) {
+                return Err(EngineError::Invalid {
+                    location: format!("{section_key}.{label:?}"),
+                    message: crate::leftover::reserved_label_message(label),
+                });
+            }
             let address = format!("{section_key}.{label}");
             let desired = parse_desired(definition, &address, value)?;
             parsed.push((label.clone(), address, desired));
@@ -2669,7 +2728,7 @@ async fn plan_checked<T: Transport, C: Clock>(
                 .as_ref()
                 .is_some_and(|list| list.pieces && list.scope.is_some())
             {
-                let shown_new = match list_once(
+                let waiting = match list_once(
                     client,
                     definition,
                     input,
@@ -2679,8 +2738,14 @@ async fn plan_checked<T: Transport, C: Clock>(
                 )
                 .await
                 {
-                    Ok(items) => leftover_new_entry(input.state, parsed, address)
-                        .map(|new| (items.iter().any(|item| item.id == new.1), new)),
+                    Ok(items) => {
+                        leftover_new_entry(input.state, parsed, address).map(|(base, new)| {
+                            let shown = new
+                                .as_deref()
+                                .is_some_and(|new| items.iter().any(|item| item.id == new));
+                            (base, new, shown)
+                        })
+                    }
                     Err(_) => None,
                 };
                 if let Some(why) = unlisted_reason(definition, &listed, &bound.id) {
@@ -2699,8 +2764,9 @@ async fn plan_checked<T: Transport, C: Clock>(
                     ));
                     continue;
                 }
-                // What a half-done replacement left is removed once the table lists the new entry, and not before.
-                if let Some((false, (base, new))) = shown_new {
+                // What a half-done replacement left is removed once the table lists the new entry, and not
+                // before, whatever its label is now.
+                if let Some((base, new, false)) = &waiting {
                     resources.push(skipped_resource(
                         definition,
                         address,
@@ -2708,9 +2774,11 @@ async fn plan_checked<T: Transport, C: Clock>(
                         &Vec::new(),
                         vec![Skipped {
                             name: "(remove)".to_owned(),
-                            reason: format!(
-                                "{address} records the entry {old}, which is left from replacing {base}, and it is not removed yet: the table does not list the new entry {new}, which {base} is bound to, so nothing says the old entry is a row of its own. Once the table lists {new} the next plan removes {old}. If the new entry was never made, bind the label to the old one again with rollout state bind {base} {old} --force and forget this record with rollout state unbind {address}; if {old} should stay on Roblox unmanaged, forget the record with rollout state unbind {address}.",
-                                old = bound.id
+                            reason: leftover_hold_reason(
+                                address,
+                                &bound.id,
+                                (base, new.as_deref()),
+                                section_key,
                             ),
                         }],
                     ));

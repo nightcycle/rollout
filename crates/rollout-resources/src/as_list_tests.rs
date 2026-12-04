@@ -15,6 +15,9 @@ use super::*;
 use crate::spec_sample::response;
 
 const ENTRIES: &str = include_str!("../../../resources/localization-entry.yml");
+/// How the built-in translations say `as-list`.
+const AS_LIST: &str =
+    "as-list: { key: /locale, value: /translationText, delete: /delete, delete-in: deletions }";
 const LIST: &str = "GET localizationtables/v1/localization-table/tables/{tableId}/entries";
 
 fn with(from: &str, to: &str) -> String {
@@ -99,6 +102,7 @@ fn the_built_in_translations_are_a_map_kept_as_a_list_that_takes_an_entry_away_w
             key: "/locale".to_owned(),
             value: "/translationText".to_owned(),
             delete: Some("/delete".to_owned()),
+            delete_in: Some("deletions".to_owned()),
         })
     );
     assert!(property.as_list.as_ref().unwrap().deletes());
@@ -118,7 +122,7 @@ fn the_built_in_translations_are_a_map_kept_as_a_list_that_takes_an_entry_away_w
 #[test]
 fn the_flag_is_optional_and_without_it_no_entry_is_taken_away() {
     let text = with(
-        "as-list: { key: /locale, value: /translationText, delete: /delete }",
+        AS_LIST,
         "as-list: { key: /locale, value: /translationText }",
     );
     let definition = Definition::from_yaml_str(&text).unwrap();
@@ -129,33 +133,24 @@ fn the_flag_is_optional_and_without_it_no_entry_is_taken_away() {
 
 #[test]
 fn the_keys_of_as_list_are_a_key_a_value_and_a_flag() {
-    let (location, message) = parse_err(&with(
-        "as-list: { key: /locale, value: /translationText, delete: /delete }",
-        "as-list: { value: /translationText }",
-    ));
+    let (location, message) = parse_err(&with(AS_LIST, "as-list: { value: /translationText }"));
     assert_eq!(location, "properties.translations.as-list.key");
     assert_eq!(message, "required key is missing");
-    let (location, message) = parse_err(&with(
-        "as-list: { key: /locale, value: /translationText, delete: /delete }",
-        "as-list: { key: /locale }",
-    ));
+    let (location, message) = parse_err(&with(AS_LIST, "as-list: { key: /locale }"));
     assert_eq!(location, "properties.translations.as-list.value");
     assert_eq!(message, "required key is missing");
     let (location, _) = parse_err(&with(
-        "as-list: { key: /locale, value: /translationText, delete: /delete }",
+        AS_LIST,
         "as-list: { key: /locale, value: /translationText, also: /x }",
     ));
     assert_eq!(location, "properties.translations.as-list.also");
     let (location, message) = parse_err(&with(
-        "as-list: { key: /locale, value: /translationText, delete: /delete }",
+        AS_LIST,
         "as-list: { key: /locale, value: /translationText, delete: x }",
     ));
     assert_eq!(location, "properties.translations.as-list.delete");
     assert!(message.contains("JSON pointer"), "{message}");
-    let (location, message) = parse_err(&with(
-        "as-list: { key: /locale, value: /translationText, delete: /delete }",
-        "as-list: x",
-    ));
+    let (location, message) = parse_err(&with(AS_LIST, "as-list: x"));
     assert_eq!(location, "properties.translations.as-list");
     assert!(message.contains("expected a mapping"), "{message}");
 }
@@ -170,10 +165,7 @@ fn the_key_the_value_and_the_flag_are_three_fields_of_an_object() {
         ("{ key: /a/b, value: /a }", "value"),
         ("{ key: /locale, value: /text, delete: /text/x }", "delete"),
     ] {
-        let (location, message) = parse_err(&with(
-            "as-list: { key: /locale, value: /translationText, delete: /delete }",
-            &format!("as-list: {written}"),
-        ));
+        let (location, message) = parse_err(&with(AS_LIST, &format!("as-list: {written}")));
         assert_eq!(
             location,
             format!("properties.translations.as-list.{at}"),
@@ -186,7 +178,7 @@ fn the_key_the_value_and_the_flag_are_three_fields_of_an_object() {
     }
     // The empty pointer is the whole object, not a field of it.
     let (location, message) = parse_err(&with(
-        "as-list: { key: /locale, value: /translationText, delete: /delete }",
+        AS_LIST,
         "as-list: { key: '', value: /translationText }",
     ));
     assert_eq!(location, "properties.translations.as-list.key");
@@ -421,7 +413,7 @@ fn a_value_that_is_not_a_map_is_refused() {
 #[test]
 fn without_a_flag_a_null_is_refused_since_nothing_could_take_the_entry_away() {
     let text = with(
-        "as-list: { key: /locale, value: /translationText, delete: /delete }",
+        AS_LIST,
         "as-list: { key: /locale, value: /translationText }",
     );
     let definition = Definition::from_yaml_str(&text).unwrap();
@@ -591,7 +583,7 @@ fn the_contract_finds_the_pointers_in_the_elements_of_what_it_reads_and_writes()
     );
     // The flag is written and never read.
     assert_eq!(
-        contract(&with("delete: /delete }", "delete: /remove }")),
+        contract(&with("delete: /delete,", "delete: /remove,")),
         [pair(
             "unknown-write-pointer",
             "properties.translations.as-list.delete"
@@ -611,8 +603,8 @@ fn the_contract_says_a_map_kept_as_a_list_is_a_list_on_the_wire() {
         "{found:?}"
     );
     let found = contract(&with(
-        "write: [create:/entries/0/translations, main:/entries/0/translations]",
-        "write: [create:/entries/0/metadata, main:/entries/0/metadata]",
+        "write: [create:/entries/0/translations, main:/entries/0/translations, deletions:/entries/0/translations]",
+        "write: [create:/entries/0/metadata, main:/entries/0/metadata, deletions:/entries/0/metadata]",
     ));
     assert!(
         found.iter().any(|(kind, location)| kind == "bad-write"
@@ -644,7 +636,7 @@ fn the_contract_names_a_map_kept_as_a_list_and_a_plain_merged_map_in_their_own_w
     // The same property without `as-list` is a plain merged map, which the spec shows as a list: the
     // message it always had, in the response and in the request.
     let plain = with(
-        "    as-list: { key: /locale, value: /translationText, delete: /delete }
+        "    as-list: { key: /locale, value: /translationText, delete: /delete, delete-in: deletions }
 ",
         "",
     );
@@ -711,7 +703,7 @@ fn a_deletion_takes_the_text_roblox_has_and_only_that() {
 #[test]
 fn a_map_without_a_deletion_flag_is_not_changed() {
     let text = with(
-        "as-list: { key: /locale, value: /translationText, delete: /delete }",
+        AS_LIST,
         "as-list: { key: /locale, value: /translationText }",
     );
     let definition = Definition::from_yaml_str(&text).unwrap();
@@ -739,4 +731,76 @@ fn judged_by_read_is_read_and_refused_where_it_means_nothing() {
     assert!(message.contains("needs `failed`"), "{message}");
     let (location, _) = parse_err(&with("  caution:", "  judged-by-read: true\n  caution:"));
     assert!(location.ends_with("judged-by-read"), "{location}");
+}
+
+// ------------------------------------------------------------------ the entries taken away in a call of their own
+
+#[test]
+fn delete_in_names_an_update_target_the_property_is_written_to() {
+    let at = "properties.translations.as-list.delete-in";
+    // A target that does not exist.
+    let (location, message) = parse_err(&with("delete-in: deletions", "delete-in: nowhere"));
+    assert_eq!(location, at);
+    assert!(message.contains("no update target `nowhere`"), "{message}");
+    // `create` has nothing to take away.
+    let (location, message) = parse_err(&with("delete-in: deletions", "delete-in: create"));
+    assert_eq!(location, at);
+    assert!(message.contains("not `create`"), "{message}");
+    // A target the property is not written to.
+    let (location, message) = parse_err(&with(", deletions:/entries/0/translations]", "]"));
+    assert_eq!(location, at);
+    assert!(message.contains("must be written to it"), "{message}");
+    // Without a flag there is nothing to take away.
+    let (location, message) = parse_err(&with(
+        "delete: /delete, delete-in: deletions",
+        "delete-in: deletions",
+    ));
+    assert_eq!(location, at);
+    assert!(message.contains("no `delete` flag"), "{message}");
+    // The entries with a text need a call of their own too.
+    let (location, message) = parse_err(&with(
+        "write: [create:/entries/0/translations, main:/entries/0/translations, deletions:/entries/0/translations]",
+        "write: [create:/entries/0/translations, deletions:/entries/0/translations]",
+    ));
+    assert_eq!(location, at);
+    assert!(message.contains("another update target"), "{message}");
+}
+
+#[test]
+fn the_contract_accepts_the_built_in_call_that_takes_translations_away() {
+    let found = contract(ENTRIES);
+    assert!(found.is_empty(), "{found:?}");
+}
+
+#[test]
+fn without_delete_in_one_call_carries_the_entries_set_and_the_ones_taken_away() {
+    // The definition as it was: both in the one call, in the order of the map.
+    let one_call =
+        with(", delete-in: deletions", "").replace(", deletions:/entries/0/translations]", "]");
+    let definition = Definition::from_yaml_str(&one_call).unwrap();
+    let (calls, left) = plan_update(
+        &definition,
+        &[(
+            "translations".to_owned(),
+            json!({"fr": null, "es": "Juega"}),
+        )],
+        &ParamContext {
+            id: Some("3f2c0a52-5b0f-4d6a-9c1e-7a5b8e2d4f10/Play/Menu/Play"),
+            experience_id: Some("5"),
+            ..ParamContext::default()
+        },
+    )
+    .unwrap();
+    assert!(left.is_empty(), "{left:?}");
+    assert_eq!(calls.len(), 1);
+    let WriteBody::Json(body) = &calls[0].body else {
+        panic!("a JSON body");
+    };
+    assert_eq!(
+        body["entries"][0]["translations"],
+        json!([
+            {"locale": "fr", "delete": true},
+            {"locale": "es", "translationText": "Juega"}
+        ])
+    );
 }

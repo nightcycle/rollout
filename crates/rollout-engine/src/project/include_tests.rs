@@ -3959,3 +3959,22 @@ fn the_resources_of_fragments_are_stripped_from_an_import_and_nothing_else() {
 fn the_include_key_is_the_dollar_include_that_every_message_names() {
     assert_eq!(INCLUDE_KEY, "$include");
 }
+
+// ------------------------------------------------------------------ `~` is reserved in labels (round 26)
+
+/// A label that holds `~` is refused, whether a file's name gives it or a section file's key: rollout keeps the
+/// record of a replacement left half done under the label with `~old` after it.
+#[test]
+fn a_label_that_holds_a_tilde_is_refused_in_a_fragment() {
+    let files = Memory::new(&[
+        ("play~old.pass.yml", "price: 1\n"),
+        ("shop.passes.yml", "'vip~old': {price: 1}\n"),
+    ]);
+    let message = error("passes:\n  $include: play~old.pass.yml\n", &files);
+    assert!(message.contains("play~old.pass.yml"), "{message}");
+    assert!(message.contains("a label cannot hold `~`"), "{message}");
+    let message = error("passes:\n  $include: shop.passes.yml\n", &files);
+    assert!(message.contains("shop.passes.yml"), "{message}");
+    assert!(message.contains("vip~old"), "{message}");
+    assert!(message.contains("a label cannot hold `~`"), "{message}");
+}

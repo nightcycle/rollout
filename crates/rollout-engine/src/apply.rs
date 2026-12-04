@@ -2565,6 +2565,41 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         Ok(())
     }
 
+    /// Keep the old entry of a replacement that is left half done, and say so. For an entry in a table
+    /// (`tabled`) the old entry is recorded under an address of its own, which says which entry the
+    /// replacement made, so that the next plan has something to finish: it removes the old entry once the
+    /// table lists the new one, and says which is left until then.
+    fn keep_old_entry(
+        &mut self,
+        tabled: bool,
+        (rp, new_id, old_id): (&ResourcePlan, &str, &str),
+        because: &str,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let address = &rp.address;
+        if !tabled {
+            fail(
+                result,
+                work,
+                format!(
+                    "the replacement is not finished: the new item (ID {new_id}) is recorded and {address} is bound to it, and the old item (ID {old_id}) was kept, because {because}."
+                ),
+            );
+            return;
+        }
+        let leftover = crate::leftover::leftover_address(self.state, address, new_id);
+        self.state.bind(&leftover, old_id);
+        work.unsaved = true;
+        fail(
+            result,
+            work,
+            format!(
+                "the replacement is not finished: the new entry (ID {new_id}) is recorded and {address} is bound to it, and the old entry (ID {old_id}) was kept and not removed, because {because}. The old entry is recorded as {leftover}: the next plan removes it once the table lists the new entry, whatever the new entry holds, and says which entry is left until then. To keep the old entry instead, forget the record with rollout state unbind {leftover}: the entry then stays on Roblox, unmanaged."
+            ),
+        );
+    }
+
     /// Replace an item: create the new one, which binds its ID in state at once, and only then
     /// remove the old one, by whatever the definition's `remove` says.
     async fn replace(
@@ -2616,31 +2651,29 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
         // For an entry made of pieces, the old one is removed only once the table lists the new one and the
         // old one as two rows: a create that Roblox took for an upsert, or matched more loosely than rollout
-        // compares keys, would otherwise be written and then deleted.
-        let mut shown = false;
-        if matches!(&definition.remove, RemoveDef::Call(_))
+        // compares keys, would otherwise be written and then deleted. And it is kept whenever the answer to
+        // the create (or to a call that completed the new entry) listed a failure, whatever the list shows:
+        // the new entry may lack what the project sets, and the old one is the only copy of what it had
+        // ("A failure inside a success" in `docs/13`).
+        let tabled = matches!(&definition.remove, RemoveDef::Call(_))
             && definition
                 .list
                 .as_ref()
-                .is_some_and(|list| list.pieces && list.scope.is_some())
-        {
+                .is_some_and(|list| list.pieces && list.scope.is_some());
+        if let Some(said) = work.reported.clone() {
+            let because = format!(
+                "the answer to the create listed a failure ({said}), so the new entry may lack part of what the project sets, and the old entry may be the only place that part is kept"
+            );
+            self.keep_old_entry(tabled, (rp, &new_id, &old_id), &because, result, work);
+            return Ok(());
+        }
+        let mut shown = false;
+        if tabled {
             if let Err(why) = self
                 .both_rows_shown(definition, &new_id, &old_id, ctx)
                 .await
             {
-                // The old entry is recorded under an address of its own, so that the next plan has something to
-                // finish: it removes the entry once the table lists the new one, and says which is left until then.
-                let leftover = crate::leftover::leftover_address(self.state, &rp.address);
-                self.state.bind(&leftover, &old_id);
-                work.unsaved = true;
-                fail(
-                    result,
-                    work,
-                    format!(
-                        "the replacement is not finished: the new entry (ID {new_id}) is recorded and {} is bound to it, and the old entry (ID {old_id}) was not removed, because {why}. The old entry is recorded as {leftover}: the next plan removes it once the table lists the new entry, and says which entry is left until then. To keep the old entry instead, forget the record with rollout state unbind {leftover}: the entry then stays on Roblox, unmanaged.",
-                        rp.address
-                    ),
-                );
+                self.keep_old_entry(tabled, (rp, &new_id, &old_id), &why, result, work);
                 return Ok(());
             }
             shown = true;

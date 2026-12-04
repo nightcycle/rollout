@@ -2,9 +2,10 @@
 //!
 //! A kind whose list is made for each value of a property (`list.scope`) and whose ID is made of pieces, a
 //! localization table's entries, takes the value (the table) as a property of each entry. A project that names
-//! it in a shared section names it for every environment, so a second environment would list the first one's
-//! table with its own `gameId`, bind its entries, and change or delete them. Each environment needs a table of
-//! its own, given as an override; until it has one, its entries of another environment's table are held.
+//! it in a shared section names it for every environment, so each environment would list the same table with its
+//! own `gameId`, bind its entries, and change or delete them. Each environment needs a table of its own, given as
+//! an override; until it has one, the entries of a table more than one environment names are held in every one of
+//! them, whatever their order in the file.
 
 use rollout_resources::{Definition, canonical_uuid};
 use serde_json::Value;
@@ -21,21 +22,24 @@ pub(crate) fn is_tabled(definition: &Definition) -> bool {
         .is_some_and(|list| list.scope.is_some() && list.pieces)
 }
 
-/// The tables the environments before `environment` (in file order) name, each with the environment that
-/// names it, in the one form tables are kept in (lower case). The first environment to name a table owns it, so
-/// a project with one table named in a shared section holds only the later environments: the first
-/// is never held for a mistake of the second.
-pub fn tables_of_earlier_environments(
+/// The tables the other environments name, each with the environments that name it, in the one form tables are
+/// kept in (lower case). The rule does not depend on the order of `environments`: a table that another
+/// environment resolves (after its overrides) as well as this one is held in every environment that names it, so
+/// that none owns it by standing first in the file. A table only another environment names is listed too, with
+/// that environment alone: an entry this environment's state still binds in it (an import made before the person
+/// gave this environment a table of its own) must not be changed or deleted from there either.
+///
+/// The second member of each pair says which environments name the table, as a phrase for a message
+/// (`the environments staging and production`), this environment included when it names the table.
+pub fn tables_of_other_environments(
     definitions: &[Definition],
     project: &Project,
     environment: &Environment,
 ) -> Vec<(String, String)> {
-    let mut out: Vec<(String, String)> = Vec::new();
-    for earlier in &project.environments {
-        if earlier.name == environment.name {
-            break;
-        }
-        let sections = project.resolved_sections(earlier);
+    // Every table named by an environment's project, with the environments that name it, in file order.
+    let mut named: Vec<(String, Vec<&str>)> = Vec::new();
+    for each in &project.environments {
+        let sections = project.resolved_sections(each);
         for definition in definitions.iter().filter(|d| is_tabled(d)) {
             let Some(scope) = definition.list.as_ref().and_then(|l| l.scope.as_ref()) else {
                 continue;
@@ -52,32 +56,49 @@ pub fn tables_of_earlier_environments(
                 if table.is_empty() {
                     continue;
                 }
-                let entry = (table, earlier.name.clone());
-                if !out.iter().any(|(t, _)| *t == entry.0) {
-                    out.push(entry);
+                match named.iter_mut().find(|(held, _)| *held == table) {
+                    Some((_, names)) => {
+                        if !names.contains(&each.name.as_str()) {
+                            names.push(each.name.as_str());
+                        }
+                    }
+                    None => named.push((table, vec![each.name.as_str()])),
                 }
             }
         }
     }
-    out
+    named
+        .into_iter()
+        .filter(|(_, names)| names.iter().any(|name| *name != environment.name))
+        .map(|(table, names)| (table, environments_phrase(&names)))
+        .collect()
 }
 
-/// The environment that owns `table`, when `other_tables` says another environment names it. `table` is
-/// compared in lower case.
+/// `the environment production`, `the environments staging and production`, `the environments a, b and c`.
+fn environments_phrase(names: &[&str]) -> String {
+    match names {
+        [] => "no environment".to_owned(),
+        [only] => format!("the environment {only}"),
+        [first @ .., last] => format!("the environments {} and {last}", first.join(", ")),
+    }
+}
+
+/// The environments that name `table`, as a phrase for a message, when `other_tables` says another environment
+/// names it. `table` is compared in lower case.
 pub(crate) fn owner_of<'t>(other_tables: &'t [(String, String)], table: &str) -> Option<&'t str> {
     let table = canonical_uuid(table).unwrap_or_else(|| table.to_owned());
     other_tables
         .iter()
         .find(|(held, _)| *held == table)
-        .map(|(_, environment)| environment.as_str())
+        .map(|(_, environments)| environments.as_str())
 }
 
 /// What a plan or an import says of an entry of a table another environment names: `lead` says which entry
 /// and which table (`<entry> is in the table <table>`), `section` is the section the entries are in and
-/// `owner` the other environment.
-pub(crate) fn held_reason(section: &str, property: &str, lead: &str, owner: &str) -> String {
+/// `names` the environments that name the table, as a phrase (`the environments staging and production`).
+pub(crate) fn held_reason(section: &str, property: &str, lead: &str, names: &str) -> String {
     format!(
-        "{lead}, which the environment {owner} names too: an entry managed here would be bound to, changed or deleted from {owner}'s table, so nothing is done with it. Each environment needs a table of its own: give this environment one as an override, with environments.<this environment>.overrides.{section}.<label>.{property} set to a table of this environment's experience for each entry, and take an entry bound to {owner}'s table out of state with rollout state unbind <address> if state binds one."
+        "{lead}, a table that is named by {names}: an entry managed here would be bound to, changed or deleted from a table another environment manages, so the entries of a table more than one environment names are held in every one of them, and nothing is done with this one. Each environment needs a table of its own: give this environment one as an override, with environments.<this environment>.overrides.{section}.<label>.{property} set to a table of this environment's experience for each entry, and take an entry bound to the shared table out of state with rollout state unbind <address> if state binds one."
     )
 }
 

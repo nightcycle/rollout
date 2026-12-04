@@ -157,22 +157,62 @@ pub fn wire_value(property: &PropertyDef, canonical: &Value) -> Value {
     canonical.clone()
 }
 
+/// Which entries of a map kept as a list a call carries ("Taking entries away in a call of their own" in
+/// `docs/13`): all of them, only the ones that set a text, or only the ones taken away.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Carried {
+    All,
+    Sets,
+    Deletions,
+}
+
 /// The value as a body takes it: `wire_value`, and a map that Roblox keeps as a list of objects
 /// (`as-list`, "A map kept as a list" in `docs/13`) written as that list. `create` says the call makes
-/// a new item, which has nothing to take away: an entry set to `null` is left out of it.
-fn body_value(property: &PropertyDef, canonical: &Value, create: bool) -> Value {
+/// a new item, which has nothing to take away: an entry set to `null` is left out of it. `target` is the
+/// call: when the property's `as-list` names a call for the entries it takes away (`delete-in`), that call
+/// carries only those, and the others carry only the entries that set a text. `None` when the call has
+/// nothing of this property to carry then.
+fn body_value(
+    property: &PropertyDef,
+    canonical: &Value,
+    create: bool,
+    target: &str,
+) -> Option<Value> {
     if let (Some(form), Value::Object(map)) = (&property.as_list, canonical) {
-        return list_of_entries(form, map, create);
+        let carried = match form.delete_in.as_deref() {
+            Some(apart) if !create && apart == target => Carried::Deletions,
+            Some(_) if !create && form.deletes() => Carried::Sets,
+            _ => Carried::All,
+        };
+        let list = list_of_entries(form, map, create, carried);
+        return match (carried, &list) {
+            (Carried::All, _) => Some(list),
+            (_, Value::Array(items)) if items.is_empty() => None,
+            _ => Some(list),
+        };
     }
-    wire_value(property, canonical)
+    Some(wire_value(property, canonical))
 }
 
 /// A map as a list of objects: for each entry an object with the key and the text at the pointers
 /// `form` gives, in the order of the map. An entry set to `null` is an object with the key and the flag
 /// that takes the entry away, and is left out when the call is a create or the property has no flag.
-fn list_of_entries(form: &AsList, map: &Map<String, Value>, create: bool) -> Value {
+/// `carried` leaves out the entries the call does not carry.
+fn list_of_entries(
+    form: &AsList,
+    map: &Map<String, Value>,
+    create: bool,
+    carried: Carried,
+) -> Value {
     let mut items = Vec::with_capacity(map.len());
     for (key, entry) in map {
+        let taken_away = matches!(entry, Value::Null)
+            || matches!(entry, Value::Object(held) if held_text(held).is_some());
+        match carried {
+            Carried::Sets if taken_away => continue,
+            Carried::Deletions if !taken_away => continue,
+            _ => {}
+        }
         let mut object = Doc::new();
         let put = |object: &mut Doc, pointer: &str, value: Value| object.set_named(pointer, value);
         let written = match (entry, &form.delete) {
@@ -731,11 +771,16 @@ fn entries_for<'a>(
         let taken_away = name != "create" && is_taken_away(property, desired);
         for reference in &property.write {
             if reference.target == name && !taken_away {
+                // A call that has nothing of this property to carry (the call that takes entries away, when
+                // none is) is not made for it.
+                let Some(value) = body_value(property, desired, name == "create", name) else {
+                    continue;
+                };
                 out.push(Entry {
                     property: property_name,
                     definition: property,
                     pointer: &reference.pointer,
-                    value: body_value(property, desired, name == "create"),
+                    value,
                     commits_money: property.commits_money(desired),
                 });
             }

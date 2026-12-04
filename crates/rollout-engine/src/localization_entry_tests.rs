@@ -1016,17 +1016,28 @@ async fn an_update_sends_the_translations_that_changed_and_the_flag_for_the_one_
         )
     }});
     let applied = run_apply(&env, project, play_state()).await;
+    // The translation taken away goes in a call of its own, after the call that carries the others.
     let writes = env.writes();
-    assert_eq!(writes.len(), 1, "{:?}", env.lines());
-    assert_eq!(writes[0].method, Method::Patch);
-    assert_eq!(writes[0].url, patch_url());
+    assert_eq!(writes.len(), 2, "{:?}", env.lines());
+    for write in &writes {
+        assert_eq!(write.method, Method::Patch);
+        assert_eq!(write.url, patch_url());
+    }
     assert_eq!(
         body(&writes[0]),
         &json!({"entries": [{
             "identifier": {"key": "Play", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
             "translations": [
                 {"locale": "es", "translationText": "Juega"},
-                {"locale": "de", "translationText": "Spielen"},
+                {"locale": "de", "translationText": "Spielen"}
+            ]
+        }]})
+    );
+    assert_eq!(
+        body(&writes[1]),
+        &json!({"entries": [{
+            "identifier": {"key": "Play", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
+            "translations": [
                 {"locale": "fr", "translationText": "Jouer", "delete": true}
             ]
         }]})

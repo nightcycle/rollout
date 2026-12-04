@@ -194,15 +194,10 @@ fn the_properties_are_the_table_the_identifier_the_example_and_the_translations(
     // The table has no default: the project names it.
     assert_eq!(definition.property("table").unwrap().default, None);
     assert!(definition.property("table").unwrap().in_create_params);
-    // The entry was made, read back, changed and removed live on 2026-12-03, except a translation's
-    // deletion, which has not run since its fix: `translations` is the one property still documented.
+    // The entry was made, read back, changed and removed live on 2026-12-03, and its translations were made,
+    // changed and taken away through rollout: every property is verified.
     for (name, property) in &definition.properties {
-        let expected = if name == "translations" {
-            Verified::Documented
-        } else {
-            Verified::Verified
-        };
-        assert_eq!(property.verified, expected, "{name}");
+        assert_eq!(property.verified, Verified::Verified, "{name}");
     }
 }
 
@@ -210,9 +205,14 @@ fn the_properties_are_the_table_the_identifier_the_example_and_the_translations(
 fn nothing_needs_the_cookie_and_every_call_is_the_one_update() {
     let definition = entries();
     assert_eq!(definition.create.as_ref().unwrap().op, PATCH);
-    assert_eq!(definition.update.len(), 1);
+    // The update has two targets, both the table's update: the one that carries the changes, and after it the
+    // one that takes translations away.
+    assert_eq!(definition.update.len(), 2);
     assert_eq!(definition.update[0].0, "main");
     assert_eq!(definition.update[0].1.op, PATCH);
+    assert_eq!(definition.update[1].0, "deletions");
+    assert_eq!(definition.update[1].1.op, PATCH);
+    assert_eq!(definition.update[1].1.failed, definition.update[0].1.failed);
     let RemoveDef::Call(target) = &definition.remove else {
         panic!("a removal is a call");
     };
@@ -411,20 +411,47 @@ fn an_update_of_one_translation_sends_that_translation_alone() {
 }
 
 #[test]
-fn an_update_takes_a_translation_away_with_the_deletion_flag() {
+fn an_update_takes_a_translation_away_with_the_deletion_flag_in_a_call_of_its_own() {
     let calls = update(
         &format!("{TABLE}/Play/Menu/Play"),
         &[("translations", json!({"fr": null, "es": "Juega"}))],
     );
+    // The translation that is set goes in the call that carries the changes, and the one taken away in a call
+    // after it.
+    assert_eq!(calls.len(), 2);
     assert_eq!(
         json_of(&calls[0]),
         &json!({"entries": [{
             "identifier": {"key": "Play", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
-            "translations": [
-                {"locale": "fr", "delete": true},
-                {"locale": "es", "translationText": "Juega"}
-            ]
+            "translations": [{"locale": "es", "translationText": "Juega"}]
         }]})
+    );
+    assert_eq!(
+        json_of(&calls[1]),
+        &json!({"entries": [{
+            "identifier": {"key": "Play", "context": "Menu", "source": "Play", "entryFormat": "Legacy"},
+            "translations": [{"locale": "fr", "delete": true}]
+        }]})
+    );
+    // Only a deletion: the call that carries the changes is not made for it.
+    let calls = update(
+        &format!("{TABLE}/Play/Menu/Play"),
+        &[("translations", json!({"fr": null}))],
+    );
+    assert_eq!(calls.len(), 1);
+    assert_eq!(
+        json_of(&calls[0])["entries"][0]["translations"],
+        json!([{"locale": "fr", "delete": true}])
+    );
+    // A create has nothing to take away, as before.
+    let (call, _) = create(&[
+        ("table", json!(TABLE)),
+        ("key", json!("Play")),
+        ("translations", json!({"fr": null, "es": "Juega"})),
+    ]);
+    assert_eq!(
+        json_of(&call)["entries"][0]["translations"],
+        json!([{"locale": "es", "translationText": "Juega"}])
     );
 }
 

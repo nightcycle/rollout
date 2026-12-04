@@ -461,6 +461,9 @@ pub struct AsList {
     /// `null` for an entry is written as an object with the key and this flag. Without it an entry
     /// cannot be taken away, and a `null` is refused.
     pub delete: Option<String>,
+    /// The update target whose call takes the entries away, apart from the call that sets the others
+    /// ("Taking entries away in a call of their own" in `docs/13`). Without it one call carries both.
+    pub delete_in: Option<String>,
 }
 
 impl AsList {
@@ -2643,6 +2646,34 @@ fn parse_property(
                 "`as-list` takes the value of each entry at its own pointer, so the property has no `each`",
             );
         }
+        if let Some(target) = as_list.as_ref().and_then(|form| form.delete_in.as_deref()) {
+            let delete_in_loc = join(&as_list_loc, "delete-in");
+            if targets.update_target(target).is_none() {
+                return invalid(
+                    delete_in_loc,
+                    format!("there is no update target `{target}`"),
+                );
+            }
+            if !write.iter().any(|reference| reference.target == target) {
+                return invalid(
+                    delete_in_loc,
+                    format!(
+                        "`{target}` takes the entries away, so the property must be written to it: add `{target}:/<pointer>` to `write`"
+                    ),
+                );
+            }
+            if !write
+                .iter()
+                .any(|reference| reference.target != target && reference.target != "create")
+            {
+                return invalid(
+                    delete_in_loc,
+                    format!(
+                        "the entries with a text go to another update target than `{target}`: write the property to one"
+                    ),
+                );
+            }
+        }
     }
     if add_only {
         if !matches!(kind, PropertyKind::Json) {
@@ -2782,6 +2813,8 @@ fn parse_as_list(value: &Value, loc: &str) -> Parsed<AsList> {
     let key = o.required_pointer("key")?;
     let item = o.required_pointer("value")?;
     let delete = o.pointer("delete")?;
+    let delete_in_loc = o.at("delete-in");
+    let delete_in = o.string("delete-in")?;
     o.finish()?;
     for (pointer, here) in [
         (Some(&key), &key_loc),
@@ -2820,10 +2853,25 @@ fn parse_as_list(value: &Value, loc: &str) -> Parsed<AsList> {
             );
         }
     }
+    if let Some(target) = &delete_in {
+        if delete.is_none() {
+            return invalid(
+                delete_in_loc,
+                "`delete-in` says which call takes the entries away, and this `as-list` has no `delete` flag that takes one away",
+            );
+        }
+        if target.is_empty() || target == "create" {
+            return invalid(
+                delete_in_loc,
+                "`delete-in` names an update target, not `create`: a new item has nothing to take away",
+            );
+        }
+    }
     Ok(AsList {
         key,
         value: item,
         delete,
+        delete_in,
     })
 }
 

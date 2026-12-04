@@ -761,7 +761,8 @@ fn parse_overrides(value: YamlValue, location: &str) -> Result<Map<String, Value
 }
 
 /// The keys one level under each section are labels (or property names, for a section that is one
-/// item): none may be empty or only white space. Deeper keys belong to the values and are the
+/// item): none may be empty or only white space, and none may hold `~`, which marks the record of a replacement
+/// left half done ([`crate::leftover`]). Deeper keys belong to the values and are the
 /// user's.
 fn check_labels(sections: &Map<String, Value>, location: &str) -> Result<(), ProjectError> {
     for (section, value) in sections {
@@ -772,6 +773,15 @@ fn check_labels(sections: &Map<String, Value>, location: &str) -> Result<(), Pro
             return Err(invalid(
                 &format!("{}.{blank:?}", join_location(location, section)),
                 "a label cannot be empty",
+            ));
+        }
+        if let Some(reserved) = labels
+            .keys()
+            .find(|label| label.contains(crate::leftover::RESERVED))
+        {
+            return Err(invalid(
+                &format!("{}.{reserved:?}", join_location(location, section)),
+                crate::leftover::reserved_label_message(reserved),
             ));
         }
     }

@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 18:58
+Last updated: 2026-12-03 19:40
 
 ## Progress
 
@@ -51,7 +51,8 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 26, the twenty-second reading's findings and the second live run's: a replacement whose create reported a failure keeps the old entry; no table owned by file order; an additional import matches exactly first and never guesses; two creates differing only in case; leftover records; translation deletions in a call of their own; `translations` verified | Claude Sonnet | M8 | 18:58 |
+| The twenty-third reading, of round 26 | Claude Opus | M8 | 19:40 |
+| Round 26 live: an update that sets an example and takes a translation away (two calls) | Claude (director) | M8 | 19:40 |
 
 ## Next
 
@@ -81,7 +82,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01.
 
 ## Known problems
 
-- **`dev` is not releasable until round 26** (the twenty-second reading, 2026-12-03): localization entries can delete an old entry when a key change meets a refused translation, a table shared by two environments is owned by file order, and a second environment's import can cross custom signals of one name. 0.2.0 has none of rounds 23 to 25.
+- **`dev` is not to be released until the twenty-third reading** has read round 26 (2026-12-03), which fixed what the twenty-second found.
 - **`localizationEntries` has not run live**, and round 23 (which fixed the twentieth reading's findings) has not been read by a reviewer yet: do not use the kind unattended.
 - **A project split into files** is fit to run unattended, by the nineteenth reading, on the earlier conditions and two more: the job stops on a plan that has a note (the deploy example does), and import is run with CI's values of the variables and its change read.
 - **Fit for unattended use in one arrangement, by the eighth, ninth and tenth reviews: state in a data store, and one job at a time.** The CI system must run one rollout job at a time for an environment, with every writer in that one group (the deploy job, `rollout import`, the `state` commands, a person's own apply), and the machines' clocks must agree to within a minute. The tenth review (received by 22:47) found nothing that makes the engine send a write wrongly or twice on its own, and four things a person's action can turn into harm; the one to know until round 11 lands: **settle a create a run left pending (`rollout state bind` or `unbind`) before renaming or removing its label**, or the next apply can create it a second time. A killed job's lock holds the next job off for up to eleven minutes: queue jobs rather than cancel them. **Not fit for jobs that overlap**: no lease can recall a request Roblox has already been sent. **Local state** only on one machine with a state directory that persists.
@@ -119,6 +120,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 19:40 | Claude (director) | Round 26 committed after the gate (3,813 tests; 75 verified), by a Claude Sonnet worker: the twenty-second reading's findings and the second live run's (`docs/09`). The README's hand-written localization row brought up to date. The twenty-third reading started. | A table only another environment names is listed to this one too (the worker's superset rule, to stop a stale binding reaching it). A leftover record's address now carries the new entry's ID (`<label>~old=<id>`). |
 | 2026-12-03 18:58 | Claude (director) | The twenty-second reading recorded (`docs/09`): the twenty-first reading's repros closed; seven findings in rounds 24 and 25. Round 26 started. | Read round 26 before anything after 0.2.0 is released. |
 | 2026-12-03 18:42 | Claude (director) | Round 25 run live (`docs/09`, "Localization table entries again"): a translation taken away with its text; a refused translation leaves the entry bound; removals of an entry and its language in one apply. Found: an update that deletes a translation does not write the example sent with it (reported unconfirmed; the next run wrote it). | Next round: mark `translations` verified (its doubt and the pinned doubt test change with it), send an entry's translation deletions apart from its other changes, and the twenty-second reading's findings. |
 | 2026-12-03 18:39 | Claude (director) | Round 25 committed after the gate (3,781 tests; 74 verified), by a Claude Sonnet worker: a translation's deletion sends the text Roblox has; a target that says `judged-by-read: true` lets the confirming read decide what a call that reported failures made (localization entries only); `table`, `key`, `context`, `source` and `example` verified from the live run; the documents say how to find an experience's table and what else was seen. | `translations` stays unverified until its deletion runs live. |

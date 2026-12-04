@@ -667,24 +667,42 @@ async fn f_import_binds_no_entry_of_another_environments_table() {
     assert!(why.contains("table of its own"), "{why}");
 }
 
-/// The tables the earlier environments name, each with its environment: the first to name a table owns it.
+/// The tables the other environments name, each with the environments that name it: none owns a table by its
+/// place in the file, so the first environment is held for a table a later one names as the later one is held for
+/// the first's.
 #[test]
-fn f_the_tables_of_the_earlier_environments_are_the_ones_held() {
+fn f_the_tables_of_the_other_environments_are_the_ones_held() {
     let definitions = [entries_kind()];
     let project = Project::from_yaml_str(&format!(
         "environments:\n  production: {{ universe: 100 }}\n  staging: {{ universe: 200 }}\n  dev:\n    universe: 300\n    overrides:\n      localizationEntries:\n        play:\n          table: {STAGE_TABLE}\nlocalizationEntries:\n  play:\n    table: {PROD_TABLE}\n    key: Play\n"
     ))
     .unwrap();
     let held = |name: &str| {
-        crate::tables_of_earlier_environments(
+        crate::tables_of_other_environments(
             &definitions,
             &project,
             project.environment(name).unwrap(),
         )
     };
-    assert!(held("production").is_empty());
-    assert_eq!(held("staging"), other(PROD_TABLE, "production"));
-    assert_eq!(held("dev"), other(PROD_TABLE, "production"));
+    let both = "the environments production and staging";
+    // Production and staging resolve one table: it is held in both. Dev has a table of its own, which it alone
+    // names, so it is listed for the other two (an entry their state still binds there is never changed), and
+    // theirs for dev.
+    assert_eq!(
+        held("production"),
+        [
+            (PROD_TABLE.to_owned(), both.to_owned()),
+            (STAGE_TABLE.to_owned(), "the environment dev".to_owned())
+        ]
+    );
+    assert_eq!(
+        held("staging"),
+        [
+            (PROD_TABLE.to_owned(), both.to_owned()),
+            (STAGE_TABLE.to_owned(), "the environment dev".to_owned())
+        ]
+    );
+    assert_eq!(held("dev"), other(PROD_TABLE, both));
 }
 
 // ================================================================================================
@@ -819,6 +837,7 @@ fn menu_project() -> Value {
 async fn c_a_half_done_replacement_records_the_old_entry_and_the_next_plan_removes_it() {
     let old = format!("{TABLE}/Play//Play");
     let new = format!("{TABLE}/Menu.Play//Play");
+    let leftover = format!("{LEFTOVER}={TABLE}/Menu.Play//Play");
     let mut state = State::new();
     state.bind("localizationEntries.play", &old);
     let before = vec![entry("Play", "", "Play", &[("es", "Jugar")])];
@@ -833,13 +852,13 @@ async fn c_a_half_done_replacement_records_the_old_entry_and_the_next_plan_remov
     let play = result(&applied, "localizationEntries.play");
     assert_eq!(play.outcome, Outcome::Failed);
     let error = play.error.clone().unwrap_or_default();
-    assert!(error.contains(LEFTOVER), "{error}");
+    assert!(error.contains(&leftover), "{error}");
     assert!(!error.contains("--force"), "{error}");
     assert_eq!(
         bound(&applied.state, "localizationEntries.play"),
         Some(new.clone())
     );
-    assert_eq!(bound(&applied.state, LEFTOVER), Some(old.clone()));
+    assert_eq!(bound(&applied.state, &leftover), Some(old.clone()));
 
     // The list shows both: the next plan has the old entry to remove, and nothing else.
     let env = Env::new();
@@ -849,7 +868,7 @@ async fn c_a_half_done_replacement_records_the_old_entry_and_the_next_plan_remov
         resource(&next, "localizationEntries.play").action,
         Action::None
     );
-    let left = resource(&next, LEFTOVER);
+    let left = resource(&next, &leftover);
     assert_eq!(left.action, Action::Remove);
     assert_eq!(left.id.as_deref(), Some(old.as_str()));
 
@@ -865,8 +884,8 @@ async fn c_a_half_done_replacement_records_the_old_entry_and_the_next_plan_remov
         json!("Play")
     );
     assert_eq!(body(&writes[0])["entries"][0]["delete"], json!(true));
-    assert_eq!(result(&finished, LEFTOVER).outcome, Outcome::Removed);
-    assert_eq!(bound(&finished.state, LEFTOVER), None);
+    assert_eq!(result(&finished, &leftover).outcome, Outcome::Removed);
+    assert_eq!(bound(&finished.state, &leftover), None);
     assert_eq!(
         bound(&finished.state, "localizationEntries.play"),
         Some(new)
@@ -908,7 +927,9 @@ async fn c_the_advice_for_a_replacement_whose_new_entry_exists_finishes_the_repl
     let planned = run_plan(&env, menu_project(), &state).await;
     let why = skipped_text(resource(&planned, "localizationEntries.play"));
     assert!(
-        why.contains(&format!("rollout state bind {LEFTOVER} {old}")),
+        why.contains(&format!(
+            "rollout state bind {LEFTOVER}={TABLE}/Menu.Play//Play {old}"
+        )),
         "{why}"
     );
 }
@@ -1027,15 +1048,36 @@ async fn c_import_leaves_the_recorded_old_entry_out_of_the_project() {
 
 #[test]
 fn the_record_of_a_leftover_is_found_again_and_a_second_one_does_not_take_the_first_ones_place() {
-    use crate::leftover::{leftover_address, leftover_of};
+    use crate::leftover::{Leftover, leftover_address, leftover_of};
+    let base = |address| Leftover {
+        base: address,
+        new: None,
+    };
     let mut state = State::new();
-    assert_eq!(leftover_address(&state, "s.play"), "s.play~old");
-    state.bind("s.play~old", "x");
-    assert_eq!(leftover_address(&state, "s.play"), "s.play~old2");
-    state.bind("s.play~old2", "y");
-    assert_eq!(leftover_address(&state, "s.play"), "s.play~old3");
-    assert_eq!(leftover_of("s.play~old"), Some("s.play"));
-    assert_eq!(leftover_of("s.play~old2"), Some("s.play"));
+    assert_eq!(
+        leftover_address(&state, "s.play", "t/New//New"),
+        "s.play~old=t/New//New"
+    );
+    state.bind("s.play~old=t/New//New", "x");
+    assert_eq!(
+        leftover_address(&state, "s.play", "t/New//New"),
+        "s.play~old2=t/New//New"
+    );
+    state.bind("s.play~old2=t/New//New", "y");
+    assert_eq!(
+        leftover_address(&state, "s.play", "t/New//New"),
+        "s.play~old3=t/New//New"
+    );
+    // The new entry is in the address, and what was recorded before that is still read by its label.
+    assert_eq!(
+        leftover_of("s.play~old2=t/New//New"),
+        Some(Leftover {
+            base: "s.play",
+            new: Some("t/New//New")
+        })
+    );
+    assert_eq!(leftover_of("s.play~old"), Some(base("s.play")));
+    assert_eq!(leftover_of("s.play~old2"), Some(base("s.play")));
     assert_eq!(leftover_of("s.play"), None);
     assert_eq!(leftover_of("s.~old"), None);
     assert_eq!(leftover_of("s.play~older"), None);

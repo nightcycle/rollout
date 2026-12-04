@@ -1286,6 +1286,15 @@ impl Reader<'_> {
                             format!("{path}: a label cannot be empty"),
                         ));
                     }
+                    if label.contains(crate::leftover::RESERVED) {
+                        return Err(invalid(
+                            &include.location,
+                            format!(
+                                "{path}: {}",
+                                crate::leftover::reserved_label_message(&label)
+                            ),
+                        ));
+                    }
                     rebase_files(definition, &mut value, folder);
                     made.push(Made {
                         label,
@@ -1756,6 +1765,12 @@ fn label_from_name(name: &str, path: &str, kind: &str) -> Result<String, String>
     if name.contains('.') {
         return Err(format!(
             "{path}: the part of the name before .{kind}.yml is the label, and `{name}` has a dot in it; a label has none"
+        ));
+    }
+    if name.contains(crate::leftover::RESERVED) {
+        return Err(format!(
+            "{path}: {}",
+            crate::leftover::reserved_label_message(name)
         ));
     }
     if name == INCLUDE_KEY {

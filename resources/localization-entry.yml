@@ -78,6 +78,22 @@ update:
       /entries/0/identifier/source: $id.3
       /entries/0/identifier/entryFormat: Legacy
 
+  # The translations the project takes away go in a call of their own, after the call above: seen live on 2026-12-03,
+  # an update that took a translation away and set the entry's example in one call did not write the example. The
+  # translations property says so (`as-list.delete-in`): this call carries the entries set to null, with the text
+  # Roblox has beside the flag, and the call above carries the entries that set a text.
+  deletions:
+    op: PATCH localizationtables/v1/localization-table/tables/{tableId}
+    params: { tableId: $id.0, gameId: $experience.id }
+    body: json
+    failed: /failedEntriesAndTranslations
+    judged-by-read: true
+    fixed:
+      /entries/0/identifier/key: $id.1
+      /entries/0/identifier/context: $id.2
+      /entries/0/identifier/source: $id.3
+      /entries/0/identifier/entryFormat: Legacy
+
 # A removal names the entry the same way, with its deletion flag. Seen live on 2026-12-03: the removal read its
 # table first, was sent, and the table was empty after.
 remove:
@@ -98,8 +114,8 @@ properties:
   # that changes the table an entry is in, so a change makes the entry in the new table and takes the old one away.
   # The document types the table as a UUID, so it is a `uuid` here: kept in lower case wherever it is written, so that
   # a table spelled two ways is one table to list and one piece of an ID, and refused where it is not a UUID.
-  # Each environment needs a table of its own, given as an override: an entry of a table that an earlier environment names
-  # is held (docs/13, "One environment never changes another's table").
+  # Each environment needs a table of its own, given as an override: an entry of a table that more than one environment names
+  # is held in every one of them (docs/13, "One environment never changes another's table").
   table:
     verified: verified
     type: uuid
@@ -149,11 +165,12 @@ properties:
   # project names is set, a locale it leaves out is kept as Roblox has it (a translation made in Creator Hub or
   # by the automatic translation stays), and a locale set to null is taken away, with the flag `delete`.
   translations:
+    verified: verified
     type: json
     merge: true
-    as-list: { key: /locale, value: /translationText, delete: /delete }
+    as-list: { key: /locale, value: /translationText, delete: /delete, delete-in: deletions }
     read: item:/translations
     omitted-when-unset: true
     default: {}
-    write: [create:/entries/0/translations, main:/entries/0/translations]
-    doubt: "Roblox's document does not say what an update does to a translation it leaves out, what the deletion flag does to a translation the entry does not have, or whether a translation's text may be empty. Seen live on 2026-12-03: a translation added and one changed were written and read back; a translation's deletion sent with no text was refused (HTTP 500, An unknown error occurred) and the same deletion with the translation's text took it away, so rollout sends the text Roblox has beside the flag, which has not run live since and is why this property is not verified; and a create with a translation whose locale was not one of the experience's languages was answered 200 with the entry listed in failedEntriesAndTranslations (errorCode 0, LocalizationTargetNotSupported) while the entry was made with no translations, so a translation's locale must be one of the experience's languages (languages.<locale> in the project). The answer lists the entries and translations that failed, each with an error code and a message; rollout reads the entry back to see what was made, binds an entry the list shows, confirms each property the read shows written, and reports each it does not show as not written, with that error."
+    write: [create:/entries/0/translations, main:/entries/0/translations, deletions:/entries/0/translations]
+    doubt: "Roblox's document does not say what an update does to a translation it leaves out, what the deletion flag does to a translation the entry does not have (rollout sends none: a locale the entry lacks is no change), or whether a translation's text may be empty. Seen live on 2026-12-03: a translation was made, changed and taken away through rollout and read back; a deletion sent with no text was refused (HTTP 500, An unknown error occurred) and the same deletion with the translation's text took it away, so rollout sends the text Roblox has beside the flag; an update that took a translation away and set the entry's example in one call did not write the example, so the translations to take away go in a call of their own, after the call that carries the other changes; and a create with a translation whose locale was not one of the experience's languages was answered 200 with the entry listed in failedEntriesAndTranslations (errorCode 0, LocalizationTargetNotSupported) while the entry was made with no translations, so a translation's locale must be one of the experience's languages (languages.<locale> in the project). The answer lists the entries and translations that failed, each with an error code and a message; rollout reads the entry back to see what was made, binds an entry the list shows, confirms each property the read shows written, and reports each it does not show as not written, with that error."

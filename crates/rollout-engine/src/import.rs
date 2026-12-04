@@ -15,9 +15,9 @@ use rollout_lenient::{Reader, Warning, Warnings};
 use rollout_resources::{
     Definition, Difference, ImportSource, Observed, ParamContext, PropertyDef, PropertyKind,
     Sources, compare, context_sources, importing_uses_context, labelling_uses_context,
-    listing_uses_context, normalize_desired, observe, observe_scheduled, reading_uses_context,
-    resolve_params, resolve_pointer, resolve_pointer_for, scope_values, sources_needed,
-    suggest_label, value_eq,
+    listing_uses_context, normalize_desired, observe, observe_property, observe_scheduled,
+    reading_uses_context, resolve_params, resolve_pointer, resolve_pointer_for, scope_values,
+    sources_needed, suggest_label, value_eq,
 };
 use rollout_state::{FileBinding, State};
 use serde_json::{Map, Value};
@@ -29,7 +29,7 @@ use crate::project::{
     Environment, INCLUDE_KEY, Origins, Project, get_path, leaves_for, remove_path, set_path,
 };
 use crate::reader::{
-    ContextRead, EngineError, LiveItem, ReadContext, list_items, read_context_full, read_sources,
+    ContextRead, EngineError, LiveItem, ReadContext, list_read, read_context_full, read_sources,
     read_sources_status, unread_reason,
 };
 use crate::staging::Staging;
@@ -428,6 +428,9 @@ async fn import_checked<T: Transport, C: Clock>(
         }
         // Each item with the label it must keep, when state already gives it one.
         let mut found: Vec<(Option<String>, LiveItem)> = Vec::new();
+        // What each group Roblox listed keeps of itself (the scoring configurations of a list in groups): the
+        // places this environment has, whether or not anything is in them.
+        let mut listed_groups: Vec<Vec<(String, Value)>> = Vec::new();
         if definition.list.is_none() {
             // Roblox cannot list these, so nothing is discovered: only the items already bound
             // in state are read, each by its ID. An item named by the project has its label for
@@ -476,8 +479,11 @@ async fn import_checked<T: Transport, C: Clock>(
         } else {
             // A kind that cannot be listed is left out, with the reason: a key without that scope
             // should not stop everything else from being imported.
-            match list_items(client, definition, &context, &ctx, &mut result.warnings).await {
-                Ok(items) => found.extend(items.into_iter().map(|item| (None, item))),
+            match list_read(client, definition, &context, &ctx, &mut result.warnings).await {
+                Ok(read) => {
+                    listed_groups = read.groups;
+                    found.extend(read.items.into_iter().map(|item| (None, item)));
+                }
                 Err(EngineError::List { message, .. }) => {
                     result.skipped.push(SkippedImport {
                         address: section.to_owned(),
@@ -530,7 +536,38 @@ async fn import_checked<T: Transport, C: Clock>(
             unsettled_creates(input.state, &prefix)
         };
         let mut left_out: Vec<(String, Option<String>)> = Vec::new();
-        for (kept, LiveItem { id, item }) in found {
+        // The places this environment lists: a label whose own place is one of them is never taken for an item
+        // of another place. The tables a list made for each value was made for, and each group of a list in
+        // groups, whether or not an item is in it.
+        let mut listed_places: Vec<(String, String)> = Vec::new();
+        if let (Some(scope), Some(values)) = (
+            definition
+                .list
+                .as_ref()
+                .and_then(|list| list.scope.as_ref()),
+            &ctx.scope,
+        ) {
+            listed_places.extend(
+                values
+                    .iter()
+                    .map(|value| (scope.property.clone(), value.to_lowercase())),
+            );
+        }
+        for group in &listed_groups {
+            for (name, value) in group {
+                if let Some(text) = value.as_str() {
+                    listed_places.push((name.clone(), text.to_lowercase()));
+                }
+            }
+        }
+        // In an additional import a found item may take a label of the project by substitution, only when it is
+        // certain which.
+        let substitution = if additional.is_some() {
+            Substitution::of(definition, &unbound, &found, &listed_places)
+        } else {
+            Substitution::none(found.len())
+        };
+        for (position, (kept, LiveItem { id, item })) in found.into_iter().enumerate() {
             // An item named by the project, read by its label, may not exist yet: the first
             // source that is not optional says so with a 404, and then nothing is imported.
             let identify = (definition.list.is_none() && definition.id_is_label())
@@ -563,6 +600,7 @@ async fn import_checked<T: Transport, C: Clock>(
             result.warnings.extend(read_warnings);
             // An item named by the project is known by its ID, as it is: no rule, no renaming and
             // no numbering.
+            let mut ambiguity: Option<String> = None;
             let label = if definition.id_is_label() {
                 id.clone()
             } else {
@@ -597,16 +635,26 @@ async fn import_checked<T: Transport, C: Clock>(
                         left_out.push((id, item_name(definition, &sources)));
                         continue;
                     }
-                    None => match unbound.iter().find(|candidate| {
-                        !labelled.contains_key(&candidate.label)
-                            && candidate.stands_for(
-                                definition,
-                                &id,
-                                additional.is_some().then_some(&sources),
-                            )
-                    }) {
+                    // The label whose values make the item's ID as they are comes first; a label that does so
+                    // once the item's place is put in only when it is the one label that could be the item.
+                    None => match unbound
+                        .iter()
+                        .find(|candidate| {
+                            !labelled.contains_key(&candidate.label)
+                                && candidate.made.as_deref() == Some(id.as_str())
+                        })
+                        .or_else(|| {
+                            substitution
+                                .takes
+                                .get(position)
+                                .copied()
+                                .flatten()
+                                .and_then(|at| unbound.get(at))
+                                .filter(|candidate| !labelled.contains_key(&candidate.label))
+                        }) {
                         Some(candidate) => candidate.label.clone(),
                         None => {
+                            ambiguity = substitution.said.get(position).cloned().flatten();
                             let mut avoid = taken.clone();
                             avoid.extend(unbound.iter().map(|candidate| candidate.label.clone()));
                             suggest_label(definition, &sources, &avoid)
@@ -616,6 +664,13 @@ async fn import_checked<T: Transport, C: Clock>(
             };
             taken.insert(label.clone());
             let address = format!("{prefix}{label}");
+            if let Some(why) = ambiguity {
+                result.notes.push(ImportNote {
+                    address: address.clone(),
+                    property: "(label)".to_owned(),
+                    text: format!("{id} is given a label of its own: {why}. To make a label of the project stand for it, run rollout state bind <label> {id} and write the place it differs in as that label's override (environments.<environment>.overrides.{section}.<label>)"),
+                });
+            }
             result.bindings.push(Binding {
                 address: address.clone(),
                 id: id.clone(),
@@ -661,39 +716,158 @@ struct UnboundLabel {
 }
 
 impl UnboundLabel {
-    /// Whether the label is the item found, whose ID is `id`: the project's values make that ID. In an
-    /// additional import (`found` is the item's sources) a label is the item's too when its values make the
-    /// ID once the item's own values are put in for the pieces that say where the item is, which the import
-    /// writes into the environment's overrides (a second environment's own table or scoring
-    /// configuration): the shared label then stands for each environment's item, and no other piece may
-    /// differ ("A label import never takes for another item" in `docs/13`).
-    fn stands_for(&self, definition: &Definition, id: &str, found: Option<&Sources>) -> bool {
-        if self.made.as_deref() == Some(id) {
-            return true;
-        }
-        let (Some(sources), Some(desired)) = (found, &self.desired) else {
+    /// Whether the label's own place (the table or the configuration its values name) is one this environment
+    /// lists: `listed` has each place it lists, as the name of the property and the value in lower case. A label
+    /// whose place the environment has is the item there that its values make, or none: it never stands for an
+    /// item of another place.
+    fn place_is_listed(&self, places: &[String], listed: &[(String, String)]) -> bool {
+        let Some(desired) = &self.desired else {
             return false;
         };
-        let places = place_pieces(definition);
-        if places.is_empty() {
+        places.iter().any(|place| {
+            desired
+                .iter()
+                .find(|(name, _)| name == place)
+                .and_then(|(_, value)| value.as_str())
+                .is_some_and(|value| {
+                    listed
+                        .iter()
+                        .any(|(name, held)| name == place && *held == value.to_lowercase())
+                })
+        })
+    }
+
+    /// Whether the label's values make the item's ID once the item's own place is put in for the pieces that
+    /// say where the item is, which the import writes into the environment's overrides (a second environment's
+    /// own table or scoring configuration): the shared label then stands for each environment's item, and no
+    /// other piece may differ ("A label import never takes for another item" in `docs/13`).
+    fn makes_id_in_place(
+        &self,
+        definition: &Definition,
+        id: &str,
+        found: &[(String, Value)],
+    ) -> bool {
+        let Some(desired) = &self.desired else {
             return false;
-        }
-        let observed = observe(definition, sources, &self.label, &mut Warnings::new());
+        };
         let mut desired = desired.clone();
-        for place in &places {
-            if let Some((_, Observed::Known(value))) =
-                observed.iter().find(|(name, _)| name == place)
-            {
-                match desired.iter_mut().find(|(name, _)| name == place) {
-                    Some((_, held)) => *held = value.clone(),
-                    None => desired.push((place.clone(), value.clone())),
-                }
+        for (place, value) in found {
+            match desired.iter_mut().find(|(name, _)| name == place) {
+                Some((_, held)) => *held = value.clone(),
+                None => desired.push((place.clone(), value.clone())),
             }
         }
         rollout_resources::new_item_id(definition, &desired)
             .and_then(Result::ok)
             .as_deref()
             == Some(id)
+    }
+}
+
+/// The values of the pieces that say where an item is (`places`, see [`place_pieces`]) that the item found has.
+fn found_places(
+    definition: &Definition,
+    places: &[String],
+    live: &LiveItem,
+) -> Vec<(String, Value)> {
+    let mut sources = Sources::new();
+    sources.insert("item", live.item.clone());
+    sources.set_item_id(&live.id);
+    places
+        .iter()
+        .filter_map(|name| {
+            let property = definition.property(name)?;
+            match observe_property(name, property, &sources, "", &mut Warnings::new()) {
+                Observed::Known(value) => Some((name.clone(), value)),
+                _ => None,
+            }
+        })
+        .collect()
+}
+
+/// Which label of the project, if any, may stand for each item an additional import found, when no label makes
+/// the item's ID as it is ("A label import never takes for another item" in `docs/13`). An item found takes a
+/// label by substitution only when it is certain: the label's own place is not one this environment lists, its
+/// values make the item's ID once the item's place is put in, and no other label could be that item, and no
+/// other item that label. Where more than one could, none is taken: the item is given a label of its own, and
+/// the import says which labels it could have been.
+struct Substitution {
+    /// For each item found, in order, the position among the unbound labels of the label that takes it.
+    takes: Vec<Option<usize>>,
+    /// For each item found, why it takes none when more than one label could be it, or its one label could be
+    /// more than one item.
+    said: Vec<Option<String>>,
+}
+
+impl Substitution {
+    fn none(items: usize) -> Self {
+        Self {
+            takes: vec![None; items],
+            said: vec![None; items],
+        }
+    }
+
+    fn of(
+        definition: &Definition,
+        unbound: &[UnboundLabel],
+        found: &[(Option<String>, LiveItem)],
+        listed: &[(String, String)],
+    ) -> Self {
+        let mut out = Self::none(found.len());
+        let places = place_pieces(definition);
+        if places.is_empty() || unbound.is_empty() {
+            return out;
+        }
+        // For each item, the labels that could be it. An item state labels, or that a label makes exactly, is
+        // not a candidate, and neither is a label whose place the environment lists.
+        let could: Vec<Vec<usize>> = found
+            .iter()
+            .map(|(kept, live)| {
+                if kept.is_some() || unbound.iter().any(|l| l.made.as_deref() == Some(&live.id)) {
+                    return Vec::new();
+                }
+                let here = found_places(definition, &places, live);
+                unbound
+                    .iter()
+                    .enumerate()
+                    .filter(|(_, label)| {
+                        !label.place_is_listed(&places, listed)
+                            && label.makes_id_in_place(definition, &live.id, &here)
+                    })
+                    .map(|(at, _)| at)
+                    .collect()
+            })
+            .collect();
+        for (item, labels) in could.iter().enumerate() {
+            let [only] = labels.as_slice() else {
+                if labels.len() > 1 {
+                    let names: Vec<String> =
+                        labels.iter().map(|at| unbound[*at].label.clone()).collect();
+                    out.said[item] = Some(format!(
+                        "more than one label could take it: {}. Import takes none of them, so that no label is bound to an entry it may not be",
+                        join_with_and(&names)
+                    ));
+                }
+                continue;
+            };
+            let items: Vec<usize> = could
+                .iter()
+                .enumerate()
+                .filter(|(_, labels)| labels.contains(only))
+                .map(|(at, _)| at)
+                .collect();
+            if items.len() == 1 {
+                out.takes[item] = Some(*only);
+            } else {
+                out.said[item] = Some(format!(
+                    "the label {} could take it, and could as well take {} other {} found here. Import takes it for none of them, so that no label is bound to an entry it may not be",
+                    unbound[*only].label,
+                    items.len() - 1,
+                    if items.len() == 2 { "entry" } else { "entries" }
+                ));
+            }
+        }
+        out
     }
 }
 
