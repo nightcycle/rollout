@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 14:59
+Last updated: 2026-12-04 15:12
 
 ## Progress
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 15:12 | Claude (director) | **The owner decided: no flag on `apply`** for starting, scheduling or completing an experiment (asked with the recommendation "no flag: the plan's caution and the pull request show it"; answered "sounds good to me"). | Record it as Decided in the `docs/11` experiment-lifecycle row once round 43 (which edits `docs/11`) is committed. |
 | 2026-12-04 14:59 | Claude (director) | Round 42 committed after the gate (4,376 tests): the command runs on a 16 MB thread; the apply path's futures boxed (create-then-start 288 KB in debug); a forget reads as a forget (`docs/09`). Round 43 started. | A `gone-when` removal still prints the discard caution and reads `removed`; left as it is. |
 | 2026-12-04 14:43 | Claude (director) | Rounds 40 and 41 run live (`docs/09`, "After rounds 40 and 41"): all as built, but a debug build's apply overflowed its stack after a create and start (round 42), and **Roblox refuses every config overwrite while an in-game config experiment runs** (a `PATCH` of other keys is accepted). | Round 43, after 42: config writes while an experiment runs, and a completion before the config update it would follow. The sandbox is back to its base project; three completed experiments stay on Roblox, unbound. |
 | 2026-12-04 14:25 | Claude (director) | Round 41 committed after the gate (4,365 tests): a completion's plan text; a completion the project's configs would undo is held (`translate.publishes`); `moves-on`; `held-when-changed`; `forget-when`; `{found}` (`docs/09`). | Which config repository an experiment's entries go to is inferred from the live run, not the spec. |
