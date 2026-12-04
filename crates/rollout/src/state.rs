@@ -294,6 +294,12 @@ async fn run_command<T: Transport, C: Clock>(
         StateCommand::Bind(_) => piece_definitions(&target.project),
         _ => Vec::new(),
     };
+    // The sections of the kinds whose replacement keeps the old item as a record until the new one is approved
+    // (`replace-after-listed`): binding a label back to the old item settles that record for them alone.
+    let replacing = match &args.command {
+        StateCommand::Bind(_) => replacing_sections(&target.project),
+        _ => Vec::new(),
+    };
     // Whether the label a bind is for is in `rollout.yml` still: a refusal that says to clear the
     // record of a create that was started has to say, when it is, to take the label out first.
     let in_project = match (&args.command, &resolved) {
@@ -327,7 +333,7 @@ async fn run_command<T: Transport, C: Clock>(
             env,
             &store,
             now,
-            (&named, &pieced),
+            (&named, &pieced, &replacing),
             (in_project, adopted.as_deref()),
             out,
             err,
@@ -1084,6 +1090,22 @@ fn project_definitions(dir: &Path) -> Option<Vec<Definition>> {
     crate::context::definitions(&loaded.overlays).ok()
 }
 
+/// The sections of the definitions whose `create` says `replace-after-listed`, from the definitions with the
+/// project's patches. Empty when the definitions cannot be loaded.
+fn replacing_sections(dir: &Path) -> Vec<String> {
+    project_definitions(dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|definition| {
+            definition
+                .create
+                .as_ref()
+                .is_some_and(|create| create.replace_after_listed)
+        })
+        .map(|definition| definition.section.unwrap_or(definition.kind))
+        .collect()
+}
+
 /// The definitions whose item's ID is made of pieces (`id: pieces`), from the definitions with the project's
 /// patches. Empty when the definitions cannot be loaded: the check is then skipped.
 fn piece_definitions(dir: &Path) -> Vec<Definition> {
@@ -1323,7 +1345,7 @@ async fn run_bind(
     env: &str,
     store: &impl StateStore,
     now: u64,
-    (named, pieced): (&[String], &[Definition]),
+    (named, pieced, replacing): (&[String], &[Definition], &[String]),
     (in_project, adopted): (bool, Option<&[CurrentFile]>),
     out: &mut dyn Write,
     err: &mut dyn Write,
@@ -1360,11 +1382,22 @@ async fn run_bind(
         .iter()
         .map(|file| (file.property.clone(), file.sha256.clone()))
         .collect();
-    let result = if args.force {
-        rollout_state::rebind_binding_with_files(store, &args.address, &id, &files, &options).await
-    } else {
-        rollout_state::bind_binding_with_files(store, &args.address, &id, &files, &options).await
+    let kind = rollout_state::BindKind {
+        settles_records: replacing.iter().any(|section| {
+            args.address
+                .strip_prefix(section.as_str())
+                .is_some_and(|rest| rest.starts_with('.'))
+        }),
     };
+    let result = rollout_state::bind_binding_as(
+        store,
+        &args.address,
+        &id,
+        &files,
+        (args.force, kind),
+        &options,
+    )
+    .await;
     match result {
         Ok(bound) => {
             let _ = writeln!(
@@ -1383,10 +1416,25 @@ async fn run_bind(
             }
             // Only with `--force`: without it the bind was refused.
             if let Some(other) = &bound.shared_with {
+                if rollout_state::is_record_address(other) {
+                    let _ = writeln!(
+                        out,
+                        "{other} is a record that holds {} too: the plan holds a record while a label is bound to its ID, so nothing removes the item. Forget the record with rollout state unbind {other} when it is not needed.",
+                        bound.id
+                    );
+                } else {
+                    let _ = writeln!(
+                        out,
+                        "{other} is bound to {} too: both addresses now stand for one item, so taking either out of rollout.yml removes the item the other still wants.",
+                        bound.id
+                    );
+                }
+            }
+            for record in &bound.settled_dropped {
                 let _ = writeln!(
                     out,
-                    "{other} is bound to {} too: both addresses now stand for one item, so taking either out of rollout.yml removes the item the other still wants.",
-                    bound.id
+                    "{record} is forgotten: {} is bound to {}, so nothing removes it.",
+                    args.address, bound.id
                 );
             }
             if bound.cleared_pending {

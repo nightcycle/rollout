@@ -2962,6 +2962,48 @@ async fn plan_checked<T: Transport, C: Clock>(
             }
             // What is said under this removal.
             let mut notes: Vec<Note> = Vec::new();
+            // A record of any kind is never removed while a label of the project is bound to its ID: removing
+            // it would remove the item the project names. (The old item of a replacement that waits for the
+            // list says more of its own, below.)
+            let own_hold = definition
+                .create
+                .as_ref()
+                .is_some_and(|create| create.replace_after_listed)
+                && crate::leftover::leftover_of(address).is_some_and(|record| !record.refused);
+            if crate::leftover::is_record(address)
+                && !own_hold
+                && let Some(holder) = parsed
+                    .iter()
+                    .find(|(_, held, _)| {
+                        input
+                            .state
+                            .resource(held)
+                            .is_some_and(|bound_to| bound_to.id == bound.id)
+                    })
+                    .map(|(_, held, _)| held.clone())
+            {
+                let id = &bound.id;
+                let mut held = skipped_resource(
+                    definition,
+                    address,
+                    Some(id),
+                    &Vec::new(),
+                    vec![Skipped {
+                        name: "(remove)".to_owned(),
+                        reason: format!(
+                            "{address} is a record of {id}, and it is not removed: {holder} is bound to {id}, so removing the record would remove the item the project names. If {holder} is to keep {id}, forget the record with rollout state unbind {address} (the label keeps the item and the file record it has); if {id} is to go, bind {holder} to the item it should have with rollout state bind {holder} <id> --force, and the next plan judges the record again."
+                        ),
+                    }],
+                );
+                held.notes.push(Note {
+                    name: HELD_RECORD_NOTE.to_owned(),
+                    text: format!(
+                        "{address} is held, and nothing removes {id} until a person settles it (see what the plan says under it)"
+                    ),
+                });
+                resources.push(held);
+                continue;
+            }
             // A removal built from the pieces of an ID deletes only the entry the table lists: an ID
             // with another number of pieces names another one, and an entry of a table that could not
             // be listed is not removed on a guess.
@@ -3229,10 +3271,21 @@ async fn plan_checked<T: Transport, C: Clock>(
             // The item the replacement made, which a label bound back to the old item left recorded: it is
             // removed like any item the project does not have, and the plan says why.
             if let Some(base) = crate::leftover::dropped_of(address) {
+                // The kind's own word for what a replacement makes: a kind whose replacement waits for the list
+                // makes items, one that makes entries of a table makes entries.
+                let noun = if definition
+                    .create
+                    .as_ref()
+                    .is_some_and(|create| create.replace_after_listed)
+                {
+                    "item"
+                } else {
+                    "entry"
+                };
                 notes.push(Note {
                     name: "(remove)".to_owned(),
                     text: format!(
-                        "{address} records {id}, the item that replaced the thumbnail of {base} until {base} was bound back to the old item: it is removed like any item the project does not have. To keep it on Roblox, unmanaged, forget the record first with rollout state unbind {address}",
+                        "{address} records {id}, the {noun} that replaced the old one of {base} until {base} was bound back to the old {noun}: it is removed like any {noun} the project does not have. To keep it on Roblox, unmanaged, forget the record first with rollout state unbind {address}",
                         id = bound.id
                     ),
                 });

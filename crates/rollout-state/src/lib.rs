@@ -37,14 +37,14 @@ mod rollback_tests;
 mod tests;
 
 pub use bind::{
-    BindError, Rebound, bind_binding, bind_binding_with_files, rebind_binding,
-    rebind_binding_with_files, unbind_binding,
+    BindError, BindKind, Rebound, bind_binding, bind_binding_as, bind_binding_with_files,
+    rebind_binding, rebind_binding_with_files, unbind_binding,
 };
 pub use datastore::{DATA_STORE_OPERATIONS, DataStoreBackend, DataStoreNames};
 pub use file::FileStore;
 pub use format::{
     FORMAT, FileBinding, LoadWarning, PendingCreate, ResourceState, State, StateError,
-    UNREAD_FILE_IDENTITY,
+    UNREAD_FILE_IDENTITY, is_record_address,
 };
 pub use lock::{
     SeenLock, acquire_lock, acquire_lock_over, new_lock_owner, release_lock, renew_lock,

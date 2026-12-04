@@ -2687,3 +2687,128 @@ fn binding_a_label_back_to_the_old_thumbnail_says_what_was_put_back_and_what_bec
         Some("t-new")
     );
 }
+
+// -------------------------------------------------------------- round 32: records and what binds back
+
+const ENTRY: &str = "localizationEntries.menuPlay";
+
+fn entry_ids() -> (String, String) {
+    (
+        format!("{ENTRY_TABLE}/menu%2Fplay//Hi"),
+        format!("{ENTRY_TABLE}/menu%2Fplay//Play"),
+    )
+}
+
+fn project_with_a_replaced_entry() -> Project {
+    let project = Project::with_yml(BASE);
+    let (new, old) = entry_ids();
+    let mut state = State::new();
+    state.bind(ENTRY, &new);
+    state.bind(&format!("{ENTRY}~old={new}"), &old);
+    runtime()
+        .block_on(project.store("production").write(&state, None))
+        .unwrap();
+    project
+}
+
+#[test]
+fn binding_an_entry_back_to_its_old_entry_leaves_the_record_for_the_advice_to_forget() {
+    let project = project_with_a_replaced_entry();
+    let (new, old) = entry_ids();
+    let record = format!("{ENTRY}~old={new}");
+    let result = project.state_at(
+        "bind",
+        &[ENTRY, &old, "--force", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    let current = saved(&project);
+    assert_eq!(
+        current.resource(ENTRY).map(|b| b.id.clone()),
+        Some(old.clone())
+    );
+    // No record of the entry the label was bound to: the localization plan's advice is to forget the
+    // record it names, which is still there to be forgotten.
+    assert!(
+        current
+            .resources
+            .keys()
+            .all(|address| !address.contains("~dropped")),
+        "{:?}",
+        current.resources.keys().collect::<Vec<_>>()
+    );
+    assert_eq!(current.resource(&record).map(|b| b.id.clone()), Some(old));
+    assert!(!result.out.contains("~dropped"), "{}", result.out);
+    // The record stands for the entry the label does: the message says it is a record.
+    assert!(result.out.contains(&record), "{}", result.out);
+    assert!(
+        !result.out.contains("taking either out of rollout.yml"),
+        "{}",
+        result.out
+    );
+    let forgotten = project.state_at("unbind", &[&record, "--env", "production"], DEC_2026);
+    assert_eq!(forgotten.code, 0, "{}", forgotten.err);
+    assert!(saved(&project).resource(&record).is_none());
+}
+
+const DROPPED_RECORD: &str = "homepageThumbnails.hero~dropped=t-new";
+
+#[test]
+fn binding_a_label_to_the_id_a_dropped_record_holds_says_the_record_is_forgotten() {
+    let project = project_with_a_thumbnail_label();
+    let mut state = State::new();
+    state.bind("homepageThumbnails.hero", "t-old");
+    state.bind(DROPPED_RECORD, "t-new");
+    runtime()
+        .block_on(project.store("production").write(&state, None))
+        .unwrap();
+    let result = project.state_at(
+        "bind",
+        &[
+            "homepageThumbnails.hero",
+            "t-new",
+            "--force",
+            "--env",
+            "production",
+        ],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains(&format!(
+            "{DROPPED_RECORD} is forgotten: homepageThumbnails.hero is bound to t-new, so nothing removes it.\n"
+        )),
+        "{}",
+        result.out
+    );
+    assert!(!result.out.contains("stand for one item"), "{}", result.out);
+    assert!(saved(&project).resource(DROPPED_RECORD).is_none());
+}
+
+#[test]
+fn binding_a_label_to_the_id_another_record_holds_says_it_is_a_record() {
+    let project = project_with_a_thumbnail_label();
+    let mut state = State::new();
+    state.bind("homepageThumbnails.hero", "t-new");
+    state.bind("homepageThumbnails.hero~old=t-new", "t-old");
+    runtime()
+        .block_on(project.store("production").write(&state, None))
+        .unwrap();
+    // The label that was bound to the old item is bound to another one, which the record holds too.
+    let result = project.state_at(
+        "bind",
+        &["homepageThumbnails.other", "t-old", "--env", "production"],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 1, "{}", result.out);
+    assert!(
+        result.err.contains("homepageThumbnails.hero~old=t-new") && result.err.contains("a record"),
+        "{}",
+        result.err
+    );
+    assert!(
+        !result.err.contains("taking either out of rollout.yml"),
+        "{}",
+        result.err
+    );
+}

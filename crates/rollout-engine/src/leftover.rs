@@ -53,6 +53,13 @@ pub(crate) fn leftover_address(
     candidate
 }
 
+/// Whether `address` is a record state keeps for an item no label stands for (`~old`, `~refused`, `~dropped`,
+/// and any a later version adds), and not a label. This is the one test of it: what follows the section's dot
+/// holds [`RESERVED`], which no label of the project may.
+pub(crate) fn is_record(address: &str) -> bool {
+    rollout_state::is_record_address(address)
+}
+
 /// What is said of a label in `section` that holds [`RESERVED`]: why, and how to rename it without losing what state
 /// binds to it. Renaming it only in the file would make the next plan remove the item and create another.
 pub(crate) fn reserved_label_message(section: &str, label: &str) -> String {
@@ -161,6 +168,24 @@ mod tests {
         assert_eq!(dropped_of("s.hero~old=t-new"), None);
         assert_eq!(dropped_of("s.hero~dropped"), None);
         assert_eq!(dropped_of("s.hero"), None);
+    }
+
+    #[test]
+    fn every_kind_of_record_is_a_record_and_a_label_is_not() {
+        for record in [
+            "s.hero~old=t-new",
+            "s.hero~old2=t-new",
+            "s.hero~old",
+            "s.hero~refused=t-new",
+            "s.hero~dropped=t-new",
+            "s.hero~dropped2=t-new",
+            "s.hero~later=t-new",
+        ] {
+            assert!(is_record(record), "{record}");
+        }
+        for label in ["s.hero", "s.old", "s.dropped", "experience"] {
+            assert!(!is_record(label), "{label}");
+        }
     }
 
     #[test]

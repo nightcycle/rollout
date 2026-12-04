@@ -1,4 +1,4 @@
-use crate::format::{FileBinding, ResourceState, State, UNREAD_FILE_IDENTITY};
+use crate::format::{FileBinding, ResourceState, State, UNREAD_FILE_IDENTITY, is_record_address};
 use crate::lock::{acquire_lock, release_lock};
 use crate::rollback::RollbackOptions;
 use crate::store::{StateStore, StoreError};
@@ -81,6 +81,10 @@ pub struct Rebound {
     /// of a replacement back on the label: the item the replacement made is recorded there, and the next
     /// plan removes it, as it removes any item the project does not have.
     pub kept_new: Option<String>,
+    /// The records of an item a label was bound back from (`~dropped`) that the bind forgot, because the
+    /// label is bound to the item such a record holds: the record would have had the next plan remove the
+    /// item the label stands for.
+    pub settled_dropped: Vec<String>,
 }
 
 impl BindError {
@@ -125,6 +129,13 @@ fn bound_elsewhere_text(
     pending: bool,
     in_project: bool,
 ) -> String {
+    // A record is not an item of the project: the plan removes it, or holds it, and taking it out of
+    // rollout.yml is not a thing that can be done to it.
+    if is_record_address(other) {
+        return format!(
+            "`{other}` is a record that holds {id} already (it was kept when a replacement left the item, see rollout plan), so binding `{address}` to it too would have a label and a record stand for one item. While a label is bound to {id} the plan holds the record and removes nothing; settle it with `rollout state unbind {other}` (the item stays on Roblox, and `{address}` keeps it), or pass --force to bind `{address}` to {id} all the same."
+        );
+    }
     let first = format!(
         "`{other}` is bound to {id} already, so binding `{address}` to it too would make two labels stand for one item, and taking either out of rollout.yml would remove the item the other still wants."
     );
@@ -239,6 +250,37 @@ pub async fn rebind_binding_with_files<S: StateStore>(
     bind_with(store, address, id, options, true, files).await
 }
 
+/// What the caller says of the kind a bind is for, which only it knows (the library reads no definition).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct BindKind {
+    /// Whether the kind's replacement keeps the old item as a record until the new one is approved
+    /// (`replace-after-listed`), so that binding the label back to the old item settles the record, puts back
+    /// the file record the old item had and records the item the replacement made for removal. For another
+    /// kind (a localization entry) the record is left as it is, which the plan's advice to forget it relies on.
+    pub settles_records: bool,
+}
+
+impl Default for BindKind {
+    fn default() -> Self {
+        Self {
+            settles_records: true,
+        }
+    }
+}
+
+/// As [`rebind_binding_with_files`] (when `replace`) or [`bind_binding_with_files`] (when not), for a kind
+/// the caller describes ([`BindKind`]). The functions above are this one for the default kind.
+pub async fn bind_binding_as<S: StateStore>(
+    store: &S,
+    address: &str,
+    id: &str,
+    files: &[(String, String)],
+    (replace, kind): (bool, BindKind),
+    options: &RollbackOptions<'_>,
+) -> Result<Rebound, BindError> {
+    bind_for(store, address, id, options, replace, files, kind).await
+}
+
 async fn bind_with<S: StateStore>(
     store: &S,
     address: &str,
@@ -246,6 +288,27 @@ async fn bind_with<S: StateStore>(
     options: &RollbackOptions<'_>,
     replace: bool,
     files: &[(String, String)],
+) -> Result<Rebound, BindError> {
+    bind_for(
+        store,
+        address,
+        id,
+        options,
+        replace,
+        files,
+        BindKind::default(),
+    )
+    .await
+}
+
+async fn bind_for<S: StateStore>(
+    store: &S,
+    address: &str,
+    id: &str,
+    options: &RollbackOptions<'_>,
+    replace: bool,
+    files: &[(String, String)],
+    kind: BindKind,
 ) -> Result<Rebound, BindError> {
     // Whether the label may be blank depends on state, which is read under the lock.
     if !has_section(address) {
@@ -263,7 +326,7 @@ async fn bind_with<S: StateStore>(
         Some("state bind"),
     )
     .await?;
-    let result = bind_locked(store, address, id, options, replace, files).await;
+    let result = bind_locked(store, address, id, options, replace, files, kind).await;
     let _ = release_lock(store, options.lock_owner).await;
     result
 }
@@ -275,6 +338,7 @@ async fn bind_locked<S: StateStore>(
     options: &RollbackOptions<'_>,
     replace: bool,
     files: &[(String, String)],
+    kind: BindKind,
 ) -> Result<Rebound, BindError> {
     let current = store.read().await?;
     let (mut state, replaced) = match current {
@@ -303,15 +367,23 @@ async fn bind_locked<S: StateStore>(
     // The label is bound back to the old item of a replacement that a record keeps (the record is bound to
     // that item, and says the item the label is bound to now made the replacement): the record is settled
     // by it, and what it holds is the label's again.
-    let settled: Option<(String, String, ResourceState)> = state
-        .kept_old_records(address)
-        .into_iter()
-        .find_map(|(record, new)| {
-            state
-                .resource(&record)
-                .filter(|bound| bound.id == id)
-                .map(|bound| (record.clone(), new, bound.clone()))
-        });
+    let settled: Option<(String, String, ResourceState)> = if kind.settles_records {
+        state
+            .kept_old_records(address)
+            .into_iter()
+            .find_map(|(record, new)| {
+                state
+                    .resource(&record)
+                    .filter(|bound| bound.id == id)
+                    .map(|bound| (record.clone(), new, bound.clone()))
+            })
+    } else {
+        None
+    };
+    // A record of an item a label was bound back from (`~dropped`) that holds this ID: the label is bound to
+    // it now, so the record has nothing left to wait for, and it is forgotten rather than left to have the next
+    // plan remove the item the label stands for.
+    let dropped = state.dropped_records(address, id);
     // Another address of the section that stands for this item already: binding this one too makes
     // two labels for one item, and taking one out of the project removes the item the other still
     // wants. Only `--force` does it.
@@ -323,6 +395,7 @@ async fn bind_locked<S: StateStore>(
                 && settled
                     .as_ref()
                     .is_none_or(|(record, _, _)| record.as_str() != other.as_str())
+                && !dropped.contains(other)
                 && section_of(other) == section_of(address)
                 && bound.id == id
         })
@@ -340,6 +413,11 @@ async fn bind_locked<S: StateStore>(
     }
     let pending = state.pending.get(address).cloned();
     let before = state.resource(address).map(|bound| bound.id.clone());
+    // What the label had for the item it is bound to now: kept by the record of a replacement a run started.
+    let before_files = state
+        .resource(address)
+        .map(|bound| bound.files.clone())
+        .unwrap_or_default();
     state.bind(address, id);
     // The person has said which item the address stands for: that settles a pending create even
     // when the ID is the one the address already had.
@@ -370,6 +448,11 @@ async fn bind_locked<S: StateStore>(
         {
             let record = state.kept_old_address(address, id);
             state.bind(&record, &old);
+            // The old item keeps the file records the label had for it, as a run that kept it would have
+            // recorded them, so that binding the label back to it puts them back and uploads nothing.
+            for (property, binding) in &before_files {
+                state.bind_file(&record, property, binding.clone());
+            }
             kept_old = Some(record);
         }
     }
@@ -390,6 +473,12 @@ async fn bind_locked<S: StateStore>(
             let dropped = state.dropped_address(address, &new);
             state.bind(&dropped, &new);
             kept_new = Some(dropped);
+        }
+    }
+    let mut settled_dropped = Vec::new();
+    for record in dropped {
+        if state.unbind(&record).is_some() {
+            settled_dropped.push(record);
         }
     }
     // What the person asked to be recorded as the item's files: the files the project names now.
@@ -418,6 +507,7 @@ async fn bind_locked<S: StateStore>(
         adopted_files,
         restored_files,
         kept_new,
+        settled_dropped,
     })
 }
 
@@ -484,5 +574,6 @@ async fn unbind_locked<S: StateStore>(
         adopted_files: Vec::new(),
         restored_files: Vec::new(),
         kept_new: None,
+        settled_dropped: Vec::new(),
     })
 }

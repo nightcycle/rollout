@@ -735,28 +735,41 @@ async fn import_checked<T: Transport, C: Clock>(
                     bound_label(input.state, &prefix, &id)
                         .filter(|label| !labelled.contains_key(label))
                 });
-                // The old entry of a replacement left half done is recorded under an address of its own
-                // ("A replacement left half done" in `docs/13`): it is not an item of the project, so it
+                // A record state keeps for an item no label stands for (the old entry of a replacement left half
+                // done, an item a label was bound back from, any kind of record) is not an item of the project: it
                 // is left as it is and given no label there.
                 if let Some(label) = &known
-                    && crate::leftover::leftover_of(&format!("{prefix}{label}")).is_some()
+                    && crate::leftover::is_record(&format!("{prefix}{label}"))
                 {
+                    let address = format!("{prefix}{label}");
                     // What the record waits for is what the kind's replacement waits for.
                     let create = definition.create.as_ref();
                     let replace_after_listed = create.is_some_and(|c| c.replace_after_listed);
                     let approval = create.is_some_and(|c| c.approved_when.is_some());
-                    result.skipped.push(SkippedImport {
-                        address: format!("{prefix}{label}"),
-                        property: None,
-                        reason: format!(
-                            "{id} is the old {noun} of a replacement that was left half done: it stays recorded as {prefix}{label}, is not written to rollout.yml, and the next plan removes it {waits}",
-                            noun = if replace_after_listed { "item" } else { "entry" },
+                    let noun = if replace_after_listed {
+                        "item"
+                    } else {
+                        "entry"
+                    };
+                    let reason = if crate::leftover::leftover_of(&address).is_some() {
+                        format!(
+                            "{id} is the old {noun} of a replacement that was left half done: it stays recorded as {address}, is not written to rollout.yml, and the next plan removes it {waits}",
                             waits = match (replace_after_listed, approval) {
-                                (true, true) => "once the list shows the item the label is bound to approved by Roblox's review",
+                                (true, true) =>
+                                    "once the list shows the item the label is bound to approved by Roblox's review",
                                 (true, false) => "once the list shows the new item",
                                 (false, _) => "once the table lists the new entry",
                             },
-                        ),
+                        )
+                    } else {
+                        format!(
+                            "{id} is recorded as {address}, a record of an {noun} that no label of the project stands for: it stays recorded, is not written to rollout.yml, and the next plan decides what becomes of it"
+                        )
+                    };
+                    result.skipped.push(SkippedImport {
+                        address,
+                        property: None,
+                        reason,
                     });
                     continue;
                 }
@@ -1330,12 +1343,20 @@ fn note_pending_creates(state: &State, result: &mut ImportResult) {
 
 /// The label state already gives this ID within a section.
 fn bound_label(state: &State, prefix: &str, id: &str) -> Option<String> {
-    state
-        .resources
-        .iter()
-        .find(|(address, bound)| address.starts_with(prefix) && bound.id == id)
-        .and_then(|(address, _)| address.strip_prefix(prefix))
-        .map(str::to_owned)
+    let bound_to = |records: bool| {
+        state
+            .resources
+            .iter()
+            .find(|(address, bound)| {
+                address.starts_with(prefix)
+                    && bound.id == id
+                    && crate::leftover::is_record(address) == records
+            })
+            .and_then(|(address, _)| address.strip_prefix(prefix))
+            .map(str::to_owned)
+    };
+    // A label stands for the item before a record does: a record is what is left when none does.
+    bound_to(false).or_else(|| bound_to(true))
 }
 
 async fn import_resource<T: Transport, C: Clock>(
@@ -1514,17 +1535,39 @@ async fn import_file<T: Transport, C: Clock>(
     // recorded as a file import wrote, so that the label does not plan a replacement for an image the
     // experience already has; other bytes are recorded as nothing, and said.
     let on_disk = target.exists() && !input.options.overwrite_files;
-    if on_disk
-        && input
-            .state
-            .resource(resource.address)
-            .is_some_and(|bound| bound.files.contains_key(name))
-    {
+    let recorded = input
+        .state
+        .resource(resource.address)
+        .is_some_and(|bound| bound.files.contains_key(name));
+    if on_disk && recorded {
         skip(
             result,
             resource,
             name,
             format!("a file already exists at {path}"),
+        );
+        return None;
+    }
+    // State has a record for the file, and the project names it at a path other than the one import would
+    // download to: the record is for the project's file, and Roblox serves another one (it may have
+    // re-encoded the image), so recording the download would make the next plan upload the file again as a
+    // change. The record is left alone, and the download is not written (unless the person asked for files to be
+    // overwritten, which writes it and still records nothing).
+    let named_elsewhere = existing_file(resource, name)
+        .filter(|existing| recorded && *existing != path)
+        .map(|existing| {
+            format!(
+                "state already records the file {existing}, which the project names, for this property, so the record is left as it is (Roblox serves its own copy of the file, which may differ from it, and recording that would make the next plan upload {existing} again)"
+            )
+        });
+    if let Some(left) = &named_elsewhere
+        && !input.options.overwrite_files
+    {
+        skip(
+            result,
+            resource,
+            name,
+            format!("{left}; no download was made, and {path} was not written"),
         );
         return None;
     }
@@ -1634,6 +1677,15 @@ async fn import_file<T: Transport, C: Clock>(
             resource,
             name,
             format!("could not write {path}: {error}"),
+        );
+        return None;
+    }
+    if let Some(left) = named_elsewhere {
+        skip(
+            result,
+            resource,
+            name,
+            format!("{left}; the download was written to {path}, and recorded as nothing"),
         );
         return None;
     }

@@ -592,6 +592,23 @@ impl State {
         candidate
     }
 
+    /// The records of an item a label was bound back from (`~dropped`) that hold `id`, in the section of `address`:
+    /// each is an address, `s.hero~dropped=<ID>` or `s.hero~dropped2=<ID>`, bound to `id`.
+    pub fn dropped_records(&self, address: &str, id: &str) -> Vec<String> {
+        let section = address
+            .split_once('.')
+            .map_or(address, |(section, _)| section);
+        self.resources
+            .iter()
+            .filter(|(record, bound)| {
+                bound.id == id
+                    && record.split_once('.').map(|(s, _)| s) == Some(section)
+                    && is_dropped_record(record)
+            })
+            .map(|(record, _)| record.clone())
+            .collect()
+    }
+
     /// Forget the pending create of `address`. Returns whether there was one.
     pub fn clear_pending(&mut self, address: &str) -> bool {
         self.pending.remove(address).is_some()
@@ -779,4 +796,33 @@ fn kind_of(value: &Value) -> &'static str {
         Value::Array(_) => "array",
         Value::Object(_) => "object",
     }
+}
+
+/// The character no label of the project may hold: it starts the address of a record, which rollout keeps in
+/// state for an item no label stands for (the old item of a replacement left half done, an item a label was
+/// bound back from).
+const RECORD_MARK: char = '~';
+
+/// Whether `address` is a record and not a label: what follows its section's dot holds [`RECORD_MARK`]. Every
+/// kind of record, and any a later version adds, has it, so this is the one test of whether an address is a
+/// record.
+pub fn is_record_address(address: &str) -> bool {
+    address
+        .split_once('.')
+        .is_some_and(|(_, label)| label.contains(RECORD_MARK))
+}
+
+/// Whether `address` is `<label>~dropped=<ID>` or `<label>~dropped2=<ID>` ([`State::dropped_address`]).
+fn is_dropped_record(address: &str) -> bool {
+    let Some((_, label)) = address.split_once('.') else {
+        return false;
+    };
+    let Some((base, rest)) = label.split_once(RECORD_MARK) else {
+        return false;
+    };
+    let Some(rest) = rest.strip_prefix("dropped") else {
+        return false;
+    };
+    let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
+    !base.is_empty() && rest.strip_prefix('=').is_some_and(|id| !id.is_empty())
 }

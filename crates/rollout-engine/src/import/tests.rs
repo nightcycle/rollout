@@ -1862,3 +1862,115 @@ async fn once_the_entry_is_settled_the_section_imports_as_before() {
     assert_eq!(addresses, ["passes.vipPass", "passes.silver"]);
     assert!(result.skipped.is_empty(), "{:?}", result.skipped);
 }
+
+// ---------------------------------------------------------------- round 32: a file the project names
+
+async fn run_in_project<T: Transport>(
+    client: &Client<T, FakeClock>,
+    state: &State,
+    options: ImportOptions,
+    project_dir: &Path,
+    project: Value,
+) -> ImportResult {
+    let definitions = vec![definition("pass")];
+    let Value::Object(sections) = project else {
+        panic!("a project is a map");
+    };
+    import_in_project(
+        client,
+        &ImportInput {
+            definitions: &definitions,
+            universe: "100",
+            project_dir,
+            other_tables: &[],
+            unknown_tables: &[],
+            state,
+            options,
+        },
+        &sections,
+    )
+    .await
+    .unwrap()
+}
+
+fn vip_with_a_recorded_file(directory: &Path) -> (State, Value) {
+    std::fs::create_dir_all(directory.join("art")).unwrap();
+    std::fs::write(directory.join("art/vip.png"), b"MINE").unwrap();
+    let mut state = State::new();
+    state.bind("passes.vip", "1");
+    state.bind_file(
+        "passes.vip",
+        "icon",
+        FileBinding::new(&sha(b"MINE"), "1", false),
+    );
+    (state, json!({"passes": {"vip": {"icon": "art/vip.png"}}}))
+}
+
+#[tokio::test]
+async fn a_recorded_file_the_project_names_at_another_path_is_left_alone_without_a_download() {
+    let (client, transport) = client();
+    script_one_pass(&transport);
+    let directory = dir("file-named-elsewhere");
+    let (mut state, project) = vip_with_a_recorded_file(&directory);
+    let before = state.resource("passes.vip").unwrap().files["icon"].clone();
+    let result = run_in_project(&client, &state, OPTIONS, &directory, project).await;
+    // No request for the file, none written, none recorded, and a line that says so.
+    assert_eq!(transport.requests().len(), 2, "{:?}", requested(&transport));
+    assert!(!directory.join("assets/passes/vip/icon.png").exists());
+    assert!(result.files.is_empty());
+    let reason = &result.skipped[0].reason;
+    assert!(
+        reason.contains("art/vip.png") && reason.contains("record"),
+        "{reason}"
+    );
+    apply_to_state(&mut state, &result);
+    assert_eq!(state.resource("passes.vip").unwrap().files["icon"], before);
+}
+
+#[tokio::test]
+async fn a_recorded_file_the_project_names_at_another_path_is_not_recorded_over_with_overwrite() {
+    let (client, transport) = client();
+    script_one_pass(&transport);
+    script_download(&transport, b"THEIRS");
+    let directory = dir("file-named-elsewhere-overwrite");
+    let (mut state, project) = vip_with_a_recorded_file(&directory);
+    let before = state.resource("passes.vip").unwrap().files["icon"].clone();
+    let options = ImportOptions {
+        download_files: true,
+        overwrite_files: true,
+    };
+    let result = run_in_project(&client, &state, options, &directory, project).await;
+    assert_eq!(
+        std::fs::read(directory.join("assets/passes/vip/icon.png")).unwrap(),
+        b"THEIRS"
+    );
+    assert_eq!(
+        std::fs::read(directory.join("art/vip.png")).unwrap(),
+        b"MINE"
+    );
+    assert!(result.files.is_empty());
+    apply_to_state(&mut state, &result);
+    assert_eq!(state.resource("passes.vip").unwrap().files["icon"], before);
+}
+
+#[tokio::test]
+async fn a_file_the_project_names_at_import_own_path_is_still_kept_when_state_records_it() {
+    // Today's guard: the project names the path import would use, a file is there, and state has a record.
+    let (client, transport) = client();
+    script_one_pass(&transport);
+    let directory = dir("file-named-own");
+    let target = directory.join("assets/passes/vip/icon.png");
+    std::fs::create_dir_all(target.parent().unwrap()).unwrap();
+    std::fs::write(&target, b"MINE").unwrap();
+    let mut state = State::new();
+    state.bind("passes.vip", "1");
+    state.bind_file("passes.vip", "icon", FileBinding::new("old", "1", false));
+    let project = json!({"passes": {"vip": {"icon": "assets/passes/vip/icon.png"}}});
+    let result = run_in_project(&client, &state, OPTIONS, &directory, project).await;
+    assert_eq!(transport.requests().len(), 2);
+    assert_eq!(
+        result.skipped[0].reason,
+        "a file already exists at assets/passes/vip/icon.png"
+    );
+    assert!(result.files.is_empty());
+}
