@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 09:05
+Last updated: 2026-12-04 09:17
 
 ## Progress
 
@@ -52,7 +52,6 @@ The live results are in `docs/09-verification.md`.
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
 | Round 37: what the live run found in experiments | Claude Sonnet | M8 | 09:05 |
-| The thirty-third reading, of draft experiments | Claude Opus | M8 | 09:05 |
 
 ## Next
 
@@ -119,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 09:17 | Claude (director) | The thirty-third reading recorded (`docs/09`): no write to a non-draft found; not yet fit for unattended use (a 404 or a late discard strands a label for ever; an in-flight start not guarded; stale values in the whole PATCH; holds invisible to exit codes). Its last finding was added to round 37; the rest are round 38, after it. | |
 | 2026-12-04 09:05 | Claude (director) | Draft experiments run live (`docs/09`): created, updated and discarded on the sandbox after four refusals, each a rule the spec does not state (name, duration 14 to 60 days, a published config key, an unset baseline). Two faults: a refused create leaves a mark that needs `rollout state unbind`; the variants read back with empty fields, so every plan updates. The list's `skip` pages. Round 37 and the thirty-third reading started. | A `rolloutTest` entry stays in the sandbox config. |
 | 2026-12-04 08:58 | Claude (director) | Draft experiments committed after the gate (4,216 tests), by a Claude Sonnet worker: `experiment` (`resources/experiment.yml`), offset list with `/total`, create, whole update and discard each waiting for its operation; two general extensions, `wait` on `remove` and a kind-level `only-when` guard (only drafts written; anything else held). 36 kinds. Not run live. | A draft read back may carry fields the project did not write (a null variant ID), so a plan may show a change each run; the live run will tell. |
 | 2026-12-04 08:12 | Claude (director) | **0.5.0 released** (pull request #13, tag on `904d314`): five builds, checksums checked, the Windows binary run, published as latest, installed through Rokit. A read-only probe of the sandbox's experiment list: it answers, holds none, and gives `total`. Experiments started, drafts only. | Whether the experiment list's `skip` pages needs two experiments: probe it after the first live drafts. |

@@ -776,6 +776,19 @@ Its judgement: **0.5.0 can be released, unattended use included, for the definit
 
 Round 36, committed at 07:11 on 2026-12-04 after the gate (4,175 tests), fixed both, each with a test seen to fail first but the controls and the new key's parsing: **the plan treats a list read in part as a gap** (a full single page, an offset list not proven against its total, a page bound), so a create the list does not show is held as "could not tell whether … exists" and apply sends nothing; and a new key, **`observed.newest-first`** (on `configRevision` only, from the probe), lets a read that stopped only at a full page still bind the newest five and count as known, so import lets go of every other revision, those of a config state no longer binds included. Asset history, whose order is not documented, still changes nothing in state at its page bound. The worker also corrected one sentence of `docs/14` §21 that was no longer true.
 
+**The thirty-third reading** (received by 09:17 on 2026-12-04), of draft experiments (`df17b07`), by a twenty-sixth Claude Opus agent new to the code, given the live record. **It found no path that writes to an experiment that is not a draft**: the guard is read in the plan and again in apply before each update and removal. It found, each reproduced but the last:
+
+| # | Finding |
+|---|---|
+| 1 | The guard reads only `state`, so a draft whose start is in flight (`operationalStatus` STARTING or SCHEDULING, which the spec gives) is still patched or discarded. |
+| 2 | A removal whose read answers 404 is planned on every run and held by every apply (the plan lets a 404 through; apply's guard reads it as unknown), so `--detailed-exitcode` says 2 for ever and nothing is forgotten. |
+| 3 | A discard that finishes after the run (a wait that timed out, a lost lock) leaves the label bound to a Deleted record for ever: every later removal and edit is held, and nothing tells a CI job; the documented "the next run asks again" is false. |
+| 4 | The whole PATCH carries the plan's values for fields the project leaves out, not the fresh ones apply has just read, so a change made in the Creator Hub while apply waits at its prompt is put back. |
+| 5 | A held edit or removal is no action: `plan --detailed-exitcode` and `apply` both exit 0, so an unattended run never sees it. |
+| 6 | The guide's example breaks three of the live rules, and the exposure doubt says the spec gives no range where it gives 0 to 100. |
+
+Its judgement: the guard does what it promises, and the engine stays fit for every other kind; **the kind is not yet fit for unattended use or release**, by the two live faults and findings 2 and 3; every fix small. Finding 6 went to round 37; findings 1 to 5 are round 38.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
