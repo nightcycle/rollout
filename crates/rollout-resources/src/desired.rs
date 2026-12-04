@@ -494,7 +494,8 @@ pub fn compare(property: &PropertyDef, desired: &Value, observed: &Observed) -> 
                 if !property.unset_is.is_empty() || !property.assigned.is_empty() =>
             {
                 let kept = without_assigned(l, desired, &property.assigned);
-                value_eq(&without_unset(&kept, desired, &property.unset_is), desired)
+                let wanted = without_null_members(desired, &kept, &property.unset_is);
+                value_eq(&without_unset(&kept, &wanted, &property.unset_is), &wanted)
             }
             _ => value_eq(l, desired),
         })
@@ -584,6 +585,32 @@ fn remove_path(value: &mut Value, names: &[&str]) {
         map.remove(*first);
     } else if let Some(inner) = map.get_mut(*first) {
         remove_path(inner, rest);
+    }
+}
+
+/// What the project asks for, less the members it sets to `null` that Roblox does not have, when `null` is one of the
+/// values Roblox gives for an unset member (`unset-is`): a member named `null` is the same as an absent one, so a
+/// removed entry is not offered again every run. A member Roblox has is looked into, and anything else is left as the
+/// project gave it.
+fn without_null_members(desired: &Value, live: &Value, unset: &[Value]) -> Value {
+    if !unset.iter().any(Value::is_null) {
+        return desired.clone();
+    }
+    match (desired, live) {
+        (Value::Object(wanted), Value::Object(live)) => Value::Object(
+            wanted
+                .iter()
+                .filter(|(key, value)| !value.is_null() || live.contains_key(key.as_str()))
+                .map(|(key, value)| {
+                    let inner = match live.get(key) {
+                        Some(live) => without_null_members(value, live, unset),
+                        None => value.clone(),
+                    };
+                    (key.clone(), inner)
+                })
+                .collect(),
+        ),
+        _ => desired.clone(),
     }
 }
 

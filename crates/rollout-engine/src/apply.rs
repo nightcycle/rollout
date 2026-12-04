@@ -598,6 +598,7 @@ pub async fn apply_plan_with<T: Transport, C: Clock, S: StateStore>(
             .collect(),
         table_reads: BTreeMap::new(),
         deleted: BTreeSet::new(),
+        kept_forgets: Vec::new(),
         changed: BTreeSet::new(),
         locked_at,
         lease_end: lease_end(
@@ -1040,6 +1041,10 @@ struct Work {
     /// Roblox already holds what the project asks for the item (something else published it), so nothing was sent and
     /// that is no failure and no skip ("A publish with nothing to publish" in `docs/13`).
     already: bool,
+    /// What the approved plan held of the item (`blocked-by`), and what the judgement just before the call holds: a plan that
+    /// held something and a judgement that does not say the same sends nothing for the item.
+    planned_held: Vec<String>,
+    now_held: Vec<String>,
 }
 
 /// What reading an item's table before a removal says of the item, for a kind whose ID is made of pieces.
@@ -1082,6 +1087,9 @@ struct Applier<'a, 'i, T: Transport, C: Clock, S: StateStore> {
     /// The kind and ID of every item a `remove` call took off Roblox, so a later order write
     /// does not send it.
     deleted: BTreeSet<(String, String)>,
+    /// The experiments whose forget is held because the project's configs would undo their winner, each with the reason (set
+    /// by the judgement of the configs, which comes before the removals).
+    kept_forgets: Vec<(String, String)>,
     /// The kinds that had an item created or taken off Roblox in this run.
     changed: BTreeSet<String>,
     /// The client's clock just before the lock was asked for: the lease is counted from here.
@@ -2245,6 +2253,16 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 };
                 if let Some(Verdict::Hold { reason, .. }) = verdict {
                     skip(&mut result, &mut work, RESOURCE_REMOVE, reason);
+                } else if let (Some(Verdict::Forget(_)), Some(held)) = (
+                    &verdict,
+                    self.kept_forgets
+                        .iter()
+                        .find(|(id, _)| Some(id.as_str()) == rp.id.as_deref())
+                        .map(|(_, reason)| reason.clone()),
+                ) {
+                    // The project's configs were held for the winner this experiment rolled out: forgetting it must not
+                    // carry the rollback through.
+                    skip(&mut result, &mut work, RESOURCE_REMOVE, held);
                 } else if let (Some(Verdict::Forget(_)), Some(id)) = (&verdict, rp.id.as_deref()) {
                     // The experiment is finished and Roblox keeps it: nothing is sent, the label is forgotten, and
                     // there is no warning, since nothing went wrong ("An item that is finished" in `docs/13`).
@@ -3283,9 +3301,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
     /// Judge, just before an update's calls, whether the item is one Roblox refuses to overwrite while another item
     /// runs (`blocked-by`: the experiments Roblox lists as running now, read afresh), and shape `values` for it: with
-    /// nothing blocking, the whole call with the project's entries as they are; with something blocking, the partial
-    /// call with only the entries that change against what Roblox has now, each change to a key a running experiment
-    /// uses held, and every property the partial call does not carry held.
+    /// nothing blocking, the whole call with the project's entries as they are (a key that would undo the winner of a
+    /// finished experiment excepted); with something blocking, the partial call with only the entries that change
+    /// against what Roblox has now, each change to a key a running experiment uses held, and every property the
+    /// partial call does not carry held.
+    ///
+    /// What the plan held is compared with what is held now: if the plan held any part of the item and the two
+    /// differ, nothing is sent for it, and the item fails with what changed ("A plan's hold that changed by apply" in
+    /// `docs/13`).
     async fn judge_blocked(
         &mut self,
         definition: &Definition,
@@ -3301,21 +3324,57 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         if values.is_empty() && !held_entries {
             return;
         }
+        let before = result.skipped.len();
+        Box::pin(self.judge_blocked_now(definition, (rp, id, ctx), values, result, work)).await;
+        let planned: Vec<String> = rp
+            .skipped
+            .iter()
+            .map(|s| s.reason.clone())
+            .filter(|reason| crate::blocked::is_hold_of(blocked, reason))
+            .collect();
+        let now: Vec<String> = result.skipped[before..]
+            .iter()
+            .map(|s| s.reason.clone())
+            .filter(|reason| crate::blocked::is_hold_of(blocked, reason))
+            .collect();
+        work.now_held.clone_from(&now);
+        work.planned_held.clone_from(&planned);
+        if let Some(message) = crate::blocked::changed_since_plan(&planned, &now) {
+            values.clear();
+            work.values.clear();
+            work.already = false;
+            fail(result, work, message);
+        }
+    }
+
+    async fn judge_blocked_now(
+        &mut self,
+        definition: &Definition,
+        (rp, id, ctx): (&ResourcePlan, &str, &ContextRead),
+        values: &mut Vec<(String, Value)>,
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let Some(blocked) = crate::blocked::applies(definition, id) else {
+            return;
+        };
+        let held_entries = rp.skipped.iter().any(|s| s.name == blocked.property);
         let desired = rp
             .desired
             .iter()
             .find(|(name, _)| *name == blocked.property)
             .and_then(|(_, value)| value.as_object().cloned());
-        let blockers = match crate::blocked::running(
+        let held = crate::blocked::held_ids(self.input.definitions, blocked, self.state);
+        let found = crate::blocked::survey(
             self.client,
             self.input.definitions,
             blocked,
-            self.input.universe,
+            (self.input.universe, &held),
             &mut self.warnings,
         )
-        .await
-        {
-            Ok(list) => list,
+        .await;
+        let (blockers, winners) = match found {
+            Ok(survey) => (survey.blockers, survey.kept),
             Err(why) => {
                 self.warnings.push(Warning {
                     context: rp.address.clone(),
@@ -3325,26 +3384,76 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         "{why}: the update is made as if none were running, and Roblox refuses it if one is"
                     ),
                 });
-                Vec::new()
+                (Vec::new(), Vec::new())
             }
         };
         if blockers.is_empty() {
             // The whole call carries the project's entries as they are, whatever the plan said of them.
-            if let Some(desired) = desired {
+            if let Some(desired) = &desired {
                 match values
                     .iter_mut()
                     .find(|(name, _)| *name == blocked.property)
                 {
-                    Some(slot) => slot.1 = Value::Object(desired),
+                    Some(slot) => slot.1 = Value::Object(desired.clone()),
                     None if held_entries => {
-                        values.push((blocked.property.clone(), Value::Object(desired)));
+                        values.push((blocked.property.clone(), Value::Object(desired.clone())));
                     }
                     None => {}
                 }
             }
+            // A key that would undo the winner of a finished experiment stays as Roblox has it.
+            let mut kept_held = false;
+            if let (Some(desired), false) = (&desired, winners.is_empty()) {
+                let sources =
+                    Box::pin(self.read_again(definition, id, ctx, &[blocked.property.as_str()]))
+                        .await;
+                let live = match definition.property(&blocked.property) {
+                    Some(property) => observe_property(
+                        &blocked.property,
+                        property,
+                        &sources,
+                        &rp.address,
+                        &mut self.warnings,
+                    ),
+                    None => Observed::Unknown,
+                };
+                let live: Option<Option<Map<String, Value>>> = match live {
+                    Observed::Known(Value::Object(map)) => Some(Some(map)),
+                    Observed::Known(Value::Null) | Observed::Absent => Some(None),
+                    _ => None,
+                };
+                if let Some(live) = live {
+                    let shaped = crate::blocked::shape(desired, live.as_ref(), (&[], &winners));
+                    kept_held = !shaped.kept_held.is_empty();
+                    for (key, undoing, asked) in &shaped.kept_held {
+                        let reason = crate::blocked::kept_key_reason(
+                            blocked,
+                            &blocked.property,
+                            (key, undoing, asked),
+                        );
+                        skip(result, work, &blocked.property, reason);
+                        for winner in undoing {
+                            self.kept_forgets.push((
+                                winner.id.clone(),
+                                crate::blocked::kept_forget_reason(blocked, winner, asked),
+                            ));
+                        }
+                    }
+                    if kept_held {
+                        if shaped.sets.is_empty() {
+                            values.retain(|(name, _)| *name != blocked.property);
+                        } else if let Some(slot) = values
+                            .iter_mut()
+                            .find(|(name, _)| *name == blocked.property)
+                        {
+                            slot.1 = Value::Object(shaped.whole);
+                        }
+                    }
+                }
+            }
             // Something else may have published what the project asks since the plan (a completion that rolled out the
             // winner does): then there is nothing to send, and a publish of it would be refused as empty.
-            if !values.is_empty() && !held_entries {
+            if !values.is_empty() && !held_entries && !kept_held {
                 let names: Vec<&str> = values.iter().map(|(name, _)| name.as_str()).collect();
                 let sources = Box::pin(self.read_again(definition, id, ctx, &names)).await;
                 let all_there = values.iter().all(|(name, value)| {
@@ -3389,8 +3498,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             Observed::Known(Value::Object(map)) => Ok(Some(map)),
             Observed::Known(Value::Null) | Observed::Absent => Ok(None),
             _ => Err(format!(
-                "held: {} could not be read just before the update, so rollout cannot tell which entries change while a running experiment forbids the overwrite",
-                blocked.property
+                "held: {} could not be read just before the update, so rollout cannot tell which entries change while a running experiment forbids the overwrite. {}",
+                blocked.property, blocked.text
             )),
         };
         let mut kept: Vec<(String, Value)> = Vec::new();
@@ -3415,11 +3524,25 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         match live {
             Err(reason) => skip(result, work, &blocked.property, reason),
             Ok(live) => {
-                let shaped = crate::blocked::shape(&desired, live.as_ref(), &blockers);
+                let shaped = crate::blocked::shape(&desired, live.as_ref(), (&blockers, &winners));
                 for (key, users) in &shaped.held {
                     let reason =
                         crate::blocked::held_key_reason(blocked, &blocked.property, key, users);
                     skip(result, work, &blocked.property, reason);
+                }
+                for (key, undoing, asked) in &shaped.kept_held {
+                    let reason = crate::blocked::kept_key_reason(
+                        blocked,
+                        &blocked.property,
+                        (key, undoing, asked),
+                    );
+                    skip(result, work, &blocked.property, reason);
+                    for winner in undoing {
+                        self.kept_forgets.push((
+                            winner.id.clone(),
+                            crate::blocked::kept_forget_reason(blocked, winner, asked),
+                        ));
+                    }
                 }
                 if !shaped.sets.is_empty() {
                     result.notes.push(Note {
@@ -3429,7 +3552,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     work.values
                         .push((blocked.property.clone(), shaped.expected));
                     values.push((blocked.property.clone(), Value::Object(shaped.sets)));
-                } else if shaped.held.is_empty() && values.is_empty() {
+                } else if shaped.held.is_empty() && shaped.kept_held.is_empty() && values.is_empty()
+                {
                     // Nothing differs from what Roblox has now.
                     work.already = true;
                     result.notes.push(Note {
@@ -3622,17 +3746,33 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .map(|blocked| blocked.draft_source.clone());
             if let (Some(blocked), Some(_)) = (definition.blocked_by.as_ref(), &draft_source) {
                 let reads = fresh_reads(definition, name);
+                let sets = values
+                    .iter()
+                    .find(|(n, _)| *n == blocked.property)
+                    .and_then(|(_, value)| value.as_object().cloned())
+                    .unwrap_or_default();
                 let draft = crate::blocked::read_draft(
                     self.client,
                     definition,
                     blocked,
-                    id,
-                    self.input.universe,
+                    (id, self.input.universe),
                     (&reads, &ctx.values),
+                    &sets,
                     &mut self.warnings,
                 )
                 .await;
                 if let Some(reason) = crate::blocked::draft_reason(blocked, id, &draft) {
+                    // A plan that held part of the item and a judgement that now holds something else (a draft that was
+                    // not there): what the person approved is not what holds now.
+                    let mut now = work.now_held.clone();
+                    now.push(reason.clone());
+                    if let Some(message) =
+                        crate::blocked::changed_since_plan(&work.planned_held, &now)
+                    {
+                        fail(result, work, message);
+                        calls.stopped_at(at, &mut unmade, &unjudged, result, work);
+                        return;
+                    }
                     for property in calls.carried_by(name) {
                         skip(result, work, property, reason.clone());
                     }
@@ -3644,7 +3784,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 if draft.absent {
                     omit_without_draft.clone_from(&blocked.draft_omit_when_absent);
                 }
-                no_draft_before = draft.absent;
+                no_draft_before = draft.absent || draft.own;
+                if draft.own {
+                    result.notes.push(Note {
+                        name: blocked.property.clone(),
+                        text: crate::blocked::own_draft_note(id),
+                    });
+                }
                 published_before = draft.published;
             }
             // A call that has a guard of its own is judged by what Roblox says of the item now, read just before
@@ -4222,7 +4368,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 Sent::Failed(message, status, _)
                     if then.refused_with_nothing_to_publish(status, &message) =>
                 {
-                    return Ok(Some(self.nothing_to_publish(then, id).await));
+                    return Ok(Some(self.nothing_to_publish(then, id, response).await));
                 }
                 Sent::Failed(message, _, _) => message,
             },
@@ -4238,21 +4384,37 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
     /// The note for a publish that Roblox refused for want of a change (what was written is already published), after
     /// the draft that is left behind is reset. A reset that fails is a warning: the write is made all the same.
-    async fn nothing_to_publish(&mut self, then: &rollout_resources::ThenCall, id: &str) -> Note {
+    async fn nothing_to_publish(
+        &mut self,
+        then: &rollout_resources::ThenCall,
+        id: &str,
+        response: &Value,
+    ) -> Note {
         let text = then
             .nothing_to_publish
             .as_ref()
             .map(|nothing| nothing.text.clone())
             .unwrap_or_default();
         let mut said = text;
-        if let Some(reset) = then.reset_call() {
-            let warning = match self.send(&reset).await {
-                Sent::Made(..) => {
-                    said.push_str(" The draft that was left is reset.");
-                    None
+        if let Some(built) = then.reset_call(response) {
+            // The reset quotes the hash of the draft the call made, so that it deletes that draft and no other: a draft
+            // someone made since fails the hash and is left alone.
+            let (op, warning) = match built {
+                Ok(reset) => {
+                    let warning = match self.send(&reset).await {
+                        Sent::Made(..) => {
+                            said.push_str(" The draft that was left is reset.");
+                            None
+                        }
+                        Sent::NotMade(reason) => Some(reason),
+                        Sent::Failed(message, _, _) => Some(message),
+                    };
+                    (reset.op, warning)
                 }
-                Sent::NotMade(reason) => Some(reason),
-                Sent::Failed(message, _, _) => Some(message),
+                Err(why) => (
+                    then.op.clone(),
+                    Some(format!("the reset was not sent: {why}")),
+                ),
             };
             if let Some(why) = warning {
                 said.push_str(" The draft that was left could not be reset.");
@@ -4261,8 +4423,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     pointer: String::new(),
                     expected: format!("the draft to be reset after {}", then.op),
                     found: format!(
-                        "{}: {}; the draft that is left holds no change from the published config, so reset it in the Creator Hub if it is in the way",
-                        reset.op,
+                        "{op}: {}; the draft that is left holds no change from the published config, so reset it in the Creator Hub if it is in the way",
                         why.trim_end_matches('.')
                     ),
                 });

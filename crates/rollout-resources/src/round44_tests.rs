@@ -167,7 +167,11 @@ fn a_refusal_is_recognised_by_its_status_and_the_code_member_of_its_body() {
     assert!(!then.refused_with_nothing_to_publish(None, live));
     assert!(!then.refused_with_nothing_to_publish(Some(400), r#"{"code":"EmptyDraftX"}"#));
     assert!(!then.refused_with_nothing_to_publish(Some(400), "EmptyDraft"));
-    let reset = then.reset_call().unwrap();
+    // Round 46: the reset quotes the hash from the response of the call that made the draft.
+    let reset = then
+        .reset_call(&json!({"draftHash": "h3"}))
+        .unwrap()
+        .unwrap();
     assert_eq!(reset.params["repository"], json!("InExperienceConfig"));
-    assert!(matches!(reset.body, WriteBody::None));
+    assert_eq!(reset.body, WriteBody::Json(json!({"draftHash": "h3"})));
 }

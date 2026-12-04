@@ -166,11 +166,15 @@ pub struct NothingToPublish {
     pub reset: Option<ResetDef>,
 }
 
-/// The call that resets a draft: an operation with parameters and no body.
+/// The call that resets a draft: an operation with parameters, and a body of `json` (the draft's hash, which it quotes
+/// from the response of the call that made the draft) or `none`.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ResetDef {
     pub op: String,
     pub params: Vec<(String, ParamValue)>,
+    pub body: BodyKind,
+    /// Body fields: pointer to value, in file order. `$response` is the response of the call that made the draft.
+    pub fixed: Vec<(String, FixedValue)>,
 }
 
 /// How to wait for an operation that a write call started.
@@ -777,7 +781,7 @@ fn parse_then(value: &Value, loc: &str) -> Parsed<ThenDef> {
     })
 }
 
-/// `then.nothing-to-publish`: `{ status, code, text, reset: { op, params } }`.
+/// `then.nothing-to-publish`: `{ status, code, text, reset: { op, params, body?, fixed? } }`.
 fn parse_nothing_to_publish(value: &Value, loc: &str) -> Parsed<NothingToPublish> {
     let mut o = Obj::new(value, loc)?;
     let status_loc = o.at("status");
@@ -813,8 +817,24 @@ fn parse_nothing_to_publish(value: &Value, loc: &str) -> Parsed<NothingToPublish
             let mut r = Obj::new(value, &reset_loc)?;
             let op = r.required_string("op")?;
             let params = parse_params_with(r.raw("params"), &r.at("params"), PLAIN)?;
+            let body_loc = r.at("body");
+            let body = match r.raw("body") {
+                None => BodyKind::None,
+                other => body_kind(other, &body_loc)?,
+            };
+            let fixed_loc = r.at("fixed");
+            let fixed_value = r.raw("fixed");
             r.finish()?;
-            Some(ResetDef { op, params })
+            if !matches!(body, BodyKind::Json | BodyKind::None) {
+                return invalid(body_loc, "a reset call sends json or no body");
+            }
+            let fixed = parse_fixed(fixed_value, &fixed_loc, body, THEN)?;
+            Some(ResetDef {
+                op,
+                params,
+                body,
+                fixed,
+            })
         }
     };
     Ok(NothingToPublish {

@@ -718,7 +718,7 @@ configs:
 
 | Property | Type | Values | Default | Notes |
 |---|---|---|---|---|
-| `entries` | json |  |  | written together with `conditionalRules.rules`, `conditionalRules.rulesOrder`; a whole value: lists and maps are compared and written as one piece |
+| `entries` | json |  |  | written together with `conditionalRules.rules`, `conditionalRules.rulesOrder`; a member you leave out is the same as one Roblox gives as `null`; a whole value: lists and maps are compared and written as one piece |
 | `conditionalRules.rules` | json |  | `{}` | written together with `entries`, `conditionalRules.rulesOrder`; a whole value: lists and maps are compared and written as one piece |
 | `conditionalRules.rulesOrder` | json |  | `[]` | written together with `entries`, `conditionalRules.rules`; a whole value: lists and maps are compared and written as one piece |
 | `configVersion` | integer |  |  | read-only |

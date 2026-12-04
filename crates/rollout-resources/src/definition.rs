@@ -113,9 +113,30 @@ pub struct BlockedBy {
     /// other kind's item goes before this kind's updates, and no longer blocks them.
     pub freed_property: String,
     pub freed_is: Vec<Value>,
+    /// What keeps a winner (`kept`): the state of an item of the other kind that a completion has rolled out, and where
+    /// the variants name the key and the value that was published. `None` for a kind that does not say.
+    pub kept: Option<KeptWinner>,
     /// Roblox's own words for the refusal, and what is not known of the rest (a property the partial call does not carry).
     pub text: String,
     pub doubt: String,
+}
+
+/// What `blocked-by.kept` says ("A winner a completion rolled out" in `docs/13`): an item of the other kind that Roblox
+/// reports in one of these states has rolled out the winning variant's entry, and the project's own value for that key
+/// does not undo it without a person saying so.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct KeptWinner {
+    /// A row of the other kind's list is a finished one when the value at `completed_at` is one of `completed_is` (the
+    /// wire form).
+    pub completed_at: String,
+    pub completed_is: Vec<String>,
+    /// Pointer, inside a variant (an element of `uses.from`), to the flag that says it is the baseline: a baseline
+    /// publishes nothing.
+    pub baseline: String,
+    /// Pointer, inside a variant, to the value it publishes at its key (`uses.key`).
+    pub value: String,
+    /// One sentence saying why rollout keeps it, shown after the hold.
+    pub text: String,
 }
 
 /// One condition of a kind's `only-when`: a property read from Roblox, the values it may have for a
@@ -2727,6 +2748,8 @@ fn parse_blocked_by(
     let draft_value = o.raw("draft");
     let freed_loc = o.at("freed-by");
     let freed_value = o.raw("freed-by");
+    let kept_loc = o.at("kept");
+    let kept_value = o.raw("kept");
     let text_loc = o.at("text");
     let text = o.required_string("text")?;
     let doubt = o.required_string("doubt")?;
@@ -2791,6 +2814,9 @@ fn parse_blocked_by(
         .map(Value::String)
         .collect();
     freed.finish()?;
+    let kept = kept_value
+        .map(|value| parse_kept(value, &kept_loc))
+        .transpose()?;
     for pointer in draft_omit_when_absent
         .iter()
         .chain([&running_at, &uses_key])
@@ -2878,8 +2904,53 @@ fn parse_blocked_by(
         draft_compare,
         freed_property,
         freed_is,
+        kept,
         text,
         doubt,
+    })
+}
+
+/// `blocked-by.kept`: `{ completed: { at, is }, baseline, value, text }` ("A winner a completion rolled out" in `docs/13`).
+fn parse_kept(value: &Value, loc: &str) -> Parsed<KeptWinner> {
+    let mut o = Obj::new(value, loc)?;
+    let completed_loc = o.at("completed");
+    let completed_value = o.raw("completed");
+    let baseline_loc = o.at("baseline");
+    let baseline = o.required_pointer("baseline")?;
+    let value_loc = o.at("value");
+    let entry_value = o.required_pointer("value")?;
+    let text_loc = o.at("text");
+    let text = o.required_string("text")?;
+    o.finish()?;
+    let Some(completed_value) = completed_value else {
+        return invalid(completed_loc, "required key is missing");
+    };
+    let mut completed = Obj::new(completed_value, &completed_loc)?;
+    let completed_at = completed.required_pointer("at")?;
+    let is_loc = completed.at("is");
+    let completed_is = texts_of(completed.raw("is"), &is_loc)?;
+    completed.finish()?;
+    for (here, pointer) in [
+        (&join(&completed_loc, "at"), &completed_at),
+        (&baseline_loc, &baseline),
+        (&value_loc, &entry_value),
+    ] {
+        if let Some(message) = pointer_problem(pointer, false) {
+            return invalid(here.clone(), message);
+        }
+        if pointer.is_empty() {
+            return invalid(here.clone(), "a pointer here must name a field");
+        }
+    }
+    if text.trim().is_empty() {
+        return invalid(text_loc, "the sentence is empty");
+    }
+    Ok(KeptWinner {
+        completed_at,
+        completed_is,
+        baseline,
+        value: entry_value,
+        text,
     })
 }
 

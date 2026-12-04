@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 17:13
+Last updated: 2026-12-04 17:55
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 46: the thirty-sixth reading's findings (a winner kept; a held key never sent; the reset's hash; rollout's own draft) | Claude Sonnet | M8 | 17:13 |
+| Round 46 live on the sandbox (a completion outside rollout; rollout's own draft; the reset's hash) | Claude (director) | M8 | 17:55 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 17:55 | Claude (director) | Round 46 committed after the gate (4,444 tests): a winner kept as a held write, the forget held with it; nothing sent when apply's holds differ from the plan's; the reset's hash; rollout's own draft published; `null` equals absent. | |
 | 2026-12-04 17:13 | Claude (director) | The thirty-sixth reading: not fit for unattended use (`docs/09`): a winner rolled out in the Creator Hub is undone by the next deploy with no note. Repros run by the director. Round 46 started. | 0.7.0 waits for round 46, its live run, and a reading of it. |
 | 2026-12-04 16:52 | Claude (director) | Round 45 run live (`docs/09`, "After round 45"): a config changed and taken away in part while an experiment ran, its key held, and a completion with its config in one apply with no failure. The thirty-sixth reading started. | The sandbox is back to its base project; five completed experiments stay on Roblox, unbound. Apply prints nothing for an item already as asked. |
 | 2026-12-04 16:49 | Claude (director) | Round 45 committed after the gate (4,411 tests): the draft before a `PATCH` is nothing pending only at 404 or as the whole published config; after it, exactly rollout's change (`docs/09`). | |

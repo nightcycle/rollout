@@ -69,6 +69,12 @@ update:
         reset:
           op: DELETE apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft
           params: { universeId: $experience.id, repository: $id }
+          # The reset quotes the hash of the draft the write made (the spec's DeleteDraftRequest: "If draftHash is provided, this
+          # call will fail if the hash doesn't match"), so a draft someone made since is not deleted; a refused reset leaves the
+          # draft and is a warning.
+          body: json
+          fixed:
+            /draftHash: $response:/draftHash
 
   # The partial update, called in place of the overwrite while an experiment runs (`blocked-by` below): the spec says "A key
   # not included will not be changed. To indicate deletion, set key to null.", so it carries only the entries that
@@ -104,6 +110,12 @@ update:
         reset:
           op: DELETE apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/draft
           params: { universeId: $experience.id, repository: $id }
+          # The reset quotes the hash of the draft the write made (the spec's DeleteDraftRequest: "If draftHash is provided, this
+          # call will fail if the hash doesn't match"), so a draft someone made since is not deleted; a refused reset leaves the
+          # draft and is a warning.
+          body: json
+          fixed:
+            /draftHash: $response:/draftHash
 
 # What Roblox refuses while an in-game config experiment runs. Seen live on 2026-12-04 (14:39 to 14:41), with an experiment
 # running on the key rolloutTest: `PUT .../draft:overwrite` of InExperienceConfig was refused with "HTTP 400: Configuration
@@ -123,7 +135,11 @@ blocked-by:
   property: entries
   call: { whole: overwrite, partial: patch }
   # PATCH merges into the draft that is there and the publish publishes all of it, where the overwrite replaced it: a draft
-  # that is pending (someone's edits in the Creator Hub) is not published by rollout. Nothing is pending only when the
+  # that is pending (someone's edits in the Creator Hub) is not published by rollout, unless it holds exactly rollout's
+  # change (the entries rollout is about to send, each with rollout's value, a removal `null`, and no rules, perhaps left by an
+  # earlier run whose publish failed): publishing that is publishing rollout's own change, so it is not held, and the check
+  # after the PATCH expects the same draft. The comparison is of values only: a pending edit of an entry's description
+  # is published with rollout's change. Nothing is pending only when the
   # draft reads 404 (`absent-on`), or is the whole published config: every published entry in it with its published value,
   # no other entry, the rules equal or null. Any other draft holds the update, including a PATCH's draft whose entries all
   # equal their published values: from the draft alone, an overwrite that dropped an entry cannot be told from a PATCH
@@ -146,6 +162,18 @@ blocked-by:
       - { draft: /conditionalRules/rulesOrder, published: /conditionalRules/rulesOrder }
     text: "The spec says the draft holds 'the current draft changes', and a partial update merges into it and publishes the whole draft."
   freed-by: { property: state, is: completed }
+  # A completion that rolls out a winner publishes the winner's value at the variant's key (seen live on 2026-12-04, message
+  # RBLX_PUBLISHED_FROM_EXPERIMENT_VARIANT), and nothing in the project's configs says so. An experiment rollout's state holds
+  # (the project names it, or the same plan forgets it) that Roblox lists in a state under `completed.is`, with a variant
+  # that is not the baseline and has a value at `value`, whose key (`uses.key`) holds that value in the published config:
+  # a change that would put another value at the key is a held write, and so is the forget of the experiment, until the
+  # project holds the winner's value (docs/13, "A winner a completion rolled out"). A completion with no winner publishes
+  # nothing, so the config does not hold a variant's value and nothing is held.
+  kept:
+    completed: { at: /state, is: EXPERIMENT_STATE_COMPLETED }
+    baseline: /variantMeta/isBaseline
+    value: /configEntry/entryValue
+    text: "Roblox published the winner's value when the experiment's completion rolled it out (live, 2026-12-04, message RBLX_PUBLISHED_FROM_EXPERIMENT_VARIANT), so the project's configs have to say the same, or the next deploy puts the old value back for every player."
   text: "Roblox's message, 2026-12-04: \"Configuration is used by active experiment <id>.\" (HTTP 400, for the overwrite of a repository whose key a running experiment uses, and for a PATCH of that key)."
   doubt: "Not seen live: whether a scheduled experiment blocks the overwrite (only running ones are counted); whether a matchmaking experiment does (its variants name no config entry, so it blocks nothing here); whether a PATCH that carries conditionalRules is accepted while an experiment runs (a change to the rules is held while one does); and whether a draft with the same config as the published one reads as one with nothing pending in every case (an absent, null or empty entries and rules count as nothing)."
 
@@ -157,6 +185,10 @@ properties:
   entries:
     verified: verified
     type: json
+    # An entry the project names as `null` is the same as one Roblox does not have: it asks for the entry to be gone, so a
+    # removed entry is not offered again every run (`unset-is`, compared whole). The draft checks (`blocked-by.draft`)
+    # compare values only: a pending edit of an entry's description is published with rollout's change.
+    unset-is: [null]
     read: published:/entries
     write: [create:/entries, overwrite:/entries, patch:/entries]
   conditionalRules.rules:

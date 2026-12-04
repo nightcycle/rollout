@@ -108,8 +108,19 @@ pub struct NothingToPublishCall {
     pub status: u16,
     pub code: String,
     pub text: String,
-    /// The operation that resets the draft and its parameters, when the definition names one.
-    pub reset: Option<(String, Map<String, Value>)>,
+    /// The call that resets the draft, when the definition names one.
+    pub reset: Option<ResetCall>,
+}
+
+/// The call that resets a draft, as far as it can be resolved before the call that made the draft has answered: its
+/// body quotes a value from that answer.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ResetCall {
+    pub op: String,
+    pub params: Map<String, Value>,
+    pub body: BodyKind,
+    /// The body fields, in file order.
+    pub fixed: Vec<(String, ThenField)>,
 }
 
 impl ThenCall {
@@ -122,14 +133,38 @@ impl ThenCall {
         status == Some(nothing.status) && has_code_member(message, &nothing.code)
     }
 
-    /// The call that resets the draft after a publish that had nothing to publish, with no body.
-    pub fn reset_call(&self) -> Option<WriteCall> {
-        let (op, params) = self.nothing_to_publish.as_ref()?.reset.as_ref()?;
-        Some(WriteCall {
+    /// The call that resets the draft after a publish that had nothing to publish. `response` is the response of the
+    /// call that made the draft (after its `wait`): the body quotes the draft's hash from it, as the draft is still the
+    /// one that call made. `None` when the definition names no reset; `Err` when the hash is not in the response, so
+    /// that nothing is sent for a draft that might be another.
+    pub fn reset_call(&self, response: &Value) -> Option<Result<WriteCall, String>> {
+        let reset = self.nothing_to_publish.as_ref()?.reset.as_ref()?;
+        Some(self.finish_reset(reset, response))
+    }
+
+    fn finish_reset(&self, reset: &ResetCall, response: &Value) -> Result<WriteCall, String> {
+        let here = format!("reset `{}`", reset.op);
+        let body = match reset.body {
+            BodyKind::Json => {
+                let mut root = Doc::new();
+                for (pointer, field) in &reset.fixed {
+                    let value = match field {
+                        ThenField::Ready(value) => value.clone(),
+                        ThenField::Late(late) => late_value(self, &late.value, response, &[])
+                            .map_err(|e| format!("{here}: {e}"))?,
+                    };
+                    root.set(pointer, value)
+                        .map_err(|e| format!("{here}: {e}"))?;
+                }
+                WriteBody::Json(root.finish().map_err(|e| format!("{here}: {e}"))?)
+            }
+            _ => WriteBody::None,
+        };
+        Ok(WriteCall {
             target: format!("{}.then.reset", self.after_target),
-            op: op.clone(),
-            params: params.clone(),
-            body: WriteBody::None,
+            op: reset.op.clone(),
+            params: reset.params.clone(),
+            body,
             properties: Vec::new(),
             costs_robux: false,
             spends_money: false,
@@ -1347,10 +1382,27 @@ fn resolve_nothing_to_publish(
     here: &str,
 ) -> Result<NothingToPublishCall, String> {
     let reset = match &nothing.reset {
-        Some(reset) => Some((
-            reset.op.clone(),
-            resolve_params(&reset.params, context).map_err(|e| format!("{here}: {e}"))?,
-        )),
+        Some(reset) => {
+            let mut fixed = Vec::new();
+            if reset.body == BodyKind::Json {
+                for (pointer, field) in &reset.fixed {
+                    if is_late(&field.value) {
+                        fixed.push((pointer.clone(), ThenField::Late(field.clone())));
+                    } else {
+                        let value = resolve_fixed(pointer, field, context, false)
+                            .map_err(|e| format!("{here}: {e}"))?;
+                        fixed.push((pointer.clone(), ThenField::Ready(value)));
+                    }
+                }
+            }
+            Some(ResetCall {
+                op: reset.op.clone(),
+                params: resolve_params(&reset.params, context)
+                    .map_err(|e| format!("{here}: {e}"))?,
+                body: reset.body,
+                fixed,
+            })
+        }
         None => None,
     };
     Ok(NothingToPublishCall {

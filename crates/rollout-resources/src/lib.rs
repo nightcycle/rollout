@@ -19,14 +19,14 @@ mod required;
 mod writes;
 
 pub use builtin::{builtin, builtin_definition, builtin_with_patches};
-pub use contract::{ContractProblem, validate};
+pub use contract::{ContractProblem, validate, validate_blocked_by};
 pub use definition::{
     AsList, BlockedBy, CharClass, DEFAULT_OBSERVED_PAGES, Definition, DefinitionError,
-    DraftCompare, EnumValue, FixedLabel, GoneWhen, Grade, IdPart, ImportSource, LabelRule, ListDef,
-    ListId, Money, ObservedDef, OffsetPage, OnePage, PageDef, ParamValue, PropertyDef,
-    PropertyKind, Publishes, ReadRef, ScopeDef, SourceDef, Translate, Unlisted, ValueRule,
-    Verified, WriteGuard, filtered_by_list, filters_the_project_sets, list_filters_resolve,
-    list_item_matches, unlisted_values,
+    DraftCompare, EnumValue, FixedLabel, GoneWhen, Grade, IdPart, ImportSource, KeptWinner,
+    LabelRule, ListDef, ListId, Money, ObservedDef, OffsetPage, OnePage, PageDef, ParamValue,
+    PropertyDef, PropertyKind, Publishes, ReadRef, ScopeDef, SourceDef, Translate, Unlisted,
+    ValueRule, Verified, WriteGuard, filtered_by_list, filters_the_project_sets,
+    list_filters_resolve, list_item_matches, unlisted_values,
 };
 pub use desired::{
     Difference, add_only_extra, canonical_uuid, check_desired, compare, is_variable_name,
@@ -51,7 +51,7 @@ pub use observe::{
     observe_scheduled,
 };
 pub use plan::{
-    FilePart, NothingToPublishCall, ThenCall, ThenField, WaitCall, WriteBody, WriteCall,
+    FilePart, NothingToPublishCall, ResetCall, ThenCall, ThenField, WaitCall, WriteBody, WriteCall,
     call_inputs, carry_held_text, create_carries_nothing, finish_then, fresh_reads,
     goes_out_unsaved, held_value, plan_create, plan_order, plan_remove, plan_update,
     plan_update_target, reported_failure, sent_with, then_reads, translate_entry, translate_label,
@@ -213,5 +213,7 @@ mod round41_tests;
 mod round43_tests;
 #[cfg(test)]
 mod round44_tests;
+#[cfg(test)]
+mod round46_tests;
 #[cfg(test)]
 mod upload_wait_tests;

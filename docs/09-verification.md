@@ -1401,6 +1401,8 @@ What it settles: a config changed and taken away in part while an experiment run
 
 It found sound: the thirty-fifth reading's nine fixes; the order of a completion, a start and the config; the draft checks before and after the `PATCH`; the format extensions confined to their kinds; the thread and the boxing; no regression for projects without experiments.
 
+Round 46, committed at 17:55 on 2026-12-04 after the gate (4,444 tests, one run of seven minutes), fixes the five rows above. A winner is inferred, since Roblox's read names none: a completed experiment that rollout's state holds, a non-baseline variant's value that the published config holds at its key (`blocked-by.kept`, checked by the contract against the experiment's schema). A change that would put another value there is a held write, and so is the forget of that experiment; apply compares its holds with the plan's and sends nothing for the item when they differ; the reset quotes the hash (`reset.fixed`); a draft that is exactly rollout's change is published; an entry named `null` equals an absent one. Eleven of its tests failed on the code before it; the new keys' tests could not be built without it.
+
 ## Tests
 
 ### Unit tests

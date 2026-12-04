@@ -4518,7 +4518,7 @@ async fn plan_checked<T: Transport, C: Clock>(
     crate::blocked::judge_plan(
         client,
         input.definitions,
-        input.universe,
+        (input.universe, input.state),
         &mut resources,
         &mut warnings,
     )

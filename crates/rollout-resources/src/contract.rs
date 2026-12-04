@@ -1842,6 +1842,33 @@ impl Checker<'_> {
             let at = format!("{here}.nothing-to-publish.reset");
             self.check_op(&reset.op, &at);
             self.check_params_for(&reset.op, &reset.params, &at, false, None);
+            if reset.body == BodyKind::None && !reset.fixed.is_empty() {
+                self.problem(
+                    "bad-then",
+                    &format!("{at}.fixed"),
+                    "`fixed` is the body, and this reset has `body: none`".to_owned(),
+                );
+            }
+            for (pointer, fixed) in &reset.fixed {
+                let here_field = format!("{at}.fixed.{pointer}");
+                match &fixed.value {
+                    ParamValue::Response(found) => {
+                        self.check_pointer(&response_op, "", found, &here_field, false);
+                    }
+                    ParamValue::Context(name) => self.check_context_name(name, &here_field),
+                    ParamValue::Read(_) | ParamValue::Property(_) => self.problem(
+                        "bad-then",
+                        &here_field,
+                        "a reset quotes a constant or the response of the call that made the draft"
+                            .to_owned(),
+                    ),
+                    _ => {}
+                }
+                if reset.body == BodyKind::Json {
+                    self.check_request_pointer(&reset.op, reset.body, pointer, &here_field, false);
+                    self.check_fixed_type(&reset.op, pointer, fixed, &here_field);
+                }
+            }
         }
         if then.body == BodyKind::None && !then.fixed.is_empty() {
             self.problem(
@@ -2981,4 +3008,225 @@ fn remove_names(definition: &Definition) -> Vec<(String, ())> {
         }
         crate::writes::RemoveDef::Call(_) => Vec::new(),
     }
+}
+
+/// The schemas of the 2xx responses of the operation `id`, as the spec gives them.
+fn response_schemas<'s>(spec: &'s Spec, id: &str) -> Vec<&'s serde_json::Value> {
+    let Some(raw) = spec
+        .operation(id)
+        .and_then(|op| op.transports.first())
+        .and_then(|transport| spec.pointer(&transport.pointer))
+    else {
+        return Vec::new();
+    };
+    let Some(responses) = raw.get("responses").and_then(serde_json::Value::as_object) else {
+        return Vec::new();
+    };
+    responses
+        .iter()
+        .filter(|(status, _)| {
+            status.as_str() == "2XX"
+                || matches!(status.as_bytes(), [b'2', b'0'..=b'9', b'0'..=b'9'])
+        })
+        .filter_map(|(_, value)| {
+            spec.resolve(value)
+                .get("content")
+                .and_then(serde_json::Value::as_object)
+        })
+        .flat_map(|content| content.values().filter_map(|media| media.get("schema")))
+        .collect()
+}
+
+/// A schema and the branches of its `allOf`, `oneOf` and `anyOf`, each resolved.
+fn schema_branches<'s>(
+    spec: &'s Spec,
+    schema: &'s serde_json::Value,
+    depth: usize,
+) -> Vec<&'s serde_json::Value> {
+    let schema = spec.resolve(schema);
+    let mut out = vec![schema];
+    if depth < 6 {
+        for keyword in ["allOf", "oneOf", "anyOf"] {
+            if let Some(branches) = schema.get(keyword).and_then(serde_json::Value::as_array) {
+                for branch in branches {
+                    out.extend(schema_branches(spec, branch, depth + 1));
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The schemas that sit at `segments` below `schema`: a name is a property, a number is an element of an array. Empty
+/// when the path leads nowhere in the schema. Unlike the flattened fields of a response, this goes as deep as the path.
+fn schemas_at<'s>(
+    spec: &'s Spec,
+    schema: &'s serde_json::Value,
+    segments: &[&str],
+) -> Vec<&'s serde_json::Value> {
+    let here = schema_branches(spec, schema, 0);
+    let Some((first, rest)) = segments.split_first() else {
+        return here;
+    };
+    let is_index = !first.is_empty() && first.bytes().all(|b| b.is_ascii_digit());
+    let mut out = Vec::new();
+    for candidate in here {
+        let next = if is_index {
+            candidate.get("items")
+        } else {
+            candidate
+                .get("properties")
+                .and_then(serde_json::Value::as_object)
+                .and_then(|properties| {
+                    properties
+                        .iter()
+                        .find(|(name, _)| name.eq_ignore_ascii_case(first))
+                        .map(|(_, child)| child)
+                })
+        };
+        if let Some(next) = next {
+            out.extend(schemas_at(spec, next, rest));
+        }
+    }
+    out
+}
+
+/// The schemas at `pointer` in the response of `op`, below `inside` (names and positions, from the root).
+fn schemas_of_response<'s>(
+    spec: &'s Spec,
+    op: &str,
+    inside: &[&str],
+    pointer: &str,
+) -> Vec<&'s serde_json::Value> {
+    let mut segments: Vec<&str> = inside.to_vec();
+    segments.extend(pointer.split('/').filter(|s| !s.is_empty()));
+    response_schemas(spec, op)
+        .into_iter()
+        .flat_map(|schema| schemas_at(spec, schema, &segments))
+        .collect()
+}
+
+/// Check what a kind's `blocked-by` says of the other kind against the spec, which the check of one definition cannot
+/// see: the state values are among the values the spec gives the field, and the paths into a row of the other kind's
+/// list and into one of its variants lead somewhere in the schema of what its operations answer. Each problem is
+/// paired with the kind that owns the `blocked-by`. The order is stable.
+pub fn validate_blocked_by(
+    definitions: &[Definition],
+    spec: &Spec,
+) -> Vec<(String, ContractProblem)> {
+    let mut out: Vec<(String, ContractProblem)> = Vec::new();
+    for definition in definitions {
+        let Some(blocked) = &definition.blocked_by else {
+            continue;
+        };
+        let mut say = |location: &str, message: String| {
+            out.push((
+                definition.kind.clone(),
+                ContractProblem {
+                    kind: "bad-blocked-by".to_owned(),
+                    location: location.to_owned(),
+                    message,
+                },
+            ));
+        };
+        let Some(other) = definitions.iter().find(|d| d.kind == blocked.kind) else {
+            say(
+                "blocked-by.kind",
+                format!("there is no definition of the kind `{}`", blocked.kind),
+            );
+            continue;
+        };
+        let Some(list) = &other.list else {
+            say(
+                "blocked-by.kind",
+                format!("`{}` has no `list` to read the rows of", other.kind),
+            );
+            continue;
+        };
+        // A row of the list, and a state in it.
+        let items: Vec<&str> = list.items.split('/').filter(|s| !s.is_empty()).collect();
+        let mut row: Vec<&str> = items.clone();
+        row.push("0");
+        let mut states: Vec<(&str, &str, &Vec<String>)> =
+            vec![("running", blocked.running_at.as_str(), &blocked.running_is)];
+        if let Some(kept) = &blocked.kept {
+            states.push((
+                "kept.completed",
+                kept.completed_at.as_str(),
+                &kept.completed_is,
+            ));
+        }
+        for (name, at, is) in states {
+            let found = schemas_of_response(spec, &list.op, &row, at);
+            if found.is_empty() {
+                say(
+                    &format!("blocked-by.{name}.at"),
+                    format!("`{at}` is not in a row of the response of `{}`", list.op),
+                );
+                continue;
+            }
+            let listed: Vec<&str> = found
+                .iter()
+                .filter_map(|schema| schema.get("enum").and_then(serde_json::Value::as_array))
+                .flatten()
+                .filter_map(serde_json::Value::as_str)
+                .collect();
+            for value in is {
+                if !listed.contains(&value.as_str()) {
+                    say(
+                        &format!("blocked-by.{name}.is"),
+                        format!(
+                            "`{value}` is not one of the values the spec gives `{at}` in a row of `{}`",
+                            list.op
+                        ),
+                    );
+                }
+            }
+        }
+        // A variant: an element of what the other kind's property reads.
+        for property in &blocked.uses_from {
+            let Some(reference) = other.property(property).and_then(|p| p.read.first()) else {
+                say(
+                    "blocked-by.uses.from",
+                    format!(
+                        "`{}` has no property `{property}` with a `read`",
+                        other.kind
+                    ),
+                );
+                continue;
+            };
+            let (op, inside): (String, Vec<&str>) = if reference.source == "item" {
+                (list.op.clone(), row.clone())
+            } else if let Some(source) = other.source(&reference.source) {
+                (source.op.clone(), Vec::new())
+            } else {
+                continue;
+            };
+            let mut paths = vec![("blocked-by.uses.key", blocked.uses_key.as_str())];
+            if let Some(kept) = &blocked.kept {
+                paths.push(("blocked-by.kept.baseline", kept.baseline.as_str()));
+                paths.push(("blocked-by.kept.value", kept.value.as_str()));
+            }
+            for (location, pointer) in paths {
+                let mut segments: Vec<&str> = inside.clone();
+                segments.extend(reference.pointer.split('/').filter(|s| !s.is_empty()));
+                segments.push("0");
+                segments.extend(pointer.split('/').filter(|s| !s.is_empty()));
+                let found: Vec<&serde_json::Value> = response_schemas(spec, &op)
+                    .into_iter()
+                    .flat_map(|schema| schemas_at(spec, schema, &segments))
+                    .collect();
+                if found.is_empty() {
+                    say(
+                        location,
+                        format!(
+                            "`{pointer}` is not in an element of `{}` in the response of `{op}`",
+                            reference.pointer
+                        ),
+                    );
+                }
+            }
+        }
+    }
+    out
 }
