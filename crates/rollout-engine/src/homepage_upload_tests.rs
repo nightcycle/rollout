@@ -925,14 +925,11 @@ async fn a_removal_answered_false_for_a_thumbnail_the_list_lacks_is_forgotten_wi
 }
 
 #[tokio::test]
-async fn a_removal_answered_404_is_a_thumbnail_that_is_gone() {
+async fn a_removal_answered_404_for_a_thumbnail_the_list_lacks_is_a_thumbnail_that_is_gone() {
+    // The list shows it to the plan, and not to the read that follows the 404 (round 30: a 404 is
+    // read against the list as `false` is).
     let env = Env::new("remove-404");
-    env.route(
-        Method::Get,
-        THUMBS,
-        200,
-        page(vec![row("t-1", 9_001, "Approved")]),
-    );
+    env.list_then(page(vec![row("t-1", 9_001, "Approved")]), page(vec![]));
     env.route(Method::Delete, THUMBS, 404, json!("not found"));
     let applied = run_apply(&env, json!({}), bound_one("t-1")).await;
     assert_eq!(
@@ -1236,3 +1233,6 @@ async fn a_poll_whose_map_is_not_a_map_is_warned_of_and_waited_through() {
 
 #[path = "round29_tests.rs"]
 mod round29;
+
+#[path = "round30_tests.rs"]
+mod round30;

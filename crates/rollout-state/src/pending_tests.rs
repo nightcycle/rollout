@@ -386,3 +386,118 @@ async fn an_empty_label_is_still_refused_where_state_does_not_hold_it() {
         .unwrap();
     assert_eq!(forgot.id, "10");
 }
+
+// ------------------------------------------------------------------ round 30: what a settled create carries
+
+fn files(name: &str, hash: &str) -> std::collections::BTreeMap<String, String> {
+    [(name.to_owned(), hash.to_owned())].into_iter().collect()
+}
+
+async fn stored_replacement(replaces: Option<&str>) -> MemoryStore {
+    let store = MemoryStore::new();
+    let mut state = State::new();
+    state.bind("homepageThumbnails.hero", "t-old");
+    state.bind_file(
+        "homepageThumbnails.hero",
+        "image",
+        crate::FileBinding::new("sha-old", "9000", false),
+    );
+    state.add_pending_for(
+        "homepageThumbnails.hero",
+        "2026-12-01T10:00:00Z",
+        files("image", "sha-new"),
+        replaces.map(str::to_owned),
+    );
+    state.stamp("rollout 0.1.0", "2026-12-01T10:00:00Z");
+    store.write(&state, None).await.unwrap();
+    store
+}
+
+#[test]
+fn a_pending_create_keeps_its_files_and_the_item_it_replaces_through_a_save() {
+    let mut state = State::new();
+    state.add_pending_for(
+        "s.a",
+        "2026-12-01T10:00:00Z",
+        files("image", "sha-new"),
+        Some("t-old".to_owned()),
+    );
+    let (back, warnings) = State::from_value(state.to_value()).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    assert_eq!(back.pending["s.a"].files["image"], "sha-new");
+    assert_eq!(back.pending["s.a"].replaces.as_deref(), Some("t-old"));
+    // One that has neither is written as it was, and read with none.
+    let mut plain = State::new();
+    plain.add_pending("s.b", "2026-12-01T10:00:00Z");
+    let value = plain.to_value();
+    assert_eq!(
+        value["pendingCreates"]["s.b"],
+        json!({"at": "2026-12-01T10:00:00Z"})
+    );
+    let (back, _) = State::from_value(value).unwrap();
+    assert!(back.pending["s.b"].files.is_empty());
+    assert_eq!(back.pending["s.b"].replaces, None);
+}
+
+#[tokio::test]
+async fn binding_the_new_item_carries_the_file_and_records_the_old_item_for_removal() {
+    let store = stored_replacement(Some("t-old")).await;
+    let bound = rebind_binding(&store, "homepageThumbnails.hero", "t-new", &options())
+        .await
+        .unwrap();
+    assert_eq!(bound.previous_id.as_deref(), Some("t-old"));
+    assert_eq!(bound.carried_files, ["image"]);
+    assert_eq!(
+        bound.kept_old.as_deref(),
+        Some("homepageThumbnails.hero~old=t-new")
+    );
+    let state = bound.state;
+    let hero = state.resource("homepageThumbnails.hero").unwrap();
+    assert_eq!(hero.id, "t-new");
+    assert_eq!(hero.files["image"].sha256, "sha-new");
+    assert_eq!(hero.files["image"].remote_id, crate::UNREAD_FILE_IDENTITY);
+    assert_eq!(
+        state
+            .resource("homepageThumbnails.hero~old=t-new")
+            .map(|b| b.id.as_str()),
+        Some("t-old")
+    );
+    assert!(!state.is_pending("homepageThumbnails.hero"));
+    // And it survives a save: the record is read back whole.
+    let saved = store.read().await.unwrap().unwrap().value;
+    assert_eq!(saved, state);
+}
+
+#[tokio::test]
+async fn a_replacement_of_a_kind_that_does_not_keep_the_old_item_records_no_old_item() {
+    let store = stored_replacement(None).await;
+    let bound = rebind_binding(&store, "homepageThumbnails.hero", "t-new", &options())
+        .await
+        .unwrap();
+    assert_eq!(bound.kept_old, None);
+    assert_eq!(bound.carried_files, ["image"]);
+    assert_eq!(bound.state.resources.len(), 1);
+}
+
+#[tokio::test]
+async fn clearing_a_replacement_by_binding_the_old_item_again_carries_nothing() {
+    let store = stored_replacement(Some("t-old")).await;
+    let bound = bind_binding(&store, "homepageThumbnails.hero", "t-old", &options())
+        .await
+        .unwrap();
+    assert!(bound.cleared_pending);
+    assert_eq!(bound.kept_old, None);
+    assert!(bound.carried_files.is_empty());
+    let hero = bound.state.resource("homepageThumbnails.hero").unwrap();
+    // The old item keeps the file record it had.
+    assert_eq!(hero.files["image"].sha256, "sha-old");
+    assert_eq!(bound.state.resources.len(), 1);
+}
+
+#[test]
+fn the_address_of_a_kept_old_item_counts_up_while_it_is_taken() {
+    let mut state = State::new();
+    assert_eq!(state.kept_old_address("s.a", "n"), "s.a~old=n");
+    state.bind("s.a~old=n", "x");
+    assert_eq!(state.kept_old_address("s.a", "n"), "s.a~old2=n");
+}

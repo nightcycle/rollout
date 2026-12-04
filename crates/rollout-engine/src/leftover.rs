@@ -211,3 +211,21 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+mod kept_old_tests {
+    use super::*;
+
+    /// `rollout state bind` records a started replacement's old item under the address the engine's own
+    /// record has: the two are made in two crates, and must stay one.
+    #[test]
+    fn the_address_state_bind_makes_is_the_address_a_run_makes() {
+        let mut state = State::new();
+        for _ in 0..3 {
+            let made = leftover_address(&state, "s.hero", "t-new", false);
+            assert_eq!(made, state.kept_old_address("s.hero", "t-new"));
+            assert!(leftover_of(&made).is_some());
+            state.bind(&made, "t-old");
+        }
+    }
+}

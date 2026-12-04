@@ -2340,3 +2340,84 @@ fn bind_of_an_entry_takes_only_an_id_with_the_pieces_of_the_kinds_id() {
         format!("{ENTRY_TABLE}/menu%2Fplay//Play")
     );
 }
+
+// -------------------------------------------------------------- round 30: what a settled create carries
+
+fn project_with_a_started_thumbnail_replacement() -> Project {
+    let project = Project::with_yml(BASE);
+    let mut state = sample_state();
+    state.bind("homepageThumbnails.hero", "t-old");
+    state.add_pending_for(
+        "homepageThumbnails.hero",
+        "2026-12-01T11:00:00Z",
+        [("image".to_owned(), "sha-new".to_owned())]
+            .into_iter()
+            .collect(),
+        Some("t-old".to_owned()),
+    );
+    runtime()
+        .block_on(project.store("production").write(&state, None))
+        .unwrap();
+    project
+}
+
+#[test]
+fn show_says_what_binding_the_new_item_of_a_started_upload_carries() {
+    let project = project_with_a_started_thumbnail_replacement();
+    let result = project.state("show", &["--env", "production"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result.out.contains(
+            "homepageThumbnails.hero  since 2026-12-01T11:00:00Z\n    sent image: binding the new item records the file as its own, so a plan does not upload it again\n    replaces t-old: binding the new item with --force records t-old for removal once the new item is approved\n"
+        ),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn bind_force_of_a_started_upload_says_what_it_recorded() {
+    let project = project_with_a_started_thumbnail_replacement();
+    let result = project.state_at(
+        "bind",
+        &[
+            "homepageThumbnails.hero",
+            "t-new",
+            "--force",
+            "--env",
+            "production",
+        ],
+        DEC_2026,
+    );
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert!(
+        result
+            .out
+            .contains("The file the create sent (image) is recorded as t-new's, so the next plan does not upload it again.\n"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.contains(
+            "t-old, the item that was replaced, is recorded as homepageThumbnails.hero~old=t-new: the next plan removes it once t-new is approved. To keep it on Roblox instead, run rollout state unbind homepageThumbnails.hero~old=t-new.\n"
+        ),
+        "{}",
+        result.out
+    );
+    assert!(
+        !result.out.contains("rollout no longer manages it"),
+        "{}",
+        result.out
+    );
+    let current = runtime()
+        .block_on(project.store("production").read())
+        .unwrap()
+        .unwrap()
+        .value;
+    assert_eq!(
+        current
+            .resource("homepageThumbnails.hero~old=t-new")
+            .map(|b| b.id.as_str()),
+        Some("t-old")
+    );
+}

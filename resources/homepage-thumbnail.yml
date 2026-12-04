@@ -50,7 +50,8 @@ remove:
   body: none
   confirmed-by: /$id
   caution: "Roblox's document does not say that a deleted thumbnail can be recovered, or what deleting one that the active personalization configuration shows does to that configuration."
-  # A thumbnail the configuration shows is named under its removal, in the plan and in the apply.
+  # A thumbnail the configuration shows is named under its removal, and under the replacement that
+  # removes it, in the plan and in the apply.
   warn-when:
     at: /personalizedConfigStatus
     is: Active

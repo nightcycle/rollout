@@ -144,7 +144,21 @@ impl ResourceState {
 pub struct PendingCreate {
     /// When the entry was recorded, as the `writtenAt` of the save that recorded it.
     pub at: String,
+    /// The file properties the create sends, each with the SHA-256 of the file as the plan read it
+    /// (`files`). Binding the address to the item the create made carries them over as file records,
+    /// so that the next plan does not upload the same file a second time. Empty for a create with
+    /// no file, and for an entry an older run wrote.
+    pub files: BTreeMap<String, String>,
+    /// For a replacement of a kind that keeps the old item until the new one is approved
+    /// (`replace-after-listed`), the ID of the item being replaced (`replaces`). Binding the address
+    /// to the new item records the old one for removal, as a replacement that finished would have.
+    pub replaces: Option<String>,
 }
+
+/// The identity of a file record that `rollout state bind` made from a started create: the item was
+/// not read, so the record has the hash of the file that was sent and no identity. A plan takes the
+/// file as the item's, whatever identity Roblox reads for it.
+pub const UNREAD_FILE_IDENTITY: &str = "unread";
 
 /// rollout's persisted state for one experience.
 #[derive(Debug, Clone, PartialEq)]
@@ -290,7 +304,31 @@ impl State {
                                     String::new()
                                 }
                             };
-                            pending.insert(address, PendingCreate { at });
+                            // What an older run did not write is none: nothing is carried over.
+                            let files = entry
+                                .get("files")
+                                .and_then(Value::as_object)
+                                .map(|files| {
+                                    files
+                                        .iter()
+                                        .filter_map(|(name, hash)| {
+                                            Some((name.clone(), hash.as_str()?.to_owned()))
+                                        })
+                                        .collect()
+                                })
+                                .unwrap_or_default();
+                            let replaces = entry
+                                .get("replaces")
+                                .and_then(Value::as_str)
+                                .map(str::to_owned);
+                            pending.insert(
+                                address,
+                                PendingCreate {
+                                    at,
+                                    files,
+                                    replaces,
+                                },
+                            );
                         }
                     }
                     // The record that stops a create from being sent twice: if it cannot be read,
@@ -414,6 +452,17 @@ impl State {
             for (address, entry) in &self.pending {
                 let mut item = Map::new();
                 item.insert("at".to_owned(), Value::String(entry.at.clone()));
+                if !entry.files.is_empty() {
+                    let files = entry
+                        .files
+                        .iter()
+                        .map(|(name, hash)| (name.clone(), Value::String(hash.clone())))
+                        .collect::<Map<String, Value>>();
+                    item.insert("files".to_owned(), Value::Object(files));
+                }
+                if let Some(old) = &entry.replaces {
+                    item.insert("replaces".to_owned(), Value::String(old.clone()));
+                }
                 pending_map.insert(address.clone(), Value::Object(item));
             }
             map.insert("pendingCreates".to_owned(), Value::Object(pending_map));
@@ -479,8 +528,40 @@ impl State {
 
     /// Record that a create for `address` is about to be sent and its outcome is not saved yet.
     pub fn add_pending(&mut self, address: &str, at: &str) {
-        self.pending
-            .insert(address.to_owned(), PendingCreate { at: at.to_owned() });
+        self.add_pending_for(address, at, BTreeMap::new(), None);
+    }
+
+    /// As [`State::add_pending`], with what settling the create by hand carries over: the hash of
+    /// each file the create sends, and the item a replacement keeps until the new one is approved.
+    pub fn add_pending_for(
+        &mut self,
+        address: &str,
+        at: &str,
+        files: BTreeMap<String, String>,
+        replaces: Option<String>,
+    ) {
+        self.pending.insert(
+            address.to_owned(),
+            PendingCreate {
+                at: at.to_owned(),
+                files,
+                replaces,
+            },
+        );
+    }
+
+    /// The address that records the old item of the replacement of `address` that made the item
+    /// `new_id`, for a kind that keeps the old item until the new one is approved: `~old=<new ID>`
+    /// after the address, or `~old2=<new ID>` and so on when that one is taken. It is the address
+    /// the engine's own record has (`docs/13`, "A replacement left half done").
+    pub fn kept_old_address(&self, address: &str, new_id: &str) -> String {
+        let mut candidate = format!("{address}~old={new_id}");
+        let mut number = 2;
+        while self.resources.contains_key(&candidate) {
+            candidate = format!("{address}~old{number}={new_id}");
+            number += 1;
+        }
+        candidate
     }
 
     /// Forget the pending create of `address`. Returns whether there was one.

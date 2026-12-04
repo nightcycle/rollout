@@ -1,4 +1,4 @@
-use crate::format::State;
+use crate::format::{FileBinding, State, UNREAD_FILE_IDENTITY};
 use crate::lock::{acquire_lock, release_lock};
 use crate::rollback::RollbackOptions;
 use crate::store::{StateStore, StoreError};
@@ -65,6 +65,11 @@ pub struct Rebound {
     /// addresses stand for one item ([`rebind_binding`] does, and [`bind_binding`] refuses). The
     /// first of them by address. `None` for anything else, and for every unbind.
     pub shared_with: Option<String>,
+    /// The address that now records the item the address was bound to, when the bind settled a
+    /// replacement a run started for a kind that keeps the old item until the new one is approved.
+    pub kept_old: Option<String>,
+    /// The file properties whose record the bind carried over from the create that was started.
+    pub carried_files: Vec<String>,
 }
 
 impl BindError {
@@ -276,10 +281,41 @@ async fn bind_locked<S: StateStore>(
             in_project: false,
         });
     }
+    let pending = state.pending.get(address).cloned();
+    let before = state.resource(address).map(|bound| bound.id.clone());
     state.bind(address, id);
     // The person has said which item the address stands for: that settles a pending create even
     // when the ID is the one the address already had.
     state.clear_pending(address);
+    let mut kept_old = None;
+    let mut carried_files = Vec::new();
+    // The item the started create made is the one the address stands for now, so the files the create
+    // sent are the files of that item: the next plan finds the hashes of the files it has, and
+    // uploads nothing a second time. The record has no identity yet (the item was not read here), which
+    // a plan takes as the item being the one the file made. The ID the address was bound to is not
+    // carried, whatever the create was: an ID the person gave that is the old one again is no new item.
+    if let Some(pending) = pending
+        && before.as_deref() != Some(id)
+    {
+        for (property, sha256) in &pending.files {
+            if state.bind_file(
+                address,
+                property,
+                FileBinding::new(sha256, UNREAD_FILE_IDENTITY, false),
+            ) {
+                carried_files.push(property.clone());
+            }
+        }
+        // A replacement of a kind that keeps the old item until the new one is approved: the old item
+        // is recorded for removal, as the run would have recorded it had it seen the new item.
+        if let Some(old) = pending.replaces
+            && before.as_deref() == Some(old.as_str())
+        {
+            let record = state.kept_old_address(address, id);
+            state.bind(&record, &old);
+            kept_old = Some(record);
+        }
+    }
     state.stamp(options.written_by, options.written_at);
     let version = store.write(&state, replaced.as_deref()).await?;
     Ok(Rebound {
@@ -290,6 +326,8 @@ async fn bind_locked<S: StateStore>(
         cleared_pending,
         previous_id,
         shared_with,
+        kept_old,
+        carried_files,
     })
 }
 
@@ -351,5 +389,7 @@ async fn unbind_locked<S: StateStore>(
         cleared_pending,
         previous_id: None,
         shared_with: None,
+        kept_old: None,
+        carried_files: Vec::new(),
     })
 }

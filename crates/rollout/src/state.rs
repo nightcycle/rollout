@@ -482,6 +482,21 @@ fn print_state(env: &str, state: &State, out: &mut dyn Write) {
             } else {
                 let _ = writeln!(out, "{address}  since {}", entry.at);
             }
+            // What binding the new item carries over (see `rollout state bind`).
+            if !entry.files.is_empty() {
+                let names: Vec<&str> = entry.files.keys().map(String::as_str).collect();
+                let _ = writeln!(
+                    out,
+                    "    sent {}: binding the new item records the file as its own, so a plan does not upload it again",
+                    names.join(", ")
+                );
+            }
+            if let Some(old) = &entry.replaces {
+                let _ = writeln!(
+                    out,
+                    "    replaces {old}: binding the new item with --force records {old} for removal once the new item is approved"
+                );
+            }
         }
         let _ = writeln!(
             out,
@@ -1250,7 +1265,9 @@ async fn run_bind(
                 "Bound {} to {} in state for {env}. Add it to rollout.yml, then run rollout plan to see how it differs.",
                 args.address, bound.id
             );
-            if let Some(old) = &bound.previous_id {
+            if let Some(old) = &bound.previous_id
+                && bound.kept_old.is_none()
+            {
                 let _ = writeln!(
                     out,
                     "Replaced the binding to {old}: that item is still on Roblox, and rollout no longer manages it."
@@ -1269,6 +1286,22 @@ async fn run_bind(
                     out,
                     "The create of {} that a run started and did not record is cleared.",
                     args.address
+                );
+            }
+            // What the create that was started sent is the new item's now.
+            if !bound.carried_files.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "The file the create sent ({}) is recorded as {}'s, so the next plan does not upload it again.",
+                    bound.carried_files.join(", "),
+                    bound.id
+                );
+            }
+            if let (Some(record), Some(old)) = (&bound.kept_old, &bound.previous_id) {
+                let _ = writeln!(
+                    out,
+                    "{old}, the item that was replaced, is recorded as {record}: the next plan removes it once {} is approved. To keep it on Roblox instead, run rollout state unbind {record}.",
+                    bound.id
                 );
             }
             0

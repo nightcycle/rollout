@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 00:16
+Last updated: 2026-12-04 00:45
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 30: the twenty-sixth reading's findings in homepage-thumbnail uploads | Claude Sonnet | M8 | 00:16 |
+| The twenty-seventh reading, of round 30 | Claude Opus | M8 | 00:45 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 00:45 | Claude (director) | Round 30 committed after the gate (3,927 tests): the twenty-sixth reading's recovery-path findings fixed (`docs/09`). State: a started create now keeps `files` and `replaces` (`docs/06`); a carried file record has identity `unread`. The twenty-seventh reading started. | `state bind` of a started upload is not run live. Check that 0.3.0 still reads state with the new keys before the next release. |
 | 2026-12-04 00:16 | Claude (director) | The twenty-sixth reading recorded (`docs/09`): ten findings, mostly in recovery paths (re-import, settling a started upload, a failed or orphaned old thumbnail); finding 2 settled by the live run. Fit for a supervised run, not unattended. Round 30 started. | |
 | 2026-12-04 00:03 | Claude (director) | Round 29 run live (`docs/09`, "Homepage-thumbnail uploads after round 29"): the image recorded from the poll; two replacements whose new thumbnail was `Reviewing` kept the old one, a plan held it, and once approved it was removed; the label removed. | A plan's `-` for a `~old` record is right only if the label's thumbnail is approved at that moment: match the list against state (by ID) before reading a live plan, as moderation changes in seconds. |
 | 2026-12-04 00:00 | Claude (director) | Round 29 committed after the gate (3,901 tests): the twenty-fifth reading's six findings fixed (`docs/09`); new definition keys `approved-when` and `warn-when`; `~old` records general; import compares a file already at its path with Roblox's bytes. `homepageThumbnail.image` verified (76 verified). The twenty-sixth reading started. | A replacement whose new thumbnail is in review reports `replaced` with a note; the old one waits as a `~old` record. Import of any kind now downloads to compare when a file is at its path and state has no record of it. |

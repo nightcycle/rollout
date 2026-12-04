@@ -39,6 +39,7 @@ pub use datastore::{DATA_STORE_OPERATIONS, DataStoreBackend, DataStoreNames};
 pub use file::FileStore;
 pub use format::{
     FORMAT, FileBinding, LoadWarning, PendingCreate, ResourceState, State, StateError,
+    UNREAD_FILE_IDENTITY,
 };
 pub use lock::{
     SeenLock, acquire_lock, acquire_lock_over, new_lock_owner, release_lock, renew_lock,

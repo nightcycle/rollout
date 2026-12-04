@@ -1459,18 +1459,18 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// says whether it exists, so a run that died before recording it creates nothing twice.
     async fn record_pending(&mut self, planned: &Plan) -> Result<bool, EngineError> {
         let input = self.input;
-        let creating: Vec<&str> = planned
+        let creating: Vec<(&ResourcePlan, &Definition)> = planned
             .resources
             .iter()
             .filter(|rp| matches!(rp.action, Action::Create | Action::Replace))
-            .filter(|rp| {
+            .filter_map(|rp| {
                 input
                     .definitions
                     .iter()
                     .find(|d| d.kind == rp.kind)
-                    .is_some_and(|d| !d.id_is_label() && d.create.is_some())
+                    .filter(|d| !d.id_is_label() && d.create.is_some())
+                    .map(|d| (rp, d))
             })
-            .map(|rp| rp.address.as_str())
             .collect();
         if creating.is_empty() {
             return Ok(true);
@@ -1479,9 +1479,23 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return Ok(false);
         }
         let at = input.options.written_at;
-        for address in creating {
-            self.state.add_pending(address, at);
-            self.pending_added.push(address.to_owned());
+        for (rp, definition) in creating {
+            // What settling the create by hand carries over: the file the create sends, and for a kind
+            // that keeps the old item until the new one is approved, the item a replacement leaves.
+            let files = rp
+                .uploads
+                .iter()
+                .map(|upload| (upload.property.clone(), upload.sha256.clone()))
+                .collect();
+            let replaces = (rp.action == Action::Replace
+                && definition
+                    .create
+                    .as_ref()
+                    .is_some_and(|create| create.replace_after_listed))
+            .then(|| rp.id.clone())
+            .flatten();
+            self.state.add_pending_for(&rp.address, at, files, replaces);
+            self.pending_added.push(rp.address.clone());
         }
         match self.save().await {
             Ok(()) => Ok(true),
@@ -1983,6 +1997,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     .await?;
             }
             Action::Replace => {
+                // What the plan said of the item the replacement removes (a thumbnail the active
+                // configuration shows) is said again in the result.
+                result.notes.extend(
+                    rp.notes
+                        .iter()
+                        .filter(|note| note.name == crate::plan::REPLACE_NOTE)
+                        .cloned(),
+                );
                 self.replace(definition, rp, ctx, &mut result, &mut work)
                     .await?;
             }
@@ -2773,6 +2795,30 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             // then the only one the experience has. It is kept, and left for a person to remove.
             // It is kept, and recorded in state, so that the next plan removes it once the list shows
             // the new one (and Roblox's review has approved it, for a kind that says so).
+            //
+            // An answer with the ID of the old item made nothing to replace it with, and an item that
+            // another address of the section is bound to is not the old item of this one: neither is
+            // recorded for removal, and neither is removed. The label stays bound, with the file
+            // that was sent.
+            let address = &rp.address;
+            if new_id == old_id {
+                result.notes.push(Note {
+                    name: "(replacement)".to_owned(),
+                    text: format!(
+                        "Roblox answered the upload with the ID {address} was bound to ({old_id}), so it made no new item and there is no old one to remove: {address} stays bound to {old_id}, with the file that was sent recorded for it, and nothing is recorded for removal"
+                    ),
+                });
+                return Ok(());
+            }
+            if let Some(holder) = self.other_binder(address, &old_id) {
+                result.notes.push(Note {
+                    name: "(replacement)".to_owned(),
+                    text: format!(
+                        "the old item {old_id} is not removed: {holder} is bound to it too, so it is not the old item of {address} alone. {address} is bound to the new item {new_id}"
+                    ),
+                });
+                return Ok(());
+            }
             match self
                 .new_item_listed(definition, &new_id, &old_id, ctx)
                 .await
@@ -2847,15 +2893,45 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 ),
                 (None, None, None) => "it was not attempted".to_owned(),
             };
-            fail(
-                result,
-                work,
-                format!(
-                    "the new item (ID {new_id}) is recorded, but the old item {old_id} could not be removed: {why}"
-                ),
+            let mut message = format!(
+                "the new item (ID {new_id}) is recorded, but the old item {old_id} could not be removed: {why}"
             );
+            // A kind that keeps the old item of a replacement until the new one is approved records
+            // it, as it does when the new one is still in review: a later plan removes it.
+            if definition
+                .create
+                .as_ref()
+                .is_some_and(|create| create.replace_after_listed)
+                && self.other_binder(&rp.address, &old_id).is_none()
+            {
+                let leftover =
+                    crate::leftover::leftover_address(self.state, &rp.address, &new_id, false);
+                self.state.bind(&leftover, &old_id);
+                work.unsaved = true;
+                message.push_str(&format!(
+                    ". The old item is recorded as {leftover}: the next plan removes it, so a later run asks again. To keep the old item instead, forget the record with rollout state unbind {leftover}: the item then stays on Roblox, unmanaged"
+                ));
+            }
+            fail(result, work, message);
         }
         Ok(())
+    }
+
+    /// The address of the section of `address`, other than `address` and a record of a half-done
+    /// replacement, that state binds to `id`, when there is one: the item is that address's as much
+    /// as `address`'s.
+    fn other_binder(&self, address: &str, id: &str) -> Option<String> {
+        let section = address.split_once('.')?.0;
+        self.state
+            .resources
+            .iter()
+            .find(|(other, bound)| {
+                other.as_str() != address
+                    && bound.id == id
+                    && other.split_once('.').is_some_and(|(s, _)| s == section)
+                    && crate::leftover::leftover_of(other).is_none()
+            })
+            .map(|(other, _)| other.clone())
     }
 
     /// Write these properties to an existing resource through its update targets.
@@ -3711,6 +3787,41 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     work,
                     not_gone_message(&message, sentence, &result.address, still_bound),
                 );
+            }
+            // A removal whose answer says, for the ID, whether it was made (`confirmed-by`) has the
+            // list decide a 404 as well as it decides `false`: the path names the experience, and
+            // nothing in Roblox's document says a 404 is the thumbnail being gone.
+            Sent::Failed(message, Some(404), _)
+                if definition.list.is_some()
+                    && matches!(&definition.remove, RemoveDef::Call(target) if target.confirmed_by.is_some()) =>
+            {
+                if self.list_lacks(definition, id, ctx).await {
+                    self.deleted
+                        .insert((definition.kind.clone(), id.to_owned()));
+                    self.changed.insert(definition.kind.clone());
+                    self.warnings.push(Warning {
+                        context: result.address.clone(),
+                        pointer: String::new(),
+                        expected: "the resource to be there to remove".to_owned(),
+                        found: format!(
+                            "Roblox answered 404 for it ({message}), and {LIST_LACKS_ITEM}: it was already gone"
+                        ),
+                    });
+                } else {
+                    fail(
+                        result,
+                        work,
+                        format!(
+                            "{}: Roblox answered 404 for {id} ({message}), and its list still shows it{}",
+                            call.op,
+                            if still_bound {
+                                ", so state keeps the label bound: the next run asks again, and rollout state unbind forgets it without touching Roblox"
+                            } else {
+                                ""
+                            }
+                        ),
+                    );
+                }
             }
             // Nothing is left to remove, so state may forget it. Said aloud, in case the
             // operation's address is what was wrong.
