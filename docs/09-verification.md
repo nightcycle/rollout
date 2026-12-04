@@ -957,6 +957,19 @@ With a binary built from `fab4e62` (round 23), against the sandbox, one step at 
 
 So a localization entry is made, read back, changed (its example and a translation) and removed through rollout, and the sandbox's automatic table can be found with a documented call. Not working yet: taking a translation away (the deletion needs the translation's text), and a create whose translation is refused (the entry is made, and rollout should bind it and report the translation). Both, and marking what passed as `verified`, are for the round after round 24. The automatic table stays on the sandbox, empty.
 
+### Localization table entries again, on 2026-12-03
+
+With a binary built from `118544e` (round 25), against the sandbox's automatic table (found again with the same call), one step at a time; state local, in the throwaway project.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| F1 | 18:40 | Spanish added, and an entry `Hello` made with `es: Hola` | Both made and confirmed; the list showed the translation. |
+| F2 | 18:40 | `es: null` and `example: A greeting` in one update; the deletion now carries the translation's text | **The translation was taken away.** The example was not written (`unconfirmed: example - written, but the live value did not change`): **an update that deletes a translation did not write the entry's example with it.** The next apply, with the example alone, wrote it and confirmed it. |
+| F3 | 18:41 | The entry and Spanish removed in one apply, then the entry made again with `es: Hola` while Spanish was not a language | Removed, the entry first (removals run children first). The create was answered with the translation refused (`LocalizationTargetNotSupported`): **the entry was bound** (`the item was made and is bound`) and the translation reported not written, as round 25 says. |
+| F4 | 18:41 | Spanish added again | One update wrote the translation, confirmed; then the entry and Spanish were removed in one apply, and nothing was left after. |
+
+So a translation is made, changed and taken away through rollout, and a refused translation leaves the entry bound: `translations` can be marked `verified`. Found: an update that takes a translation away does not write the example sent with it; rollout reported it unconfirmed and the next run wrote it, but such an update should send the deletions apart from the rest.
+
 ## Tests
 
 ### Unit tests
