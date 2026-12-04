@@ -800,9 +800,30 @@ pub fn translate_label(
     label: &str,
     lives: &[(&str, Option<&Value>)],
 ) -> Result<Value, String> {
+    let (from, entry) = translate_entry(name, translate, label, lives)?;
+    match entry.pointer(&translate.take) {
+        Some(taken @ (Value::Number(_) | Value::Bool(_))) => Ok(taken.clone()),
+        Some(taken @ Value::String(text)) if !text.is_empty() => Ok(taken.clone()),
+        _ => Err(format!(
+            "{name}: the entry of {from} labelled `{label}` has no value at {} yet, and the call needs it",
+            translate.take
+        )),
+    }
+}
+
+/// The entry that holds the label a `translate` looks up, and the name of the property whose list it is in: what
+/// [`translate_label`] takes the value from, and what a call that does more with the entry (`publishes`) reads.
+/// `lives` is as for [`translate_label`]. A label that more than one entry holds, and one that none does, is `Err`,
+/// with the sentence that says why the call is not made.
+pub fn translate_entry<'v>(
+    name: &str,
+    translate: &Translate,
+    label: &str,
+    lives: &[(&'v str, Option<&'v Value>)],
+) -> Result<(&'v str, &'v Value), String> {
     let mut seen: Vec<String> = Vec::new();
     // The entries that hold the label, each with the list it is in.
-    let mut holding: Vec<(&str, &Value)> = Vec::new();
+    let mut holding: Vec<(&'v str, &'v Value)> = Vec::new();
     for (from, live) in lives {
         let Some(Value::Array(entries)) = live else {
             continue;
@@ -830,15 +851,8 @@ pub fn translate_label(
             lists.join(" and ")
         ));
     }
-    if let Some((from, entry)) = holding.first() {
-        return match entry.pointer(&translate.take) {
-            Some(taken @ (Value::Number(_) | Value::Bool(_))) => Ok(taken.clone()),
-            Some(taken @ Value::String(text)) if !text.is_empty() => Ok(taken.clone()),
-            _ => Err(format!(
-                "{name}: the entry of {from} labelled `{label}` has no value at {} yet, and the call needs it",
-                translate.take
-            )),
-        };
+    if let Some(found) = holding.first() {
+        return Ok(*found);
     }
     let shown = if seen.is_empty() {
         "Roblox's read shows none".to_owned()

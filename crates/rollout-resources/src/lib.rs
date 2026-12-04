@@ -23,13 +23,13 @@ pub use contract::{ContractProblem, validate};
 pub use definition::{
     AsList, CharClass, DEFAULT_OBSERVED_PAGES, Definition, DefinitionError, EnumValue, FixedLabel,
     GoneWhen, Grade, IdPart, ImportSource, LabelRule, ListDef, ListId, Money, ObservedDef,
-    OffsetPage, OnePage, PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, ScopeDef,
-    SourceDef, Translate, Unlisted, ValueRule, Verified, WriteGuard, filtered_by_list,
+    OffsetPage, OnePage, PageDef, ParamValue, PropertyDef, PropertyKind, Publishes, ReadRef,
+    ScopeDef, SourceDef, Translate, Unlisted, ValueRule, Verified, WriteGuard, filtered_by_list,
     filters_the_project_sets, list_filters_resolve, list_item_matches, unlisted_values,
 };
 pub use desired::{
     Difference, add_only_extra, canonical_uuid, check_desired, compare, is_variable_name,
-    merge_extra, normalize_desired, sealed_variable, value_eq,
+    merge_extra, normalize_desired, normalize_observed, sealed_variable, value_eq,
 };
 pub use helpers::{
     ContextValues, FreshValue, GroupPlace, ParamContext, context_sources, create_names_in_params,
@@ -53,7 +53,7 @@ pub use plan::{
     FilePart, ThenCall, ThenField, WaitCall, WriteBody, WriteCall, call_inputs, carry_held_text,
     create_carries_nothing, finish_then, fresh_reads, goes_out_unsaved, held_value, plan_create,
     plan_order, plan_remove, plan_update, plan_update_target, reported_failure, sent_with,
-    then_reads, translate_label, update_targets, wire_value, written_together,
+    then_reads, translate_entry, translate_label, update_targets, wire_value, written_together,
 };
 pub use required::{MissingField, missing_required};
 pub use writes::{
@@ -205,5 +205,7 @@ mod lifecycle_tests;
 mod new_kinds_tests;
 #[cfg(test)]
 mod round40_tests;
+#[cfg(test)]
+mod round41_tests;
 #[cfg(test)]
 mod upload_wait_tests;

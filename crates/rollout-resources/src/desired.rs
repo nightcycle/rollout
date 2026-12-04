@@ -63,6 +63,21 @@ fn whole(value: &Value) -> Option<i64> {
     }
 }
 
+/// As [`normalize_desired`], for a value Roblox reads and the project may not be able to set: one that a guard names
+/// or an order lists (`cancelled`, which Roblox sets and the project cannot write). Only the value is checked.
+pub fn normalize_observed(
+    name: &str,
+    property: &PropertyDef,
+    value: &Value,
+) -> Result<Value, String> {
+    let mut read = property.clone();
+    read.write.clear();
+    read.write_when.clear();
+    read.flag_writes.clear();
+    read.in_create_params = false;
+    normalize_desired(name, &read, value)
+}
+
 /// Check a value from `rollout.yml` against the property's type and put it in canonical form.
 ///
 /// `null` means "unset" for existing types; a `json` desired value must be non-null.

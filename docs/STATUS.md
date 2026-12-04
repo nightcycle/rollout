@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 13:47
+Last updated: 2026-12-04 14:25
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 41: what the lifecycle's plan says, and when a deploy stops | Claude Sonnet | M8 | 13:47 |
+| Rounds 40 and 41 live on the sandbox (forget, moved past, completion with its config, schedule) | Claude (director) | M8 | 14:25 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 14:25 | Claude (director) | Round 41 committed after the gate (4,365 tests): a completion's plan text; a completion the project's configs would undo is held (`translate.publishes`); `moves-on`; `held-when-changed`; `forget-when`; `{found}` (`docs/09`). | Which config repository an experiment's entries go to is inferred from the live run, not the spec. |
 | 2026-12-04 13:47 | Claude (director) | Round 40 committed after the gate (4,338 tests): a call's value never written by itself (`starts-as`); guards read before each call; a move waits for the item's other changes (`after-changes`); a shared label holds the completion; `unknown-when` for a system error (`docs/09`). Round 41 started. | Not run live yet: the live run comes after round 41, then a reading of rounds 40 and 41. |
 | 2026-12-04 13:15 | Claude (director) | The thirty-fifth reading recorded (`docs/09`): not releasable; nine findings, three of which send a start or schedule nobody asked for. Round 40 started (findings 1, 2, 3, 5, 9 and the system-error outcome); round 41 to follow (4, 6, 7, 8, a completed experiment taken out of the project). | Whether a completion needs a flag on `apply` is with the owner (recommended: no flag). |
 | 2026-12-04 13:01 | Claude (director) | **The experiment lifecycle run live** (`docs/09`, "The experiment lifecycle, on 2026-12-04"): created, started, held moves, completed with `completeWith: other`, config restored. The start's operation said `SYSTEM_ERROR` and the start happened anyway; the completion published a config revision of its own; a completed experiment taken out of the project is held for ever. | Next round: an operation failure of unknown outcome (keep a create's mark; report a move as unknown, not failed); a completed or cancelled experiment taken out of the project. The completed sandbox experiment stays bound for that test. Waiting for the thirty-fifth reading to brief it. |

@@ -3,7 +3,7 @@
 use serde_json::{Map, Value};
 use thiserror::Error;
 
-use crate::desired::{canonical_json, normalize_desired};
+use crate::desired::{canonical_json, normalize_desired, normalize_observed};
 use crate::helpers::context_text;
 use crate::member::{ID_SEGMENT, ONLY_SEGMENT, id_segments, split_id_segment};
 use crate::writes::{
@@ -52,6 +52,10 @@ pub struct Definition {
     pub only_when: Vec<WriteGuard>,
     /// A read value that says the item is no longer on Roblox ("An item that is gone" in `docs/13`).
     pub gone_when: Option<GoneWhen>,
+    /// A read value that says a finished item is one Roblox keeps and rollout stops managing: taken out of the
+    /// project, it is only forgotten, with nothing sent ("An item that is finished" in `docs/13`). A condition as
+    /// `only-when`'s are; `unset-passes` is not used.
+    pub forget_when: Option<WriteGuard>,
 }
 
 /// One condition of a kind's `only-when`: a property read from Roblox, the values it may have for a
@@ -584,6 +588,18 @@ pub struct PropertyDef {
     /// `translate`, with `input-for`: the value the project writes names something Roblox's own read shows, and the
     /// call carries what that read pairs it with.
     pub translate: Option<Translate>,
+    /// `when-left-out`, with `input-for` and `optional`: what the plan says of the call when the project leaves the
+    /// value out (`stopped with no winner: no variant is rolled out`).
+    pub when_left_out: Option<String>,
+    /// `held-when-changed`, with `input-for` and a `read`: the sentence that holds the project's value when the
+    /// property that chooses the call already reads the value the project asks for and this one differs from what
+    /// Roblox has ("A value that is held once the call is made" in `docs/13`).
+    pub held_when_changed: Option<String>,
+    /// `moves-on`: the order the values of the property move in on Roblox, each step a list of values that are the
+    /// same step (`draft`, `scheduled`, `running`, then `completed` and `cancelled` together). A value that Roblox
+    /// has reached in a later step than the project's is nothing to write, and the plan says so as information
+    /// ("A value the item has moved past" in `docs/13`). Empty for a property that does not say.
+    pub moves_on: Vec<Vec<Value>>,
 }
 
 /// What a property's `translate` says ("A value for the call another property chooses" in `docs/13`): the project
@@ -597,6 +613,29 @@ pub struct Translate {
     pub label: String,
     /// Pointer, inside the same object, to the value the call carries.
     pub take: String,
+    /// What the value is called, for the plan to show it beside the label (`variant`: `other (variant 9002)`).
+    pub called: Option<String>,
+    /// What the call does with the entry the label names, besides what it carries (`publishes`).
+    pub publishes: Option<Publishes>,
+}
+
+/// What a `translate` says the call does with the entry the label names: Roblox writes the entry's value to a map
+/// of another kind of the project, as a completion publishes the winning variant's config entry ("A call that
+/// publishes an entry" in `docs/13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Publishes {
+    /// Pointer, inside the entry, to the key the call writes.
+    pub key: String,
+    /// Pointer, inside the entry, to the value it writes at the key. An entry with no value there publishes none.
+    pub value: String,
+    /// The kind of the item that holds the map, and the label the project gives that item (`config`,
+    /// `InExperienceConfig`).
+    pub kind: String,
+    pub label: String,
+    /// The property of that kind that is the map.
+    pub property: String,
+    /// One sentence saying why rollout says this, shown after what the plan says.
+    pub text: String,
 }
 
 /// What a property's `as-list` says ("A map kept as a list" in `docs/13`): where each object of the
@@ -749,6 +788,15 @@ impl PropertyDef {
             _ if self.read.is_empty() => Grade::None,
             _ => Grade::Full,
         }
+    }
+
+    /// The step of the property's `moves-on` order that `value` is in, counted from 0, or `None` when the property
+    /// has no order or the value is not in it.
+    pub fn step_of(&self, value: &Value) -> Option<usize> {
+        self.moves_on.iter().position(|step| {
+            step.iter()
+                .any(|listed| crate::desired::value_eq(listed, value))
+        })
     }
 
     /// Whether anything writes this property: a `write`, a `write-when` or a flag member's write,
@@ -1644,6 +1692,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let observed_value = o.raw("observed");
     let only_when_value = o.raw("only-when");
     let gone_when_value = o.raw("gone-when");
+    let forget_when_value = o.raw("forget-when");
     let example_label = match o.raw("example-label") {
         None => None,
         Some(Value::String(text)) => Some(text.clone()),
@@ -1770,6 +1819,17 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let gone_when = gone_when_value
         .map(|v| parse_gone_when(v, &properties))
         .transpose()?;
+    let forget_when = forget_when_value
+        .map(|v| parse_condition(v, &properties, "forget-when"))
+        .transpose()?;
+    if let Some(forget) = &forget_when
+        && forget.unset_passes
+    {
+        return invalid(
+            "forget-when.unset-passes",
+            "a finished item is told by a value Roblox gives, so `unset-passes` has no meaning here",
+        );
+    }
     let definition = Definition {
         kind,
         section,
@@ -1789,6 +1849,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         observed,
         only_when,
         gone_when,
+        forget_when,
     };
     if let Some(problem) = write_guard_problems(&definition).into_iter().next() {
         return invalid(problem.location, problem.message);
@@ -2218,6 +2279,12 @@ impl WriteGuard {
                 None
             }
             Observed::Known(Value::Null) | Observed::Absent if self.unset_passes => None,
+            // A sentence that says `{found}` is the whole hold, worded as the call it holds ("rollout starts an
+            // experiment only from a draft, and this one is completed: ..."): the guard's own words come first
+            // only for a sentence that does not.
+            Observed::Known(Value::Null) | Observed::Absent if self.speaks_for_itself() => {
+                Some(format!("held: {}", self.said("not set on Roblox")))
+            }
             Observed::Known(Value::Null) | Observed::Absent => Some(format!(
                 "held: {} is not set on Roblox, and rollout writes only while it is {wanted}: {}",
                 self.property, self.text
@@ -2227,6 +2294,9 @@ impl WriteGuard {
                     Value::String(text) => text.clone(),
                     other => other.to_string(),
                 };
+                if self.speaks_for_itself() {
+                    return Some(format!("held: {}", self.said(&found)));
+                }
                 Some(format!(
                     "held: {} is {found}, and rollout writes only while it is {wanted}: {}",
                     self.property, self.text
@@ -2234,10 +2304,36 @@ impl WriteGuard {
             }
             Observed::Unknown => Some(format!(
                 "held: {} could not be read, so rollout cannot tell whether it is {wanted}, and it writes nothing it cannot judge: {}",
-                self.property, self.text
+                self.property,
+                self.said("unreadable")
             )),
         }
     }
+
+    /// Whether the sentence says where the value read goes in it (`{found}`).
+    fn speaks_for_itself(&self) -> bool {
+        self.text.contains(FOUND)
+    }
+
+    /// The sentence, with the value read put where it says `{found}`.
+    fn said(&self, found: &str) -> String {
+        self.text.replace(FOUND, found)
+    }
+}
+
+/// Where a condition's sentence says the value the property was read as goes.
+const FOUND: &str = "{found}";
+
+/// What is wrong with the braces of a condition's sentence: `{found}` is the one place it may name, and a brace that
+/// is not part of it would be shown as it stands.
+pub(crate) fn placeholder_problem(text: &str) -> Option<String> {
+    let stripped = text.replace(FOUND, "");
+    if stripped.contains('{') || stripped.contains('}') {
+        return Some(
+            "a sentence may use `{found}` for the value Roblox has, and no other brace".to_owned(),
+        );
+    }
+    None
 }
 
 impl GoneWhen {
@@ -2276,6 +2372,9 @@ fn parse_condition(
     if text.trim().is_empty() {
         return invalid(text_loc, "the sentence that says why is empty");
     }
+    if let Some(message) = placeholder_problem(&text) {
+        return invalid(text_loc, message);
+    }
     let Some(is) = is else {
         return invalid(is_loc, "required key is missing");
     };
@@ -2294,7 +2393,7 @@ fn parse_condition(
     };
     let mut allowed: Vec<Value> = Vec::new();
     for item in listed {
-        match normalize_desired(&property, def, item) {
+        match normalize_observed(&property, def, item) {
             Ok(Value::Null) => {
                 return invalid(is_loc, "a guard needs a value, and `null` is none");
             }
@@ -2466,7 +2565,29 @@ fn check_inputs(
                 );
             }
         }
+        if property.held_when_changed.is_some() && property.read.is_empty() {
+            return invalid(
+                format!("properties.{name}.held-when-changed"),
+                "`held-when-changed` compares the project's value with what Roblox has, so the property needs a `read`",
+            );
+        }
+        if property.when_left_out.is_some() && !property.optional {
+            return invalid(
+                format!("properties.{name}.when-left-out"),
+                "`when-left-out` says what the call does without the value, so the value is `optional: true`",
+            );
+        }
         if let Some(translate) = &property.translate {
+            if let Some(publishes) = &translate.publishes {
+                for (key, pointer) in [("key", &publishes.key), ("value", &publishes.value)] {
+                    if pointer.is_empty() || pointer_problem(pointer, false).is_some() {
+                        return invalid(
+                            format!("properties.{name}.translate.publishes.{key}"),
+                            "a pointer here must name a field",
+                        );
+                    }
+                }
+            }
             for from_name in &translate.from {
                 let there = properties
                     .iter()
@@ -2578,6 +2699,9 @@ pub(crate) fn write_guard_problems(definition: &Definition) -> Vec<CreateIdProbl
             "only-when.property".to_owned()
         };
         guard_property_problems(definition, &guard.property, &location, &mut say);
+        if let Some(message) = placeholder_problem(&guard.text) {
+            say(&location.replace(".property", ".text"), message);
+        }
     }
     for (target, call) in &definition.update {
         let several = call.only_when.len() > 1;
@@ -2588,10 +2712,65 @@ pub(crate) fn write_guard_problems(definition: &Definition) -> Vec<CreateIdProbl
                 format!("update.{target}.only-when.property")
             };
             guard_property_problems(definition, &guard.property, &location, &mut say);
+            if let Some(message) = placeholder_problem(&guard.text) {
+                say(&location.replace(".property", ".text"), message);
+            }
         }
     }
     if let Some(gone) = &definition.gone_when {
         guard_property_problems(definition, &gone.property, "gone-when.property", &mut say);
+    }
+    if let Some(forget) = &definition.forget_when {
+        guard_property_problems(
+            definition,
+            &forget.property,
+            "forget-when.property",
+            &mut say,
+        );
+        if forget.is.is_empty() {
+            say("forget-when.is", "a condition needs a value".to_owned());
+        }
+        if forget.text.trim().is_empty() {
+            say(
+                "forget-when.text",
+                "the sentence that says why is empty".to_owned(),
+            );
+        }
+        if definition.remove == RemoveDef::None {
+            say(
+                "forget-when",
+                "the kind has no `remove` call, so there is no removal for the condition to turn into a forgetting".to_owned(),
+            );
+        }
+    }
+    for (name, property) in &definition.properties {
+        if property.moves_on.is_empty() {
+            continue;
+        }
+        let here = format!("properties.{name}.moves-on");
+        if property.read.is_empty() {
+            say(
+                &here,
+                "`moves-on` is the order Roblox moves a value through, so the property needs a `read`"
+                    .to_owned(),
+            );
+        }
+        let mut seen: Vec<&Value> = Vec::new();
+        for value in property.moves_on.iter().flatten() {
+            if seen.contains(&value) {
+                say(&here, format!("{value} is in the order twice"));
+            }
+            seen.push(value);
+            if !matches!(normalize_observed(name, property, value), Ok(ref v) if v == value) {
+                say(
+                    &here,
+                    format!("{value} is not a value the property can have"),
+                );
+            }
+        }
+        if property.moves_on.len() < 2 {
+            say(&here, "an order needs two steps at least".to_owned());
+        }
     }
     if !definition.only_when.is_empty()
         && definition.update.is_empty()
@@ -2607,7 +2786,11 @@ pub(crate) fn write_guard_problems(definition: &Definition) -> Vec<CreateIdProbl
         .update
         .iter()
         .any(|(_, call)| !call.only_when.is_empty());
-    if !definition.only_when.is_empty() || definition.gone_when.is_some() || target_guarded {
+    if !definition.only_when.is_empty()
+        || definition.gone_when.is_some()
+        || definition.forget_when.is_some()
+        || target_guarded
+    {
         for (name, property) in &definition.properties {
             if property.recreate {
                 say(
@@ -3258,6 +3441,12 @@ fn parse_property(
     let optional = o.boolean("optional")?.unwrap_or(false);
     let translate_loc = o.at("translate");
     let translate_value = o.raw("translate");
+    let when_left_out_loc = o.at("when-left-out");
+    let when_left_out = o.string("when-left-out")?;
+    let held_changed_loc = o.at("held-when-changed");
+    let held_when_changed = o.string("held-when-changed")?;
+    let moves_on_loc = o.at("moves-on");
+    let moves_on_value = o.raw("moves-on");
 
     let mut flag_writes = Vec::new();
     let mut each: Option<String> = None;
@@ -3741,10 +3930,31 @@ fn parse_property(
         None => None,
         Some(v) => Some(parse_translate(v, &translate_loc)?),
     };
+    for (here, text, key) in [
+        (&when_left_out_loc, &when_left_out, "when-left-out"),
+        (&held_changed_loc, &held_when_changed, "held-when-changed"),
+    ] {
+        if text.as_ref().is_some_and(|t| t.trim().is_empty()) {
+            return invalid(
+                here.clone(),
+                format!("`{key}` is a sentence, and it is empty"),
+            );
+        }
+    }
     if input_for.is_none() {
         for (here, present, key) in [
             (optional_loc.clone(), optional, "optional"),
             (translate_loc.clone(), translate.is_some(), "translate"),
+            (
+                when_left_out_loc.clone(),
+                when_left_out.is_some(),
+                "when-left-out",
+            ),
+            (
+                held_changed_loc.clone(),
+                held_when_changed.is_some(),
+                "held-when-changed",
+            ),
         ] {
             if present {
                 return invalid(here, format!("`{key}` is only allowed with `input-for`"));
@@ -3795,6 +4005,18 @@ fn parse_property(
                 "`translate` turns a label into a value, so the property is a string",
             );
         }
+        if when_left_out.is_some() && !optional {
+            return invalid(
+                when_left_out_loc,
+                "`when-left-out` says what the call does without the value, so the value is `optional: true`",
+            );
+        }
+        if held_when_changed.is_some() && read.is_empty() {
+            return invalid(
+                held_changed_loc,
+                "`held-when-changed` compares the project's value with what Roblox has, so the property needs a `read`",
+            );
+        }
     }
 
     let mut property = PropertyDef {
@@ -3831,6 +4053,9 @@ fn parse_property(
         input_for,
         optional,
         translate,
+        when_left_out,
+        held_when_changed,
+        moves_on: Vec::new(),
     };
     if let Some(default) = default {
         let default_loc = join(loc, "default");
@@ -3859,7 +4084,64 @@ fn parse_property(
             return invalid(default_loc, "a file property cannot have a default");
         }
     }
+    if let Some(raw) = moves_on_value {
+        property.moves_on = parse_moves_on(&property, raw, &moves_on_loc)?;
+    }
     Ok(property)
+}
+
+/// `moves-on`: a list of the steps the values of a property move through on Roblox, each a value or a list of values
+/// that are the same step (`[draft, scheduled, running, [completed, cancelled]]`). Each goes through the check the
+/// project's own values do, none comes twice, and the property is one Roblox reports.
+fn parse_moves_on(property: &PropertyDef, raw: &Value, loc: &str) -> Parsed<Vec<Vec<Value>>> {
+    let Value::Array(steps) = raw else {
+        return invalid(
+            loc,
+            format!("expected a list of steps, found {}", describe(raw)),
+        );
+    };
+    if steps.len() < 2 {
+        return invalid(loc, "an order needs two steps at least");
+    }
+    if property.read.is_empty() {
+        return invalid(
+            loc,
+            "`moves-on` is the order Roblox moves a value through, so the property needs a `read`",
+        );
+    }
+    let mut out: Vec<Vec<Value>> = Vec::new();
+    for (index, step) in steps.iter().enumerate() {
+        let here = format!("{loc}[{index}]");
+        let listed: Vec<&Value> = match step {
+            Value::Array(items) if items.is_empty() => {
+                return invalid(here, "a step needs a value, and the list is empty");
+            }
+            Value::Array(items) => items.iter().collect(),
+            single => vec![single],
+        };
+        let mut values: Vec<Value> = Vec::new();
+        for item in listed {
+            match normalize_observed("moves-on", property, item) {
+                Ok(Value::Null) => {
+                    return invalid(here, "a step needs a value, and `null` is none");
+                }
+                Ok(canonical) => {
+                    if out
+                        .iter()
+                        .flatten()
+                        .chain(values.iter())
+                        .any(|v| *v == canonical)
+                    {
+                        return invalid(here, format!("{canonical} is in the order twice"));
+                    }
+                    values.push(canonical);
+                }
+                Err(message) => return invalid(here, message),
+            }
+        }
+        out.push(values);
+    }
+    Ok(out)
 }
 
 /// `translate`: `{ from: inGameConfigVariants, label: /variantMeta/label, take: /variantMeta/variantId }`
@@ -3900,6 +4182,10 @@ fn parse_translate(value: &Value, loc: &str) -> Parsed<Translate> {
     let label = o.required_string("label")?;
     let take_loc = o.at("take");
     let take = o.required_string("take")?;
+    let called_loc = o.at("called");
+    let called = o.string("called")?;
+    let publishes_loc = o.at("publishes");
+    let publishes_value = o.raw("publishes");
     o.finish()?;
     for (here, pointer) in [(&label_loc, &label), (&take_loc, &take)] {
         if let Some(message) = pointer_problem(pointer, false) {
@@ -3909,7 +4195,69 @@ fn parse_translate(value: &Value, loc: &str) -> Parsed<Translate> {
             return invalid(here.clone(), "a pointer here must name a field");
         }
     }
-    Ok(Translate { from, label, take })
+    if called.as_ref().is_some_and(|c| c.trim().is_empty()) {
+        return invalid(
+            called_loc,
+            "what the value is called is a word, and it is empty",
+        );
+    }
+    let publishes = publishes_value
+        .map(|v| parse_publishes(v, &publishes_loc))
+        .transpose()?;
+    Ok(Translate {
+        from,
+        label,
+        take,
+        called,
+        publishes,
+    })
+}
+
+/// `publishes`: `{ key: /configEntry/key, value: /configEntry/entryValue, into: { kind: config, label: InExperienceConfig,
+/// property: entries }, text: "..." }` ("A call that publishes an entry" in `docs/13`).
+fn parse_publishes(value: &Value, loc: &str) -> Parsed<Publishes> {
+    let mut o = Obj::new(value, loc)?;
+    let key_loc = o.at("key");
+    let key = o.required_string("key")?;
+    let value_loc = o.at("value");
+    let entry_value = o.required_string("value")?;
+    let into_loc = o.at("into");
+    let into = o.raw("into");
+    let text_loc = o.at("text");
+    let text = o.required_string("text")?;
+    o.finish()?;
+    for (here, pointer) in [(&key_loc, &key), (&value_loc, &entry_value)] {
+        if let Some(message) = pointer_problem(pointer, false) {
+            return invalid(here.clone(), message);
+        }
+        if pointer.is_empty() {
+            return invalid(here.clone(), "a pointer here must name a field");
+        }
+    }
+    if text.trim().is_empty() {
+        return invalid(text_loc, "the sentence that says why is empty");
+    }
+    let Some(into) = into else {
+        return invalid(into_loc, "required key is missing");
+    };
+    let mut i = Obj::new(into, &into_loc)?;
+    let kind = i.required_string("kind")?;
+    let label = i.required_string("label")?;
+    let property = i.required_string("property")?;
+    i.finish()?;
+    for (what, found) in [("kind", &kind), ("label", &label), ("property", &property)] {
+        if found.trim().is_empty() {
+            return invalid(join(&into_loc, what), "a name is needed, and it is empty");
+        }
+    }
+    Ok(Publishes {
+        key,
+        value: entry_value,
+        kind,
+        label,
+        property,
+        text,
+    })
 }
 
 /// `as-list`: `{ key: /locale, value: /translationText, delete: /delete }` ("A map kept as a list" in

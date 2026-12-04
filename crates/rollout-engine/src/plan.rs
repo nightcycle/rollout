@@ -912,8 +912,13 @@ async fn plan_existing<T: Transport, C: Clock>(
         })
         // A sealed value is never read: nothing is compared, so nothing is asked for.
         .filter(|n| !definition.property(n).is_some_and(is_sealed))
-        // Nor is a value for another property's call: it is never compared.
-        .filter(|n| definition.property(n).is_none_or(|p| p.input_for.is_none()))
+        // Nor is a value for another property's call: it is never compared, unless the definition holds a change to
+        // it once the call is made (`held-when-changed`), which needs what Roblox has.
+        .filter(|n| {
+            definition
+                .property(n)
+                .is_none_or(|p| p.input_for.is_none() || p.held_when_changed.is_some())
+        })
         .collect();
     // A property that another lists under `sent-with` is read when the project does not set it:
     // it travels with a change, with its live value. What it lists in turn is read too. A file is
@@ -1058,6 +1063,29 @@ async fn plan_existing<T: Transport, C: Clock>(
         // property's change, and a project that sets it alone asks for nothing ("A value for the call another
         // property chooses" in `docs/13`).
         if property.input_for.is_some() {
+            if let Some(held) = held_input(definition, name, desired, &sources, address, warnings) {
+                match held {
+                    HeldInput::Hold(reason) => {
+                        if !notes
+                            .iter()
+                            .any(|n| n.name == HELD_WRITE_NOTE && n.text == reason)
+                        {
+                            notes.push(Note {
+                                name: HELD_WRITE_NOTE.to_owned(),
+                                text: reason.clone(),
+                            });
+                        }
+                        skipped.push(Skipped {
+                            name: name.clone(),
+                            reason,
+                        });
+                    }
+                    HeldInput::Unread => skipped.push(Skipped {
+                        name: name.clone(),
+                        reason: unknown_reason(property, &sources),
+                    }),
+                }
+            }
             continue;
         }
         if let Some(FileCheck::Settled(change, _)) = files.get(name.as_str()) {
@@ -1146,6 +1174,15 @@ async fn plan_existing<T: Transport, C: Clock>(
             // Roblox applies some changes later and reports the value it has queued: when that is
             // the project's, the change is made, and the plan says when it takes effect.
             Difference::Changed { from, to } => {
+                // A value Roblox has moved past asks for nothing: it is said as information, and nothing is held
+                // ("A value the item has moved past" in `docs/13`).
+                if let Some(text) = moved_past(property, value, &observed) {
+                    notes.push(Note {
+                        name: name.clone(),
+                        text,
+                    });
+                    continue;
+                }
                 match scheduled_text(property, value, &sources, address, warnings) {
                     Some(text) => notes.push(Note {
                         name: name.clone(),
@@ -1410,6 +1447,14 @@ async fn plan_existing<T: Transport, C: Clock>(
     // skipped, the move is held too ("A move that waits for the item's other changes" in `docs/13`).
     if !gone {
         hold_waiting_moves(definition, &mut changes, &mut skipped, &mut notes);
+        // A call that publishes an entry of another kind says what it publishes, and is held when the project's own
+        // value for that entry would put the old one back ("A call that publishes an entry" in `docs/13`).
+        say_publications(
+            definition,
+            input,
+            (desired, &live),
+            (&mut changes, &mut skipped, &mut notes),
+        );
     }
     note_missing_credentials(client, definition, &mut changes, replacing);
     let action = if changes.is_empty() {
@@ -1490,6 +1535,217 @@ fn hold_waiting_moves(
                 text: reason.clone(),
             });
         }
+        skipped.push(Skipped { name, reason });
+    }
+}
+
+/// What a value for a call says of itself once the property that chooses the call already reads what the project
+/// asks for (`held-when-changed`).
+enum HeldInput {
+    /// It differs from what Roblox has: the change is held, with this reason.
+    Hold(String),
+    /// What Roblox has could not be read, so nothing can be said.
+    Unread,
+}
+
+/// Whether a value for a call (`input-for`) that the definition holds once the call is made (`held-when-changed`) is
+/// held: the project asks for the state that the property choosing the call already reads on Roblox, so the call is
+/// not made again, and a value that differs from Roblox's (compared as the property compares: times as times) is a
+/// change that no call carries. `None` when the property says nothing of it, when the project's value for the
+/// chooser carries no such call, when Roblox is not in that state yet or has moved past it, and when the values agree.
+fn held_input(
+    definition: &Definition,
+    name: &str,
+    desired: &Desired,
+    sources: &Sources,
+    address: &str,
+    warnings: &mut Warnings,
+) -> Option<HeldInput> {
+    let property = definition.property(name)?;
+    let why = property.held_when_changed.as_ref()?;
+    let chooser_name = property.input_for.as_deref()?;
+    let chooser = definition.property(chooser_name)?;
+    let (_, asked) = desired.iter().find(|(n, _)| n == chooser_name)?;
+    if !rollout_resources::call_inputs(definition, chooser_name, asked)
+        .iter()
+        .any(|(input, _)| input == name)
+    {
+        return None;
+    }
+    let (_, value) = desired.iter().find(|(n, _)| n == name)?;
+    let there = observe_property(chooser_name, chooser, sources, address, warnings);
+    if compare(chooser, asked, &there) != Difference::Same {
+        return None;
+    }
+    let observed = observe_property(name, property, sources, address, warnings);
+    match compare(property, value, &observed) {
+        Difference::Same => None,
+        Difference::Unknown => Some(HeldInput::Unread),
+        Difference::Changed { from, to } => {
+            let live = from.map_or_else(
+                || "not set".to_owned(),
+                |from| crate::apply::show_value(&from, false),
+            );
+            Some(HeldInput::Hold(format!(
+                "held: {name} is {live} on Roblox and the project says {}: {why}",
+                crate::apply::show_value(&to, false)
+            )))
+        }
+    }
+}
+
+/// What the plan says of a value that Roblox has moved past (`moves-on`): the project's value is earlier in the
+/// order than the one Roblox reads, so it asks for nothing. `None` for a value that is not earlier, one the order
+/// does not list, and a property with no order.
+fn moved_past(property: &PropertyDef, desired: &Value, observed: &Observed) -> Option<String> {
+    let Observed::Known(live) = observed else {
+        return None;
+    };
+    let (live_step, asked_step) = (property.step_of(live)?, property.step_of(desired)?);
+    if live_step <= asked_step {
+        return None;
+    }
+    Some(format!(
+        "Roblox has moved on to {}; the project's `{}` asks for nothing",
+        value_text(live),
+        value_text(desired)
+    ))
+}
+
+fn value_text(value: &Value) -> String {
+    match value {
+        Value::String(text) => text.clone(),
+        other => other.to_string(),
+    }
+}
+
+/// For each change whose call publishes an entry of another kind (`translate.publishes` of the value it is sent
+/// with), say what it publishes. The entry is the variant the project's label names among the lists Roblox's read
+/// shows. When the project manages the map the entry goes to ("A call that publishes an entry" in `docs/13`) and its
+/// value for the key is not the one published (or it has none), the change is held: the next deploy would put the
+/// project's value back. A project that manages no such map, or already holds the value, is told what is published
+/// and nothing is held.
+fn say_publications(
+    definition: &Definition,
+    input: &PlanInput<'_>,
+    (desired, live): (&Desired, &[(String, Value)]),
+    (changes, skipped, notes): (&mut Vec<PropertyChange>, &mut Vec<Skipped>, &mut Vec<Note>),
+) {
+    let mut held: Vec<(String, String)> = Vec::new();
+    for change in changes.iter() {
+        for (input_name, _) in rollout_resources::call_inputs(definition, &change.name, &change.to)
+        {
+            let Some(translate) = definition
+                .property(&input_name)
+                .and_then(|p| p.translate.as_ref())
+            else {
+                continue;
+            };
+            let Some(publishes) = &translate.publishes else {
+                continue;
+            };
+            let Some(Value::String(label)) = desired
+                .iter()
+                .find(|(n, _)| *n == input_name)
+                .map(|(_, v)| v)
+            else {
+                continue;
+            };
+            let lives: Vec<(&str, Option<&Value>)> = translate
+                .from
+                .iter()
+                .map(|from| {
+                    (
+                        from.as_str(),
+                        live.iter().find(|(n, _)| n == from).map(|(_, v)| v),
+                    )
+                })
+                .collect();
+            let Ok((_, entry)) =
+                rollout_resources::translate_entry(&input_name, translate, label, &lives)
+            else {
+                continue;
+            };
+            // A variant with no key (a matchmaking one) publishes no config entry.
+            let Some(Value::String(key)) = entry.pointer(&publishes.key) else {
+                continue;
+            };
+            let value = entry
+                .pointer(&publishes.value)
+                .filter(|v| !v.is_null())
+                .cloned();
+            let id = entry
+                .pointer(&translate.take)
+                .map(value_text)
+                .unwrap_or_default();
+            let said = match &value {
+                Some(value) => format!(
+                    "{key} = {}",
+                    serde_json::to_string(value).unwrap_or_default()
+                ),
+                None => format!(
+                    "{key} (the variant has no value of its own, so it defers to the one published)"
+                ),
+            };
+            let place = format!("{} {}", publishes.kind, publishes.label);
+            let head = format!(
+                "completing with `{label}` (variant {id}) publishes {said} to {}",
+                publishes.label
+            );
+            // What the project says of the map that holds the entry, when it manages it.
+            let section = input
+                .definitions
+                .iter()
+                .find(|d| d.kind == publishes.kind)
+                .and_then(|d| d.section.as_deref());
+            let managed = section
+                .and_then(|section| input.sections.get(section))
+                .and_then(|items| items.get(&publishes.label))
+                .and_then(|item| item.get(&publishes.property));
+            let at = format!(
+                "{}.{}.{}",
+                section.unwrap_or(&publishes.kind),
+                publishes.label,
+                publishes.property
+            );
+            let line = match (managed, &value) {
+                (None, _) => format!(
+                    "{head}; the project does not manage {place}, so nothing there puts another value back"
+                ),
+                (Some(_), None) => format!("{head}; the project's {at} is left as it is"),
+                (Some(entries), Some(wanted)) => match entries.get(key) {
+                    Some(have) if rollout_resources::value_eq(have, wanted) => {
+                        format!("{head}; the project's {at} already holds it")
+                    }
+                    other => {
+                        let have = other.map_or_else(
+                            || "no entry".to_owned(),
+                            |v| serde_json::to_string(v).unwrap_or_default(),
+                        );
+                        held.push((
+                            change.name.clone(),
+                            format!(
+                                "held: {head}, and the project's {at} has {have} for it, so the next deploy puts that back and rolls the winner back for every player: put {} at {at}.{key} in the same change. {}",
+                                serde_json::to_string(wanted).unwrap_or_default(),
+                                publishes.text
+                            ),
+                        ));
+                        continue;
+                    }
+                },
+            };
+            notes.push(Note {
+                name: change.name.clone(),
+                text: line,
+            });
+        }
+    }
+    for (name, reason) in held {
+        changes.retain(|change| change.name != name);
+        notes.push(Note {
+            name: HELD_WRITE_NOTE.to_owned(),
+            text: reason.clone(),
+        });
         skipped.push(Skipped { name, reason });
     }
 }
@@ -1959,6 +2215,42 @@ struct AfterCreate {
     leave_out: Vec<String>,
     skipped: Vec<Skipped>,
     notes: Vec<Note>,
+}
+
+/// What the guard says of an item that the project no longer names: as [`judge_guard`], and an item that
+/// `forget-when` says is finished is one whose removal only forgets it, whatever `only-when` says of it.
+pub(crate) fn judge_removal(
+    definition: &Definition,
+    sources: &Sources,
+    statuses: &[(String, u16)],
+    place: &str,
+    warnings: &mut Warnings,
+) -> Verdict {
+    let verdict = judge_guard(definition, sources, statuses, place, warnings);
+    if matches!(verdict, Verdict::Gone(_)) {
+        return verdict;
+    }
+    let Some(forget) = &definition.forget_when else {
+        return verdict;
+    };
+    let Some(property) = definition.property(&forget.property) else {
+        return verdict;
+    };
+    match observe_property(&forget.property, property, sources, place, warnings) {
+        Observed::Known(value)
+            if forget
+                .is
+                .iter()
+                .any(|finished| rollout_resources::value_eq(&value, finished)) =>
+        {
+            let found = match &value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            };
+            Verdict::Forget(format!("{} is {found}", forget.property))
+        }
+        _ => verdict,
+    }
 }
 
 /// The reason each update target that has a guard of its own holds its call for an item that reads as the kind's
@@ -2595,6 +2887,9 @@ pub(crate) enum Verdict {
     Hold { property: String, reason: String },
     /// The item is not on Roblox: the read answered 404, or `gone-when` names the value it read.
     Gone(String),
+    /// The item is on Roblox and finished, and a removal of it only forgets it: `forget-when` names the value it
+    /// read ("An item that is finished" in `docs/13`). Only a removal is told so.
+    Forget(String),
 }
 
 /// The names of the properties a kind's guard reads: those of every condition of `only-when`, and the one
@@ -2616,6 +2911,12 @@ pub(crate) fn guarded_properties(definition: &Definition) -> Vec<&str> {
                 .gone_when
                 .iter()
                 .map(|gone| gone.property.as_str()),
+        )
+        .chain(
+            definition
+                .forget_when
+                .iter()
+                .map(|forget| forget.property.as_str()),
         )
     {
         if !names.contains(&name) {
@@ -2771,7 +3072,7 @@ async fn removal_verdict<T: Transport, C: Clock>(
         client, definition, id, &context, &ctx, None, &names, warnings,
     )
     .await;
-    judge_guard(definition, &sources, &statuses, id, warnings)
+    judge_removal(definition, &sources, &statuses, id, warnings)
 }
 
 /// What the kind's `warn-when` says of the item `id`, when the list shows it as the rule names: a
@@ -4065,6 +4366,17 @@ async fn plan_checked<T: Transport, C: Clock>(
                     text: format!(
                         "Roblox no longer has {id} ({why}): applying this only forgets {address}, and nothing is sent to Roblox for it",
                         id = bound.id
+                    ),
+                }),
+                Verdict::Forget(why) => notes.push(Note {
+                    name: "(remove)".to_owned(),
+                    text: format!(
+                        "Roblox keeps {id} ({why}): applying this only forgets {address}, and rollout stops managing it; nothing is sent to Roblox for it, and {id} stays there. {text}",
+                        id = bound.id,
+                        text = definition
+                            .forget_when
+                            .as_ref()
+                            .map_or("", |forget| forget.text.as_str())
                     ),
                 }),
                 Verdict::Go => {}

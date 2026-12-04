@@ -791,7 +791,7 @@ fn a_guard_that_names_nothing_it_can_judge_is_refused_with_its_location() {
     let no_read = guarded(GUARD)
         .replace("  starts-as: { state: draft }\n", "")
         .replace(
-            "    read: main:/experiment/state\n    write-when:",
+            "    read: main:/experiment/state\n    default: draft\n    moves-on: [draft, scheduled, running, [completed, cancelled]]\n    write-when:",
             "    write-when:",
         );
     assert_ne!(no_read, guarded(GUARD));

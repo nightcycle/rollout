@@ -33,8 +33,8 @@ use sha2::{Digest, Sha256};
 use crate::companions::{Known, together, unread_names};
 use crate::plan::{
     Action, LiveFile, LockSeen, Note, OrderPlan, Plan, PlanInput, PlannedUpload, ResourcePlan,
-    Skipped, Verdict, guarded_properties, hold_of_change, judge_guard, name_list, plan_for_apply,
-    scheduled_text, target_holds, update_targets_for,
+    Skipped, Verdict, guarded_properties, hold_of_change, judge_guard, judge_removal, name_list,
+    plan_for_apply, scheduled_text, target_holds, update_targets_for,
 };
 use crate::reader::{
     ContextCache, ContextRead, EngineError, ItemRead, LIST_LACKS_ITEM, ListRead, LiveItem,
@@ -2105,7 +2105,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             .map(|(name, _)| name.as_str())
                             .chain(carried.iter().map(String::as_str))
                             .collect();
-                        self.guard_read(definition, id, ctx, &more).await
+                        self.guard_read(definition, id, ctx, (&more, false)).await
                     }
                     _ => None,
                 };
@@ -2207,13 +2207,19 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 result.notes.extend(rp.notes.iter().cloned());
                 let verdict = match rp.id.as_deref() {
                     Some(id) if !matches!(definition.remove, RemoveDef::None) => self
-                        .guard_read(definition, id, ctx, &[])
+                        .guard_read(definition, id, ctx, (&[], true))
                         .await
                         .map(|(verdict, _)| verdict),
                     _ => None,
                 };
                 if let Some(Verdict::Hold { reason, .. }) = verdict {
                     skip(&mut result, &mut work, RESOURCE_REMOVE, reason);
+                } else if let (Some(Verdict::Forget(_)), Some(id)) = (&verdict, rp.id.as_deref()) {
+                    // The experiment is finished and Roblox keeps it: nothing is sent, the label is forgotten, and
+                    // there is no warning, since nothing went wrong ("An item that is finished" in `docs/13`).
+                    self.deleted
+                        .insert((definition.kind.clone(), id.to_owned()));
+                    self.changed.insert(definition.kind.clone());
                 } else if let (Some(Verdict::Gone(why)), Some(id)) = (verdict, rp.id.as_deref()) {
                     // The read says Roblox no longer has it (404, or a value `gone-when` names): there is
                     // nothing to remove, so no call is made and the label is forgotten, with a warning in case
@@ -3831,7 +3837,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         definition: &Definition,
         id: &str,
         ctx: &ContextRead,
-        more: &[&str],
+        (more, removing): (&[&str], bool),
     ) -> Option<(Verdict, Sources)> {
         let mut names = guarded_properties(definition);
         if names.is_empty() {
@@ -3846,7 +3852,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let kept = std::mem::take(&mut self.warnings);
         let (sources, _, statuses) = self.read_again_status(definition, id, ctx, &names).await;
         let place = format!("{} {id}", definition.kind);
-        let verdict = judge_guard(definition, &sources, &statuses, &place, &mut self.warnings);
+        let verdict = if removing {
+            judge_removal(definition, &sources, &statuses, &place, &mut self.warnings)
+        } else {
+            judge_guard(definition, &sources, &statuses, &place, &mut self.warnings)
+        };
         let read = std::mem::replace(&mut self.warnings, kept);
         if !matches!(verdict, Verdict::Gone(_)) {
             self.warnings.extend(read);
