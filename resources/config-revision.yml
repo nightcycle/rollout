@@ -1,0 +1,104 @@
+# The published revisions of a config repository: its history, reported and never written.
+# The format is documented in docs/13-resource-definitions.md.
+#
+# Roblox's document lists a repository's revisions and has a call that stages a revision again
+# (`restore`), but none that creates, changes or removes a revision on its own: a revision is made by
+# publishing (`config`), and restoring is a deliberate action that this kind does not make. So nothing is
+# written here, and a project does not name a revision: `rollout plan` reports the newest revisions of
+# each config state binds, and `rollout import` binds the ones the plan shows (so `rollout outputs` lists
+# them) without writing them to rollout.yml.
+kind: configRevision
+section: configRevisions
+parent: config
+
+# The ID is the repository and the revision ID joined by `/`, `InExperienceConfig/<revisionId>`: the document's
+# restore call takes both (the repository in the path, then `/revisions/{revisionId}`), and a revision ID is
+# given only among a repository's, so alone it might repeat across repositories. A repository's name has no `/`,
+# so the ID is taken apart again at the first one. It is not `id: pieces`: there a field that is missing is an
+# empty piece, and a revision with no `revisionId` has no ID: its row is skipped and the count says it is not whole.
+
+# The label is the revision ID in lower camel case, numbered when two revisions of different repositories
+# make one. A label is rollout's own name for the revision in state and in `rollout outputs`; the version
+# number is not used because the label rule reads one text, and the version is a number.
+label:
+  from: item:/revisionId
+
+# Roblox lists the revisions of one repository, and nothing lists the repositories: the list is made once
+# for each config that state binds under `configs` (`of-parent`), with the config's ID (the repository's
+# name) in `repository`.
+list:
+  op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/revisions
+  # The document gives no limit for `MaxPageSize` and no default. 50 is the most the asset history's list allows; if
+  # Roblox answers fewer rows than asked for, a full page would look short and the read would stop early (see the
+  # doubts below).
+  # `SortOrder` names the order the document gives as an example: newest first, so that the pages a report
+  # reads are the newest. The document does not say what the default order is.
+  params:
+    universeId: $experience.id
+    MaxPageSize: 50
+    SortOrder: SORT_ORDER_DESCENDING
+  scope: { param: repository, property: repository, of-parent: true }
+  items: /revisions
+  id: [/repository, /revisionId]
+  # The list pages by offset: there is no next cursor and no total. It ends at a page of fewer than 50.
+  page: { offset: Skip, size: MaxPageSize }
+
+# What a person is shown: the newest five revisions of each repository (ordered by `time`, whatever order
+# Roblox answers in), and how many there are in all. At most three pages (150 revisions) are read for each
+# repository: a page that is full may be followed by more, and then the count is "at least" what was read.
+# Three pages are three calls for each repository that state binds, at most 27 calls for the nine
+# repositories, within the document's 100 a minute, and a repository with more than 150 revisions is
+# rare enough to be told "at least 150".
+observed: { sort: /time, show: 5, pages: 3 }
+
+# Doubts, from the document and not from a live call (nothing here has been run against Roblox):
+#   - The document says no maximum for MaxPageSize, nor whether Skip counts rows or pages. A cap below 50
+#     would end a read early and call it whole; the live run is to compare the count with a smaller page.
+#   - SortOrder and SortKey are typed as free text, and their values are given as examples only.
+#   - `revisionId` is a nullable string: a revision without one has no usable ID and is not counted.
+#   - Whether the key needs `universe:read` only, as the document says, and whether a repository nothing was
+#     published to answers 404 here as its read does.
+#   - `changes` (the keys changed, with their values before and after) and `conditionalRulesChanges` are in the
+#     document's response and are not read: they can be large, and the plan shows no value of a config.
+properties:
+  # The repository the revision belongs to, kept from the call that listed it.
+  repository:
+    type: string
+    read: item:/repository
+    read-only: true
+  revisionId:
+    type: string
+    read: item:/revisionId
+    read-only: true
+  # The config's version this revision made: `configVersion` of `config` reads the current one.
+  version:
+    type: integer
+    read: item:/version
+    read-only: true
+  # When it was made or updated, as the document says.
+  time:
+    type: time
+    read: item:/time
+    read-only: true
+  # The user ID of whoever published it.
+  publishedBy:
+    type: string
+    read: item:/publishedBy
+    omitted-when-unset: true
+    read-only: true
+  # What the publisher wrote with the revision (`Published by rollout` for one rollout made).
+  message:
+    type: string
+    read: item:/message
+    omitted-when-unset: true
+    read-only: true
+  deploymentResult:
+    type: string
+    read: item:/deploymentResult
+    omitted-when-unset: true
+    read-only: true
+  # The version this revision restores to by itself, or -1 when it does not, as the document says.
+  autoRestoreToVersion:
+    type: integer
+    read: item:/autoRestoreToVersion
+    read-only: true

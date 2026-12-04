@@ -369,7 +369,7 @@ fn a_list_of_a_built_in_kind_is_made_once_unless_it_says_a_scope() {
                 list.scope.is_some(),
                 matches!(
                     definition.kind.as_str(),
-                    "localizationEntry" | "assetVersion"
+                    "localizationEntry" | "assetVersion" | "configRevision"
                 ),
                 "{}",
                 definition.kind

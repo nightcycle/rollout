@@ -402,6 +402,8 @@ The translation's code must be a language the experience supports. The source la
 
 A config change overwrites a draft and then publishes it immediately. For an update, set all three writable values: `entries`, `conditionalRules.rules` and `conditionalRules.rulesOrder`. They are written together even when only one changes. If a companion is missing from the project or unreadable, apply skips the change so the overwrite cannot clear an unmanaged value. First publish, an entry change and its removal were seen live in the sandbox on 2026-12-01. Roblox returned null for no conditional rules; rollout treats that as empty rules and order.
 
+Roblox keeps a history of what was published to each config. rollout reports it and never writes it: see [A config's history](#a-configs-history). Restoring an earlier revision is not built.
+
 **Roblox refused the per-language upload, alt text, order and delete calls for thumbnails live on 2026-12-01,** and the documented upload with no language returned an ID the thumbnail list does not use. So rollout does not offer these writes: thumbnails are read and imported only. A label under `thumbnails` that is not bound is a skip that says `rollout cannot create a thumbnail`, not a create that would fail; setting `image` or `altText` is an error that says rollout cannot write the property; and removing a bound label forgets it and says Roblox still has the thumbnail. Roblox also refused the source-language upload for `experience.icon`, and no other documented call sets it, so the icon is read and imported only too. A project can put a write back with a patch file. Icons under `icons` were not tried. Thumbnails in the other languages are `localizedThumbnails` (below), and passed live on 2026-12-02. Whether Roblox's list order is the display order remains untested.
 
 ## Thumbnails in other languages
@@ -538,6 +540,30 @@ Roblox keeps every version of an asset. rollout reports them and **never writes 
 - **A history that fails.** If one page fails, that asset's history is shown as `could not be listed: <why>`, with nothing of it, and the other assets are read as usual. It never fails the plan or the import.
 - **A damaged value.** A field of a version that is not the type the document says is shown as `unknown` for that version and property alone, with a warning.
 - **Rollback is not built.** The documented call that makes an older version current (`POST .../versions:rollback`, which takes the version's path) is not sent by anything. A later rollback would name one of these versions by the ID import bound.
+
+## A config's history
+
+Status: **Proposed**, built 2026-12-04. Nothing here has been run against Roblox.
+
+Roblox keeps every revision published to a config repository. rollout reports them and **never writes one**: there is no `configRevisions` section to write in `rollout.yml`, and a project that has one is refused before anything is read (`configRevisions is what Roblox reports of each config rollout manages, and rollout never writes it: remove the section from rollout.yml`). A revision is made by publishing, which `configs` does as before.
+
+- **What the plan shows.** For each config that state binds under `configs`, the newest five revisions (newest first by the time each was made) and how many there are in all. It is a report, not a change: the summary line does not count it, and `--detailed-exitcode` is not affected by it. Each revision shows its revision ID, its version number, when it was made, who published it (a user ID), the message it was published with, how its deployment went, and the version it restores to by itself (`-1` when it does not). The entries it changed (`changes`) are not shown: they can be large.
+
+  ```text
+  Observed (rollout reads these and never writes them):
+    repository InExperienceConfig: 7 in all, the newest 5 shown
+      rev7 (InExperienceConfig/rev-7): revisionId: rev-7, version: 7, time: 2026-12-01T10:07:00Z, publishedBy: 42, message: Published by rollout, deploymentResult: Success, autoRestoreToVersion: -1
+      rev6 (InExperienceConfig/rev-6): revisionId: rev-6, version: 6, time: 2026-12-01T10:06:00Z, publishedBy: 42, message: Published by rollout, deploymentResult: Success, autoRestoreToVersion: -1
+  ```
+
+  `rollout plan --json` has the same under `observed`, and `rollout outputs` lists the revisions import bound.
+- **What import does.** `rollout import` binds the revisions the plan shows in state, as `configRevisions.<label>`, and writes none to `rollout.yml`. The ID is the repository's name and the revision ID, `InExperienceConfig/rev-7`: what a restore would need, and unique across repositories. The label is the revision ID in lower camel case (`rev7`), numbered when two configs have a revision of one ID (`rev72`). **State keeps only the five shown for each config**, as it does for an asset's versions: when a config's history was read in full, every other revision bound for it is let go (the import says how many), and so is every revision of a config state no longer binds. A history that was not read in full (a page that failed, a row with no `revisionId`, more than the pages rollout reads) changes nothing for its config.
+- **Only configs state binds.** Roblox lists a repository's revisions and has no list of repositories, so name a repository in `configs` (which publishes it) or bind an existing one (`rollout state bind configs.InExperienceConfig InExperienceConfig`). With none bound, import says so and makes no call.
+- **How much is read.** The document gives no total and no next page: rollout asks for 50 revisions, newest first (`SortOrder`), and then for the next 50 by skipping those it has, and it stops at a page of fewer than 50. It reads at most three pages (150 revisions) for each config, so a plan makes at most three calls for it. When more may remain, or a row has no usable `revisionId`, the count is not given as the whole: `repository InExperienceConfig: at least 150 in all (only the first 3 pages were read ...), the newest 5 of those read shown`. If a revision is published while the pages are being read, a row can be seen twice and is listed once.
+- **A history that fails.** If one page fails, that config's history is shown as `could not be listed: <why>`, with nothing of it, and the other configs are read as usual. It never fails the plan or the import.
+- **A damaged value.** A field of a revision that is not the type the document says is shown as `unknown` for that revision and property alone, with a warning.
+- **Restore and reset are not built.** The documented call that stages an earlier revision (`POST .../revisions/{revisionId}/restore`, which still needs a publish afterwards) and the one that discards a draft are not sent by anything. A later restore would name one of these revisions by the ID import bound.
+- **Doubts.** The document gives no largest page size: if Roblox answers fewer than the 50 asked for, a full page looks short, and the count is wrong without saying so until a live run compares it. Whether `SortOrder` is accepted is not known either.
 
 ## Creator Store products
 

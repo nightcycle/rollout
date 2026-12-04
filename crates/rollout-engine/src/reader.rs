@@ -1073,10 +1073,19 @@ async fn read_pages<T: Transport, C: Clock>(
         out
     };
     let mut cursor: Option<String> = None;
+    // For a list that pages by offset: how many rows the pages before this one gave.
+    let mut skip: u64 = 0;
     for _ in 0..MAX_PAGES {
         let mut params: Map<String, Value> = base.clone();
         if let (Some(page), Some(cursor)) = (&list.page, &cursor) {
             params.insert(page.param.clone(), Value::String(cursor.clone()));
+        }
+        // A list that pages by offset asks for the page size every time and for the rows to skip from the second page.
+        if let Some(offset) = &list.offset {
+            params.insert(offset.size_param.clone(), Value::from(offset.size));
+            if skip > 0 {
+                params.insert(offset.param.clone(), Value::from(skip));
+            }
         }
         let outcome = client
             .call(&list.op, &params, CallBody::None, options)
@@ -1160,6 +1169,46 @@ async fn read_pages<T: Transport, C: Clock>(
             }
         }
 
+        // A list that pages by offset ends at a page of fewer rows than were asked for, an empty one included
+        // ("A list that pages by offset" in `docs/13`). A missing list field is an empty page, and has said so in
+        // `complete` already.
+        if let Some(offset) = &list.offset {
+            let rows = page.rows.len() as u64;
+            if rows < offset.size {
+                return Ok(ListRead {
+                    items,
+                    row_ids,
+                    complete,
+                    items_whole,
+                    gap,
+                    unlisted: Vec::new(),
+                    groups: kept_groups,
+                    shortfalls: shortfalls(row_without_id, false),
+                });
+            }
+            // A full page of rows all listed before: a server that ignores the offset gives the first page
+            // again, and what is past it is not known, so the list does not end.
+            if !page_brought_something {
+                return Err(list_error(format!(
+                    "the page at offset {skip} brought no row not listed before; the list does not end"
+                )));
+            }
+            // An observed kind reads a bounded number of pages: a full page may be followed by more.
+            if page_limit.is_some_and(|limit| page_was_empty.len() >= limit) {
+                return Ok(ListRead {
+                    items,
+                    row_ids,
+                    complete: false,
+                    items_whole,
+                    gap,
+                    unlisted: Vec::new(),
+                    groups: kept_groups,
+                    shortfalls: shortfalls(row_without_id, true),
+                });
+            }
+            skip += rows;
+            continue;
+        }
         let Some(page) = &list.page else {
             return Ok(ListRead {
                 items,

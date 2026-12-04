@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 05:05
+Last updated: 2026-12-04 05:35
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Config revision history (`docs/14` §21), read-only, with offset paging | Claude Sonnet | M8 | 05:05 |
+| Config revision history live on the sandbox (read-only), then its reading | Claude (director), Claude Opus | M8 | 05:35 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 05:35 | Claude (director) | Config revision history committed after the gate (4,144 tests), by a Claude Sonnet worker: `configRevision` (`resources/config-revision.yml`), an observed kind like asset history, with a general offset paging (`list.page: { offset, size }`). 35 kinds. Not run live. | The spec gives no maximum page size; a cap below 50 would look like a short last page. |
 | 2026-12-04 05:05 | Claude (director) | Round 34's asset history read live, read-only, as before. Config revision history started: an observed kind like asset history, with a general offset paging. | |
 | 2026-12-04 05:04 | Claude (director) | Round 34 committed after the gate (4,067 tests): asset history keeps only what plan shows, reads at most `observed.pages` pages per asset, never shows a partial history as whole; loading refuses bad combinations of its two extensions (`docs/09`). No further reading: the thirtieth judged the kind fit for unattended use, and round 34 bounds it. | An asset with more versions than the page bound gets no new bindings (its read is not complete). |
 | 2026-12-04 04:39 | Claude (director) | The thirtieth reading recorded (`docs/09`): asset history fit for use, unattended included; five findings, none touching Roblox (stale bindings, unchecked combinations of the two extensions, unbounded reads and state, an undercount shown as whole, a damaged sentence). Round 34 started. | |

@@ -678,7 +678,7 @@ The versions of an asset: its history, reported and never written.
 
 A project does not name these: the section is reported and never written, and a project that has it is refused. Each item's label is rollout's, derived by `rollout import` from `item` at `/path` in lower camel case; it is what `rollout outputs` lists the item under.
 
-`rollout plan` and `rollout import` read these for each asset that state binds, and show the 5 newest of each, newest first by `/createTime` with a count. `rollout import` binds every one in state, so that `rollout outputs` lists them, and writes none of them to `rollout.yml`.
+`rollout plan` and `rollout import` read these for each asset that state binds, and show the 5 newest of each, newest first by `/createTime` with a count. `rollout import` binds only the ones shown in state (it lets go of the others), so that `rollout outputs` lists them, and writes none of them to `rollout.yml`.
 rollout never creates, changes or removes one.
 
 ```yaml
@@ -722,6 +722,30 @@ configs:
 | `conditionalRules.rules` | json |  | `{}` | written together with `entries`, `conditionalRules.rulesOrder`; a whole value: lists and maps are compared and written as one piece |
 | `conditionalRules.rulesOrder` | json |  | `[]` | written together with `entries`, `conditionalRules.rules`; a whole value: lists and maps are compared and written as one piece |
 | `configVersion` | integer |  |  | read-only |
+
+## `configRevisions`
+
+The published revisions of a config repository: its history, reported and never written.
+
+A project does not name these: the section is reported and never written, and a project that has it is refused. Each item's label is rollout's, derived by `rollout import` from `item` at `/revisionId` in lower camel case; it is what `rollout outputs` lists the item under.
+
+`rollout plan` and `rollout import` read these for each config that state binds, and show the 5 newest of each, newest first by `/time` with a count. `rollout import` binds only the ones shown in state (it lets go of the others), so that `rollout outputs` lists them, and writes none of them to `rollout.yml`.
+rollout never creates, changes or removes one.
+
+```yaml
+# configRevisions is reported and never written: leave it out of rollout.yml.
+```
+
+| Property | Type | Values | Default | Notes |
+|---|---|---|---|---|
+| `repository` | string |  |  | read-only |
+| `revisionId` | string |  |  | read-only |
+| `version` | integer |  |  | read-only |
+| `time` | time |  |  | read-only |
+| `publishedBy` | string |  |  | read-only; Roblox leaves it out while unset |
+| `message` | string |  |  | read-only; Roblox leaves it out while unset |
+| `deploymentResult` | string |  |  | read-only; Roblox leaves it out while unset |
+| `autoRestoreToVersion` | integer |  |  | read-only |
 
 ## `languages`
 

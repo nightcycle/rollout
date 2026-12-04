@@ -312,8 +312,14 @@ fn the_parents_section_is_found_among_the_definitions() {
     let all = builtin().unwrap();
     let definition = all.iter().find(|d| d.kind == "assetVersion").unwrap();
     assert_eq!(definition.parent_section(&all), Some("assets"));
+    // A config's revisions are the other report on a parent's items.
+    let revisions = all.iter().find(|d| d.kind == "configRevision").unwrap();
+    assert_eq!(revisions.parent_section(&all), Some("configs"));
     // No other built-in kind lists for its parent's items.
-    for other in all.iter().filter(|d| d.kind != "assetVersion") {
+    for other in all
+        .iter()
+        .filter(|d| d.kind != "assetVersion" && d.kind != "configRevision")
+    {
         assert_eq!(other.parent_section(&all), None, "{}", other.kind);
     }
     // Without the parent among the definitions there is nothing to ask.
@@ -479,7 +485,7 @@ fn a_kind_that_is_not_observed_has_no_observed_key() {
         builtin()
             .unwrap()
             .iter()
-            .filter(|d| d.kind != "assetVersion")
+            .filter(|d| d.kind != "assetVersion" && d.kind != "configRevision")
             .all(|d| d.observed.is_none())
     );
 }

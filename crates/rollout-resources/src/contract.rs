@@ -406,6 +406,10 @@ impl Checker<'_> {
                 self.check_param_name(&list.op, &page.param, "list.page.param");
                 self.check_pointer(&list.op, "", &page.next, "list.page.next", false);
             }
+            if let Some(offset) = &list.offset {
+                self.check_param_name(&list.op, &offset.param, "list.page.offset");
+                self.check_param_name(&list.op, &offset.size_param, "list.page.size");
+            }
             for (key, filters) in [("where", &list.filters), ("except", &list.except)] {
                 for (pointer, wanted) in filters {
                     let here = format!("list.{key}.{pointer}");

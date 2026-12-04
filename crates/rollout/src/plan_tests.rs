@@ -2012,3 +2012,191 @@ fn a_project_with_no_asset_bound_makes_no_call_for_versions() {
     assert!(!result.out.contains("Observed"), "{}", result.out);
     assert!(result.requests().is_empty());
 }
+
+// ---------------------------------------------------------- a config's history (a kind that is only observed)
+
+/// Two revisions of the config `InExperienceConfig`, as Roblox lists them.
+fn revisions_body() -> Value {
+    json!({"revisions": [
+        {
+            "revisionId": "rev-1", "version": 1, "time": "2026-12-01T10:01:00Z",
+            "publishedBy": "42", "message": "First", "deploymentResult": "Success",
+            "autoRestoreToVersion": -1
+        },
+        {
+            "revisionId": "rev-2", "version": 2, "time": "2026-12-01T10:02:00Z",
+            "publishedBy": "42", "message": "Published by rollout", "deploymentResult": "Success",
+            "autoRestoreToVersion": -1
+        }
+    ]})
+}
+
+/// The answer to the read of the config itself, which the plan makes before it lists the revisions.
+fn push_published(transport: &FakeTransport) {
+    transport.push_json(
+        200,
+        json!({"entries": {}, "metadata": {"configVersion": 3}}),
+    );
+}
+
+/// A project that names the config `InExperienceConfig` and sets nothing on it, with state that binds it.
+fn config_history_project() -> Project {
+    let project = Project::with_yml(&project_text("configs:\n  InExperienceConfig: {}\n"));
+    project.write_state(
+        "production",
+        &[("configs.InExperienceConfig", "InExperienceConfig")],
+    );
+    project
+}
+
+const CONFIG_HISTORY_TEXT: &str = "\
+rollout plan: production (universe 100)
+
+Observed (rollout reads these and never writes them):
+  repository InExperienceConfig: 2 in all
+    rev2 (InExperienceConfig/rev-2): revisionId: rev-2, version: 2, time: 2026-12-01T10:02:00Z, publishedBy: 42, message: Published by rollout, deploymentResult: Success, autoRestoreToVersion: -1
+    rev1 (InExperienceConfig/rev-1): revisionId: rev-1, version: 1, time: 2026-12-01T10:01:00Z, publishedBy: 42, message: First, deploymentResult: Success, autoRestoreToVersion: -1
+
+Plan: no changes.
+";
+
+#[test]
+fn the_plan_shows_a_configs_revisions_newest_first_and_they_are_no_change() {
+    let project = config_history_project();
+    let transport = FakeTransport::new();
+    push_published(&transport);
+    transport.push_json(200, revisions_body());
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert_eq!(result.out, CONFIG_HISTORY_TEXT);
+    // One call, the list of the config's revisions, and nothing that changes anything.
+    let requests = result.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].url.ends_with(
+        "/configs/universes/100/repositories/InExperienceConfig/revisions?MaxPageSize=50&SortOrder=SORT_ORDER_DESCENDING"
+    ));
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.method == rollout_http::Method::Get)
+    );
+}
+
+#[test]
+fn the_json_form_of_the_plan_has_the_revisions_and_no_change() {
+    let project = config_history_project();
+    let transport = FakeTransport::new();
+    push_published(&transport);
+    transport.push_json(200, revisions_body());
+    let result = project.plan(&["--env", "production", "--json"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let observed = &value["observed"][0];
+    assert_eq!(observed["section"], "configRevisions");
+    assert_eq!(
+        observed["place"],
+        json!({"property": "repository", "value": "InExperienceConfig"})
+    );
+    assert_eq!(observed["total"], 2);
+    assert_eq!(observed["shown"][0]["id"], "InExperienceConfig/rev-2");
+    assert_eq!(observed["shown"][0]["values"]["version"], 2);
+    assert_eq!(value["summary"]["create"], 0);
+    assert_eq!(value["summary"]["update"], 0);
+    assert_eq!(value["summary"]["remove"], 0);
+}
+
+#[test]
+fn a_long_config_history_is_read_at_most_three_pages_and_the_plan_says_at_least() {
+    let project = config_history_project();
+    let transport = FakeTransport::new();
+    push_published(&transport);
+    for page in 0..3u32 {
+        let rows: Vec<Value> = (0..50u32)
+            .map(|n| {
+                let number = page * 50 + n + 1;
+                json!({
+                    "revisionId": format!("rev-{number}"), "version": number,
+                    "time": format!("2026-12-01T{:02}:{:02}:00Z", number / 60, number % 60),
+                    "autoRestoreToVersion": -1
+                })
+            })
+            .collect();
+        transport.push_json(200, json!({ "revisions": rows }));
+    }
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert!(
+        result.out.contains(
+            "  repository InExperienceConfig: at least 150 in all (only the first 3 pages were read"
+        ),
+        "{}",
+        result.out
+    );
+    let urls: Vec<String> = result.requests().iter().map(|r| r.url.clone()).collect();
+    assert_eq!(urls.len(), 4, "{urls:?}");
+    assert!(urls[2].contains("&Skip=50&"), "{urls:?}");
+    assert!(urls[3].contains("&Skip=100&"), "{urls:?}");
+}
+
+#[test]
+fn a_configs_history_that_cannot_be_listed_is_said_and_is_no_failure_of_the_plan() {
+    let project = config_history_project();
+    let transport = FakeTransport::new();
+    push_published(&transport);
+    transport.push_json(
+        403,
+        json!({"code": "PERMISSION_DENIED", "message": "Scope not authorized."}),
+    );
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .contains("  repository InExperienceConfig: could not be listed: "),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.ends_with("Plan: no changes.\n"),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn a_project_that_names_a_revision_is_refused_before_anything_is_read() {
+    let project = Project::with_yml(&project_text(
+        "configs:\n  InExperienceConfig: {}\nconfigRevisions:\n  first: {}\n",
+    ));
+    project.write_state(
+        "production",
+        &[("configs.InExperienceConfig", "InExperienceConfig")],
+    );
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains(
+            "error: configRevisions: configRevisions is what Roblox reports of each config rollout manages, and rollout never writes it"
+        ),
+        "{}",
+        result.err
+    );
+    assert!(result.out.is_empty());
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn a_project_with_no_config_bound_makes_no_call_for_revisions() {
+    let project = Project::with_yml(&project_text("configs:\n  InExperienceConfig: {}\n"));
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert!(!result.out.contains("Observed"), "{}", result.out);
+    assert!(
+        result
+            .requests()
+            .iter()
+            .all(|r| !r.url.contains("/revisions")),
+        "{:?}",
+        result.requests()
+    );
+}

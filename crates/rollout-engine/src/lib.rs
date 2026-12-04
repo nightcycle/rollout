@@ -26,6 +26,8 @@ mod asset_tests;
 #[cfg(test)]
 mod asset_version_tests;
 #[cfg(test)]
+mod config_revision_tests;
+#[cfg(test)]
 mod config_tests;
 #[cfg(test)]
 mod context_tests;

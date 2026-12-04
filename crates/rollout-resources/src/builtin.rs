@@ -3,7 +3,7 @@
 use crate::definition::{Definition, DefinitionError};
 
 /// Each built-in file as `(kind, text)`, in the order `builtin` returns them.
-const FILES: [(&str, &str); 34] = [
+const FILES: [(&str, &str); 35] = [
     (
         "experience",
         include_str!(concat!(
@@ -130,6 +130,14 @@ const FILES: [(&str, &str); 34] = [
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../resources/config.yml"
+        )),
+    ),
+    // After the config it belongs to: a revision is listed for each config state binds.
+    (
+        "configRevision",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/config-revision.yml"
         )),
     ),
     (

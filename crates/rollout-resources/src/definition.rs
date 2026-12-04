@@ -163,6 +163,9 @@ pub struct ListDef {
     /// several of those joined ("A list over a map's members" in `docs/13`).
     pub id: ListId,
     pub page: Option<PageDef>,
+    /// The list pages by offset, not by cursor (`page: { offset, size }`; "A list that pages by offset" in
+    /// `docs/13`). Never set together with `page`: a definition writes one form of `page`.
+    pub offset: Option<OffsetPage>,
     /// Pointer within an item to the value it must have, in file order (`where`). Only items that
     /// match every entry belong to the kind. A string `$context.<name>` stands for that context
     /// value (the parser accepts no other string that starts with `$`). See `list_item_matches`.
@@ -352,6 +355,17 @@ impl PartialEq<str> for ListId {
 pub struct PageDef {
     pub param: String,
     pub next: String,
+}
+
+/// A list that pages by offset: each call asks for `size` rows, and a later call skips the rows already read.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OffsetPage {
+    /// The request parameter that carries the number of rows to skip (sent from the second page on).
+    pub param: String,
+    /// The request parameter that carries the page size; the list's `params` give it a literal value.
+    pub size_param: String,
+    /// The page size asked for, the literal the list's `params` give `size_param`. At least 1.
+    pub size: u64,
 }
 
 /// A request parameter: a literal, or an expression the engine fills in.
@@ -1832,14 +1846,75 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
         None => Vec::new(),
         Some(v) => parse_where(v, &except_loc)?,
     };
-    let page = match page_value {
-        None => None,
+    // Two forms of `page`: a cursor (`param`, `next`) or an offset (`offset`, `size`).
+    let (page, offset) = match page_value {
+        None => (None, None),
+        Some(v) if v.get("offset").is_some() || v.get("size").is_some() => {
+            let mut p = Obj::new(v, "list.page")?;
+            let size_loc = p.at("size");
+            let param = p.required_string("offset")?;
+            let size_param = p.required_string("size")?;
+            p.finish()?;
+            if param == size_param {
+                return invalid(
+                    size_loc,
+                    "the page size and the offset are two request parameters",
+                );
+            }
+            if groups.is_some() {
+                return invalid(
+                    "list.page".to_owned(),
+                    "an offset is counted in rows, and a list in groups has rows in more than one place: `page` as an offset cannot be used with `groups`",
+                );
+            }
+            // The size asked for is what tells a short page from a full one, so the list says it as a whole number.
+            let size = match params.iter().find(|(name, _)| *name == size_param) {
+                Some((_, ParamValue::Literal(Value::Number(n)))) => match n.as_u64() {
+                    Some(size) if size >= 1 => size,
+                    _ => {
+                        return invalid(
+                            join(&params_loc, &size_param),
+                            "the page size is a whole number of one or more",
+                        );
+                    }
+                },
+                _ => {
+                    return invalid(
+                        size_loc,
+                        "`size` names a parameter of the list that `params` gives a whole number: a page shorter than that is the last, so rollout must know it",
+                    );
+                }
+            };
+            if params.iter().any(|(name, _)| *name == param) {
+                return invalid(
+                    join(&params_loc, &param),
+                    "the parameter is the offset's: each call after the first sets it, so `params` does not",
+                );
+            }
+            if scope
+                .as_ref()
+                .is_some_and(|scope| scope.param == param || scope.param == size_param)
+            {
+                return invalid(
+                    size_loc,
+                    "the scope's parameter is not the offset or the page size",
+                );
+            }
+            (
+                None,
+                Some(OffsetPage {
+                    param,
+                    size_param,
+                    size,
+                }),
+            )
+        }
         Some(v) => {
             let mut p = Obj::new(v, "list.page")?;
             let param = p.required_string("param")?;
             let next = p.required_pointer("next")?;
             p.finish()?;
-            Some(PageDef { param, next })
+            (Some(PageDef { param, next }), None)
         }
     };
     let keep = match keep_value {
@@ -1864,6 +1939,7 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
         keep,
         id,
         page,
+        offset,
         filters,
         except,
         scope,

@@ -2145,3 +2145,49 @@ fn a_history_is_read_for_the_assets_the_plan_and_import_read_it_for() {
     assert_eq!(urls.len(), 1, "{urls:?}");
     assert!(urls[0].contains("/assets/123/versions"), "{urls:?}");
 }
+
+#[test]
+fn a_config_history_has_nothing_to_read_without_a_project_and_asks_nothing() {
+    let project = Project::new();
+    let result = project.run(
+        &["--universe", "100", "--kind", "configRevision"],
+        RoutedTransport::new(),
+    );
+    assert!(result.out.contains("configRevisions"), "{}", result.out);
+    assert!(result.out.contains("pass --project"), "{}", result.out);
+    assert!(result.requests.is_empty());
+}
+
+#[test]
+fn a_config_history_is_read_for_the_configs_state_binds_by_offset() {
+    let project = Project::with_project();
+    local_state(
+        &project,
+        "production",
+        &[
+            ("configs.InExperienceConfig", "InExperienceConfig"),
+            ("configs.InExperienceConfig~old=x", "x"),
+            ("configsOther.Main", "900002"),
+        ],
+    );
+    let transport = RoutedTransport::new();
+    transport.route_json(
+        Method::Get,
+        "/repositories/InExperienceConfig/revisions",
+        200,
+        json!({"revisions": [{
+            "revisionId": "rev-1", "version": 1, "time": "2026-12-01T10:01:00Z", "autoRestoreToVersion": -1
+        }]}),
+    );
+    let result = project.run(
+        &["--env", "production", "--kind", "configRevision"],
+        transport.clone(),
+    );
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    let urls: Vec<String> = result.requests.iter().map(|r| r.url.clone()).collect();
+    assert_eq!(urls.len(), 1, "{urls:?}");
+    assert!(
+        urls[0].contains("/repositories/InExperienceConfig/revisions?MaxPageSize=50"),
+        "{urls:?}"
+    );
+}

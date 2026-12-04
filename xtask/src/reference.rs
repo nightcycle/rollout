@@ -260,7 +260,7 @@ fn lifecycle(definition: &Definition, comments: &Comments) -> Result<String, Str
             .map(|sort| format!(", newest first by `{sort}`"))
             .unwrap_or_default();
         return Ok(format!(
-            "`rollout plan` and `rollout import` read these for each {parent} that state binds, and show the {} newest of each{order} with a count. `rollout import` binds every one in state, so that `rollout outputs` lists them, and writes none of them to `rollout.yml`.
+            "`rollout plan` and `rollout import` read these for each {parent} that state binds, and show the {} newest of each{order} with a count. `rollout import` binds only the ones shown in state (it lets go of the others), so that `rollout outputs` lists them, and writes none of them to `rollout.yml`.
 rollout never creates, changes or removes one.",
             observed.show
         ));
