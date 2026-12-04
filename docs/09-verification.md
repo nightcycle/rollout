@@ -1292,6 +1292,23 @@ Also seen: **the list's `skip` pages** (with two experiments, `maxPageSize=1&ski
 
 **After round 39** (`afad123`), from 11:09 to 11:11, in the same project: two drafts created, then no changes; with `description` taken out of one draft in the project and only its exposure changed (10 to 15), the whole PATCH carried the description from the read before it, and **Roblox kept it** (read back the same); then no changes; both discarded, no changes, the list empty.
 
+#### The experiment lifecycle, on 2026-12-04
+
+Run by the director through the real binary built from `3ae70b6`, on the sandbox only, one step at a time with each plan read before its apply; every apply's output saved. One experiment (`exposurePercent: 20`, fourteen days, a control and a variant labelled `other` whose `rolloutTest` is `"2"`, while the published config holds `"1"`).
+
+| Time | Step | What rollout did | What Roblox did |
+|---|---|---|---|
+| 12:55:04 | Created as a draft, no `state` | `1 created`; then no changes | A draft at rest (`OPERATIONAL_STATUS_READY`) |
+| 12:55:41 | `state: running` | The plan showed `state: draft → running` with the caution and the doubt. **Apply said the item failed** (exit 1): the start's operation finished with `EXPERIMENT_API_ERROR_TYPE_SYSTEM_ERROR`, "An internal system error occurred. Please try again later." | Read at once: a draft, `OPERATIONAL_STATUS_SYNCING`. Within a minute: **`EXPERIMENT_STATE_RUNNING`**, ready. The start took effect. The next plan: no changes, and no second start. |
+| | Running, the project unchanged | No change, no note | Both variants carry a variant ID Roblox assigned (seven characters): `assigned` holds live |
+| | Held, plans only: `exposurePercent: 25` while running; `state: completed` with `completeWith: grumpy` | Each a skip with the reason (the draft rule; "`grumpy` is not one of the labels Roblox's read of the item shows (control, other)") and a `(held write)` note; nothing sent | — |
+| 12:58:10 | `state: completed`, `completeWith: other` | The plan showed the variant's ID "sent with it"; `1 updated` | `EXPERIMENT_STATE_COMPLETED`, ready, by the first read 28 s later. **The completion published a config revision of its own** (version 5, message `RBLX_PUBLISHED_FROM_EXPERIMENT_VARIANT:{…}`) setting `rolloutTest` to the variant's `"2"` |
+| | After the completion | The plan offered the project's `"1"` back to the config, as the guide says; the experiment no change | — |
+| | Held, plans only: the completed experiment set to `running`; taken out of the project | Each held with the reason, nothing sent. **Taken out of the project, the discard is held for ever**, and its note stops every deploy until `rollout state unbind` | — |
+| 13:00:14 | The config back to `"1"` | `1 updated` (version 6); then no changes | — |
+
+What it settles, and what it leaves to the next round: a start, a guarded hold, `completeWith`'s translation into the assigned ID, and a completion work on Roblox as built, and a completion rolls the variant out by publishing the config. **An operation can say it failed while its move took effect**: the error type is Roblox's own `SYSTEM_ERROR`, which says to try again, so the outcome of such a failure is unknown, not "nothing happened". Apply reported the start as failed though it happened; and round 37's rule that a create whose operation failed made nothing (the mark is cleared and the next plan offers the create again) would make a create twice after such an error. The completed experiment stays bound in the sandbox project, to test the next round's answer to a completed experiment taken out of the project.
+
 ## Tests
 
 ### Unit tests
