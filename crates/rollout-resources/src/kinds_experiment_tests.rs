@@ -318,8 +318,26 @@ fn every_property_reads_and_writes_the_fields_the_document_names() {
 #[test]
 fn nothing_is_marked_verified_and_what_the_document_doubts_or_players_feel_is_said() {
     let definition = experiment();
+    // The live run of 2026-12-04 made a round trip of these, and not of the matchmaking variants or the targeting
+    // rule.
     for (name, property) in &definition.properties {
-        assert_eq!(property.verified, Verified::Documented, "{name}");
+        let round_tripped = [
+            "name",
+            "description",
+            "exposurePercent",
+            "durationSeconds",
+            "productType",
+            "universeGoalMetric",
+            "inGameConfigVariants",
+            "state",
+        ]
+        .contains(&name.as_str());
+        let expected = if round_tripped {
+            Verified::Verified
+        } else {
+            Verified::Documented
+        };
+        assert_eq!(property.verified, expected, "{name}");
     }
     let doubts: Vec<&str> = definition
         .properties
@@ -330,9 +348,6 @@ fn nothing_is_marked_verified_and_what_the_document_doubts_or_players_feel_is_sa
     assert_eq!(
         doubts,
         [
-            "name",
-            "exposurePercent",
-            "durationSeconds",
             "productType",
             "inGameConfigVariants",
             "matchmakingVariants",
@@ -358,6 +373,9 @@ fn nothing_is_marked_verified_and_what_the_document_doubts_or_players_feel_is_sa
     let in_game = definition.property("inGameConfigVariants").unwrap();
     let text = in_game.doubt.as_deref().unwrap();
     assert!(text.contains("exactly one") && text.contains("weights need not total 100"));
+    // And the two rules found live that the plan cannot check.
+    assert!(text.contains("leave `entryValue` out of the control"));
+    assert!(text.contains("not published in the experience's config"));
     let matchmaking = definition.property("matchmakingVariants").unwrap();
     assert!(matchmaking.doubt.as_deref().unwrap().contains("unbalanced"));
     // Every sentence that is inferred says so.
@@ -735,8 +753,8 @@ fn a_guard_that_names_nothing_it_can_judge_is_refused_with_its_location() {
     ));
     // A kind that replaces an item has no guard: the old item of a replacement is removed without a read.
     let replacing = guarded(GUARD).replace(
-        "  name:\n    type: string\n",
-        "  name:\n    type: string\n    recreate: true\n",
+        "  name:\n    verified: verified\n    type: string\n",
+        "  name:\n    verified: verified\n    type: string\n    recreate: true\n",
     );
     match Definition::from_yaml_str(&replacing).unwrap_err() {
         DefinitionError::Invalid { location, .. } => {

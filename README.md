@@ -53,7 +53,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-36 kinds, 297 properties: 197 documented, 24 probed, 76 verified, 31 in doubt.
+36 kinds, 297 properties: 189 documented, 24 probed, 84 verified, 28 in doubt.
 
 #### `experience`
 
@@ -593,16 +593,16 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 
 | Property | Type | Import | Read | Write | Checked |
 |---|---|---|---|---|---|
-| `name` | string | ✅ | ✅ | ✅ | documented, in doubt |
-| `description` | string | ✅ | ✅ | ✅ | documented |
-| `exposurePercent` | integer | ✅ | ✅ | ✅ | documented, in doubt |
-| `durationSeconds` | integer | ✅ | ✅ | ✅ | documented, in doubt |
-| `productType` | enum | ✅ | ✅ | ✅ | documented, in doubt |
-| `universeGoalMetric` | enum | ✅ | ✅ | ✅ | documented |
-| `inGameConfigVariants` | json | ✅ | ✅ | ✅ | documented, in doubt |
+| `name` | string | ✅ | ✅ | ✅ | verified |
+| `description` | string | ✅ | ✅ | ✅ | verified |
+| `exposurePercent` | integer | ✅ | ✅ | ✅ | verified |
+| `durationSeconds` | integer | ✅ | ✅ | ✅ | verified |
+| `productType` | enum | ✅ | ✅ | ✅ | verified, in doubt |
+| `universeGoalMetric` | enum | ✅ | ✅ | ✅ | verified |
+| `inGameConfigVariants` | json | ✅ | ✅ | ✅ | verified, in doubt |
 | `matchmakingVariants` | json | ✅ | ✅ | ✅ | documented, in doubt |
 | `targetingRule` | json | ✅ | ✅ | ✅ | documented, in doubt |
-| `state` | enum | ❌ | ✅ | ❌ | documented |
+| `state` | enum | ❌ | ✅ | ❌ | verified |
 
 **Write-only.** `secrets.value` is sealed: Roblox never returns the value, so it is never read, compared or imported. It is encrypted with the experience's public key and sent when the item is created, and afterwards only when `--rewrite` names it.
 
@@ -632,11 +632,8 @@ Can be listed, created and updated. Removing one calls Roblox, then drops it fro
 - `localizationEntries.key`: Roblox's document does not say whether an entry may have an empty key, context or source, whether an entry whose context is empty is the one that has none, which rollout sends as "" in a create, an update and a removal alike (an entry with a context and a source ran live on 2026-12-03; one with either empty has not), or whether the list shows entries of every format: every call says the format Legacy, which the list takes as its default. Seen live on 2026-12-03: the list gave the format as `null` in an entry's identifier, and the calls that named the entry with Legacy found it all the same; whether an entry in another format is listed, or is named by a call that says Legacy, is not known. It does not say whether Roblox compares the parts of an identifier without case, so a create whose ID differs from a listed entry's only in case (`play` beside `Play`) is held until a live run shows how Roblox compares keys.
 - `localizationEntries.example`: Roblox's document does not say what an empty example does, or whether it clears one. A new example and a changed one ran live on 2026-12-03.
 - `localizationEntries.translations`: Roblox's document does not say what an update does to a translation it leaves out, what the deletion flag does to a translation the entry does not have (rollout sends none: a locale the entry lacks is no change), or whether a translation's text may be empty. Seen live on 2026-12-03: a translation was made, changed and taken away through rollout and read back; a deletion sent with no text was refused (HTTP 500, An unknown error occurred) and the same deletion with the translation's text took it away, so rollout sends the text Roblox has beside the flag; an update that took a translation away and set the entry's example in one call did not write the example, so the translations to take away go in a call of their own, after the call that carries the other changes; and a create with a translation whose locale was not one of the experience's languages was answered 200 with the entry listed in failedEntriesAndTranslations (errorCode 0, LocalizationTargetNotSupported) while the entry was made with no translations, so a translation's locale must be one of the experience's languages (languages.<locale> in the project). The answer lists the entries and translations that failed, each with an error code and a message; rollout reads the entry back to see what was made, binds an entry the list shows, confirms each property the read shows written, and reports each it does not show as not written, with that error.
-- `experiments.name`: The spec lists an invalid-experiment-name error and does not say what makes a name valid, and most fields described as required are not required in the schemas.
-- `experiments.exposurePercent`: The spec gives no range for the exposure and no default, and says an invalid duration is an error of its own, so a value outside what Roblox accepts may be refused.
-- `experiments.durationSeconds`: The spec lists an invalid-duration error and does not say which durations are valid.
 - `experiments.productType`: The spec lists an unexpected-product-type error for matchmaking, so the variants of the other product type may be refused when this one is set.
-- `experiments.inGameConfigVariants`: The spec lists a missing-baseline error (exactly one variant must be the baseline), says weights need not total 100, and does not require any field of a variant, so a variant that leaves one out may be refused or read back with fields the project did not write.
+- `experiments.inGameConfigVariants`: Roblox refuses a baseline variant that has a value (leave `entryValue` out of the control: it defers to the published config value) and a config key that is not published in the experience's config yet (put the key in the project's `configs`). The spec lists a missing-baseline error (exactly one variant must be the baseline) and says weights need not total 100.
 - `experiments.matchmakingVariants`: The spec lists matchmaking errors for overlapping runtime, unbalanced or non-positive weights, duplicate places, places the variants do not all cover and a control variant that must match the current configuration, and none of them is checked here.
 - `experiments.targetingRule`: The spec lists an invalid-targeting-criteria error and a targeting-not-allowed error, and does not say when targeting is allowed.
 

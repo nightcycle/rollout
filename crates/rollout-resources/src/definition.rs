@@ -530,6 +530,13 @@ pub struct PropertyDef {
     /// writes in it is turned into its decimal text when the project is loaded, anything else that
     /// is not text is refused, and what Roblox returns is read the same way.
     pub text_elements: bool,
+    /// The values Roblox gives for a member of this `json` value that the project leaves out
+    /// ("Empty values Roblox adds" in `docs/13`): a member the project leaves out and Roblox gives
+    /// with one of these is no change.
+    pub unset_is: Vec<Value>,
+    /// What the value must be before it is sent ("A rule a value must meet" in `docs/13`), judged
+    /// when the plan reads the project.
+    pub check: Option<ValueRule>,
     /// The value is a map that Roblox merges an update into ("A map that Roblox merges into" in
     /// `docs/13`): it sets the entries the update names and keeps the others. The project's map is
     /// compared as "the live map has every entry it sets, at that value", and a write sends the
@@ -2863,6 +2870,10 @@ fn parse_property(
     let add_only = o.boolean("add-only")?.unwrap_or(false);
     let text_elements_loc = o.at("text-elements");
     let text_elements = o.boolean("text-elements")?.unwrap_or(false);
+    let unset_is_loc = o.at("unset-is");
+    let unset_is_value = o.raw("unset-is");
+    let check_loc = o.at("check");
+    let check_value = o.raw("check");
     let merge_loc = o.at("merge");
     let merge = o.boolean("merge")?.unwrap_or(false);
     let as_list_loc = o.at("as-list");
@@ -3175,6 +3186,36 @@ fn parse_property(
             );
         }
     }
+    let unset_is = match unset_is_value {
+        None => Vec::new(),
+        Some(v) => {
+            if !matches!(kind, PropertyKind::Json) {
+                return invalid(
+                    unset_is_loc,
+                    "`unset-is` is only allowed on a `json` property",
+                );
+            }
+            if merge || add_only {
+                return invalid(
+                    unset_is_loc,
+                    "`unset-is` is for a value compared whole: a property that is `merge` or `add-only` is compared another way",
+                );
+            }
+            parse_unset_is(v, &unset_is_loc)?
+        }
+    };
+    let check = match check_value {
+        None => None,
+        Some(v) => {
+            if write.is_empty() && write_when.is_empty() {
+                return invalid(
+                    check_loc,
+                    "`check` is a rule about a value the project writes, and this property has no write",
+                );
+            }
+            Some(parse_check(v, &check_loc, &kind)?)
+        }
+    };
     let as_list = as_list_value
         .map(|v| parse_as_list(v, &as_list_loc))
         .transpose()?;
@@ -3319,6 +3360,8 @@ fn parse_property(
         money,
         add_only,
         text_elements,
+        unset_is,
+        check,
         merge,
         scheduled,
         scheduled_at,
@@ -3770,4 +3813,224 @@ pub(crate) fn parent_problems(definitions: &[Definition]) -> Vec<CreateIdProblem
         }
     }
     out
+}
+
+/// What a `json` property says of the empty values Roblox gives for a member the project leaves out
+/// ("Empty values Roblox adds" in `docs/13`): a list of scalars.
+fn parse_unset_is(value: &Value, loc: &str) -> Parsed<Vec<Value>> {
+    let Value::Array(items) = value else {
+        return invalid(
+            loc,
+            format!(
+                "expected a list of the values Roblox gives for an unset member, such as [\"\", null]; found {}",
+                describe(value)
+            ),
+        );
+    };
+    for item in items {
+        if matches!(item, Value::Array(_) | Value::Object(_)) {
+            return invalid(
+                loc,
+                format!(
+                    "expected scalar values (text, a number, true, false or null); found {}",
+                    describe(item)
+                ),
+            );
+        }
+    }
+    Ok(items.clone())
+}
+
+/// One kind of character a rule names: `letters`, `digits`, or one character written out.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CharClass {
+    /// A letter, of any script.
+    Letter,
+    /// A digit, of any script.
+    Digit,
+    /// This character.
+    Char(char),
+}
+
+impl CharClass {
+    /// Whether `c` is of this class.
+    pub fn holds(self, c: char) -> bool {
+        match self {
+            CharClass::Letter => c.is_alphabetic(),
+            CharClass::Digit => c.is_numeric(),
+            CharClass::Char(only) => c == only,
+        }
+    }
+
+    /// The class in words, in the singular (`a letter`) or the plural (`letters`).
+    pub fn words(self, plural: bool) -> String {
+        match (self, plural) {
+            (CharClass::Letter, false) => "a letter".to_owned(),
+            (CharClass::Letter, true) => "letters".to_owned(),
+            (CharClass::Digit, false) => "a digit".to_owned(),
+            (CharClass::Digit, true) => "digits".to_owned(),
+            (CharClass::Char(c), _) => format!("`{c}`"),
+        }
+    }
+}
+
+/// What a property's `check` says its value must be before it is sent ("A rule a value must meet" in
+/// `docs/13`). Each part is optional, and `text` is the reason, in the words of whoever found the rule.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ValueRule {
+    /// For text: the first character is one of these.
+    pub first: Vec<CharClass>,
+    /// For text: every character is one of these.
+    pub only: Vec<CharClass>,
+    /// For text: at least this many characters.
+    pub min_length: Option<u64>,
+    /// For text: at most this many characters.
+    pub max_length: Option<u64>,
+    /// For a number: at least this.
+    pub min: Option<f64>,
+    /// For a number: at most this.
+    pub max: Option<f64>,
+    /// Why Roblox refuses what the rule refuses, quoted or cited.
+    pub text: String,
+}
+
+fn parse_char_classes(o: &mut Obj<'_>, key: &'static str, loc: &str) -> Parsed<Vec<CharClass>> {
+    let here = join(loc, key);
+    let Some(value) = o.raw(key) else {
+        return Ok(Vec::new());
+    };
+    let Value::Array(items) = value else {
+        return invalid(
+            here,
+            format!(
+                "expected a list of `letters`, `digits` and single characters; found {}",
+                describe(value)
+            ),
+        );
+    };
+    if items.is_empty() {
+        return invalid(here, "the list is empty, so no character would be allowed");
+    }
+    let mut classes = Vec::new();
+    for item in items {
+        let Value::String(text) = item else {
+            return invalid(
+                here,
+                format!(
+                    "expected `letters`, `digits` or one character; found {}",
+                    describe(item)
+                ),
+            );
+        };
+        let mut chars = text.chars();
+        classes.push(match (text.as_str(), chars.next(), chars.next()) {
+            ("letters", _, _) => CharClass::Letter,
+            ("digits", _, _) => CharClass::Digit,
+            (_, Some(c), None) => CharClass::Char(c),
+            _ => {
+                return invalid(
+                    here,
+                    format!("expected `letters`, `digits` or one character; found {text:?}"),
+                );
+            }
+        });
+    }
+    Ok(classes)
+}
+
+fn parse_count(o: &mut Obj<'_>, key: &'static str) -> Parsed<Option<u64>> {
+    let loc = o.at(key);
+    match o.raw(key) {
+        None => Ok(None),
+        Some(Value::Number(n)) => match n.as_u64() {
+            Some(count) => Ok(Some(count)),
+            None => invalid(loc, "expected a whole number of characters, not below 0"),
+        },
+        Some(other) => invalid(
+            loc,
+            format!("expected a whole number, found {}", describe(other)),
+        ),
+    }
+}
+
+fn parse_limit(o: &mut Obj<'_>, key: &'static str) -> Parsed<Option<f64>> {
+    let loc = o.at(key);
+    match o.raw(key) {
+        None => Ok(None),
+        Some(Value::Number(n)) => Ok(n.as_f64()),
+        Some(other) => invalid(loc, format!("expected a number, found {}", describe(other))),
+    }
+}
+
+fn parse_check(value: &Value, loc: &str, kind: &PropertyKind) -> Parsed<ValueRule> {
+    let mut o = Obj::new(value, loc)?;
+    let first = parse_char_classes(&mut o, "first", loc)?;
+    let only = parse_char_classes(&mut o, "only", loc)?;
+    let min_length = parse_count(&mut o, "min-length")?;
+    let max_length = parse_count(&mut o, "max-length")?;
+    let min = parse_limit(&mut o, "min")?;
+    let max = parse_limit(&mut o, "max")?;
+    let text = o.required_string("text")?;
+    o.finish()?;
+    let is_text = matches!(kind, PropertyKind::String);
+    let is_number = matches!(kind, PropertyKind::Integer | PropertyKind::Number);
+    let textual = [
+        ("first", !first.is_empty()),
+        ("only", !only.is_empty()),
+        ("min-length", min_length.is_some()),
+        ("max-length", max_length.is_some()),
+    ];
+    for (key, present) in textual {
+        if present && !is_text {
+            return invalid(
+                join(loc, key),
+                format!("`{key}` is for text, and this property is not a string"),
+            );
+        }
+    }
+    for (key, present) in [("min", min.is_some()), ("max", max.is_some())] {
+        if present && !is_number {
+            return invalid(
+                join(loc, key),
+                format!("`{key}` is for a number, and this property is not an integer or a number"),
+            );
+        }
+    }
+    if !is_text && !is_number {
+        return invalid(
+            loc,
+            "`check` is for a string, an integer or a number property",
+        );
+    }
+    if textual.iter().all(|(_, present)| !present) && min.is_none() && max.is_none() {
+        return invalid(
+            loc,
+            "the rule states nothing: give `first`, `only`, `min-length`, `max-length`, `min` or `max`",
+        );
+    }
+    if let (Some(low), Some(high)) = (min, max)
+        && low > high
+    {
+        return invalid(
+            join(loc, "min"),
+            "`min` is above `max`, so no value would pass",
+        );
+    }
+    if let (Some(low), Some(high)) = (min_length, max_length)
+        && low > high
+    {
+        return invalid(
+            join(loc, "min-length"),
+            "`min-length` is above `max-length`, so no value would pass",
+        );
+    }
+    Ok(ValueRule {
+        first,
+        only,
+        min_length,
+        max_length,
+        min,
+        max,
+        text,
+    })
 }

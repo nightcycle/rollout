@@ -1434,3 +1434,42 @@ only-when: { property: state, is: draft, text: Only a draft is written. }
     );
     assert!(!section_text(CAMPAIGN).contains("only while"));
 }
+
+const RULED: &str = "# A kind with a rule and empty values.
+kind: ruled
+section: ruleds
+label: { from: item:/name }
+list: { op: GET apis/key, items: /items, id: /id }
+update: { main: { op: GET apis/key, body: json } }
+properties:
+  name:
+    type: string
+    read: item:/name
+    write: main:/name
+    check: { first: [letters], only: [letters, digits, \"_\"], max-length: 100, text: \"A name starts with a letter.\" }
+  days:
+    type: integer
+    read: item:/days
+    write: main:/days
+    check: { min: 14, max: 60, text: \"Between 14 and 60 days.\" }
+  parts: { type: json, unset-is: [\"\", null], read: item:/parts, write: main:/parts }
+";
+
+#[test]
+fn a_rule_and_the_empty_values_roblox_adds_are_said_in_the_reference() {
+    let text = section_text(RULED);
+    assert!(
+        text.contains("checked before it is sent: the first character is a letter; only letters, digits and `_`; at most 100 characters. A name starts with a letter."),
+        "{text}"
+    );
+    assert!(
+        text.contains(
+            "checked before it is sent: at least 14; at most 60. Between 14 and 60 days."
+        ),
+        "{text}"
+    );
+    assert!(
+        text.contains("a member you leave out is the same as one Roblox gives as `\"\"` or `null`"),
+        "{text}"
+    );
+}

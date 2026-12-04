@@ -760,6 +760,14 @@ fn renewed_late_after(op: &str, operation: Option<&str>, create: Option<Making<'
     text
 }
 
+/// What a create says when the operation it waited for finished with a failure: Roblox has said that
+/// nothing was made, so the create is not kept as started and the next plan offers it again.
+fn failed_create_note(address: &str) -> String {
+    format!(
+        " Roblox said the create failed, so nothing was made: {address} is not kept as a create that was started, and the next plan offers it again."
+    )
+}
+
 /// What a run says of a save of the state that failed and may have been made all the same: an attempt
 /// of the request may have been carried out before the failure, so nobody can say. `serial` is the
 /// serial the save carried, which `rollout state show` shows if it was made. When the entry holds a
@@ -881,6 +889,8 @@ enum Fate {
     NotSent,
     /// Roblox answered that it refused the request (a 4xx): nothing was made.
     Refused,
+    /// The operation the request started finished with a failure: Roblox has said nothing was made.
+    Failed,
     /// The request may have reached Roblox and its outcome is not known: a transport error, a
     /// timeout, a 5xx, a failure reported after the call was accepted.
     Unknown,
@@ -2516,11 +2526,22 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     (None, Some(made)) => (Some(made.clone()), "The item would have the ID"),
                     (None, None) => (None, ""),
                 };
-                let adopt = adoption_hint(&rp.address, replaces, known.as_deref(), how);
+                // An operation that finished with a failure made nothing: no ID to adopt, and no mark.
+                let (adopt, said) = if fate == Fate::Failed {
+                    (String::new(), failed_create_note(&rp.address))
+                } else {
+                    (
+                        adoption_hint(&rp.address, replaces, known.as_deref(), how),
+                        String::new(),
+                    )
+                };
                 fail(
                     result,
                     work,
-                    format!("{message}{adopt}{}", rotated_key_hint(definition, &call)),
+                    format!(
+                        "{message}{adopt}{said}{}",
+                        rotated_key_hint(definition, &call)
+                    ),
                 );
                 return Ok(());
             }
@@ -4286,7 +4307,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             );
                         }
                         Ok(finished) => finished,
-                        Err(message) => return Sent::Failed(message, None, Fate::Unknown),
+                        Err((message, fate)) => return Sent::Failed(message, None, fate),
                     },
                     None => outcome,
                 };
@@ -4374,22 +4395,28 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     }
 
     /// Wait for the operation a write started, and return the response of the finished operation.
-    /// `Err` is why the write failed: the operation said so, a progress call failed for good, or
-    /// the operation had not finished in time.
+    /// `Err` is why the write failed, and what became of it: [`Fate::Failed`] when the operation said
+    /// so, and [`Fate::Unknown`] when a progress call failed for good or the operation had not
+    /// finished in time.
     async fn wait_for(
         &mut self,
         call: &WriteCall,
         wait: &WaitCall,
         written: CallOutcome,
-    ) -> Result<CallOutcome, String> {
+    ) -> Result<CallOutcome, (String, Fate)> {
         let mut finished = written;
         let mut operation: Option<String> = None;
         // A write whose own answer already says it is done needs no poll.
         if let Some(done) = self.finished(&finished, &call.op, wait, None) {
             finished = done;
         } else {
-            let named = self.operation_named(&finished, &call.op, wait)?;
-            finished = self.poll(call, wait, &named).await?;
+            let named = self
+                .operation_named(&finished, &call.op, wait)
+                .map_err(|message| (message, Fate::Unknown))?;
+            finished = self
+                .poll(call, wait, &named)
+                .await
+                .map_err(|message| (message, Fate::Unknown))?;
             operation = Some(named);
         }
         let reason = match (&wait.failed, &finished.json) {
@@ -4404,10 +4431,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             _ => None,
         };
         if let Some(reason) = reason {
-            return Err(match operation {
+            let message = match operation {
                 Some(id) => format!("{}: operation {id} failed: {reason}", call.op),
                 None => format!("{}: the operation failed: {reason}", call.op),
-            });
+            };
+            return Err((message, Fate::Failed));
         }
         Ok(finished)
     }

@@ -669,6 +669,13 @@ pub(crate) fn parse_desired(
                 location: here.clone(),
                 message,
             })?;
+        // A value Roblox is known to refuse is stopped here, with its reason, before anything is sent.
+        rollout_resources::check_desired(&path, property, &normalized).map_err(|message| {
+            EngineError::Invalid {
+                location: here.clone(),
+                message,
+            }
+        })?;
         if matches!(property.kind, PropertyKind::File { .. }) && normalized.is_null() {
             return Err(EngineError::Invalid {
                 location: here,

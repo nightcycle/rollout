@@ -582,6 +582,7 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
             "asset-create-required",
             "config-revision-skip-does-not-page",
             "event-create-required",
+            "experiment-state-filter-not-deleted",
             "legacy-settings-text",
             "log-rule-list-status",
             "place-list-items",
@@ -593,6 +594,7 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
     assert!(body.contains("- asset-create-required: can be deleted"));
     assert!(body.contains("- config-revision-skip-does-not-page: can be deleted"));
     assert!(body.contains("- event-create-required: can be deleted"));
+    assert!(body.contains("- experiment-state-filter-not-deleted: can be deleted"));
     assert!(body.contains("- legacy-settings-text: can be deleted"));
     // The earlier cookie patch restores the old key option on three reads, then the new
     // scope patch removes it again. Both remain active when the whole chain is reapplied.

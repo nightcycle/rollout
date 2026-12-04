@@ -1,0 +1,81 @@
+rollout-patch:
+  reason: >-
+    A live call on 2026-12-04 refused `stateFilters=EXPERIMENT_STATE_DELETED` with 400 ("not valid"),
+    although the document types the filter as a list of `ExperimentState`, which includes
+    `EXPERIMENT_STATE_DELETED`. Roblox lists a discarded experiment in no filter: the default list leaves it
+    out, and it cannot be asked for. The value is taken out of this parameter only, so no definition offers
+    it. The `ExperimentState` schema is left as it is, since the reads of an experiment's `state` still
+    report `EXPERIMENT_STATE_DELETED` for a record that is retained. The other parameters are as the
+    document gives them.
+  verified: 2026-12-04
+
+operations:
+  "GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments":
+    parameters:
+      - name: universeId
+        in: path
+        required: true
+        schema:
+          type: integer
+          format: int64
+      - name: maxPageSize
+        in: query
+        schema:
+          type: integer
+          format: int32
+      - name: skip
+        in: query
+        schema:
+          type: integer
+          format: int32
+      - name: searchKey
+        in: query
+        schema:
+          type: string
+      - name: stateFilters
+        in: query
+        schema:
+          type: array
+          items:
+            type: string
+            enum:
+              - EXPERIMENT_STATE_DRAFT
+              - EXPERIMENT_STATE_SCHEDULED
+              - EXPERIMENT_STATE_RUNNING
+              - EXPERIMENT_STATE_COMPLETED
+              - EXPERIMENT_STATE_CANCELLED
+        x-enum-varnames:
+          - Draft
+          - Scheduled
+          - Running
+          - Completed
+          - Cancelled
+      - name: sortOrder
+        in: query
+        description: "\n\nSORT_ORDER_ASCENDING\n\nSORT_ORDER_DESCENDING"
+        schema:
+          allOf:
+            - $ref: "#/components/schemas/CreatorConfigsPublicApi.SortOrder"
+        x-enum-varnames:
+          - Ascending
+          - Descending
+      - name: sortKey
+        in: query
+        description: "\n\nLIST_EXPERIMENT_SORT_KEY_NAME\n\nLIST_EXPERIMENT_SORT_KEY_LAST_MODIFIED_TIME\n\nLIST_EXPERIMENT_SORT_KEY_START_TIME\n\nLIST_EXPERIMENT_SORT_KEY_RELEVANCE"
+        schema:
+          allOf:
+            - $ref: "#/components/schemas/ListExperimentSortKey"
+        x-enum-varnames:
+          - Name
+          - LastModifiedTime
+          - StartTime
+          - Relevance
+      - name: productTypeFilter
+        in: query
+        description: "\n\nEXPERIMENT_PRODUCT_TYPE_IN_GAME_CONFIGS\n\nEXPERIMENT_PRODUCT_TYPE_MATCHMAKING"
+        schema:
+          allOf:
+            - $ref: "#/components/schemas/ExperimentProductType"
+        x-enum-varnames:
+          - InGameConfigs
+          - Matchmaking

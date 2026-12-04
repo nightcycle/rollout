@@ -238,6 +238,10 @@ const BUILTIN: &[(&str, &str)] = &[
         include_str!("../../../overlays/event-create-required.yml"),
     ),
     (
+        "experiment-state-filter-not-deleted.yml",
+        include_str!("../../../overlays/experiment-state-filter-not-deleted.yml"),
+    ),
+    (
         "legacy-settings-text.yml",
         include_str!("../../../overlays/legacy-settings-text.yml"),
     ),

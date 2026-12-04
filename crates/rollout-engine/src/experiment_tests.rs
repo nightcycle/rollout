@@ -184,10 +184,10 @@ fn targeting() -> Value {
 /// What the project says of the first draft.
 fn greeting() -> Value {
     json!({
-        "name": "Greeting test",
+        "name": "GreetingTest",
         "description": "Which greeting keeps players",
         "exposurePercent": 20,
-        "durationSeconds": 604_800,
+        "durationSeconds": 1_209_600,
         "productType": "inGameConfigs",
         "universeGoalMetric": "day1Retention",
         "inGameConfigVariants": variants(),
@@ -198,9 +198,9 @@ fn greeting() -> Value {
 /// What the project says of the second draft: less of it.
 fn layout() -> Value {
     json!({
-        "name": "Layout test",
+        "name": "LayoutTest",
         "exposurePercent": 10,
-        "durationSeconds": 86_400,
+        "durationSeconds": 1_209_600,
         "productType": "inGameConfigs",
         "universeGoalMetric": "averageSessionTime",
         "inGameConfigVariants": [
@@ -247,7 +247,7 @@ fn body(id: &str, state: &str, which: &Value) -> Value {
 fn row(id: &str, name: &str, state: &str) -> Value {
     json!({
         "id": id, "name": name, "state": state, "createdTime": "2026-12-04T10:00:00Z",
-        "durationSeconds": 604_800, "productType": "EXPERIMENT_PRODUCT_TYPE_IN_GAME_CONFIGS"
+        "durationSeconds": 1_209_600, "productType": "EXPERIMENT_PRODUCT_TYPE_IN_GAME_CONFIGS"
     })
 }
 
@@ -470,7 +470,7 @@ async fn a_list_short_of_its_total_holds_a_bound_experiment_it_does_not_show_as_
     // The list shows one of two bound experiments and says five exist: the other may be on a page not read, so the
     // plan neither forgets it nor plans anything for it (its own read still says what it is).
     let env = Env::new("not-whole");
-    env.list(vec![row("exp-1", "Greeting test", DRAFT)], 5);
+    env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 5);
     env.read("exp-1", body("exp-1", DRAFT, &greeting()));
     env.read("exp-2", body("exp-2", DRAFT, &layout()));
     let state = bound(&[("greeting", "exp-1"), ("layout", "exp-2")]);
@@ -565,9 +565,9 @@ async fn two_drafts_are_created_each_waiting_for_its_operation_and_bound_by_the_
     );
     // What was sent: the project's values at the fields Roblox reads them from.
     let first = env.body_of(Method::Post, "/experiments");
-    assert_eq!(first["name"], json!("Greeting test"));
+    assert_eq!(first["name"], json!("GreetingTest"));
     assert_eq!(first["exposurePercent"], json!(20));
-    assert_eq!(first["durationSeconds"], json!(604_800));
+    assert_eq!(first["durationSeconds"], json!(1_209_600));
     assert_eq!(
         first["universeGoalMetric"],
         json!("UNIVERSE_EXPERIMENT_METRIC_DAY_1_RETENTION")
@@ -724,9 +724,134 @@ async fn a_finished_create_with_no_id_is_a_failure_that_binds_nothing() {
     assert!(applied.state.resource("experiments.greeting").is_none());
 }
 
+// ------------------------------------------------------------------------------ what a failed create leaves
+
+#[tokio::test]
+async fn a_create_whose_operation_failed_leaves_no_mark_and_the_next_plan_offers_it_again() {
+    let env = Env::new("create-fails-no-mark");
+    env.list(vec![], 0);
+    env.send(
+        Method::Post,
+        &format!("{BASE}/experiments"),
+        pending("op-1"),
+    );
+    env.get(
+        &format!("{BASE}/operations/op-1"),
+        200,
+        failed("op-1", "The name is not valid"),
+    );
+    let applied = run_apply(
+        &env,
+        json!({"experiments": {"greeting": greeting()}}),
+        State::new(),
+    )
+    .await;
+    let one = result(&applied, "experiments.greeting");
+    assert_eq!(one.outcome, Outcome::Failed);
+    let error = one.error.as_deref().unwrap();
+    assert!(
+        error.contains("Roblox said the create failed, so nothing was made"),
+        "{error}"
+    );
+    assert!(error.contains("the next plan offers it again"), "{error}");
+    assert!(!applied.state.is_pending("experiments.greeting"));
+    // The next plan, over that state, offers the create again and is not held.
+    let again = Env::new("create-fails-no-mark-again");
+    again.list(vec![], 0);
+    let next = run_plan(
+        &again,
+        json!({"experiments": {"greeting": greeting()}}),
+        &applied.state,
+    )
+    .await;
+    let rp = resource(&next, "experiments.greeting");
+    assert_eq!(rp.action, Action::Create);
+}
+
+#[tokio::test]
+async fn a_create_roblox_refused_outright_leaves_no_mark() {
+    let env = Env::new("create-refused");
+    env.list(vec![], 0);
+    env.transport.route_json(
+        Method::Post,
+        &format!("{BASE}/experiments"),
+        400,
+        json!({"message": "not valid"}),
+    );
+    let applied = run_apply(
+        &env,
+        json!({"experiments": {"greeting": greeting()}}),
+        State::new(),
+    )
+    .await;
+    assert_eq!(
+        result(&applied, "experiments.greeting").outcome,
+        Outcome::Failed
+    );
+    assert!(!applied.state.is_pending("experiments.greeting"));
+}
+
+#[tokio::test]
+async fn a_create_whose_outcome_is_not_known_keeps_its_mark() {
+    // No answer to the create: a server error that does not pass.
+    let env = Env::new("create-unanswered");
+    env.list(vec![], 0);
+    env.transport.route_json(
+        Method::Post,
+        &format!("{BASE}/experiments"),
+        500,
+        json!({"message": "oops"}),
+    );
+    let applied = run_apply(
+        &env,
+        json!({"experiments": {"greeting": greeting()}}),
+        State::new(),
+    )
+    .await;
+    assert!(applied.state.is_pending("experiments.greeting"));
+
+    // The operation never finishes.
+    let env = Env::new("create-never-keeps");
+    env.list(vec![], 0);
+    env.send(
+        Method::Post,
+        &format!("{BASE}/experiments"),
+        pending("op-1"),
+    );
+    env.get(&format!("{BASE}/operations/op-1"), 200, pending("op-1"));
+    let applied = run_apply(
+        &env,
+        json!({"experiments": {"greeting": greeting()}}),
+        State::new(),
+    )
+    .await;
+    assert!(applied.state.is_pending("experiments.greeting"));
+
+    // The operation finished with no ID and no failure.
+    let env = Env::new("create-no-id-keeps");
+    env.list(vec![], 0);
+    env.send(
+        Method::Post,
+        &format!("{BASE}/experiments"),
+        pending("op-1"),
+    );
+    env.get(
+        &format!("{BASE}/operations/op-1"),
+        200,
+        json!({"operation": {"operationId": "op-1", "done": true}}),
+    );
+    let applied = run_apply(
+        &env,
+        json!({"experiments": {"greeting": greeting()}}),
+        State::new(),
+    )
+    .await;
+    assert!(applied.state.is_pending("experiments.greeting"));
+}
+
 fn renamed() -> Value {
     let mut project = greeting();
-    project["name"] = json!("Greeting test v2");
+    project["name"] = json!("GreetingTestV2");
     project["exposurePercent"] = json!(30);
     project
 }
@@ -738,7 +863,7 @@ fn project_of(one: Value) -> Value {
 #[tokio::test]
 async fn an_update_sends_the_whole_body_waits_for_its_operation_and_is_confirmed_by_a_read() {
     let env = Env::new("update");
-    env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+    env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
     // The plan reads the draft, the guard reads it again before the call, and the read that confirms sees the change.
     env.get_times(
         &format!("{BASE}/experiments/exp-1"),
@@ -784,10 +909,10 @@ async fn an_update_sends_the_whole_body_waits_for_its_operation_and_is_confirmed
     // The document says the PATCH replaces the mutable fields: everything is sent, the project's value where it says
     // one, and Roblox's own where it does not (here, nothing is left out that the experiment has).
     let sent = env.body_of(Method::Patch, "/experiments/exp-1");
-    assert_eq!(sent["name"], json!("Greeting test v2"));
+    assert_eq!(sent["name"], json!("GreetingTestV2"));
     assert_eq!(sent["exposurePercent"], json!(30));
     assert_eq!(sent["description"], json!("Which greeting keeps players"));
-    assert_eq!(sent["durationSeconds"], json!(604_800));
+    assert_eq!(sent["durationSeconds"], json!(1_209_600));
     assert_eq!(
         sent["universeGoalMetric"],
         json!("UNIVERSE_EXPERIMENT_METRIC_DAY_1_RETENTION")
@@ -812,7 +937,7 @@ async fn an_update_sends_the_whole_body_waits_for_its_operation_and_is_confirmed
 async fn an_update_carries_what_the_project_leaves_unset_from_what_roblox_has() {
     // The project sets only the name: the rest of the body is read from the draft, so nothing is cleared.
     let env = Env::new("update-live");
-    env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+    env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
     env.get_times(
         &format!("{BASE}/experiments/exp-1"),
         200,
@@ -828,7 +953,7 @@ async fn an_update_carries_what_the_project_leaves_unset_from_what_roblox_has() 
             body("exp-1", DRAFT, &renamed())["experiment"].clone(),
         ),
     );
-    let only_the_name = json!({"name": "Greeting test v2"});
+    let only_the_name = json!({"name": "GreetingTestV2"});
     let applied = run_apply(
         &env,
         project_of(only_the_name),
@@ -840,9 +965,9 @@ async fn an_update_carries_what_the_project_leaves_unset_from_what_roblox_has() 
         Outcome::Updated
     );
     let sent = env.body_of(Method::Patch, "/experiments/exp-1");
-    assert_eq!(sent["name"], json!("Greeting test v2"));
+    assert_eq!(sent["name"], json!("GreetingTestV2"));
     assert_eq!(sent["exposurePercent"], json!(20));
-    assert_eq!(sent["durationSeconds"], json!(604_800));
+    assert_eq!(sent["durationSeconds"], json!(1_209_600));
     assert_eq!(
         sent["experimentConfiguration"]["inGameConfigExperimentConfiguration"]["variants"],
         variants()
@@ -871,7 +996,7 @@ async fn an_update_whose_operation_fails_or_never_finishes_is_a_failed_resource(
         ),
     ] {
         let env = Env::new(name);
-        env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
         env.get_times(
             &format!("{BASE}/experiments/exp-1"),
             200,
@@ -908,7 +1033,7 @@ fn nothing() -> Value {
 #[tokio::test]
 async fn a_discard_waits_for_its_operation_and_state_forgets_the_experiment_once_it_is_done() {
     let env = Env::new("discard");
-    env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+    env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
     env.read("exp-1", body("exp-1", DRAFT, &greeting()));
     env.send(
         Method::Delete,
@@ -967,7 +1092,7 @@ async fn a_discard_whose_operation_fails_or_never_finishes_keeps_the_experiment_
         ),
     ] {
         let env = Env::new(name);
-        env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
         env.read("exp-1", body("exp-1", DRAFT, &greeting()));
         env.send(
             Method::Delete,
@@ -1030,7 +1155,7 @@ async fn an_update_of_an_experiment_that_is_not_a_draft_is_held_with_the_reason_
  {
     for (wire, name) in NOT_DRAFTS {
         let env = Env::new(&format!("held-update-{name}"));
-        env.list(vec![row("exp-1", "Greeting test", wire)], 1);
+        env.list(vec![row("exp-1", "GreetingTest", wire)], 1);
         env.read("exp-1", body("exp-1", wire, &greeting()));
         let state = bound(&[("greeting", "exp-1")]);
         let planned = run_plan(&env, project_of(renamed()), &state).await;
@@ -1067,7 +1192,7 @@ async fn an_update_of_an_experiment_that_is_not_a_draft_is_held_with_the_reason_
 async fn a_held_experiment_that_the_project_leaves_as_it_is_says_its_state_in_a_note() {
     let env = Env::new("held-note");
     env.list(
-        vec![row("exp-1", "Greeting test", "EXPERIMENT_STATE_RUNNING")],
+        vec![row("exp-1", "GreetingTest", "EXPERIMENT_STATE_RUNNING")],
         1,
     );
     env.read(
@@ -1093,7 +1218,7 @@ async fn a_held_experiment_that_the_project_leaves_as_it_is_says_its_state_in_a_
 async fn a_discard_of_an_experiment_that_is_not_a_draft_is_held_and_it_stays_bound() {
     for (wire, name) in NOT_DRAFTS {
         let env = Env::new(&format!("held-discard-{name}"));
-        env.list(vec![row("exp-1", "Greeting test", wire)], 1);
+        env.list(vec![row("exp-1", "GreetingTest", wire)], 1);
         env.read("exp-1", body("exp-1", wire, &greeting()));
         let state = bound(&[("greeting", "exp-1")]);
         let planned = run_plan(&env, nothing(), &state).await;
@@ -1142,7 +1267,7 @@ async fn a_write_is_held_when_the_state_cannot_be_read_and_nothing_is_sent() {
     for (name, status, answer) in reads {
         // An update.
         let env = Env::new(&format!("unread-update-{name}"));
-        env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
         env.get(&format!("{BASE}/experiments/exp-1"), status, answer.clone());
         let state = bound(&[("greeting", "exp-1")]);
         let planned = run_plan(&env, project_of(renamed()), &state).await;
@@ -1160,7 +1285,7 @@ async fn a_write_is_held_when_the_state_cannot_be_read_and_nothing_is_sent() {
 
         // A discard.
         let env = Env::new(&format!("unread-discard-{name}"));
-        env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
         env.get(&format!("{BASE}/experiments/exp-1"), status, answer);
         let state = bound(&[("greeting", "exp-1")]);
         let planned = run_plan(&env, nothing(), &state).await;
@@ -1193,7 +1318,7 @@ async fn a_write_is_held_when_the_state_cannot_be_read_and_nothing_is_sent() {
 async fn an_experiment_that_left_the_draft_state_after_the_plan_is_not_written() {
     // The plan sees a draft. The guard reads again just before the call and sees it running.
     let env = Env::new("raced-update");
-    env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+    env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
     env.get_times(
         &format!("{BASE}/experiments/exp-1"),
         200,
@@ -1217,7 +1342,7 @@ async fn an_experiment_that_left_the_draft_state_after_the_plan_is_not_written()
     env.assert_no_writes();
 
     let env = Env::new("raced-discard");
-    env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+    env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
     env.get_times(
         &format!("{BASE}/experiments/exp-1"),
         200,
@@ -1250,8 +1375,8 @@ async fn a_project_with_a_draft_and_a_running_experiment_writes_the_draft_and_on
     let env = Env::new("mixed");
     env.list(
         vec![
-            row("exp-1", "Greeting test", DRAFT),
-            row("exp-2", "Layout test", "EXPERIMENT_STATE_RUNNING"),
+            row("exp-1", "GreetingTest", DRAFT),
+            row("exp-2", "LayoutTest", "EXPERIMENT_STATE_RUNNING"),
         ],
         2,
     );
@@ -1303,8 +1428,8 @@ async fn import_binds_what_the_list_shows_writes_it_to_the_project_and_leaves_di
     let env = Env::new("import");
     env.list(
         vec![
-            row("exp-1", "Greeting test", DRAFT),
-            row("exp-2", "Layout test", DRAFT),
+            row("exp-1", "GreetingTest", DRAFT),
+            row("exp-2", "LayoutTest", DRAFT),
             row("exp-3", "Old test", "EXPERIMENT_STATE_RUNNING"),
             row("exp-4", "Discarded test", "EXPERIMENT_STATE_DELETED"),
         ],
@@ -1337,7 +1462,7 @@ async fn import_binds_what_the_list_shows_writes_it_to_the_project_and_leaves_di
     let written = imported.sections["experiments"].as_object().unwrap();
     assert_eq!(written.len(), 3);
     let greeting_written = &written["greetingTest"];
-    assert_eq!(greeting_written["name"], json!("Greeting test"));
+    assert_eq!(greeting_written["name"], json!("GreetingTest"));
     assert_eq!(greeting_written["exposurePercent"], json!(20));
     assert_eq!(greeting_written["productType"], json!("inGameConfigs"));
     assert_eq!(
@@ -1349,7 +1474,7 @@ async fn import_binds_what_the_list_shows_writes_it_to_the_project_and_leaves_di
     // The state is only reported, so it is not written to the project; a running experiment is bound and written
     // like the drafts, and every later write to it is held.
     assert!(greeting_written.get("state").is_none());
-    assert_eq!(written["oldTest"]["name"], json!("Layout test"));
+    assert_eq!(written["oldTest"]["name"], json!("LayoutTest"));
     assert!(imported.skipped.is_empty(), "{:?}", imported.skipped);
     env.assert_no_writes();
 }
@@ -1359,7 +1484,7 @@ async fn after_an_import_the_plan_has_nothing_to_change_and_an_edit_of_the_runni
     let env = Env::new("import-plan");
     env.list(
         vec![
-            row("exp-1", "Greeting test", DRAFT),
+            row("exp-1", "GreetingTest", DRAFT),
             row("exp-3", "Old test", "EXPERIMENT_STATE_RUNNING"),
         ],
         2,
@@ -1400,7 +1525,7 @@ async fn after_an_import_the_plan_has_nothing_to_change_and_an_edit_of_the_runni
 #[tokio::test]
 async fn the_plan_reads_the_state_of_a_draft_it_leaves_alone_without_asking_for_a_change() {
     let env = Env::new("draft-clean");
-    env.list(vec![row("exp-1", "Greeting test", DRAFT)], 1);
+    env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
     env.read("exp-1", body("exp-1", DRAFT, &greeting()));
     let planned = run_plan(
         &env,
@@ -1411,5 +1536,229 @@ async fn the_plan_reads_the_state_of_a_draft_it_leaves_alone_without_asking_for_
     let one = resource(&planned, "experiments.greeting");
     assert_eq!(one.action, Action::None);
     assert!(one.skipped.is_empty() && one.notes.is_empty() && one.changes.is_empty());
+    env.assert_no_writes();
+}
+
+// ------------------------------------------------------------------------------ what Roblox checks first
+
+/// A project whose control names no value, and whose config key is one the project's own `configs` publishes.
+fn control_without_value() -> Value {
+    let mut project = greeting();
+    project["inGameConfigVariants"] = json!([
+        {
+            "variantMeta": {"label": "control", "isBaseline": true, "weight": 50},
+            "configEntry": {"key": "rolloutTest"}
+        },
+        {
+            "variantMeta": {"label": "friendly", "isBaseline": false, "weight": 50},
+            "configEntry": {"key": "rolloutTest", "entryValue": "Hi there!"}
+        }
+    ]);
+    project["name"] = json!("rolloutTestA");
+    project["durationSeconds"] = json!(1_209_600);
+    project
+}
+
+#[tokio::test]
+async fn an_apply_with_a_new_config_key_and_an_experiment_that_uses_it_publishes_the_config_first()
+{
+    let env = Env::new("config-first");
+    let config = "/configs/universes/100/repositories/InExperienceConfig".to_owned();
+    // The repository has nothing published: its read answers 404 and the plan creates it.
+    env.get(&config, 404, json!({"message": "not found"}));
+    env.send(
+        Method::Put,
+        &format!("{config}/draft:overwrite"),
+        json!({"draftHash": "h1"}),
+    );
+    env.send(Method::Post, &format!("{config}/publish"), json!({}));
+    env.list(vec![], 0);
+    env.send(
+        Method::Post,
+        &format!("{BASE}/experiments"),
+        pending("op-1"),
+    );
+    let project = control_without_value();
+    env.get(
+        &format!("{BASE}/operations/op-1"),
+        200,
+        finished("op-1", json!({"id": "exp-1"})),
+    );
+    let defs = vec![definition("config"), definition("experiment")];
+    let sections = sections(json!({
+        "configs": {"InExperienceConfig": {"entries": {"rolloutTest": "x"}}},
+        "experiments": {"greeting": project}
+    }));
+    let input = ApplyInput {
+        definitions: &defs,
+        sections: &sections,
+        universe: "100",
+        project_dir: &env.dir,
+        other_tables: &[],
+        unknown_tables: &[],
+        options: ApplyOptions {
+            allow_purchases: false,
+            allow_spending: false,
+            publish: false,
+            written_by: "test",
+            written_at: "2026-12-04T00:00:00Z",
+            lock_owner: "me",
+            now: 1_000,
+            lock_seconds: 600,
+        },
+    };
+    let store = MemoryStore::new();
+    let mut state = State::new();
+    let mut version = None;
+    let report = apply(&env.client, &input, &mut state, &mut version, &store)
+        .await
+        .unwrap();
+    let outcomes: Vec<(String, Outcome)> = report
+        .resources
+        .iter()
+        .map(|r| (r.address.clone(), r.outcome))
+        .collect();
+    assert!(
+        outcomes.iter().all(|(_, o)| *o == Outcome::Created),
+        "{outcomes:?} {:?}",
+        report
+            .resources
+            .iter()
+            .map(|r| r.error.clone())
+            .collect::<Vec<_>>()
+    );
+    let writes = env.writes();
+    assert_eq!(writes.len(), 3, "{writes:?}");
+    assert!(
+        writes[0].contains("InExperienceConfig/draft:overwrite"),
+        "{writes:?}"
+    );
+    assert!(
+        writes[1].contains("InExperienceConfig/publish"),
+        "{writes:?}"
+    );
+    assert!(writes[2].contains("/experiments"), "{writes:?}");
+    // The control was sent with no value.
+    let sent = env.body_of(Method::Post, "/experiments");
+    let control =
+        &sent["experimentConfiguration"]["inGameConfigExperimentConfiguration"]["variants"][0];
+    assert!(
+        control["configEntry"].get("entryValue").is_none(),
+        "{control}"
+    );
+}
+
+#[tokio::test]
+async fn a_name_roblox_would_refuse_stops_the_plan_and_the_apply_before_anything_is_sent() {
+    for (name, text) in [
+        (json!("rollout test A"), "' ' at position 8"),
+        (json!("9lives"), "first character must be a letter"),
+        (json!("a".repeat(101)), "at most 100 characters"),
+    ] {
+        let env = Env::new("bad-name");
+        env.list(vec![], 0);
+        let mut project = control_without_value();
+        project["name"] = name;
+        let defs = definitions();
+        let sections = sections(json!({"experiments": {"greeting": project}}));
+        let error = plan(
+            &env.client,
+            &PlanInput {
+                definitions: &defs,
+                sections: &sections,
+                state: &State::new(),
+                universe: "100",
+                project_dir: &env.dir,
+                other_tables: &[],
+                unknown_tables: &[],
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(error.contains("experiments.greeting.name"), "{error}");
+        assert!(error.contains(text), "{error}");
+        assert!(error.contains("Roblox's message, 2026-12-04"), "{error}");
+        env.assert_no_writes();
+    }
+}
+
+#[tokio::test]
+async fn a_duration_or_an_exposure_out_of_range_stops_the_plan_before_anything_is_sent() {
+    for (property, value, text) in [
+        ("durationSeconds", json!(86_400), "at least 1209600"),
+        ("durationSeconds", json!(5_184_001), "at most 5184000"),
+        ("exposurePercent", json!(101), "at most 100"),
+        ("exposurePercent", json!(-1), "at least 0"),
+    ] {
+        let env = Env::new("bad-number");
+        env.list(vec![], 0);
+        let mut project = control_without_value();
+        project[property] = value;
+        let defs = definitions();
+        let sections = sections(json!({"experiments": {"greeting": project}}));
+        let error = plan(
+            &env.client,
+            &PlanInput {
+                definitions: &defs,
+                sections: &sections,
+                state: &State::new(),
+                universe: "100",
+                project_dir: &env.dir,
+                other_tables: &[],
+                unknown_tables: &[],
+            },
+        )
+        .await
+        .unwrap_err()
+        .to_string();
+        assert!(
+            error.contains(&format!("experiments.greeting.{property}")),
+            "{error}"
+        );
+        assert!(error.contains(text), "{error}");
+        env.assert_no_writes();
+    }
+}
+
+#[tokio::test]
+async fn a_name_and_a_duration_roblox_took_plan_a_create() {
+    let env = Env::new("good-values");
+    env.list(vec![], 0);
+    let next = run_plan(
+        &env,
+        json!({"experiments": {"greeting": control_without_value()}}),
+        &State::new(),
+    )
+    .await;
+    assert_eq!(
+        resource(&next, "experiments.greeting").action,
+        Action::Create
+    );
+    env.assert_no_writes();
+}
+
+#[tokio::test]
+async fn variants_read_back_with_the_empty_fields_roblox_adds_are_no_change() {
+    let env = Env::new("empty-fields");
+    let project = control_without_value();
+    let mut read = body("exp-1", DRAFT, &project);
+    read["experiment"]["experimentConfiguration"]["inGameConfigExperimentConfiguration"]["variants"] = json!([
+        {"variantMeta": {"variantId": "", "label": "control", "isBaseline": true, "weight": 50},
+         "configEntry": {"key": "rolloutTest", "entryValue": null, "description": ""}},
+        {"variantMeta": {"variantId": "", "label": "friendly", "isBaseline": false, "weight": 50},
+         "configEntry": {"key": "rolloutTest", "entryValue": "Hi there!", "description": ""}}
+    ]);
+    env.list(vec![row("exp-1", "rolloutTestA", DRAFT)], 1);
+    env.read("exp-1", read);
+    let next = run_plan(
+        &env,
+        json!({"experiments": {"greeting": project}}),
+        &bound(&[("greeting", "exp-1")]),
+    )
+    .await;
+    let rp = resource(&next, "experiments.greeting");
+    assert_eq!(rp.action, Action::None, "{:?}", rp.changes);
+    assert!(rp.changes.is_empty());
     env.assert_no_writes();
 }

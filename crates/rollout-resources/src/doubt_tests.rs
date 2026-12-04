@@ -210,14 +210,15 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     // and the second has no write. A secret's domain has a caution instead: it is sent with the value.
     // And four that the document alone puts in doubt for a localization entry: its table, its key (which
     // stands for the three parts of its identifier), its example and its translations. And one more: a
-    // homepage thumbnail's image (what an upload accepts, and what a failed upload looks like). And seven
-    // that the document alone puts in doubt for a draft experiment: its name, exposure, duration, product
-    // type, in-game variants, matchmaking variants and targeting rule (`kinds_experiment_tests` pins them).
+    // homepage thumbnail's image (what an upload accepts, and what a failed upload looks like). And four
+    // for a draft experiment: its product type, in-game variants, matchmaking variants and targeting rule
+    // (`kinds_experiment_tests` pins them; the live run of 2026-12-04 settled the doubts of its name, exposure and
+    // duration, which are rules the plan checks).
     let count: usize = builtin()
         .unwrap()
         .iter()
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    assert_eq!(count, 31);
+    assert_eq!(count, 28);
 }

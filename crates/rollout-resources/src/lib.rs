@@ -21,15 +21,15 @@ mod writes;
 pub use builtin::{builtin, builtin_definition, builtin_with_patches};
 pub use contract::{ContractProblem, validate};
 pub use definition::{
-    AsList, DEFAULT_OBSERVED_PAGES, Definition, DefinitionError, EnumValue, FixedLabel, Grade,
-    IdPart, ImportSource, LabelRule, ListDef, ListId, Money, ObservedDef, OffsetPage, OnePage,
-    PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, ScopeDef, SourceDef, Unlisted,
-    Verified, WriteGuard, filtered_by_list, filters_the_project_sets, list_filters_resolve,
-    list_item_matches, unlisted_values,
+    AsList, CharClass, DEFAULT_OBSERVED_PAGES, Definition, DefinitionError, EnumValue, FixedLabel,
+    Grade, IdPart, ImportSource, LabelRule, ListDef, ListId, Money, ObservedDef, OffsetPage,
+    OnePage, PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, ScopeDef, SourceDef,
+    Unlisted, ValueRule, Verified, WriteGuard, filtered_by_list, filters_the_project_sets,
+    list_filters_resolve, list_item_matches, unlisted_values,
 };
 pub use desired::{
-    Difference, add_only_extra, canonical_uuid, compare, is_variable_name, merge_extra,
-    normalize_desired, sealed_variable, value_eq,
+    Difference, add_only_extra, canonical_uuid, check_desired, compare, is_variable_name,
+    merge_extra, normalize_desired, sealed_variable, value_eq,
 };
 pub use helpers::{
     ContextValues, FreshValue, GroupPlace, ParamContext, context_sources, create_names_in_params,
@@ -136,7 +136,11 @@ mod text_elements_tests;
 #[cfg(test)]
 mod unlisted_tests;
 #[cfg(test)]
+mod unset_is_tests;
+#[cfg(test)]
 mod unset_tests;
+#[cfg(test)]
+mod value_check_tests;
 
 #[cfg(test)]
 mod config_tests;

@@ -713,24 +713,29 @@ A CI job that may create a campaign, change its budget, schedule or creatives, o
 
 ## Experiments
 
-Status: **Proposed**, built 2026-12-04, not run against Roblox. Draft experiments only: **starting, scheduling and completing an experiment are not built.**
+Status: **Proposed**, built 2026-12-04 and run live on the sandbox the same day (two drafts created, updated and discarded). Draft experiments only: **starting, scheduling and completing an experiment are not built.**
 
 An experiment is an A/B test of in-game configs (or of matchmaking). rollout makes, changes and discards **draft** experiments from `rollout.yml`, under `experiments`, and nothing else: a draft has not started, so it affects no player. What you do with one after that (start it, schedule it, complete it and roll out a variant) you do on Roblox.
 
 ```yaml
+configs:
+  InExperienceConfig:              # the experiment's config key must be published first
+    entries:
+      rolloutTest: Hello
+
 experiments:
   greeting:
-    name: Greeting test
+    name: rolloutTestA             # a letter first; letters, digits, _ and . only; 100 characters at most
     description: Which greeting keeps players
-    exposurePercent: 20            # the share of players in the experiment
-    durationSeconds: 604800        # seven days
+    exposurePercent: 20            # the share of players in the experiment, 0 to 100
+    durationSeconds: 1209600       # 14 to 60 days: fourteen days
     productType: inGameConfigs
     universeGoalMetric: day1Retention
     inGameConfigVariants:
       - variantMeta: { label: control, isBaseline: true, weight: 50 }
-        configEntry: { key: welcome, entryValue: Hello }
+        configEntry: { key: rolloutTest }                       # the control has no entryValue
       - variantMeta: { label: friendly, isBaseline: false, weight: 50 }
-        configEntry: { key: welcome, entryValue: Hi there! }
+        configEntry: { key: rolloutTest, entryValue: Hi there! }
     targetingRule:                 # reverse Polish notation: level >= 10
       - operand: { attributeReference: level }
       - operand: { literalValue: { integerValue: 10 } }
@@ -745,7 +750,7 @@ rollout plan --env production
 rollout plan: production (universe 5678901234)
 
 + experiments.greeting (create)
-    name: Greeting test
+    name: rolloutTestA
     description: Which greeting keeps players
     exposurePercent: 20
     ...
@@ -754,6 +759,12 @@ Plan: 1 to create.
 ```
 
 - **What is written.** The name, description, exposure, duration, product type, goal metric, the variants of an in-game configs experiment (`inGameConfigVariants`: each variant's label, baseline flag, weight and config entry), the variants of a matchmaking experiment (`matchmakingVariants`, with the places of each) and the targeting rule. The variants and the rule are written as Roblox reads them, as one piece each, so a change to one variant sends the whole list. **`state` is only reported**: it is read from Roblox and cannot be set (the project is refused if it sets it), and import leaves it out. A draft has no variant IDs (Roblox assigns them when the experiment runs), so a variant is told apart by its `label`, and you do not write `variantId`.
+- **What Roblox refuses, and what rollout checks first.** Roblox refused four things on the live run (2026-12-04), each with a message of its own that the spec does not give. rollout checks two before it sends anything, and the other two are yours to know:
+  - **A name** must start with a letter, may include letters, numbers, underscores (_) and periods (.), and be at most 100 characters (`rollout test A` was refused, `rolloutTestA` taken). **A duration** must be between 14 and 60 days, written in seconds (86,400 was refused, 1,209,600 taken). **The exposure** is 0 to 100 (the spec's words). A value that breaks one stops the plan with the property, what is wrong and the rule, and nothing is sent.
+  - **The baseline variant's value is left unset.** "The control defers to the published config value": the control is `configEntry: { key: ... }` with no `entryValue`, and the other variants say theirs.
+  - **A variant's config key must already be published** in the experience's config ("Publish the config before experimenting on it"): put the key in the project's `configs`, as in the example. One apply that adds the key and the experiment publishes the config first and then creates the experiment.
+- **A refused create leaves nothing behind.** When Roblox finishes the create's operation with a failure, it has said that nothing was made: the resource fails with Roblox's reason, no "started, not recorded" mark is kept, and the next plan offers the create again. The mark stays only where the outcome is not known (no answer, a server error, an operation that never finishes). A refusal costs one call, so an unattended job can fix the value and run again.
+- **Fields Roblox adds are not a change.** A draft's variants are read back with `variantId: ""` and `description: ""` on each and `entryValue: null` on the control. A field you left out that Roblox gives empty (`""` or `null`) is the same as not writing it; any other difference is still a change, and an update sends your value as written.
 - **The label is yours; the name is a property.** `experiments.greeting` is the address rollout keeps in state. Roblox gives the experiment its own ID when the create finishes. Renaming the experiment is a change to `name`, not a new experiment.
 - **Create, update and discard each wait for Roblox.** All three answer with an operation, which rollout polls (after 1 second, then 2, 4, 8 and every 15, for up to 5 minutes) until it is done, and a failure Roblox reports is the resource's error (`operation <id> failed: ...`). The ID of a new experiment is taken from the finished operation, and the label is bound to it only then. An operation that never finishes fails the resource and binds nothing; the experiment may still appear, and `rollout state bind` adopts it. A discard that never finishes keeps the label bound, and the next run asks again.
 - **An update sends the whole experiment.** Roblox's document says the update is a full replacement of the mutable fields, so rollout sends every property above on each update: your value where `rollout.yml` has one, otherwise what Roblox has now. Nothing you leave out of `rollout.yml` is cleared. If Roblox cannot be read for a property you left out, the update is skipped (read before write).
@@ -768,7 +779,7 @@ Plan: 1 to create.
 - **Removing a draft discards it.** Taking a label out of `rollout.yml` sends the discard, waits for it, and then forgets the label. **Roblox keeps a record of a discarded experiment with the state Deleted** (its document says so), so it is not erased: the plan prints a caution under the removal. The list leaves a Deleted record out, so `rollout import` does not bind it and a project is not asked to hold it.
 - **What import does.** `rollout import` binds every experiment Roblox lists except a Deleted one, as `experiments.<label>` (the label comes from the name, in lower camel case), and writes it to `rollout.yml` like any other kind, a running or completed one included: it is yours to see, and every later change to it is held. The list is read by offset with the total Roblox gives (100 at a time); a read that does not reach the total is not taken as the whole list, and a bound experiment the list does not show is not taken as gone. Whether Roblox's `skip` pages on this list is to be probed.
 - **Not built.** Starting, scheduling and completing: they act on players now or later, and completing rolls a variant out. Their calls are not sent by anything, and a project cannot hold them as a value.
-- **Doubts.** Everything here is from Roblox's document and none has been run. The document says exactly one variant must be the baseline, weights need not total 100, and most fields it describes as required are not required in the schemas; rollout checks none of that and passes on the error Roblox gives. A draft read back may carry fields you did not write (a `variantId` of null, a null entry description), which the plan would show as a change each run: write them as the plan shows them. The README lists each doubt.
+- **Verified, and not.** The live run made a real round trip of the name, description, exposure (created and updated), duration, product type, goal metric, in-game variants and state. **Not tried:** matchmaking variants and the targeting rule. **Seen:** `skip` pages on the list (two experiments, `maxPageSize=1&skip=1` gave the second). `stateFilters=EXPERIMENT_STATE_DELETED` is refused by Roblox, and rollout does not send it (the patch file `experiment-state-filter-not-deleted`). The document says exactly one variant must be the baseline and weights need not total 100; rollout does not check that and passes on the error Roblox gives. The README lists each doubt.
 
 ## Removing a resource
 

@@ -494,6 +494,20 @@ fn notes(
     if property.text_elements {
         notes.push("a list of text: a whole number in it is written as its digits".to_owned());
     }
+    if !property.unset_is.is_empty() {
+        let given: Vec<String> = property
+            .unset_is
+            .iter()
+            .map(|v| code(&yaml_value(v)))
+            .collect();
+        notes.push(format!(
+            "a member you leave out is the same as one Roblox gives as {}",
+            given.join(" or ")
+        ));
+    }
+    if let Some(rule) = &property.check {
+        notes.push(rule_note(rule));
+    }
     if property.scheduled.is_some() {
         notes.push("Roblox may apply a change later: a value it has queued is no change, and the plan says when it takes effect".to_owned());
     }
@@ -781,3 +795,49 @@ fn update_file(
 
 #[cfg(test)]
 mod tests;
+
+/// A property's `check` in words: what the plan refuses before it sends, and why.
+fn rule_note(rule: &rollout_resources::ValueRule) -> String {
+    let classes = |list: &[rollout_resources::CharClass], plural: bool| -> Vec<String> {
+        list.iter().map(|c| c.words(plural)).collect()
+    };
+    let number = |n: f64| {
+        if n.fract() == 0.0 && n.abs() < 1e15 {
+            format!("{n:.0}")
+        } else {
+            n.to_string()
+        }
+    };
+    let mut parts: Vec<String> = Vec::new();
+    if !rule.first.is_empty() {
+        parts.push(format!(
+            "the first character is {}",
+            classes(&rule.first, false).join(" or ")
+        ));
+    }
+    if !rule.only.is_empty() {
+        let words = classes(&rule.only, true);
+        let joined = match words.split_last() {
+            Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
+            _ => words.join(""),
+        };
+        parts.push(format!("only {joined}"));
+    }
+    if let Some(least) = rule.min_length {
+        parts.push(format!("at least {least} characters"));
+    }
+    if let Some(most) = rule.max_length {
+        parts.push(format!("at most {most} characters"));
+    }
+    if let Some(least) = rule.min {
+        parts.push(format!("at least {}", number(least)));
+    }
+    if let Some(most) = rule.max {
+        parts.push(format!("at most {}", number(most)));
+    }
+    format!(
+        "checked before it is sent: {}. {}",
+        parts.join("; "),
+        rule.text
+    )
+}

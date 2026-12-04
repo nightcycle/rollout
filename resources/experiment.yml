@@ -97,30 +97,50 @@ remove:
   caution: "Roblox's document says a discarded experiment's record is retained with the state Deleted, so the experiment is not erased from Roblox."
 
 properties:
+  # Roblox refused names on 2026-12-04 and said what a valid one is: "must start with a letter, may include letters,
+  # numbers, underscores (_) and periods (.), and be at most 100 characters" (`rollout test A` was refused,
+  # `rolloutTestA` taken). The plan checks that before sending.
   name:
+    verified: verified
     type: string
     read: main:/experiment/name
     write: [create:/name, main:/name]
-    doubt: "The spec lists an invalid-experiment-name error and does not say what makes a name valid, and most fields described as required are not required in the schemas."
+    check:
+      first: [letters]
+      only: [letters, digits, "_", "."]
+      max-length: 100
+      text: "Roblox's message, 2026-12-04: a name \"must start with a letter, may include letters, numbers, underscores (_) and periods (.), and be at most 100 characters\"."
   description:
+    verified: verified
     type: string
     read: main:/experiment/description
     omitted-when-unset: true
     write: [create:/description, main:/description]
-  # The share of players who are in the experiment. The spec types it as an integer and gives no range.
+  # The share of players who are in the experiment, "in range 0-100" (the spec's words). Created at 10 and updated to
+  # 20 live on 2026-12-04.
   exposurePercent:
+    verified: verified
     type: integer
     read: main:/experiment/exposurePercent
     write: [create:/exposurePercent, main:/exposurePercent]
+    check:
+      min: 0
+      max: 100
+      text: "The spec says the exposure is \"in range 0-100\" (Roblox's document, not a live refusal)."
     caution: "Inferred, not from Roblox's document: the share of players in an experiment decides who sees its variants once it runs, so a draft's value matters when it is started."
-    doubt: "The spec gives no range for the exposure and no default, and says an invalid duration is an error of its own, so a value outside what Roblox accepts may be refused."
-  # How long the experiment runs, in seconds.
+  # How long the experiment runs, in seconds. Roblox refused 86,400 on 2026-12-04 ("must be between 14 and 60 days")
+  # and took 1,209,600; the plan checks that before sending.
   durationSeconds:
+    verified: verified
     type: integer
     read: main:/experiment/durationSeconds
     write: [create:/durationSeconds, main:/durationSeconds]
-    doubt: "The spec lists an invalid-duration error and does not say which durations are valid."
+    check:
+      min: 1209600
+      max: 5184000
+      text: "Roblox's message, 2026-12-04: a duration \"must be between 14 and 60 days\" (1,209,600 to 5,184,000 seconds)."
   productType:
+    verified: verified
     type: enum
     read: main:/experiment/experimentConfiguration/productType
     write: [create:/experimentConfiguration/productType, main:/experimentConfiguration/productType]
@@ -129,6 +149,7 @@ properties:
       - { name: matchmaking, wire: EXPERIMENT_PRODUCT_TYPE_MATCHMAKING }
     doubt: "The spec lists an unexpected-product-type error for matchmaking, so the variants of the other product type may be refused when this one is set."
   universeGoalMetric:
+    verified: verified
     type: enum
     read: main:/experiment/universeMetricConfiguration/goalMetric
     write: [create:/universeGoalMetric, main:/universeGoalMetric]
@@ -144,17 +165,29 @@ properties:
   # with `variantMeta` ({ label, isBaseline, weight }) and `configEntry` ({ key, entryValue,
   # description }). Roblox assigns the variant IDs only when the experiment runs, so a draft's
   # variants are told apart by their label, and a project does not write `variantId`.
+  #
+  # Two rules Roblox gave live on 2026-12-04, which the plan cannot check: the baseline (control) variant's value is left
+  # unset ("The control defers to the published config value"), so the control is `configEntry: { key: ... }` and
+  # no `entryValue`; and a variant's config key must already be published in the experience's config ("Publish the
+  # config before experimenting on it"), so the project's `configs` holds the key, and one apply publishes the
+  # config before it creates the experiment. Roblox reads the variants back with `variantId: ""` and
+  # `description: ""` on each, and `entryValue: null` on the control, which `unset-is` makes no change.
   inGameConfigVariants:
+    verified: verified
     type: json
+    unset-is: ["", null]
     read: main:/experiment/experimentConfiguration/inGameConfigExperimentConfiguration/variants
     omitted-when-unset: true
     write: [create:/experimentConfiguration/inGameConfigExperimentConfiguration/variants, main:/experimentConfiguration/inGameConfigExperimentConfiguration/variants]
     caution: "Inferred, not from Roblox's document: the variants' config entries are what players in the experiment are given once it runs."
-    doubt: "The spec lists a missing-baseline error (exactly one variant must be the baseline), says weights need not total 100, and does not require any field of a variant, so a variant that leaves one out may be refused or read back with fields the project did not write."
+    doubt: "Roblox refuses a baseline variant that has a value (leave `entryValue` out of the control: it defers to the published config value) and a config key that is not published in the experience's config yet (put the key in the project's `configs`). The spec lists a missing-baseline error (exactly one variant must be the baseline) and says weights need not total 100."
   # The variants of a matchmaking experiment: each has `variantMeta` and a list of
   # `placeMatchmakingConfigs` ({ placeId, matchmakingScoringConfigId, usePlatformDefault }).
+  # `unset-is` as for the in-game variants: the spec says `variantId` is "empty or null for draft variants" and a
+  # matchmaking variant has the same `variantMeta`. Not seen live: no matchmaking experiment was made.
   matchmakingVariants:
     type: json
+    unset-is: ["", null]
     read: main:/experiment/experimentConfiguration/matchmakingExperimentConfiguration/variants
     omitted-when-unset: true
     write: [create:/experimentConfiguration/matchmakingExperimentConfiguration/variants, main:/experimentConfiguration/matchmakingExperimentConfiguration/variants]
@@ -171,6 +204,7 @@ properties:
     doubt: "The spec lists an invalid-targeting-criteria error and a targeting-not-allowed error, and does not say when targeting is allowed."
   # Where the experiment is in its life. Only a draft is written; the rest are reported.
   state:
+    verified: verified
     type: enum
     read: main:/experiment/state
     read-only: true

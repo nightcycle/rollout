@@ -491,7 +491,7 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
     assert!(block.contains(
-        "36 kinds, 297 properties: 197 documented, 24 probed, 76 verified, 31 in doubt."
+        "36 kinds, 297 properties: 189 documented, 24 probed, 84 verified, 28 in doubt."
     ));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
@@ -526,16 +526,13 @@ fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
             "localizationEntries.key",
             "localizationEntries.example",
             "localizationEntries.translations",
-            "experiments.name",
-            "experiments.exposurePercent",
-            "experiments.durationSeconds",
             "experiments.productType",
             "experiments.inGameConfigVariants",
             "experiments.matchmakingVariants",
             "experiments.targetingRule"
         ]
     );
-    assert_eq!(block.matches(", in doubt |").count(), 31);
+    assert_eq!(block.matches(", in doubt |").count(), 28);
 }
 
 #[test]
