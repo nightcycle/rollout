@@ -1060,6 +1060,19 @@ With a binary built from `b541d1e`, against the sandbox, state local in a throwa
 
 So a homepage thumbnail is uploaded, replaced and removed through rollout, and `image` can be marked `verified`. Not tried: a thumbnail the active personalization shows, a removal Roblox answers `false`, and an upload whose poll does not finish.
 
+### Homepage-thumbnail uploads after round 29, on 2026-12-04
+
+With a binary built from `959091f`, against the sandbox, state local in a throwaway project; three plain 1920 by 1080 PNG images made for the run. Before each step the list was matched against state, so each thumbnail's moderation status was known by label.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| V1 | 00:01 | `homepageThumbnails.hero` created | Made and bound; **state recorded the image from the poll** (no list read decided it); no changes after. |
+| V2 | 00:01 | The file changed: a replacement | The new thumbnail was `Reviewing`, so the old one was **kept** as `hero~old=<new ID>`, the outcome `replaced` with a note. Within seconds the new one was `Approved`; the next plan removed the record and the old thumbnail. |
+| V3 | 00:02 | A second replacement, and a plan straight after | The new thumbnail `Reviewing`: the plan **held the record** (`not approved yet`), with no changes. A few seconds later it was `Approved`, and the next apply removed the old one. |
+| V4 | 00:03 | The label taken out | Removed; the list was empty after, and the next plan had no changes. |
+
+Moderation of these plain images took seconds. Not tried: an image moderation rejects, a removal Roblox answers `false` or without a flag, a thumbnail the active configuration shows, and an upload whose poll does not finish.
+
 ## Tests
 
 ### Unit tests
