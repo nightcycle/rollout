@@ -1351,6 +1351,17 @@ Round 42, committed at 14:59 on 2026-12-04 after the gate (4,376 tests): **the b
 
 Round 43, committed at 15:41 on 2026-12-04 after the gate (4,391 tests): **a config is changed in part while an experiment runs** (`blocked-by` on `config`, data): the experiments Roblox lists as running, managed or not, and the keys their variants use, are read in the plan and again in apply just before the config's call; with one running, the update is `PATCH …/draft` with only the entries that change (a removed one as `null`) and the draft's `draftHash`, then the publish; a change to a key a running experiment uses, or to the rules, is held with a note naming the experiment; **a draft with unpublished changes holds the update**, so rollout never publishes someone's edits; **a completion goes before the config update**, which is then written whole. The tests were written after the code; with the new logic disabled, eight of the ten engine tests failed (the other two hold either way). A config plan now also reads the experiment list (and `rollout check` the draft); if it cannot, a warning says so and the config is written whole as before. Scheduled and matchmaking experiments are not counted (doubts).
 
+**After round 43** (`9edd081`), from 15:42 to 15:45, a debug build, plans read before each apply:
+
+| Time | Step | What rollout did | What Roblox did |
+|---|---|---|---|
+| 15:42:04 | A fourth experiment created with `state: running` | Create and start in one apply, **no crash** (round 42), exit 0; then no changes | Running |
+| 15:42:54 | A key the experiment does not use added to the config | **Held**, nothing sent: "the draft of InExperienceConfig could not be read (HTTP 404: No draft exists for repository InExperienceConfig …)" | With nothing pending, **the draft does not exist: its read answers 404**, the normal state after a publish |
+| 15:43:36 | `state: completed`, `completeWith: other`, the project's config at the winner's `"2"` | The plan: the experiment, then the config as a whole update, no holds. Apply: the completion; then the overwrite, accepted; then **the publish, refused: `HTTP 400 … EmptyDraft: The draft contains no changes from the current published configuration and cannot be published`**; `1 updated, 1 failed` | Completed; the completion had published `"2"` itself (revision 10). A draft was left behind, and **its read gave the whole config** (`entries` with every key), not only what is pending. The next plan: no changes |
+| 15:44:46 | Back to the base project | The config back to `"1"`; the experiment forgotten: `(forget)` with no discard caution, `forgotten`, `1 removed (1 only forgotten)` (round 42); then no changes | The draft reads 404 again |
+
+What it settles: round 42's fix of the crash and its words for a forget, and the order of a completion before the config. What it leaves to round 44: round 43 counts a draft read that answers 404 as unreadable, so every partial update is held; it judges a draft "with unpublished changes" by whether its entries are empty, while Roblox's draft is the whole config; and a config change that something else already published (the completion) fails at the publish with `EmptyDraft` and leaves a draft behind.
+
 ## Tests
 
 ### Unit tests
