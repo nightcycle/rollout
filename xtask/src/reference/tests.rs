@@ -1473,3 +1473,39 @@ fn a_rule_and_the_empty_values_roblox_adds_are_said_in_the_reference() {
         "{text}"
     );
 }
+
+#[test]
+fn a_kind_with_several_conditions_and_a_gone_value_says_each_with_its_reason() {
+    let guarded = CAMPAIGN
+        .replace(
+            "update: { main: { op: GET apis/key, body: json } }
+",
+            "update: { main: { op: GET apis/key, body: json } }
+only-when:
+  - { property: state, is: draft, text: Only a draft is written. }
+  - { property: status, is: [ready, idle], unset-passes: true, text: Not while busy. }
+gone-when: { property: state, is: deleted }
+",
+        )
+        .replace(
+            "properties:
+",
+            "properties:
+  state: { type: enum, read: main:/state, read-only: true, values: [{ name: draft, wire: DRAFT }, { name: deleted, wire: DELETED }] }
+  status: { type: enum, read: main:/status, read-only: true, omitted-when-unset: true, values: [{ name: ready, wire: READY }, { name: idle, wire: IDLE }, { name: busy, wire: BUSY }] }
+",
+        );
+    let text = section_text(&guarded);
+    assert!(
+        text.contains("rollout updates or removes one only while `state` reads `draft`: an item that reads another value, or one whose `state` cannot be read, is held and reported, and nothing is sent for it. Only a draft is written.\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("rollout updates or removes one only while `status` reads `ready` or `idle` (or is not set): an item that reads another value, or one whose `status` cannot be read, is held and reported, and nothing is sent for it. Not while busy.\n"),
+        "{text}"
+    );
+    assert!(
+        text.contains("An item whose `state` reads `deleted`, or whose read answers 404, is gone: removing it only forgets it, and nothing is sent to Roblox.\n"),
+        "{text}"
+    );
+}

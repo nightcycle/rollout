@@ -22,10 +22,10 @@ pub use builtin::{builtin, builtin_definition, builtin_with_patches};
 pub use contract::{ContractProblem, validate};
 pub use definition::{
     AsList, CharClass, DEFAULT_OBSERVED_PAGES, Definition, DefinitionError, EnumValue, FixedLabel,
-    Grade, IdPart, ImportSource, LabelRule, ListDef, ListId, Money, ObservedDef, OffsetPage,
-    OnePage, PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, ScopeDef, SourceDef,
-    Unlisted, ValueRule, Verified, WriteGuard, filtered_by_list, filters_the_project_sets,
-    list_filters_resolve, list_item_matches, unlisted_values,
+    GoneWhen, Grade, IdPart, ImportSource, LabelRule, ListDef, ListId, Money, ObservedDef,
+    OffsetPage, OnePage, PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, ScopeDef,
+    SourceDef, Unlisted, ValueRule, Verified, WriteGuard, filtered_by_list,
+    filters_the_project_sets, list_filters_resolve, list_item_matches, unlisted_values,
 };
 pub use desired::{
     Difference, add_only_extra, canonical_uuid, check_desired, compare, is_variable_name,

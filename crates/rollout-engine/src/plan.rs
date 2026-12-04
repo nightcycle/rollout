@@ -343,7 +343,9 @@ impl Plan {
     /// What a person has to look at before the plan can go on without them: each record of a replacement that is
     /// held for a reason that does not pass by itself (a label bound back to the old item, a label bound to
     /// nothing). A job that applies unattended stops when the plan has any (`notes` of `rollout plan --json`). A
-    /// record that only waits for Roblox's review is not one: it is removed by a later plan.
+    /// record that only waits for Roblox's review is not one: it is removed by a later plan. One is also each update or
+    /// removal that a kind's `only-when` holds (`HELD_WRITE_NOTE`), and each label the project names whose
+    /// item Roblox no longer has: the project asks for something that is not sent.
     pub fn held_record_notes(&self) -> Vec<String> {
         self.resources
             .iter()
@@ -351,7 +353,7 @@ impl Plan {
                 resource
                     .notes
                     .iter()
-                    .filter(|note| note.name == HELD_RECORD_NOTE)
+                    .filter(|note| note.name == HELD_RECORD_NOTE || note.name == HELD_WRITE_NOTE)
                     .map(|note| format!("{}: {}", resource.address, note.text))
             })
             .collect()
@@ -807,8 +809,10 @@ fn unknown_reason(property: &PropertyDef, sources: &Sources) -> String {
 /// An item read as it is on Roblox, and whether the read that identifies it said it is not there.
 struct Existing {
     plan: ResourcePlan,
-    /// The identifying source answered 404.
+    /// The identifying source answered 404, or the kind's guard read the item as gone.
     gone: bool,
+    /// Why the kind's guard says the item is gone, when it does.
+    gone_reason: Option<String>,
 }
 
 /// The source whose answer says whether an item named by the project exists: the first source
@@ -930,10 +934,10 @@ async fn plan_existing<T: Transport, C: Clock>(
     needed_properties.extend(listed.iter().copied());
     // The property a guard reads is read whatever the project sets: a write is held by what Roblox has now
     // ("A write that waits for the item's state" in `docs/13`).
-    if let Some(guard) = &definition.only_when
-        && !needed_properties.contains(&guard.property.as_str())
-    {
-        needed_properties.push(&guard.property);
+    for name in guarded_properties(definition) {
+        if !needed_properties.contains(&name) {
+            needed_properties.push(name);
+        }
     }
     let mut names = sources_needed(definition, Some(&needed_properties));
     if let Some(source) = identify
@@ -980,6 +984,14 @@ async fn plan_existing<T: Transport, C: Clock>(
             .iter()
             .any(|(name, status)| name == source && *status == 404)
     });
+    // What the kind's guard says of the item, read once: a read that answers 404, or a value `gone-when`
+    // names, says it is not on Roblox, whatever the project asks of it.
+    let verdict = judge_guard(definition, &sources, &statuses, address, warnings);
+    let gone_reason = match &verdict {
+        Verdict::Gone(why) => Some(why.clone()),
+        _ => None,
+    };
+    let gone = gone || gone_reason.is_some();
 
     let mut changes = Vec::new();
     let mut skipped = Vec::new();
@@ -1249,25 +1261,25 @@ async fn plan_existing<T: Transport, C: Clock>(
     // An item not in the state the guard names is reported and not written: every change is held, with the
     // reason, and the plan says so even when the project asks for nothing. An item that is not there (the
     // read said 404) has nothing to hold.
-    if !gone
-        && let Some(guard) = &definition.only_when
-        && let Some(property) = definition.property(&guard.property)
-    {
-        let observed = observe_property(&guard.property, property, &sources, address, warnings);
-        if let Some(reason) = guard.hold_reason(&observed) {
-            if changes.is_empty() {
-                notes.push(Note {
-                    name: guard.property.clone(),
-                    text: reason,
+    // A hold is a note when something was held: an update the project asks for that is not sent. An item the
+    // project asks nothing of is only reported, under the property's name.
+    if !gone && let Verdict::Hold { property, reason } = verdict {
+        if changes.is_empty() {
+            notes.push(Note {
+                name: property,
+                text: reason,
+            });
+        } else {
+            for change in changes.drain(..) {
+                skipped.push(Skipped {
+                    name: change.name,
+                    reason: reason.clone(),
                 });
-            } else {
-                for change in changes.drain(..) {
-                    skipped.push(Skipped {
-                        name: change.name,
-                        reason: reason.clone(),
-                    });
-                }
             }
+            notes.push(Note {
+                name: HELD_WRITE_NOTE.to_owned(),
+                text: reason,
+            });
         }
     }
     note_missing_credentials(client, definition, &mut changes, replacing);
@@ -1294,7 +1306,11 @@ async fn plan_existing<T: Transport, C: Clock>(
         unjudged,
     };
     plan.sent_with = sent_values(definition, &plan);
-    Ok(Existing { plan, gone })
+    Ok(Existing {
+        plan,
+        gone,
+        gone_reason,
+    })
 }
 
 fn key_text(value: &Value) -> String {
@@ -1527,6 +1543,43 @@ fn skipped_resource(
         uploads: Vec::new(),
         unjudged: Vec::new(),
     }
+}
+
+/// What the plan says of a label the project names whose bound item Roblox no longer has (the read says 404, or
+/// reads as a value `gone-when` names): each value the project sets is skipped with the words for an item that
+/// is gone, nothing is sent, and a note says what to do, so that a job that applies unattended stops. The label
+/// stays bound until a person unbinds it, after which the next plan makes the item again.
+fn gone_resource(
+    definition: &Definition,
+    address: &str,
+    id: &str,
+    desired: &Desired,
+    why: &str,
+) -> ResourcePlan {
+    let reason = format!("Roblox no longer has {id} ({why})");
+    let skipped = if desired.is_empty() {
+        vec![Skipped {
+            name: "(gone)".to_owned(),
+            reason: reason.clone(),
+        }]
+    } else {
+        desired
+            .iter()
+            .map(|(name, _)| Skipped {
+                name: name.clone(),
+                reason: reason.clone(),
+            })
+            .collect()
+    };
+    let mut gone = skipped_resource(definition, address, Some(id), desired, skipped);
+    gone.notes.push(Note {
+        name: HELD_WRITE_NOTE.to_owned(),
+        text: format!(
+            "{reason}, and the project still names {address}. Nothing is sent for it. If the {kind} is not wanted any more, take {address} out of the project; to have it made again, forget the binding with rollout state unbind {address}, and the next plan creates it from the project's values",
+            kind = definition.kind
+        ),
+    });
+    gone
 }
 
 /// Plan the creation of an item. `id` is its ID when that is known before it exists: the label of
@@ -2199,25 +2252,109 @@ pub const UNREAD_FILE_NOTE: &str = "(file identity)";
 /// The name of the note a plan has under a record that is held and needs a person to settle it.
 pub const HELD_RECORD_NOTE: &str = "(held record)";
 
-/// What the kind's `warn-when` says of the item `id`, when the list shows it as the rule names: a
-/// thumbnail the active configuration shows is said so wherever it is removed, under a removal and
-/// under the replacement that removes it.
-/// Why the removal of the item `id` is held, when the kind has an `only-when` and the item's state, read afresh,
-/// is not the one it names or cannot be read. `None` when the item may be removed, and when the read says the
-/// item is not there (404): the removal then finds it gone, as for any kind.
-async fn removal_hold<T: Transport, C: Clock>(
+/// The name of the note a plan has under an update or a removal that the kind's `only-when` holds: the
+/// project asks for a write and rollout does not send it, so a person has to look ("A write that waits for
+/// the item's state" in `docs/13`).
+pub const HELD_WRITE_NOTE: &str = "(held write)";
+
+/// What a kind's guard says of an item, from one read of it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Verdict {
+    /// The item meets every condition of `only-when` (or the kind has no guard): a call may be made.
+    Go,
+    /// The first condition the item does not meet, or cannot be judged by, and the reason.
+    Hold { property: String, reason: String },
+    /// The item is not on Roblox: the read answered 404, or `gone-when` names the value it read.
+    Gone(String),
+}
+
+/// The names of the properties a kind's guard reads: those of every condition of `only-when`, and the one
+/// `gone-when` names.
+pub(crate) fn guarded_properties(definition: &Definition) -> Vec<&str> {
+    let mut names: Vec<&str> = Vec::new();
+    for name in definition
+        .only_when
+        .iter()
+        .map(|guard| guard.property.as_str())
+        .chain(
+            definition
+                .gone_when
+                .iter()
+                .map(|gone| gone.property.as_str()),
+        )
+    {
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    names
+}
+
+/// What the kind's guard says of an item whose guarded properties were read into `sources`, with the
+/// HTTP status of every source whose call failed. A read of a guarded property that answered 404, and a
+/// value `gone-when` names, say the item is gone ("An item that is gone" in `docs/13`); otherwise the
+/// first condition of `only-when` that the item does not meet, or that cannot be judged, holds it.
+pub(crate) fn judge_guard(
+    definition: &Definition,
+    sources: &Sources,
+    statuses: &[(String, u16)],
+    place: &str,
+    warnings: &mut Warnings,
+) -> Verdict {
+    let names = guarded_properties(definition);
+    if names.is_empty() {
+        return Verdict::Go;
+    }
+    let answered_404 = names.iter().any(|name| {
+        definition.property(name).is_some_and(|property| {
+            property.read.iter().any(|read| {
+                statuses
+                    .iter()
+                    .any(|(source, status)| *source == read.source && *status == 404)
+            })
+        })
+    });
+    if answered_404 {
+        return Verdict::Gone("Roblox's read of it answered 404".to_owned());
+    }
+    if let Some(gone) = &definition.gone_when
+        && let Some(property) = definition.property(&gone.property)
+    {
+        let observed = observe_property(&gone.property, property, sources, place, warnings);
+        if gone.says_gone(&observed) {
+            return Verdict::Gone(format!("Roblox's read of it says {}", gone.reason()));
+        }
+    }
+    for guard in &definition.only_when {
+        let observed = match definition.property(&guard.property) {
+            Some(property) => observe_property(&guard.property, property, sources, place, warnings),
+            None => Observed::Unknown,
+        };
+        if let Some(reason) = guard.hold_reason(&observed) {
+            return Verdict::Hold {
+                property: guard.property.clone(),
+                reason,
+            };
+        }
+    }
+    Verdict::Go
+}
+
+/// What the kind's guard says of the item `id` before it is removed, read afresh. `Go` when the kind has no
+/// guard (or no removal) and when the item may be removed; `Gone` when the read says the item is not there
+/// (404, or a value `gone-when` names): the removal then only forgets the label, as it does for an item
+/// Roblox no longer has, for any kind.
+async fn removal_verdict<T: Transport, C: Clock>(
     client: &Client<T, C>,
     definition: &Definition,
     input: &PlanInput<'_>,
     (cache, warnings): (&mut ContextCache, &mut Warnings),
     id: &str,
-) -> Option<String> {
-    let guard = definition.only_when.as_ref()?;
-    if matches!(definition.remove, rollout_resources::RemoveDef::None) {
-        return None;
+) -> Verdict {
+    let needed = guarded_properties(definition);
+    if needed.is_empty() || matches!(definition.remove, rollout_resources::RemoveDef::None) {
+        return Verdict::Go;
     }
-    let property = definition.property(&guard.property)?;
-    let needed = [guard.property.as_str()];
     let names = sources_needed(definition, Some(&needed));
     let context = ReadContext {
         experience_id: input.universe,
@@ -2236,17 +2373,12 @@ async fn removal_hold<T: Transport, C: Clock>(
         client, definition, id, &context, &ctx, None, &names, warnings,
     )
     .await;
-    if property.read.iter().any(|read| {
-        statuses
-            .iter()
-            .any(|(name, status)| *name == read.source && *status == 404)
-    }) {
-        return None;
-    }
-    let observed = observe_property(&guard.property, property, &sources, id, warnings);
-    guard.hold_reason(&observed)
+    judge_guard(definition, &sources, &statuses, id, warnings)
 }
 
+/// What the kind's `warn-when` says of the item `id`, when the list shows it as the rule names: a
+/// thumbnail the active configuration shows is said so wherever it is removed, under a removal and
+/// under the replacement that removes it.
 async fn removal_warning<T: Transport, C: Clock>(
     client: &Client<T, C>,
     definition: &Definition,
@@ -3073,7 +3205,10 @@ async fn plan_checked<T: Transport, C: Clock>(
                         }
                         item = ItemRead::Missing(why);
                     }
-                    let existing = plan_existing(
+                    // The read's warnings are held back: for an item the read shows is not there, nothing went
+                    // wrong and they are dropped.
+                    let mut read_warnings = Warnings::new();
+                    let found = plan_existing(
                         client,
                         definition,
                         address,
@@ -3083,12 +3218,28 @@ async fn plan_checked<T: Transport, C: Clock>(
                         &item,
                         &mut cache,
                         input,
-                        &mut warnings,
+                        &mut read_warnings,
                         None,
                         &seals,
                     )
-                    .await?
-                    .plan;
+                    .await;
+                    let found = match found {
+                        Ok(found) => found,
+                        Err(error) => {
+                            warnings.extend(read_warnings);
+                            return Err(error);
+                        }
+                    };
+                    // An item the kind's guard reads as gone (404, or a value `gone-when` names) is said to be
+                    // gone, as one the list no longer shows is, for each value the project sets, and it is a note:
+                    // the project names it and nothing can be written to it.
+                    if let Some(why) = found.gone_reason {
+                        resources
+                            .push(gone_resource(definition, address, &bound.id, desired, &why));
+                        continue;
+                    }
+                    warnings.extend(read_warnings);
+                    let existing = found.plan;
                     // A replacement makes a new item, so its ID is looked up as a create's is.
                     let known = refuse_known_id(
                         client,
@@ -3481,9 +3632,10 @@ async fn plan_checked<T: Transport, C: Clock>(
                 });
             }
             // A kind that writes only an item in one state does not remove one in another, or one whose state
-            // cannot be read: the removal is held, and the binding stays ("A write that waits for the item's
-            // state" in `docs/13`).
-            if let Some(reason) = removal_hold(
+            // cannot be read: the removal is held, and the binding stays, and the hold is a note, since the
+            // project asks for a removal that is not sent. An item that is not on Roblox (the read says 404, or
+            // reads as gone) is only forgotten ("A write that waits for the item's state" in `docs/13`).
+            match removal_verdict(
                 client,
                 definition,
                 input,
@@ -3492,17 +3644,32 @@ async fn plan_checked<T: Transport, C: Clock>(
             )
             .await
             {
-                resources.push(skipped_resource(
-                    definition,
-                    address,
-                    Some(&bound.id),
-                    &Vec::new(),
-                    vec![Skipped {
-                        name: "(remove)".to_owned(),
-                        reason,
-                    }],
-                ));
-                continue;
+                Verdict::Hold { reason, .. } => {
+                    let mut held = skipped_resource(
+                        definition,
+                        address,
+                        Some(&bound.id),
+                        &Vec::new(),
+                        vec![Skipped {
+                            name: "(remove)".to_owned(),
+                            reason: reason.clone(),
+                        }],
+                    );
+                    held.notes.push(Note {
+                        name: HELD_WRITE_NOTE.to_owned(),
+                        text: reason,
+                    });
+                    resources.push(held);
+                    continue;
+                }
+                Verdict::Gone(why) => notes.push(Note {
+                    name: "(remove)".to_owned(),
+                    text: format!(
+                        "Roblox no longer has {id} ({why}): applying this only forgets {address}, and nothing is sent to Roblox for it",
+                        id = bound.id
+                    ),
+                }),
+                Verdict::Go => {}
             }
             // A thumbnail the active personalization configuration shows is said so under its removal.
             if let Some(text) = removal_warning(

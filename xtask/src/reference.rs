@@ -323,13 +323,38 @@ rollout never creates, changes or removes one.",
         }
     });
     // A kind that writes an item only in one state ("A write that waits for the item's state" in docs/13).
-    if let Some(guard) = &definition.only_when {
+    for guard in &definition.only_when {
+        let values: Vec<String> = guard
+            .is
+            .iter()
+            .map(|value| code(&yaml_value(value)))
+            .collect();
+        let unset = if guard.unset_passes {
+            " (or is not set)"
+        } else {
+            ""
+        };
+        // The first condition of a kind keeps the words it has always had.
+        let other = if definition.only_when.len() == 1 && guard.is.len() == 1 && !guard.unset_passes
+        {
+            "an item in any other state"
+        } else {
+            "an item that reads another value"
+        };
         lines.push(format!(
-            "rollout updates or removes one only while {} reads {}: an item in any other state, or one whose {} cannot be read, is held and reported, and nothing is sent for it. {}",
+            "rollout updates or removes one only while {} reads {}{unset}: {other}, or one whose {} cannot be read, is held and reported, and nothing is sent for it. {}",
             code(&guard.property),
-            code(&yaml_value(&guard.is)),
+            values.join(" or "),
             code(&guard.property),
             guard.text
+        ));
+    }
+    // An item read as gone ("An item that is gone" in docs/13).
+    if let Some(gone) = &definition.gone_when {
+        lines.push(format!(
+            "An item whose {} reads {}, or whose read answers 404, is gone: removing it only forgets it, and nothing is sent to Roblox.",
+            code(&gone.property),
+            code(&yaml_value(&gone.is))
         ));
     }
     lines.push(

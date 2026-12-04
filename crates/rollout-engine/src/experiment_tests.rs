@@ -1142,12 +1142,12 @@ async fn a_discard_of_an_experiment_roblox_no_longer_has_is_forgotten_after_one_
 
 // ------------------------------------------------------------------------- only drafts are written
 
-const NOT_DRAFTS: [(&str, &str); 5] = [
+/// The states that are held. A `deleted` record is not one of them: it is gone, not held (`gone-when`, in `round38`).
+const NOT_DRAFTS: [(&str, &str); 4] = [
     ("EXPERIMENT_STATE_SCHEDULED", "scheduled"),
     ("EXPERIMENT_STATE_RUNNING", "running"),
     ("EXPERIMENT_STATE_COMPLETED", "completed"),
     ("EXPERIMENT_STATE_CANCELLED", "cancelled"),
-    ("EXPERIMENT_STATE_DELETED", "deleted"),
 ];
 
 #[tokio::test]
@@ -1761,4 +1761,322 @@ async fn variants_read_back_with_the_empty_fields_roblox_adds_are_no_change() {
     assert_eq!(rp.action, Action::None, "{:?}", rp.changes);
     assert!(rp.changes.is_empty());
     env.assert_no_writes();
+}
+
+// ------------------------------------------------------------------ round 38: what the thirty-third reading found
+
+mod round38 {
+    use super::*;
+
+    const STARTING: &str = "OPERATIONAL_STATUS_STARTING";
+    const DELETED: &str = "EXPERIMENT_STATE_DELETED";
+
+    fn with_status(state: &str, status: &str) -> Value {
+        let mut read = body("exp-1", state, &greeting());
+        read["experiment"]["operationalStatus"] = json!(status);
+        read
+    }
+
+    // ---- finding 1: the guard reads operationalStatus too
+
+    #[tokio::test]
+    async fn a_draft_whose_start_is_in_flight_is_held_by_the_plan_and_the_apply_for_an_edit() {
+        let env = Env::new("r38-starting-edit");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        env.read("exp-1", with_status(DRAFT, STARTING));
+        let state = bound(&[("greeting", "exp-1")]);
+        let planned = run_plan(&env, project_of(renamed()), &state).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert_eq!(one.action, Action::None);
+        assert!(!one.skipped.is_empty());
+        assert!(
+            one.skipped[0]
+                .reason
+                .starts_with("held: operationalStatus is starting"),
+            "{}",
+            one.skipped[0].reason
+        );
+        let applied = run_apply(&env, project_of(renamed()), state).await;
+        assert!(applied.report.succeeded());
+        assert!(env.writes().is_empty(), "{:?}", env.writes());
+    }
+
+    #[tokio::test]
+    async fn a_draft_whose_start_is_in_flight_is_held_by_the_plan_and_the_apply_for_a_discard() {
+        let env = Env::new("r38-starting-discard");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        env.read("exp-1", with_status(DRAFT, STARTING));
+        let state = bound(&[("greeting", "exp-1")]);
+        let planned = run_plan(&env, nothing(), &state).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert_eq!(one.action, Action::None);
+        assert_eq!(one.skipped[0].name, "(remove)");
+        assert!(
+            one.skipped[0]
+                .reason
+                .starts_with("held: operationalStatus is starting"),
+            "{}",
+            one.skipped[0].reason
+        );
+        let applied = run_apply(&env, nothing(), state).await;
+        assert!(env.writes().is_empty(), "{:?}", env.writes());
+        assert_eq!(
+            applied.state.resource("experiments.greeting").unwrap().id,
+            "exp-1"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_start_that_begins_after_the_plan_is_held_by_the_apply() {
+        let env = Env::new("r38-raced-starting");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        env.get_times(
+            &format!("{BASE}/experiments/exp-1"),
+            200,
+            body("exp-1", DRAFT, &greeting()),
+            1,
+        );
+        env.read("exp-1", with_status(DRAFT, STARTING));
+        let applied = run_apply(&env, project_of(renamed()), bound(&[("greeting", "exp-1")])).await;
+        assert_eq!(
+            result(&applied, "experiments.greeting").outcome,
+            Outcome::Skipped
+        );
+        assert!(env.writes().is_empty(), "{:?}", env.writes());
+    }
+
+    #[tokio::test]
+    async fn a_draft_that_is_ready_or_has_no_status_is_written() {
+        for status in [Some("OPERATIONAL_STATUS_READY"), None] {
+            let env = Env::new("r38-ready");
+            env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+            let mut read = body("exp-1", DRAFT, &greeting());
+            if let Some(status) = status {
+                read["experiment"]["operationalStatus"] = json!(status);
+            }
+            env.read("exp-1", read.clone());
+            env.send(
+                Method::Patch,
+                &format!("{BASE}/experiments/exp-1"),
+                finished("op-7", read["experiment"].clone()),
+            );
+            let planned = run_plan(
+                &env,
+                project_of(renamed()),
+                &bound(&[("greeting", "exp-1")]),
+            )
+            .await;
+            assert_eq!(
+                resource(&planned, "experiments.greeting").action,
+                Action::Update,
+                "{status:?}"
+            );
+            let applied =
+                run_apply(&env, project_of(renamed()), bound(&[("greeting", "exp-1")])).await;
+            assert_eq!(
+                env.writes(),
+                ["PATCH /universes/100/experiments/exp-1"],
+                "{status:?}"
+            );
+            assert!(applied.report.succeeded());
+        }
+    }
+
+    // ---- finding 2: an item that is gone is gone
+
+    #[tokio::test]
+    async fn a_removal_whose_read_says_404_is_forgotten_in_one_apply() {
+        let env = Env::new("r38-404");
+        env.list(vec![], 0);
+        env.get(
+            &format!("{BASE}/experiments/exp-1"),
+            404,
+            json!({"message": "not found"}),
+        );
+        env.send(
+            Method::Delete,
+            &format!("{BASE}/experiments/exp-1"),
+            json!({}),
+        );
+        let state = bound(&[("greeting", "exp-1")]);
+        let planned = run_plan(&env, nothing(), &state).await;
+        assert_eq!(
+            resource(&planned, "experiments.greeting").action,
+            Action::Remove
+        );
+        let applied = run_apply(&env, nothing(), state).await;
+        assert!(applied.report.succeeded());
+        assert!(
+            applied.state.resource("experiments.greeting").is_none(),
+            "the label is still bound"
+        );
+        let again = run_plan(&env, nothing(), &applied.state).await;
+        assert!(!again.has_changes());
+    }
+
+    #[tokio::test]
+    async fn a_discard_that_finished_after_the_wait_is_forgotten_by_the_next_run() {
+        let env = Env::new("r38-late-1");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        env.read("exp-1", body("exp-1", DRAFT, &greeting()));
+        env.send(
+            Method::Delete,
+            &format!("{BASE}/experiments/exp-1"),
+            pending("op-9"),
+        );
+        env.get(&format!("{BASE}/operations/op-9"), 200, pending("op-9"));
+        let first = run_apply(&env, nothing(), bound(&[("greeting", "exp-1")])).await;
+        assert_eq!(
+            result(&first, "experiments.greeting").outcome,
+            Outcome::Failed
+        );
+        assert!(first.state.resource("experiments.greeting").is_some());
+
+        // The discard finished after the wait: the read shows the record Roblox keeps.
+        let env = Env::new("r38-late-2");
+        env.list(vec![], 0);
+        env.read("exp-1", body("exp-1", DELETED, &greeting()));
+        let planned = run_plan(&env, nothing(), &first.state).await;
+        assert_eq!(
+            resource(&planned, "experiments.greeting").action,
+            Action::Remove
+        );
+        let second = run_apply(&env, nothing(), first.state.clone()).await;
+        assert!(second.report.succeeded());
+        assert!(second.state.resource("experiments.greeting").is_none());
+        assert!(env.writes().is_empty(), "{:?}", env.writes());
+        let third = run_plan(&env, nothing(), &second.state).await;
+        assert!(!third.has_changes());
+    }
+
+    #[tokio::test]
+    async fn a_label_the_project_names_that_is_bound_to_a_deleted_record_is_said_to_be_gone() {
+        let env = Env::new("r38-deleted-in-project");
+        env.list(vec![], 0);
+        env.read("exp-1", body("exp-1", DELETED, &greeting()));
+        let state = bound(&[("greeting", "exp-1")]);
+        let planned = run_plan(&env, project_of(renamed()), &state).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert_eq!(one.action, Action::None);
+        assert!(!one.skipped.is_empty());
+        assert!(
+            one.skipped[0].reason.contains("Roblox no longer has"),
+            "{}",
+            one.skipped[0].reason
+        );
+        // A person has to settle it: it is a note, so the unattended job stops, and it says how.
+        let notes = planned.held_record_notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(notes[0].contains("rollout state unbind experiments.greeting"));
+        let applied = run_apply(&env, project_of(renamed()), state).await;
+        assert!(env.writes().is_empty(), "{:?}", env.writes());
+        assert!(applied.state.resource("experiments.greeting").is_some());
+    }
+
+    #[tokio::test]
+    async fn an_update_of_an_experiment_whose_read_says_404_is_not_sent() {
+        let env = Env::new("r38-404-update");
+        env.list(vec![], 0);
+        env.get(
+            &format!("{BASE}/experiments/exp-1"),
+            404,
+            json!({"message": "not found"}),
+        );
+        let state = bound(&[("greeting", "exp-1")]);
+        let planned = run_plan(&env, project_of(renamed()), &state).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert!(
+            one.skipped
+                .iter()
+                .all(|s| s.reason.contains("Roblox no longer has")),
+            "{:?}",
+            one.skipped
+        );
+        assert!(!one.skipped.is_empty());
+        let applied = run_apply(&env, project_of(renamed()), state).await;
+        assert!(env.writes().is_empty(), "{:?}", env.writes());
+        assert!(applied.state.resource("experiments.greeting").is_some());
+    }
+
+    // ---- finding 3: the whole PATCH carries fresh values
+
+    #[tokio::test]
+    async fn the_whole_patch_sends_the_values_the_guard_read_for_what_the_project_leaves_out() {
+        let env = Env::new("r38-stale-whole");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        // The plan's read.
+        env.get_times(
+            &format!("{BASE}/experiments/exp-1"),
+            200,
+            body("exp-1", DRAFT, &greeting()),
+            1,
+        );
+        // Every read after it: a colleague set the duration to 21 days in the Creator Hub.
+        let mut edited = greeting();
+        edited["durationSeconds"] = json!(1_814_400);
+        env.read("exp-1", body("exp-1", DRAFT, &edited));
+        env.send(
+            Method::Patch,
+            &format!("{BASE}/experiments/exp-1"),
+            finished("op-7", body("exp-1", DRAFT, &edited)["experiment"].clone()),
+        );
+        let mut project = greeting();
+        project.as_object_mut().unwrap().remove("durationSeconds");
+        project["name"] = json!("GreetingTestV2");
+        let applied = run_apply(&env, project_of(project), bound(&[("greeting", "exp-1")])).await;
+        assert!(applied.report.succeeded(), "{:?}", applied.report.resources);
+        let sent = env.body_of(Method::Patch, "/experiments/exp-1");
+        assert_eq!(sent["durationSeconds"], json!(1_814_400), "{sent}");
+    }
+
+    // ---- finding 4: a hold is a note
+
+    #[tokio::test]
+    async fn a_held_update_and_a_held_removal_are_notes_of_the_plan() {
+        let env = Env::new("r38-note-update");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        env.read(
+            "exp-1",
+            body("exp-1", "EXPERIMENT_STATE_RUNNING", &greeting()),
+        );
+        let state = bound(&[("greeting", "exp-1")]);
+        let planned = run_plan(&env, project_of(renamed()), &state).await;
+        let notes = planned.held_record_notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].starts_with("experiments.greeting: held: state is running"),
+            "{notes:?}"
+        );
+
+        let env = Env::new("r38-note-remove");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        env.read(
+            "exp-1",
+            body("exp-1", "EXPERIMENT_STATE_RUNNING", &greeting()),
+        );
+        let planned = run_plan(&env, nothing(), &state).await;
+        let notes = planned.held_record_notes();
+        assert_eq!(notes.len(), 1, "{notes:?}");
+        assert!(
+            notes[0].starts_with("experiments.greeting: held: state is running"),
+            "{notes:?}"
+        );
+    }
+
+    #[tokio::test]
+    async fn an_item_left_alone_that_is_not_a_draft_is_no_note_for_the_job() {
+        let env = Env::new("r38-note-none");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        env.read(
+            "exp-1",
+            body("exp-1", "EXPERIMENT_STATE_RUNNING", &greeting()),
+        );
+        let planned = run_plan(
+            &env,
+            project_of(greeting()),
+            &bound(&[("greeting", "exp-1")]),
+        )
+        .await;
+        assert!(planned.held_record_notes().is_empty());
+    }
 }

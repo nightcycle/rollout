@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 09:54
+Last updated: 2026-12-04 10:29
 
 ## Progress
 
@@ -51,7 +51,8 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 38: the thirty-third reading's findings 1 to 5 | Claude Sonnet | M8 | 09:51 |
+| Round 38 live on the sandbox | Claude (director) | M8 | 10:29 |
+| The thirty-fourth reading, of rounds 37 and 38 before 0.6.0 | Claude Opus | M8 | 10:29 |
 
 ## Next
 
@@ -118,6 +119,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 10:29 | Claude (director) | Round 38 committed after the gate (4,262 tests): several guard conditions (`operationalStatus` ready or unset), `gone-when`, fresh values in the whole PATCH, held writes as notes (`docs/09`). Its live run and the thirty-fourth reading started. | `operationalStatus` of a draft at rest has not been seen live. |
 | 2026-12-04 09:54 | Claude (director) | Round 37 run live (`docs/09`): two drafts created with a clean plan after; a bad name stopped at plan; a create Roblox refused left no mark; an update; both discarded; the list empty. | |
 | 2026-12-04 09:51 | Claude (director) | Round 37 committed after the gate (4,242 tests): a failed create leaves no mark; `unset-is`; plan-time `check`; eight experiment properties `verified`; a patch file for `stateFilters` (`docs/09`). Round 38 started; round 37 run live meanwhile. | |
 | 2026-12-04 09:17 | Claude (director) | The thirty-third reading recorded (`docs/09`): no write to a non-draft found; not yet fit for unattended use (a 404 or a late discard strands a label for ever; an in-flight start not guarded; stale values in the whole PATCH; holds invisible to exit codes). Its last finding was added to round 37; the rest are round 38, after it. | |

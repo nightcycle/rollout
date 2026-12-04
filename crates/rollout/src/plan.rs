@@ -2147,6 +2147,39 @@ mod notes_tests {
             json!([{"name": "creativeAssetIds", "text": EXTRA}])
         );
     }
+
+    #[test]
+    fn a_held_write_is_a_note_of_the_plan_for_a_job_and_a_note_about_an_item_left_alone_is_not() {
+        use rollout_engine::plan::HELD_WRITE_NOTE;
+        let held = plan_of(vec![resource(
+            Action::None,
+            vec![],
+            vec![note(
+                HELD_WRITE_NOTE,
+                "held: state is running, and rollout writes only while it is draft",
+            )],
+        )]);
+        let notes = notes_of(&[], &held);
+        assert_eq!(
+            notes,
+            ["listeds.summer: held: state is running, and rollout writes only while it is draft"]
+        );
+        let mut value = plan_json(&held, "production", &Undocumented::new());
+        add_project_notes(&mut value, &notes);
+        assert_eq!(value["notes"], json!(notes));
+        // A hold does not change what `--detailed-exitcode` counts.
+        assert!(!held.has_changes());
+        // An item the project asks nothing of is only reported, under the property's name.
+        let alone = plan_of(vec![resource(
+            Action::None,
+            vec![],
+            vec![note("state", "held: state is running")],
+        )]);
+        assert!(notes_of(&[], &alone).is_empty());
+        let mut value = plan_json(&alone, "production", &Undocumented::new());
+        add_project_notes(&mut value, &notes_of(&[], &alone));
+        assert!(value.get("notes").is_none());
+    }
 }
 
 #[cfg(test)]

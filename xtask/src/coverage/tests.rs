@@ -491,7 +491,7 @@ fn without_doubts_there_is_no_count_no_list_and_no_status_suffix() {
 fn the_built_in_readme_block_lists_the_remaining_doubts_in_table_order() {
     let block = builtin_block().unwrap();
     assert!(block.contains(
-        "36 kinds, 297 properties: 189 documented, 24 probed, 84 verified, 28 in doubt."
+        "36 kinds, 298 properties: 190 documented, 24 probed, 84 verified, 28 in doubt."
     ));
     let list = block.split("**In doubt.**").nth(1).unwrap();
     let names: Vec<_> = list
@@ -804,9 +804,47 @@ properties:
         lifecycle(&definition),
         "Can be listed, created and updated. Removing one calls Roblox, then drops it from state. An update or a removal is made only while `state` reads `draft`; an item in any other state, or one whose `state` cannot be read, is held and reported."
     );
-    definition.only_when = None;
+    definition.only_when = Vec::new();
     assert_eq!(
         lifecycle(&definition),
         "Can be listed, created and updated. Removing one calls Roblox, then drops it from state."
+    );
+}
+
+#[test]
+fn a_kind_with_several_conditions_and_a_gone_value_says_each_after_its_lifecycle() {
+    let definition = Definition::from_yaml_str(
+        r#"
+kind: other
+section: others
+label: { from: item:/name }
+list: { op: GET apis/key, items: /items, id: /id }
+read: { main: { op: GET apis/key } }
+create: { op: GET apis/key, body: json, id: /id }
+update: { main: { op: GET apis/key, body: json } }
+remove: { op: GET apis/key, body: none }
+only-when:
+  - { property: state, is: draft, text: Only a draft. }
+  - { property: status, is: [ready, idle], unset-passes: true, text: Not while busy. }
+gone-when: { property: state, is: deleted }
+properties:
+  name: { type: string, read: main:/name, write: [create:/name, main:/name] }
+  state:
+    type: enum
+    read: main:/state
+    read-only: true
+    values: [{ name: draft, wire: DRAFT }, { name: deleted, wire: DELETED }]
+  status:
+    type: enum
+    read: main:/status
+    read-only: true
+    omitted-when-unset: true
+    values: [{ name: ready, wire: READY }, { name: idle, wire: IDLE }, { name: busy, wire: BUSY }]
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        lifecycle(&definition),
+        "Can be listed, created and updated. Removing one calls Roblox, then drops it from state. An update or a removal is made only while `state` reads `draft` and `status` reads `ready` or `idle` (or is not set); an item that does not meet every condition, or one whose value cannot be read, is held and reported. An item whose `state` reads `deleted`, or whose read answers 404, is gone: removing it only forgets it, and nothing is sent."
     );
 }

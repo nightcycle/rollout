@@ -1,9 +1,10 @@
 # A draft experiment: an A/B test of in-game configs (or of matchmaking) that is made, changed and discarded from the project.
 # The format is documented in docs/13-resource-definitions.md.
 #
-# Only a draft is ever written. An experiment that is scheduled, running, completed or cancelled is
-# reported and never changed or discarded by rollout (`only-when` below), and so is one whose state
-# cannot be read. Starting, scheduling and completing an experiment are not built: they act on
+# Only a draft that is not being started or scheduled is ever written. An experiment that is scheduled, running,
+# completed or cancelled is reported and never changed or discarded by rollout (`only-when` below), and so is
+# a draft whose operationalStatus says an operation (a start, a schedule) is in flight, and one whose state or
+# status cannot be read. Starting, scheduling and completing an experiment are not built: they act on
 # players at once (`:start`) or later, and they are not a value the project can hold.
 #
 # Credentials: every operation takes an API key (universe:read, universe:write) or a cookie.
@@ -11,7 +12,8 @@
 # Roblox answers a create, an update and a discard with an operation, which is polled until it is
 # done (`wait`). The ID of a new experiment comes from the finished operation. A discard keeps the
 # record with the state EXPERIMENT_STATE_DELETED: the list leaves such a record out (`except`), so
-# import does not bind it, and the item read of a bound one reports the state `deleted`.
+# import does not bind it, and the item read of a bound one reports the state `deleted`, which `gone-when`
+# takes as the experiment being gone: a removal of it only forgets the label.
 kind: experiment
 section: experiments
 parent: experience
@@ -42,11 +44,23 @@ read:
     params: { universeId: $experience.id, experimentId: $id }
 
 # Nothing but a draft is written: update and discard are held, with the reason, for any other state,
-# and for one that cannot be read.
+# for a draft with an operation in flight, and for one whose state or status cannot be read. Both conditions
+# must be met. A status that is not set passes (an experiment with no operation in flight may leave it out).
 only-when:
+  - property: state
+    is: draft
+    text: "Roblox's document describes an experiment as a draft until it is started or scheduled, and rollout writes only drafts: a scheduled, running, completed or cancelled experiment is changed on Roblox, not from the project."
+  - property: operationalStatus
+    is: ready
+    unset-passes: true
+    text: "Roblox's document gives an experiment an operational status, 'the status of an in-flight async operation (if any)': a start or a schedule that is still in flight is not interrupted by a write, so a draft is written only while its status is ready."
+
+# An experiment whose record reads EXPERIMENT_STATE_DELETED (a discard that finished, possibly after the wait ran
+# out) or whose item read answers 404 is not on Roblox as far as the project is concerned: a removal of it only
+# forgets the label, and a label the project still names is reported as gone, with the way out.
+gone-when:
   property: state
-  is: draft
-  text: "Roblox's document describes an experiment as a draft until it is started or scheduled, and rollout writes only drafts: a scheduled, running, completed or cancelled experiment is changed on Roblox, not from the project."
+  is: deleted
 
 create:
   op: POST apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments
@@ -202,6 +216,25 @@ properties:
     write: [create:/targetingCriteria/rule/tokens, main:/targetingCriteria/rule/tokens]
     caution: "Inferred, not from Roblox's document: the targeting rule decides which players can be in the experiment once it runs."
     doubt: "The spec lists an invalid-targeting-criteria error and a targeting-not-allowed error, and does not say when targeting is allowed."
+  # The status of an operation in flight on the experiment (a start, a schedule, an update, a delete), as the spec's
+  # operationalStatus says: "Current operational status of an in-flight async operation (if any)". A draft is written
+  # only while it is ready (or unset). Not seen live: the status of a draft at rest has not been read.
+  operationalStatus:
+    type: enum
+    read: main:/experiment/operationalStatus
+    read-only: true
+    omitted-when-unset: true
+    values:
+      - { name: ready, wire: OPERATIONAL_STATUS_READY }
+      - { name: creating, wire: OPERATIONAL_STATUS_CREATING }
+      - { name: updating, wire: OPERATIONAL_STATUS_UPDATING }
+      - { name: starting, wire: OPERATIONAL_STATUS_STARTING }
+      - { name: stopping, wire: OPERATIONAL_STATUS_STOPPING }
+      - { name: scheduling, wire: OPERATIONAL_STATUS_SCHEDULING }
+      - { name: deleting, wire: OPERATIONAL_STATUS_DELETING }
+      - { name: rampingUp, wire: OPERATIONAL_STATUS_RAMPING_UP }
+      - { name: syncing, wire: OPERATIONAL_STATUS_SYNCING }
+      - { name: rollingOut, wire: OPERATIONAL_STATUS_ROLLING_OUT }
   # Where the experiment is in its life. Only a draft is written; the rest are reported.
   state:
     verified: verified

@@ -45,23 +45,40 @@ pub struct Definition {
     /// The kind is a report: Roblox's record of something, shown by the plan and by import and never
     /// written ("A kind that is only observed" in `docs/13`).
     pub observed: Option<ObservedDef>,
-    /// The state an existing item must be in for any call on it to be made ("A write that waits for
-    /// the item's state" in `docs/13`): every update and removal of an item whose state is not the
-    /// one named, or cannot be read, is held with a note and nothing is sent for it.
-    pub only_when: Option<WriteGuard>,
+    /// The conditions an existing item must meet for any call on it to be made ("A write that waits
+    /// for the item's state" in `docs/13`): every update and removal of an item that fails one, or
+    /// whose property cannot be read, is held with a note and nothing is sent for it. Empty when the
+    /// kind has no guard; when it has several, all of them must be met.
+    pub only_when: Vec<WriteGuard>,
+    /// A read value that says the item is no longer on Roblox ("An item that is gone" in `docs/13`).
+    pub gone_when: Option<GoneWhen>,
 }
 
-/// What a kind's `only-when` says: a property read from Roblox, the value it must have for a call on
-/// an existing item to be made, and the sentence that says why ("A write that waits for the item's
-/// state" in `docs/13`).
+/// One condition of a kind's `only-when`: a property read from Roblox, the values it may have for a
+/// call on an existing item to be made, whether an unset value passes, and the sentence that says
+/// why ("A write that waits for the item's state" in `docs/13`).
 #[derive(Debug, Clone, PartialEq)]
 pub struct WriteGuard {
     /// The property whose live value is read, before the plan and again before the call.
     pub property: String,
-    /// The value it must read, in the form the project uses (an enum value's name).
-    pub is: Value,
+    /// The values it may read, in the form the project uses (an enum value's name): the item passes
+    /// when it reads any one of them.
+    pub is: Vec<Value>,
+    /// Whether a value that is not set on Roblox (missing or null) passes. A value that cannot be
+    /// read never does.
+    pub unset_passes: bool,
     /// One sentence saying why nothing else is written, shown in the hold's note.
     pub text: String,
+}
+
+/// What a kind's `gone-when` says: a property read from Roblox, and the value that says the item is
+/// no longer on Roblox, as an answer of 404 does ("An item that is gone" in `docs/13`).
+#[derive(Debug, Clone, PartialEq)]
+pub struct GoneWhen {
+    /// The property whose live value is read.
+    pub property: String,
+    /// The value that says the item is gone, in the form the project uses (an enum value's name).
+    pub is: Value,
 }
 
 /// What a kind's `observed` key says: how much of the report a person is shown ("A kind that is only
@@ -1597,6 +1614,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let id_value = o.raw("id");
     let observed_value = o.raw("observed");
     let only_when_value = o.raw("only-when");
+    let gone_when_value = o.raw("gone-when");
     let example_label = match o.raw("example-label") {
         None => None,
         Some(Value::String(text)) => Some(text.clone()),
@@ -1715,6 +1733,10 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let observed = observed_value.map(parse_observed).transpose()?;
     let only_when = only_when_value
         .map(|v| parse_only_when(v, &properties))
+        .transpose()?
+        .unwrap_or_default();
+    let gone_when = gone_when_value
+        .map(|v| parse_gone_when(v, &properties))
         .transpose()?;
     let definition = Definition {
         kind,
@@ -1734,6 +1756,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         example_label,
         observed,
         only_when,
+        gone_when,
     };
     if let Some(problem) = write_guard_problems(&definition).into_iter().next() {
         return invalid(problem.location, problem.message);
@@ -2134,17 +2157,35 @@ fn parse_observed(value: &Value) -> Parsed<ObservedDef> {
 }
 
 impl WriteGuard {
-    /// Why a call on an item is held, given what its `property` reads as, or `None` when the item is in the
-    /// state the guard names. A value that is another one, and a value that cannot be read, both hold the
-    /// call: rollout writes only what it can judge (read before write).
+    /// The values that pass, as the hold's words give them: `draft`, or `ready or starting` for several.
+    fn wanted(&self) -> String {
+        self.is
+            .iter()
+            .map(|value| match value {
+                Value::String(text) => text.clone(),
+                other => other.to_string(),
+            })
+            .collect::<Vec<_>>()
+            .join(" or ")
+    }
+
+    /// Why a call on an item is held, given what its `property` reads as, or `None` when the item meets
+    /// the condition. A value that is another one, and a value that cannot be read, both hold the call:
+    /// rollout writes only what it can judge (read before write). A value that is not set holds it too,
+    /// unless the condition says an unset value passes.
     pub fn hold_reason(&self, observed: &crate::observe::Observed) -> Option<String> {
         use crate::observe::Observed;
-        let wanted = match &self.is {
-            Value::String(text) => text.clone(),
-            other => other.to_string(),
-        };
+        let wanted = self.wanted();
         match observed {
-            Observed::Known(value) if crate::desired::value_eq(value, &self.is) => None,
+            Observed::Known(value)
+                if self
+                    .is
+                    .iter()
+                    .any(|allowed| crate::desired::value_eq(value, allowed)) =>
+            {
+                None
+            }
+            Observed::Known(Value::Null) | Observed::Absent if self.unset_passes => None,
             Observed::Known(Value::Null) | Observed::Absent => Some(format!(
                 "held: {} is not set on Roblox, and rollout writes only while it is {wanted}: {}",
                 self.property, self.text
@@ -2167,14 +2208,36 @@ impl WriteGuard {
     }
 }
 
-/// `only-when`: `{ property: state, is: draft, text: "..." }` ("A write that waits for the item's state" in
-/// `docs/13`). `is` goes through the check the project's own values do, so a value the property cannot have is
-/// refused here, with the property's own message.
-fn parse_only_when(value: &Value, properties: &[(String, PropertyDef)]) -> Parsed<WriteGuard> {
-    let mut o = Obj::new(value, "only-when")?;
+impl GoneWhen {
+    /// Whether what the property reads as says the item is gone.
+    pub fn says_gone(&self, observed: &crate::observe::Observed) -> bool {
+        matches!(observed, crate::observe::Observed::Known(value) if crate::desired::value_eq(value, &self.is))
+    }
+
+    /// The sentence the plan gives for an item that reads as gone.
+    pub fn reason(&self) -> String {
+        let found = match &self.is {
+            Value::String(text) => text.clone(),
+            other => other.to_string(),
+        };
+        format!("{} reads {found}", self.property)
+    }
+}
+
+/// One condition of `only-when`: `{ property: state, is: draft, text: "..." }`, with `is` a value or a list of
+/// values, and `unset-passes: true` for a condition an unset value meets ("A write that waits for the item's
+/// state" in `docs/13`). Each value goes through the check the project's own values do, so a value the property
+/// cannot have is refused here, with the property's own message.
+fn parse_condition(
+    value: &Value,
+    properties: &[(String, PropertyDef)],
+    loc: &str,
+) -> Parsed<WriteGuard> {
+    let mut o = Obj::new(value, loc)?;
     let property = o.required_string("property")?;
     let is_loc = o.at("is");
     let is = o.raw("is").cloned();
+    let unset_passes = o.boolean("unset-passes")?.unwrap_or(false);
     let text_loc = o.at("text");
     let text = o.required_string("text")?;
     o.finish()?;
@@ -2186,82 +2249,158 @@ fn parse_only_when(value: &Value, properties: &[(String, PropertyDef)]) -> Parse
     };
     let Some((_, def)) = properties.iter().find(|(name, _)| *name == property) else {
         return invalid(
-            "only-when.property",
+            join(loc, "property"),
+            format!("there is no property `{property}`"),
+        );
+    };
+    let listed: Vec<&Value> = match &is {
+        Value::Array(items) if items.is_empty() => {
+            return invalid(is_loc, "a condition needs a value, and the list is empty");
+        }
+        Value::Array(items) => items.iter().collect(),
+        single => vec![single],
+    };
+    let mut allowed: Vec<Value> = Vec::new();
+    for item in listed {
+        match normalize_desired(&property, def, item) {
+            Ok(Value::Null) => {
+                return invalid(is_loc, "a guard needs a value, and `null` is none");
+            }
+            Ok(canonical) => {
+                if !allowed.contains(&canonical) {
+                    allowed.push(canonical);
+                }
+            }
+            Err(message) => return invalid(is_loc, message),
+        }
+    }
+    Ok(WriteGuard {
+        property,
+        is: allowed,
+        unset_passes,
+        text,
+    })
+}
+
+/// `only-when`: one condition as a mapping, or a list of conditions that must all be met.
+fn parse_only_when(value: &Value, properties: &[(String, PropertyDef)]) -> Parsed<Vec<WriteGuard>> {
+    match value {
+        Value::Array(items) if items.is_empty() => invalid(
+            "only-when",
+            "a guard needs a condition, and the list is empty",
+        ),
+        Value::Array(items) => items
+            .iter()
+            .enumerate()
+            .map(|(index, item)| parse_condition(item, properties, &format!("only-when[{index}]")))
+            .collect(),
+        single => Ok(vec![parse_condition(single, properties, "only-when")?]),
+    }
+}
+
+/// `gone-when`: `{ property: state, is: deleted }`. `is` goes through the check the project's own values do.
+fn parse_gone_when(value: &Value, properties: &[(String, PropertyDef)]) -> Parsed<GoneWhen> {
+    let mut o = Obj::new(value, "gone-when")?;
+    let property = o.required_string("property")?;
+    let is_loc = o.at("is");
+    let is = o.raw("is").cloned();
+    o.finish()?;
+    let Some(is) = is else {
+        return invalid(is_loc, "required key is missing");
+    };
+    let Some((_, def)) = properties.iter().find(|(name, _)| *name == property) else {
+        return invalid(
+            "gone-when.property",
             format!("there is no property `{property}`"),
         );
     };
     let is = match normalize_desired(&property, def, &is) {
-        Ok(Value::Null) => return invalid(is_loc, "a guard needs a value, and `null` is none"),
+        Ok(Value::Null) => return invalid(is_loc, "`null` is none, not a value that says gone"),
         Ok(canonical) => canonical,
         Err(message) => return invalid(is_loc, message),
     };
-    Ok(WriteGuard { property, is, text })
+    Ok(GoneWhen { property, is })
 }
 
-/// What is wrong with a kind that says `only-when`: the property is one the kind reads (not from a
+/// What is wrong with the property a condition of `only-when` or `gone-when` names: the kind reads it from a
+/// source (not from `item`, the list's row, which the call's own read does not see), and it is not a file or a
+/// sealed value, which is never compared.
+fn guard_property_problems(
+    definition: &Definition,
+    property: &str,
+    location: &str,
+    say: &mut impl FnMut(&str, String),
+) {
+    match definition.property(property) {
+        None => say(location, format!("there is no property `{property}`")),
+        Some(found) => {
+            if found.read.is_empty() || matches!(found.kind, PropertyKind::Flags { .. }) {
+                say(
+                    location,
+                    format!("`{property}` has no `read`: a guard is the value Roblox has now"),
+                );
+            } else if found.read.iter().any(|read| read.source == "item") {
+                say(
+                    location,
+                    format!(
+                        "`{property}` is read from `item`, the list's row, and a guard is read again before the call: read it from a source"
+                    ),
+                );
+            }
+            if matches!(
+                found.kind,
+                PropertyKind::File { .. } | PropertyKind::Sealed { .. }
+            ) {
+                say(
+                    location,
+                    format!("`{property}` is a file or a sealed value, which is never compared"),
+                );
+            }
+        }
+    }
+}
+
+/// What is wrong with a kind that says `only-when` or `gone-when`: the property is one the kind reads (not from a
 /// list row, which the call's own read does not see), the kind has something to hold, and no property
 /// replaces an item, since the old item of a replacement is removed without a read of its state.
 pub(crate) fn write_guard_problems(definition: &Definition) -> Vec<CreateIdProblem> {
     let mut out = Vec::new();
-    let Some(guard) = &definition.only_when else {
-        return out;
-    };
     let mut say = |location: &str, message: String| {
         out.push(CreateIdProblem {
             location: location.to_owned(),
             message,
         });
     };
-    match definition.property(&guard.property) {
-        None => say(
-            "only-when.property",
-            format!("there is no property `{}`", guard.property),
-        ),
-        Some(property) => {
-            if property.read.is_empty() || matches!(property.kind, PropertyKind::Flags { .. }) {
-                say(
-                    "only-when.property",
-                    format!(
-                        "`{}` has no `read`: a guard is the value Roblox has now",
-                        guard.property
-                    ),
-                );
-            } else if property.read.iter().any(|read| read.source == "item") {
-                say(
-                    "only-when.property",
-                    format!(
-                        "`{}` is read from `item`, the list's row, and a guard is read again before the call: read it from a source",
-                        guard.property
-                    ),
-                );
-            }
-            if matches!(
-                property.kind,
-                PropertyKind::File { .. } | PropertyKind::Sealed { .. }
-            ) {
-                say(
-                    "only-when.property",
-                    format!(
-                        "`{}` is a file or a sealed value, which is never compared",
-                        guard.property
-                    ),
-                );
-            }
-        }
+    let several = definition.only_when.len() > 1;
+    for (index, guard) in definition.only_when.iter().enumerate() {
+        let location = if several {
+            format!("only-when[{index}].property")
+        } else {
+            "only-when.property".to_owned()
+        };
+        guard_property_problems(definition, &guard.property, &location, &mut say);
     }
-    if definition.update.is_empty() && matches!(definition.remove, RemoveDef::None) {
+    if let Some(gone) = &definition.gone_when {
+        guard_property_problems(definition, &gone.property, "gone-when.property", &mut say);
+    }
+    if !definition.only_when.is_empty()
+        && definition.update.is_empty()
+        && matches!(definition.remove, RemoveDef::None)
+    {
         say(
             "only-when",
             "the kind has no `update` and no `remove`, so there is no call for the guard to hold"
                 .to_owned(),
         );
     }
-    for (name, property) in &definition.properties {
-        if property.recreate {
-            say(
-                &format!("properties.{name}.recreate"),
-                "a kind with `only-when` has no `recreate` property: a replacement removes the old item without reading its state".to_owned(),
-            );
+    if !definition.only_when.is_empty() || definition.gone_when.is_some() {
+        for (name, property) in &definition.properties {
+            if property.recreate {
+                say(
+                    &format!("properties.{name}.recreate"),
+                    "a kind with `only-when` or `gone-when` has no `recreate` property: a replacement removes the old item without reading its state".to_owned(),
+                );
+            }
         }
     }
     out

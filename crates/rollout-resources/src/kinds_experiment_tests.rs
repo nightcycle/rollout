@@ -671,27 +671,36 @@ const GUARD: &str = "only-when:\n  property: state\n  is: draft\n  text: Only a 
 #[test]
 fn the_guard_names_a_property_the_value_it_must_read_and_why() {
     let definition = experiment();
-    let guard = definition.only_when.as_ref().unwrap();
+    // Two conditions, both to be met: the state, and the status of an operation in flight.
+    assert_eq!(definition.only_when.len(), 2);
+    let guard = &definition.only_when[0];
     assert_eq!(guard.property, "state");
-    assert_eq!(guard.is, json!("draft"));
+    assert_eq!(guard.is, [json!("draft")]);
+    assert!(!guard.unset_passes);
     assert!(guard.text.contains("rollout writes only drafts"));
-    // The same text loads when written out again.
+    let status = &definition.only_when[1];
+    assert_eq!(status.property, "operationalStatus");
+    assert_eq!(status.is, [json!("ready")]);
+    assert!(status.unset_passes);
+    // The single form, a mapping, still loads, as one condition.
     let again = Definition::from_yaml_str(&guarded(GUARD)).unwrap();
-    assert_eq!(again.only_when.as_ref().unwrap().text, "Only a draft.");
+    assert_eq!(again.only_when.len(), 1);
+    assert_eq!(again.only_when[0].text, "Only a draft.");
+    assert_eq!(again.only_when[0].is, [json!("draft")]);
     // Without the key there is no guard, and a kind that never had one loads as it did.
     let without = guarded("");
     assert!(
         Definition::from_yaml_str(&without)
             .unwrap()
             .only_when
-            .is_none()
+            .is_empty()
     );
     assert!(
         builtin_definition("config")
             .unwrap()
             .unwrap()
             .only_when
-            .is_none()
+            .is_empty()
     );
 }
 
@@ -792,16 +801,17 @@ fn the_contract_check_says_what_loading_would_for_a_definition_built_another_way
     };
     let guard = |property: &str| WriteGuard {
         property: property.to_owned(),
-        is: json!("draft"),
+        is: vec![json!("draft")],
+        unset_passes: false,
         text: "x".to_owned(),
     };
     assert_eq!(
-        bad(&|d| d.only_when = Some(guard("nothing"))),
+        bad(&|d| d.only_when = vec![guard("nothing")]),
         [("bad-guard".to_owned(), "only-when.property".to_owned())]
     );
     // A property with a write but no read, and one read from a list row.
     let found = bad(&|d| {
-        d.only_when = Some(guard("state"));
+        d.only_when = vec![guard("state")];
         d.properties
             .iter_mut()
             .find(|(n, _)| n == "state")
@@ -811,7 +821,7 @@ fn the_contract_check_says_what_loading_would_for_a_definition_built_another_way
     });
     assert!(found.contains(&("bad-guard".to_owned(), "only-when.property".to_owned())));
     let found = bad(&|d| {
-        d.only_when = Some(guard("state"));
+        d.only_when = vec![guard("state")];
         d.properties
             .iter_mut()
             .find(|(n, _)| n == "state")
@@ -843,7 +853,7 @@ fn the_contract_check_says_what_loading_would_for_a_definition_built_another_way
 #[test]
 fn a_call_is_held_for_every_state_but_the_one_named_and_for_a_state_that_cannot_be_read() {
     let definition = experiment();
-    let guard = definition.only_when.as_ref().unwrap();
+    let guard = &definition.only_when[0];
     assert_eq!(guard.hold_reason(&Observed::Known(json!("draft"))), None);
     for state in ["scheduled", "running", "completed", "cancelled", "deleted"] {
         let reason = guard
@@ -877,4 +887,190 @@ fn a_call_is_held_for_every_state_but_the_one_named_and_for_a_state_that_cannot_
     // A state that is no value of the enum is read as unknown by the property itself, so it holds the call too.
     let (values, _) = observed(read_body("EXPERIMENT_STATE_SOMETHING_NEW"));
     assert!(guard.hold_reason(value_of(&values, "state")).is_some());
+}
+
+// ---------------------------------------------------------- round 38: several conditions, and `gone-when`
+
+const SEVERAL: &str = "only-when:
+  - { property: state, is: draft, text: First. }
+  - { property: operationalStatus, is: [ready, updating], unset-passes: true, text: Second. }
+
+";
+
+#[test]
+fn a_guard_may_hold_several_conditions_with_several_values_and_an_unset_that_passes() {
+    let definition = Definition::from_yaml_str(&guarded(SEVERAL)).unwrap();
+    assert_eq!(definition.only_when.len(), 2);
+    let status = &definition.only_when[1];
+    assert_eq!(status.is, [json!("ready"), json!("updating")]);
+    assert!(status.unset_passes);
+    assert_eq!(status.text, "Second.");
+    // Any one of the values passes; another one does not, and the reason says every value that would.
+    assert_eq!(status.hold_reason(&Observed::Known(json!("ready"))), None);
+    assert_eq!(
+        status.hold_reason(&Observed::Known(json!("updating"))),
+        None
+    );
+    let reason = status
+        .hold_reason(&Observed::Known(json!("starting")))
+        .unwrap();
+    assert!(
+        reason.starts_with(
+            "held: operationalStatus is starting, and rollout writes only while it is ready or updating: Second."
+        ),
+        "{reason}"
+    );
+    // An unset value passes where the condition says so, and holds where it does not. One that cannot be read never passes.
+    assert_eq!(status.hold_reason(&Observed::Absent), None);
+    assert_eq!(status.hold_reason(&Observed::Known(Value::Null)), None);
+    assert!(status.hold_reason(&Observed::Unknown).is_some());
+    assert!(
+        definition.only_when[0]
+            .hold_reason(&Observed::Absent)
+            .is_some()
+    );
+}
+
+#[test]
+fn a_guard_that_is_a_list_says_which_condition_is_wrong() {
+    let err = |guard: &str| -> (String, String) {
+        match Definition::from_yaml_str(&guarded(guard)).unwrap_err() {
+            DefinitionError::Invalid { location, message } => (location, message),
+            other => unreachable!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        err("only-when:\n  - { property: state, is: draft, text: x }\n  - { property: nothing, is: draft, text: x }\n\n").0,
+        "only-when[1].property"
+    );
+    assert_eq!(
+        err("only-when:\n  - { property: state, is: [draft, frozen], text: x }\n\n").0,
+        "only-when[0].is"
+    );
+    assert_eq!(err("only-when: []\n\n").0, "only-when");
+    assert_eq!(
+        err("only-when:\n  - { property: state, is: [], text: x }\n\n").0,
+        "only-when[0].is"
+    );
+    assert_eq!(
+        err(
+            "only-when:\n  - { property: state, is: draft, unset-passes: yes please, text: x }\n\n"
+        )
+        .0,
+        "only-when[0].unset-passes"
+    );
+}
+
+#[test]
+fn operational_status_is_read_only_and_a_missing_one_is_unset_not_unknown() {
+    let (values, warnings) = observed(read_body("EXPERIMENT_STATE_DRAFT"));
+    assert_eq!(value_of(&values, "operationalStatus"), &Observed::Absent);
+    assert!(
+        warnings.is_empty(),
+        "{:?}",
+        warnings.iter().collect::<Vec<_>>()
+    );
+    let mut body = read_body("EXPERIMENT_STATE_DRAFT");
+    body["experiment"]["operationalStatus"] = json!("OPERATIONAL_STATUS_STARTING");
+    let (values, _) = observed(body);
+    assert_eq!(
+        value_of(&values, "operationalStatus"),
+        &Observed::Known(json!("starting"))
+    );
+    assert!(
+        experiment()
+            .property("operationalStatus")
+            .unwrap()
+            .read_only
+    );
+}
+
+#[test]
+fn gone_when_names_a_property_and_the_value_that_says_the_item_is_gone() {
+    let definition = experiment();
+    let gone = definition.gone_when.as_ref().unwrap();
+    assert_eq!(gone.property, "state");
+    assert_eq!(gone.is, json!("deleted"));
+    assert!(gone.says_gone(&Observed::Known(json!("deleted"))));
+    assert!(!gone.says_gone(&Observed::Known(json!("draft"))));
+    assert!(!gone.says_gone(&Observed::Unknown));
+    assert!(!gone.says_gone(&Observed::Absent));
+    assert_eq!(gone.reason(), "state reads deleted");
+    // A kind without the key has none.
+    assert!(
+        builtin_definition("config")
+            .unwrap()
+            .unwrap()
+            .gone_when
+            .is_none()
+    );
+    let (values, _) = observed(read_body("EXPERIMENT_STATE_DELETED"));
+    assert!(gone.says_gone(value_of(&values, "state")));
+}
+
+#[test]
+fn a_gone_when_that_names_nothing_it_can_judge_is_refused_with_its_location() {
+    let with = |gone: &str| {
+        let text = include_str!("../../../resources/experiment.yml");
+        let start = text.find("gone-when:").unwrap();
+        let end = text.find("create:\n").unwrap();
+        format!("{}{}{}", &text[..start], gone, &text[end..])
+    };
+    let err = |gone: &str| -> (String, String) {
+        match Definition::from_yaml_str(&with(gone)).unwrap_err() {
+            DefinitionError::Invalid { location, message } => (location, message),
+            other => unreachable!("{other:?}"),
+        }
+    };
+    assert_eq!(
+        err("gone-when:\n  property: nothing\n  is: deleted\n\n").0,
+        "gone-when.property"
+    );
+    let (location, message) = err("gone-when:\n  property: state\n  is: vanished\n\n");
+    assert_eq!(location, "gone-when.is");
+    assert!(message.contains("vanished"), "{message}");
+    assert_eq!(
+        err("gone-when:\n  property: state\n  is: null\n\n").0,
+        "gone-when.is"
+    );
+    assert_eq!(err("gone-when:\n  property: state\n\n").0, "gone-when.is");
+    assert_eq!(
+        err("gone-when:\n  property: state\n  is: deleted\n  also: 1\n\n").0,
+        "gone-when.also"
+    );
+    assert_eq!(err("gone-when: deleted\n\n").0, "gone-when");
+    // The property is read from a source, as a guard's is.
+    let by_row = with("gone-when: { property: state, is: deleted }\n\n")
+        .replace("read: main:/experiment/state", "read: item:/state");
+    match Definition::from_yaml_str(&by_row).unwrap_err() {
+        DefinitionError::Invalid { location, .. } => assert!(
+            location == "gone-when.property" || location == "only-when[0].property",
+            "{location}"
+        ),
+        other => unreachable!("{other:?}"),
+    }
+}
+
+#[test]
+fn the_contract_check_reports_a_gone_when_and_a_condition_of_a_list_built_another_way() {
+    let spec = Spec::embedded().unwrap();
+    let bad = |change: &dyn Fn(&mut Definition)| -> Vec<(String, String)> {
+        let mut definition = experiment();
+        change(&mut definition);
+        validate(&definition, &spec)
+            .into_iter()
+            .map(|p| (p.kind, p.location))
+            .collect()
+    };
+    assert_eq!(
+        bad(&|d| d.gone_when = Some(GoneWhen {
+            property: "nothing".to_owned(),
+            is: json!("deleted"),
+        })),
+        [("bad-guard".to_owned(), "gone-when.property".to_owned())]
+    );
+    assert_eq!(
+        bad(&|d| d.only_when[1].property = "nothing".to_owned()),
+        [("bad-guard".to_owned(), "only-when[1].property".to_owned())]
+    );
 }
