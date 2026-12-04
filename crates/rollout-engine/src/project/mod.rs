@@ -781,7 +781,7 @@ fn check_labels(sections: &Map<String, Value>, location: &str) -> Result<(), Pro
         {
             return Err(invalid(
                 &format!("{}.{reserved:?}", join_location(location, section)),
-                crate::leftover::reserved_label_message(reserved),
+                crate::leftover::reserved_label_message(section, reserved),
             ));
         }
     }

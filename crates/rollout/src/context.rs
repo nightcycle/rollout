@@ -139,15 +139,20 @@ pub(crate) async fn build_context<T: Transport, C: Clock>(
     let definitions = definitions(&loaded.overlays)?;
     // The fragments are read before anything is asked of Roblox or of the state store: a project
     // that does not resolve is not planned.
+    let fragments = resolve_fragments(dir, project, &definitions, lookup)?;
+    // What other environments name is worked out from this run's resolution, which is only as good as what does
+    // not depend on a variable: see `tables_of_other_environments_from`.
+    let others =
+        rollout_engine::tables_of_other_environments_from(&definitions, &fragments, &environment);
     let ResolvedProject {
         project: resolved,
         origins,
-        notes,
+        mut notes,
         section_includes,
-    } = resolve_fragments(dir, project, &definitions, lookup)?;
+    } = fragments;
+    notes.extend(others.note());
     let sections = resolved.resolved_sections(&environment);
-    let other_tables =
-        rollout_engine::tables_of_other_environments(&definitions, &resolved, &environment);
+    let other_tables = others.tables;
 
     let spec = Arc::new(loaded.spec);
     let sender = Sender::new(transport, clock, RetryPolicy::default());

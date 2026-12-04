@@ -665,10 +665,18 @@ async fn import_checked<T: Transport, C: Clock>(
             taken.insert(label.clone());
             let address = format!("{prefix}{label}");
             if let Some(why) = ambiguity {
+                // What the next plan does with the labels this item could have taken, which stay unbound here: a
+                // kind whose calls name a group this environment may not have holds each create, and any other
+                // kind creates each in the place the project names.
+                let next = if rollout_resources::group_places(definition).is_empty() {
+                    "Until then the next plan creates each label that stays unbound from the project's values, in the place the project names for it"
+                } else {
+                    "Until then the next plan holds the create of each label that stays unbound whose place the project names and this environment does not list (it would otherwise create it there, in another environment's place), and says to give the label its own place as an override"
+                };
                 result.notes.push(ImportNote {
                     address: address.clone(),
                     property: "(label)".to_owned(),
-                    text: format!("{id} is given a label of its own: {why}. To make a label of the project stand for it, run rollout state bind <label> {id} and write the place it differs in as that label's override (environments.<environment>.overrides.{section}.<label>)"),
+                    text: format!("{id} is given a label of its own: {why}. {next}. To make a label of the project stand for it, run rollout state bind <label> {id} and write the place it differs in as that label's override (environments.<environment>.overrides.{section}.<label>)"),
                 });
             }
             result.bindings.push(Binding {

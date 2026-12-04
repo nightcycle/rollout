@@ -31,12 +31,13 @@ pub use desired::{
     normalize_desired, sealed_variable, value_eq,
 };
 pub use helpers::{
-    ContextValues, FreshValue, ParamContext, context_sources, create_names_in_params,
-    create_params_unset, create_property_params, create_property_values, importing_uses_context,
-    item_property_params, labelling_uses_context, listing_uses_context, new_item_id,
-    param_properties, property_unavailable, property_value, read_failure, reading_uses_context,
-    reads_item, resolve_context, resolve_params, resolve_pointer, resolve_pointer_for,
-    scope_values, sources_needed, suggest_label, to_label, writing_uses_context,
+    ContextValues, FreshValue, GroupPlace, ParamContext, context_sources, create_names_in_params,
+    create_params_unset, create_property_params, create_property_values, group_places,
+    importing_uses_context, item_property_params, labelling_uses_context, listing_uses_context,
+    new_item_id, param_properties, property_unavailable, property_value, read_failure,
+    reading_uses_context, reads_item, resolve_context, resolve_params, resolve_pointer,
+    resolve_pointer_for, scope_values, sources_needed, suggest_label, to_label,
+    writing_uses_context,
 };
 pub use id_pieces::{
     canonical_id, escape_piece, id_piece, id_pieces_problem, join_pieces, split_pieces,

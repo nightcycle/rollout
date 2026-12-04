@@ -1943,7 +1943,7 @@ async fn refuse_known_id<T: Transport, C: Clock>(
     if shown {
         let reason = if replacing {
             let old = plan.id.clone().unwrap_or_default();
-            let leftover = crate::leftover::leftover_address(input.state, &address, &id);
+            let leftover = crate::leftover::leftover_address(input.state, &address, &id, false);
             format!(
                 "Roblox has the {kind} {id} already and no label stands for it, so {address} is not replaced and the {kind} it is bound to stays. To finish the replacement with it, run rollout state bind {address} {id} --force, which makes the label stand for it, and then rollout state bind {leftover} {old}, which records {old}, the {kind} the label is bound to now, as one no label stands for: the next apply removes it, once the list shows {id} (to keep {old} on Roblox unmanaged, leave the second command out). Or change what makes the ID ({}) to make another one.",
                 ids.the_and
@@ -2086,14 +2086,15 @@ fn hold_for_pending(state: &State, mut plan: ResourcePlan) -> ResourcePlan {
 }
 
 /// What a record of a half-done replacement waits for (`address` is that record, see [`crate::leftover`]): the
-/// address of the label it was made for and the ID of the entry the replacement made, which the old entry
-/// waits for. A record says the entry itself; one written before it did is read by its label, which gives the
-/// entry only while the project still has the label and state binds it. `None` for an address that is no record.
+/// address of the label it was made for, the ID of the entry the replacement made, which the old entry waits
+/// for, and whether the record was kept because the create's answer listed a failure. A record says the entry
+/// itself; one written before it did is read by its label, which gives the entry only while the project still
+/// has the label and state binds it. `None` for an address that is no record.
 fn leftover_new_entry(
     state: &State,
     parsed: &[(String, String, Desired)],
     address: &str,
-) -> Option<(String, Option<String>)> {
+) -> Option<LeftoverWait> {
     let record = crate::leftover::leftover_of(address)?;
     let new = match record.new {
         Some(new) => Some(new.to_owned()),
@@ -2103,28 +2104,110 @@ fn leftover_new_entry(
             .and_then(|_| state.resource(record.base))
             .map(|bound| bound.id.clone()),
     };
-    Some((record.base.to_owned(), new))
+    Some(LeftoverWait {
+        base: record.base.to_owned(),
+        new,
+        refused: record.refused,
+    })
 }
 
-/// Why a record of a half-done replacement is not removed yet, and what to do: `old` is the entry it records,
-/// `waiting` what it waits for (`new` is the entry the replacement made, when that is known) and `section` the
-/// section of its address.
-fn leftover_hold_reason(
-    address: &str,
-    old: &str,
-    (base, new): (&str, Option<&str>),
-    section: &str,
-) -> String {
-    let wait = match new {
-        Some(new) => format!(
-            "the table does not list the new entry {new}, so nothing says the old entry is a row of its own. Once the table lists {new} the next plan removes {old}"
+/// What a record of a half-done replacement waits for: see [`leftover_new_entry`].
+struct LeftoverWait {
+    base: String,
+    new: Option<String>,
+    refused: bool,
+}
+
+/// The address of the label of the project that state binds to `new`, the entry a replacement made: the label
+/// the replacement's record has to be settled through, which is the label the replacement was made for unless it
+/// was renamed (`rollout state mv`) since.
+fn label_bound_to(
+    state: &State,
+    parsed: &[(String, String, Desired)],
+    new: Option<&str>,
+) -> Option<String> {
+    let new = new?;
+    parsed
+        .iter()
+        .find(|(_, address, _)| state.resource(address).is_some_and(|bound| bound.id == new))
+        .map(|(_, address, _)| address.clone())
+}
+
+/// What a plan says of a record of a half-done replacement it does not remove yet.
+struct LeftoverHold<'a> {
+    /// The record's address, and the entry it records.
+    address: &'a str,
+    old: &'a str,
+    /// The address of the label that was replaced, and the section of the record.
+    base: &'a str,
+    section: &'a str,
+    /// The entry the replacement made, when it is known.
+    new: Option<&'a str>,
+    /// Whether the table lists the new entry.
+    shown: bool,
+    /// Whether the record was kept because the create's answer listed a failure.
+    refused: bool,
+    /// The address of the label of the project that state binds to the new entry, when there is one.
+    label: Option<&'a str>,
+    /// Whether the label that was replaced is a label of the project still.
+    base_in_project: bool,
+}
+
+/// Why a record of a half-done replacement is not removed yet, and what to do.
+fn leftover_hold_reason(hold: &LeftoverHold<'_>) -> String {
+    let LeftoverHold {
+        address,
+        old,
+        base,
+        section,
+        new,
+        shown,
+        refused,
+        label,
+        base_in_project,
+    } = *hold;
+    let also = if refused {
+        match label {
+            Some(label) => format!(
+                " This record was kept because the answer to the create listed a failure (what Roblox refused may be what the new entry lacks), so it also waits until the new entry holds what the project sets: until no change is planned for {label}, the label bound to it."
+            ),
+            None => " This record was kept because the answer to the create listed a failure (what Roblox refused may be what the new entry lacks), so it also waits until the new entry holds what the project sets, and no label of the project is bound to the new entry, so nothing says it does; it waits until it is forgotten.".to_owned(),
+        }
+    } else {
+        String::new()
+    };
+    let wait = match (new, shown) {
+        (Some(new), false) => format!(
+            "the table does not list the new entry {new}, so nothing says the old entry is a row of its own. Once the table lists {new} the next plan removes {old}{}",
+            if refused {
+                ", when the new entry holds what the project sets too"
+            } else {
+                ""
+            }
         ),
-        None => format!(
+        (Some(new), true) => format!(
+            "the table lists the new entry {new}, but it does not hold what the project sets yet, and the answer that made it listed a failure, so the old entry may be the only place what it lacks is kept. The next plan removes {old} once it does"
+        ),
+        (None, _) => format!(
             "this record does not say which entry replaced it, and {base} is not a label of the project that state binds, so nothing says the new entry was made. It stays until it is settled by hand"
         ),
     };
+    // The first way out gives the old entry back to a label: the label state binds to the new entry, or the label
+    // that was replaced when the project has it. With neither, a label the project does not have would be removed
+    // at once by the next plan, with the entry it was meant to keep, so the label is put back first.
+    let first = match (label, base_in_project) {
+        (Some(label), _) => format!(
+            "bind {label}, the label of the project that state binds to the new entry, to the old one again with rollout state bind {label} {old} --force and forget this record with rollout state unbind {address}"
+        ),
+        (None, true) => format!(
+            "bind {base} to the old one again with rollout state bind {base} {old} --force and forget this record with rollout state unbind {address}"
+        ),
+        (None, false) => format!(
+            "no label of the project is bound to the new entry, and {base} is not a label of the project, so put the label back first: write {base} in rollout.yml under {section} (with the values the old entry has), then bind it to the old one with rollout state bind {base} {old} --force and forget this record with rollout state unbind {address} (a label the project does not have is removed by the next plan, with the entry it is bound to)"
+        ),
+    };
     format!(
-        "{address} records the entry {old}, which is left from replacing {base}, and it is not removed yet: {wait}. If the new entry was never made, bind the label to the old one again with rollout state bind {base} {old} --force and forget this record with rollout state unbind {address}; if {old} should stay on Roblox unmanaged, forget the record with rollout state unbind {address}; to have {old} removed now, without waiting, forget the record with rollout state unbind {address} and bind {old} to a label the project does not have (rollout state bind {section}.<a label the project does not have> {old}): the next plan removes it."
+        "{address} records the entry {old}, which is left from replacing {base}, and it is not removed yet: {wait}.{also} If the new entry was never made, {first}; if {old} should stay on Roblox unmanaged, forget the record with rollout state unbind {address}; to have {old} removed now, without waiting, forget the record with rollout state unbind {address} and bind {old} to a label the project does not have (rollout state bind {section}.<a label the project does not have> {old}): the next plan removes it."
     )
 }
 
@@ -2447,7 +2530,7 @@ async fn plan_checked<T: Transport, C: Clock>(
             if label.contains(crate::leftover::RESERVED) {
                 return Err(EngineError::Invalid {
                     location: format!("{section_key}.{label:?}"),
-                    message: crate::leftover::reserved_label_message(label),
+                    message: crate::leftover::reserved_label_message(section_key, label),
                 });
             }
             let address = format!("{section_key}.{label}");
@@ -2738,14 +2821,13 @@ async fn plan_checked<T: Transport, C: Clock>(
                 )
                 .await
                 {
-                    Ok(items) => {
-                        leftover_new_entry(input.state, parsed, address).map(|(base, new)| {
-                            let shown = new
-                                .as_deref()
-                                .is_some_and(|new| items.iter().any(|item| item.id == new));
-                            (base, new, shown)
-                        })
-                    }
+                    Ok(items) => leftover_new_entry(input.state, parsed, address).map(|wait| {
+                        let shown = wait
+                            .new
+                            .as_deref()
+                            .is_some_and(|new| items.iter().any(|item| item.id == new));
+                        (wait, shown)
+                    }),
                     Err(_) => None,
                 };
                 if let Some(why) = unlisted_reason(definition, &listed, &bound.id) {
@@ -2765,24 +2847,43 @@ async fn plan_checked<T: Transport, C: Clock>(
                     continue;
                 }
                 // What a half-done replacement left is removed once the table lists the new entry, and not
-                // before, whatever its label is now.
-                if let Some((base, new, false)) = &waiting {
-                    resources.push(skipped_resource(
-                        definition,
-                        address,
-                        Some(&bound.id),
-                        &Vec::new(),
-                        vec![Skipped {
-                            name: "(remove)".to_owned(),
-                            reason: leftover_hold_reason(
-                                address,
-                                &bound.id,
-                                (base, new.as_deref()),
-                                section_key,
-                            ),
-                        }],
-                    ));
-                    continue;
+                // before, whatever its label is now. A record kept because the create's answer listed a
+                // failure waits too until the new entry holds what the project sets: no change is planned
+                // for the label bound to it.
+                if let Some((wait, shown)) = &waiting {
+                    let label = label_bound_to(input.state, parsed, wait.new.as_deref());
+                    let holds = wait.new.as_deref().is_some_and(|new| {
+                        resources.iter().any(|planned| {
+                            planned.address.starts_with(&prefix)
+                                && planned.id.as_deref() == Some(new)
+                                && planned.action == Action::None
+                                && planned.changes.is_empty()
+                        })
+                    });
+                    if !*shown || (wait.refused && !holds) {
+                        let base_in_project = parsed.iter().any(|(_, held, _)| *held == wait.base);
+                        resources.push(skipped_resource(
+                            definition,
+                            address,
+                            Some(&bound.id),
+                            &Vec::new(),
+                            vec![Skipped {
+                                name: "(remove)".to_owned(),
+                                reason: leftover_hold_reason(&LeftoverHold {
+                                    address,
+                                    old: &bound.id,
+                                    base: &wait.base,
+                                    section: section_key,
+                                    new: wait.new.as_deref(),
+                                    shown: *shown,
+                                    refused: wait.refused,
+                                    label: label.as_deref(),
+                                    base_in_project,
+                                }),
+                            }],
+                        ));
+                        continue;
+                    }
                 }
             }
             resources.push(ResourcePlan {
@@ -2830,6 +2931,41 @@ async fn plan_checked<T: Transport, C: Clock>(
                     resource,
                     input.other_tables,
                 );
+            }
+        }
+
+        // An item whose group (a scoring configuration, say) is not one this experience's list returned is
+        // held: the calls name the group in their paths, and a group this environment does not have is another
+        // environment's. A list that cannot tell (it failed, or its response lacked its list of groups) holds
+        // nothing here: the plan has said so for the items it cannot place.
+        let places = rollout_resources::group_places(definition);
+        if !places.is_empty()
+            && resources[first..]
+                .iter()
+                .any(|resource| resource.action != Action::None)
+        {
+            let _ = list_once(
+                client,
+                definition,
+                input,
+                &mut cache,
+                &mut warnings,
+                &mut listed,
+            )
+            .await;
+            if let Some(known) = &listed
+                && known.items.is_ok()
+                && !matches!(&known.gap, Some(gap) if gap.group.is_none())
+            {
+                for resource in &mut resources[first..] {
+                    crate::groups::hold_for_unlisted_group(
+                        definition,
+                        section_key,
+                        resource,
+                        &places,
+                        &known.groups,
+                    );
+                }
             }
         }
 
@@ -3130,6 +3266,8 @@ struct Listed {
     /// The values of a list made for each value whose call failed, each with why: an item of such a value is
     /// neither shown nor shown to be gone ([`unlisted_reason`]).
     unlisted: Vec<(String, String)>,
+    /// In a list in groups, what each group of the response keeps of itself: the places this experience has.
+    groups: Vec<Vec<(String, Value)>>,
 }
 
 /// Why the table (the value) an item's ID names could not be listed, when it could not, said as a sentence
@@ -3194,12 +3332,14 @@ async fn list_once<'l, T: Transport, C: Clock>(
                     gap: listing.gap,
                     warned: false,
                     unlisted: listing.unlisted,
+                    groups: listing.groups,
                 },
                 Err(error) => Listed {
                     items: Err(error.to_string()),
                     gap: None,
                     warned: false,
                     unlisted: Vec::new(),
+                    groups: Vec::new(),
                 },
             },
         );
@@ -3210,6 +3350,7 @@ async fn list_once<'l, T: Transport, C: Clock>(
             gap: None,
             warned: false,
             unlisted: Vec::new(),
+            groups: Vec::new(),
         })
         .items
 }

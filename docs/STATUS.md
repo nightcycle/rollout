@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-03 20:00
+Last updated: 2026-12-03 20:31
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 27, the twenty-third reading's findings: no call into a scoring configuration this environment does not list; a record from a refused create waits; the hold's advice; the `~` refusal; other environments' tables under fragment variables | Claude Sonnet | M8 | 20:00 |
+| The twenty-fourth reading, of round 27, before 0.3.0 | Claude Opus | M8 | 20:31 |
 
 ## Next
 
@@ -81,7 +81,7 @@ The API key, the cookie and a sandbox experience are in `.env` as of 2026-12-01.
 
 ## Known problems
 
-- **`dev` is not to be released until round 27** (the twenty-third reading, 2026-12-03): a second environment can create custom signals in the first's scoring configuration (partly so in 0.2.0 too: give each environment its own `scoringConfiguration` as an override), and a replacement's kept entry can be removed before the new one holds its translations.
+- **`dev` is not to be released until the twenty-fourth reading** has read round 27 (2026-12-03).
 - **`localizationEntries` has not run live**, and round 23 (which fixed the twentieth reading's findings) has not been read by a reviewer yet: do not use the kind unattended.
 - **A project split into files** is fit to run unattended, by the nineteenth reading, on the earlier conditions and two more: the job stops on a plan that has a note (the deploy example does), and import is run with CI's values of the variables and its change read.
 - **Fit for unattended use in one arrangement, by the eighth, ninth and tenth reviews: state in a data store, and one job at a time.** The CI system must run one rollout job at a time for an environment, with every writer in that one group (the deploy job, `rollout import`, the `state` commands, a person's own apply), and the machines' clocks must agree to within a minute. The tenth review (received by 22:47) found nothing that makes the engine send a write wrongly or twice on its own, and four things a person's action can turn into harm; the one to know until round 11 lands: **settle a create a run left pending (`rollout state bind` or `unbind`) before renaming or removing its label**, or the next apply can create it a second time. A killed job's lock holds the next job off for up to eleven minutes: queue jobs rather than cancel them. **Not fit for jobs that overlap**: no lease can recall a request Roblox has already been sent. **Local state** only on one machine with a state directory that persists.
@@ -119,6 +119,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-03 20:31 | Claude (director) | Round 27 committed after the gate (3,834 tests), by a Claude Sonnet worker: the twenty-third reading's five findings (`docs/09`). The twenty-fourth reading started. | A plan that only removes custom signals now reads their list once more. A signal whose configuration was deleted by hand needs `rollout state unbind`. |
 | 2026-12-03 20:00 | Claude (director) | The twenty-third reading recorded (`docs/09`): earlier repros closed, no regression; five findings, three to fix before a release. Round 27 started. | After round 27, release 0.3.0 if a short reading of it finds nothing that writes wrongly. |
 | 2026-12-03 19:42 | Claude (director) | Round 26 run live (`docs/09`, "An entry's deletions in a call of their own"): an example set and a translation taken away in one apply, as two calls, both written and confirmed. | The twenty-third reading decides the next release. |
 | 2026-12-03 19:40 | Claude (director) | Round 26 committed after the gate (3,813 tests; 75 verified), by a Claude Sonnet worker: the twenty-second reading's findings and the second live run's (`docs/09`). The README's hand-written localization row brought up to date. The twenty-third reading started. | A table only another environment names is listed to this one too (the worker's superset rule, to stop a stale binding reaching it). A leftover record's address now carries the new entry's ID (`<label>~old=<id>`). |

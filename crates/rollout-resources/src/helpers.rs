@@ -795,3 +795,70 @@ fn read_value(sources: &Sources, reference: &ReadRef) -> Option<Value> {
         _ => None,
     }
 }
+
+/// A property of a kind whose items sit in groups that names the group an item is in, and that the calls address
+/// the item by ("A list in groups" in `docs/13`): a scoring configuration's ID, say, which a custom signal's calls
+/// name in their paths.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GroupPlace {
+    /// The property that holds the group's value.
+    pub property: String,
+    /// The position of the group's value among the pieces of an item's ID.
+    pub index: usize,
+    /// The name the group's value is kept under (`list.keep`), which each group the list returned has.
+    pub member: String,
+    /// How many pieces an item's ID has, and whether they are escaped (`id: pieces`) or only joined by `/`.
+    pieces: usize,
+    escaped: bool,
+}
+
+impl GroupPlace {
+    /// The group's value in an item's ID. `None` when the ID does not split into the kind's number of pieces:
+    /// with pieces that are only joined, a piece that holds `/` cannot be told from two.
+    pub fn value_in(&self, id: &str) -> Option<String> {
+        let found: Vec<String> = if self.escaped {
+            crate::id_pieces::split_pieces(id)
+        } else {
+            id.split('/').map(str::to_owned).collect()
+        };
+        (found.len() == self.pieces)
+            .then(|| found.into_iter().nth(self.index))
+            .flatten()
+    }
+}
+
+/// The properties of the kind that say which group of its list an item is in, as [`GroupPlace`]s: a piece of the
+/// ID the create makes that is a member the list keeps from its group (not the key of a member), where the
+/// create names the property in its parameters. Empty for a kind whose list is not in groups or whose create does
+/// not name the group.
+pub fn group_places(definition: &Definition) -> Vec<GroupPlace> {
+    let (Some(list), Some(create)) = (&definition.list, &definition.create) else {
+        return Vec::new();
+    };
+    if list.groups.is_none() {
+        return Vec::new();
+    }
+    let parts = list.id.parts();
+    parts
+        .iter()
+        .zip(&create.id_from)
+        .enumerate()
+        .filter_map(|(index, (part, property))| {
+            let crate::definition::IdPart::Pointer(pointer) = part else {
+                return None;
+            };
+            let member = pointer.trim_start_matches('/');
+            let kept = list
+                .keep
+                .iter()
+                .any(|(kept, from)| kept == member && from != crate::definition::KEY_ID);
+            (kept && create_names_in_params(definition, property)).then(|| GroupPlace {
+                property: property.clone(),
+                index,
+                member: member.to_owned(),
+                pieces: parts.len(),
+                escaped: list.pieces,
+            })
+        })
+        .collect()
+}

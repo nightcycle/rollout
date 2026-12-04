@@ -440,6 +440,9 @@ pub struct Listing {
     pub gap: Option<Gap>,
     /// The values of a list made for each value whose call failed, each with why ([`ListRead::unlisted`]).
     pub unlisted: Vec<(String, String)>,
+    /// In a list in groups, what each group the response had keeps of itself (`list.keep`, as name and value), a group
+    /// with no items included: the places Roblox has for this experience ([`ListRead::groups`]).
+    pub groups: Vec<Vec<(String, Value)>>,
 }
 
 /// As [`list_items_whole`], and also where the response lacked its list of items. A caller that
@@ -464,6 +467,7 @@ pub async fn list_items_noted<T: Transport, C: Clock>(
         items: read.items,
         gap: read.gap,
         unlisted: read.unlisted,
+        groups: read.groups,
     })
 }
 

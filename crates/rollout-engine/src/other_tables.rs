@@ -11,7 +11,7 @@ use rollout_resources::{Definition, canonical_uuid};
 use serde_json::Value;
 
 use crate::plan::{Action, ResourcePlan, Skipped};
-use crate::project::{Environment, Project};
+use crate::project::{Environment, Origins, Project, ResolvedProject};
 
 /// Whether the kind's entries are kept in tables that environments may share by mistake: its list is made for
 /// each value of a property, and its ID is made of pieces.
@@ -31,13 +31,73 @@ pub(crate) fn is_tabled(definition: &Definition) -> bool {
 ///
 /// The second member of each pair says which environments name the table, as a phrase for a message
 /// (`the environments staging and production`), this environment included when it names the table.
+///
+/// This works from a project as it stands, whatever made it: a project with fragments is better served by
+/// [`tables_of_other_environments_from`], which knows what a variable chose.
 pub fn tables_of_other_environments(
     definitions: &[Definition],
     project: &Project,
     environment: &Environment,
 ) -> Vec<(String, String)> {
+    tables_named(definitions, project, &Origins::default(), environment).tables
+}
+
+/// What is known of the tables the other environments name: see [`tables_of_other_environments_from`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct OtherTables {
+    /// Each table another environment names, with the environments that name it (as [`tables_of_other_environments`]).
+    pub tables: Vec<(String, String)>,
+    /// The addresses of the entries whose table in another environment cannot be told from here, in the order
+    /// the sections and labels are in: see [`tables_of_other_environments_from`].
+    pub unknown: Vec<String>,
+}
+
+impl OtherTables {
+    /// What to tell the person when some table of another environment could not be told (`unknown`), or `None` when
+    /// every one could.
+    pub fn note(&self) -> Option<String> {
+        if self.unknown.is_empty() {
+            return None;
+        }
+        Some(format!(
+            "the tables of other environments are not worked out for {}: the fragment that holds each was found by a path that names an environment variable, whose value is this run's, so nothing says which table another environment's run gives it, and an entry of a table that environment names is not held here. Give each environment its table as an override (environments.<environment>.overrides.<section>.<label>.table), which does not depend on a variable, and the check covers it",
+            self.unknown.join(", ")
+        ))
+    }
+}
+
+/// As [`tables_of_other_environments`], for a project whose fragments are resolved, and it says what it cannot
+/// tell. A fragment is found by an include whose path may name an environment variable ("Filled in from the
+/// environment" in `docs/guide/project-file.md`), and the variables are this run's: another environment's own run
+/// finds other files, so the resolved project says what *this* run's fragments hold, not what another environment's
+/// do. So another environment's table is worked out only from what does not depend on a variable: its
+/// overrides, a label written in `rollout.yml`, and a fragment whose path names no variable. An entry that
+/// comes from a fragment found by a path that names a variable, and whose table that environment's overrides do
+/// not set, is listed in [`OtherTables::unknown`] instead: nothing says which table that environment's run gives
+/// it, and taking this run's table for it would hold the entry in every environment, whichever it belongs to.
+/// This environment's own tables are worked out from everything, as they always were.
+pub fn tables_of_other_environments_from(
+    definitions: &[Definition],
+    resolved: &ResolvedProject,
+    environment: &Environment,
+) -> OtherTables {
+    tables_named(
+        definitions,
+        &resolved.project,
+        &resolved.origins,
+        environment,
+    )
+}
+
+fn tables_named(
+    definitions: &[Definition],
+    project: &Project,
+    origins: &Origins,
+    environment: &Environment,
+) -> OtherTables {
     // Every table named by an environment's project, with the environments that name it, in file order.
     let mut named: Vec<(String, Vec<&str>)> = Vec::new();
+    let mut unknown: Vec<String> = Vec::new();
     for each in &project.environments {
         let sections = project.resolved_sections(each);
         for definition in definitions.iter().filter(|d| is_tabled(d)) {
@@ -48,10 +108,28 @@ pub fn tables_of_other_environments(
             let Some(Value::Object(items)) = sections.get(section) else {
                 continue;
             };
-            for item in items.values() {
+            for (label, item) in items {
                 let Some(Value::String(table)) = item.get(&scope.property) else {
                     continue;
                 };
+                // Another environment's run may find another file than this run's: unless that environment's
+                // own overrides say the table, it is not known.
+                let address = format!("{section}.{label}");
+                let chosen_by_a_variable = origins
+                    .found_by(&address)
+                    .is_some_and(|found| found.names_a_variable());
+                let overridden = each
+                    .overrides
+                    .as_ref()
+                    .and_then(|overrides| overrides.get(section))
+                    .and_then(|labels| labels.get(label))
+                    .is_some_and(|item| item.get(&scope.property).is_some());
+                if each.name != environment.name && chosen_by_a_variable && !overridden {
+                    if !unknown.contains(&address) {
+                        unknown.push(address);
+                    }
+                    continue;
+                }
                 let table = canonical_uuid(table).unwrap_or_else(|| table.clone());
                 if table.is_empty() {
                     continue;
@@ -67,11 +145,14 @@ pub fn tables_of_other_environments(
             }
         }
     }
-    named
-        .into_iter()
-        .filter(|(_, names)| names.iter().any(|name| *name != environment.name))
-        .map(|(table, names)| (table, environments_phrase(&names)))
-        .collect()
+    OtherTables {
+        tables: named
+            .into_iter()
+            .filter(|(_, names)| names.iter().any(|name| *name != environment.name))
+            .map(|(table, names)| (table, environments_phrase(&names)))
+            .collect(),
+        unknown,
+    }
 }
 
 /// `the environment production`, `the environments staging and production`, `the environments a, b and c`.

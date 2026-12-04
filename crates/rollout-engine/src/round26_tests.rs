@@ -381,8 +381,8 @@ async fn a_replacement_whose_create_lists_a_failure_keeps_the_old_entry() {
         bound(&applied.state, "localizationEntries.play"),
         Some(format!("{TABLE}/Menu.Play//Play"))
     );
-    // The old entry is recorded, for the next plan to remove once the table lists the new one.
-    let records = bound_with_prefix(&applied.state, "localizationEntries.play~old");
+    // The old entry is recorded as one kept for a refusal, for the next plan to remove once the table lists the new one and it holds what the project sets.
+    let records = bound_with_prefix(&applied.state, "localizationEntries.play~refused");
     assert_eq!(records.len(), 1, "{records:?}");
     assert_eq!(records[0].1, format!("{TABLE}/Play//Play"));
 }

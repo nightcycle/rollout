@@ -1052,20 +1052,21 @@ fn the_record_of_a_leftover_is_found_again_and_a_second_one_does_not_take_the_fi
     let base = |address| Leftover {
         base: address,
         new: None,
+        refused: false,
     };
     let mut state = State::new();
     assert_eq!(
-        leftover_address(&state, "s.play", "t/New//New"),
+        leftover_address(&state, "s.play", "t/New//New", false),
         "s.play~old=t/New//New"
     );
     state.bind("s.play~old=t/New//New", "x");
     assert_eq!(
-        leftover_address(&state, "s.play", "t/New//New"),
+        leftover_address(&state, "s.play", "t/New//New", false),
         "s.play~old2=t/New//New"
     );
     state.bind("s.play~old2=t/New//New", "y");
     assert_eq!(
-        leftover_address(&state, "s.play", "t/New//New"),
+        leftover_address(&state, "s.play", "t/New//New", false),
         "s.play~old3=t/New//New"
     );
     // The new entry is in the address, and what was recorded before that is still read by its label.
@@ -1073,7 +1074,8 @@ fn the_record_of_a_leftover_is_found_again_and_a_second_one_does_not_take_the_fi
         leftover_of("s.play~old2=t/New//New"),
         Some(Leftover {
             base: "s.play",
-            new: Some("t/New//New")
+            new: Some("t/New//New"),
+            refused: false
         })
     );
     assert_eq!(leftover_of("s.play~old"), Some(base("s.play")));

@@ -2568,12 +2568,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
     /// Keep the old entry of a replacement that is left half done, and say so. For an entry in a table
     /// (`tabled`) the old entry is recorded under an address of its own, which says which entry the
     /// replacement made, so that the next plan has something to finish: it removes the old entry once the
-    /// table lists the new one, and says which is left until then.
+    /// table lists the new one, and says which is left until then. `because` is why, and whether it is that
+    /// the create's answer listed a failure (`refused`): the record then waits as well until the new entry
+    /// holds what the project sets, since what it lacks may be what Roblox refused.
     fn keep_old_entry(
         &mut self,
         tabled: bool,
         (rp, new_id, old_id): (&ResourcePlan, &str, &str),
-        because: &str,
+        (because, refused): (&str, bool),
         result: &mut ResourceResult,
         work: &mut Work,
     ) {
@@ -2588,14 +2590,19 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             );
             return;
         }
-        let leftover = crate::leftover::leftover_address(self.state, address, new_id);
+        let leftover = crate::leftover::leftover_address(self.state, address, new_id, refused);
         self.state.bind(&leftover, old_id);
         work.unsaved = true;
+        let waits = if refused {
+            "once the table lists the new entry and the new entry holds what the project sets (no change is planned for the label bound to it), so a run whose update is refused again keeps the old entry"
+        } else {
+            "once the table lists the new entry, whatever the new entry holds"
+        };
         fail(
             result,
             work,
             format!(
-                "the replacement is not finished: the new entry (ID {new_id}) is recorded and {address} is bound to it, and the old entry (ID {old_id}) was kept and not removed, because {because}. The old entry is recorded as {leftover}: the next plan removes it once the table lists the new entry, whatever the new entry holds, and says which entry is left until then. To keep the old entry instead, forget the record with rollout state unbind {leftover}: the entry then stays on Roblox, unmanaged."
+                "the replacement is not finished: the new entry (ID {new_id}) is recorded and {address} is bound to it, and the old entry (ID {old_id}) was kept and not removed, because {because}. The old entry is recorded as {leftover}: the next plan removes it {waits}, and says which entry is left until then. To keep the old entry instead, forget the record with rollout state unbind {leftover}: the entry then stays on Roblox, unmanaged."
             ),
         );
     }
@@ -2664,7 +2671,13 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             let because = format!(
                 "the answer to the create listed a failure ({said}), so the new entry may lack part of what the project sets, and the old entry may be the only place that part is kept"
             );
-            self.keep_old_entry(tabled, (rp, &new_id, &old_id), &because, result, work);
+            self.keep_old_entry(
+                tabled,
+                (rp, &new_id, &old_id),
+                (&because, true),
+                result,
+                work,
+            );
             return Ok(());
         }
         let mut shown = false;
@@ -2673,7 +2686,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .both_rows_shown(definition, &new_id, &old_id, ctx)
                 .await
             {
-                self.keep_old_entry(tabled, (rp, &new_id, &old_id), &why, result, work);
+                self.keep_old_entry(tabled, (rp, &new_id, &old_id), (&why, false), result, work);
                 return Ok(());
             }
             shown = true;

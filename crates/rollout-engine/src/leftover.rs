@@ -4,20 +4,25 @@
 //! one only once the table lists both as two rows. When the list does not show that, or the create's answer
 //! listed a failure, the label stands for the new entry and the old one is still on Roblox. State records it
 //! under an address of its own, so that the plan sees an entry no label stands for and removes it once the
-//! table lists the new entry, and says which entry is left until then.
+//! table lists the new entry, and says which entry is left until then. A record kept because the create's answer
+//! listed a failure waits for more: the new entry must also hold what the project sets, since the failure
+//! may be what it lacks.
 //!
-//! The address is the label's, `~old` (`~old2` when that one is taken), and `=` and the new entry's ID: the
-//! record says which entry its replacement made, so that it never depends on the label, which may be renamed
-//! (`rollout state mv`) or unbound while the record waits. rollout reserves `~` in labels, so a label of the
-//! project and a record never meet. A record written before the ID was put in the address (`play~old`) is read
-//! by its label, as it was.
+//! The address is the label's, `~old` (`~old2` when that one is taken) or, for a record kept because the create's
+//! answer listed a failure, `~refused` (`~refused2`), and `=` and the new entry's ID: the record says which entry
+//! its replacement made, so that it never depends on the label, which may be renamed (`rollout state mv`) or
+//! unbound while the record waits. rollout reserves `~` in labels, so a label of the project and a record never
+//! meet. A record written before the ID was put in the address (`play~old`) is read by its label, as it was.
 
 use rollout_state::State;
 
 /// What follows a label in the address that records the old entry of a replacement.
 const SUFFIX: &str = "~old";
 
-/// What follows `~old` (and its number) before the ID of the entry the replacement made.
+/// What follows a label in the address of a record kept because the create's answer listed a failure.
+const REFUSED_SUFFIX: &str = "~refused";
+
+/// What follows the suffix (and its number) before the ID of the entry the replacement made.
 const NEW_MARK: char = '=';
 
 /// The character no label of the project may hold: it starts the record of a replacement left half done.
@@ -25,21 +30,30 @@ pub(crate) const RESERVED: char = '~';
 
 /// The address that records the old entry of the replacement of `address`, which made the entry `new_id`:
 /// the first of `~old=<ID>`, `~old2=<ID>`, ... that state does not bind, so that a second half-done
-/// replacement of the label does not lose the first.
-pub(crate) fn leftover_address(state: &State, address: &str, new_id: &str) -> String {
-    let mut candidate = format!("{address}{SUFFIX}{NEW_MARK}{new_id}");
+/// replacement of the label does not lose the first. `refused` is for a record kept because the create's answer
+/// listed a failure, which has `~refused` where the others have `~old`.
+pub(crate) fn leftover_address(
+    state: &State,
+    address: &str,
+    new_id: &str,
+    refused: bool,
+) -> String {
+    let suffix = if refused { REFUSED_SUFFIX } else { SUFFIX };
+    let mut candidate = format!("{address}{suffix}{NEW_MARK}{new_id}");
     let mut number = 2;
     while state.resource(&candidate).is_some() {
-        candidate = format!("{address}{SUFFIX}{number}{NEW_MARK}{new_id}");
+        candidate = format!("{address}{suffix}{number}{NEW_MARK}{new_id}");
         number += 1;
     }
     candidate
 }
 
-/// What is said of a label that holds [`RESERVED`].
-pub(crate) fn reserved_label_message(label: &str) -> String {
+/// What is said of a label in `section` that holds [`RESERVED`]: why, and how to rename it without losing what state
+/// binds to it. Renaming it only in the file would make the next plan remove the item and create another.
+pub(crate) fn reserved_label_message(section: &str, label: &str) -> String {
+    let renamed = label.replace(RESERVED, "-");
     format!(
-        "a label cannot hold `{RESERVED}` (found `{label}`): rollout keeps the entry a replacement left half done in state under the label with `{SUFFIX}` after it, so a label of the project with one could be taken for such a record"
+        "a label cannot hold `{RESERVED}` (found `{label}`): rollout keeps the entry a replacement left half done in state under the label with `{SUFFIX}` after it, so a label of the project with one could be taken for such a record. To rename it, change the label in the file and move what state binds to it, for each environment, with rollout state mv {section}.{label} {section}.{renamed} --env <name> (renamed in the file alone, the next plan removes the item and creates another)"
     )
 }
 
@@ -51,20 +65,26 @@ pub(crate) struct Leftover<'a> {
     /// The ID of the entry the replacement made, when the record says it (a record written before that has
     /// none: the entry is the one the label is bound to).
     pub new: Option<&'a str>,
+    /// Whether the record was kept because the create's answer listed a failure: it then also waits for the
+    /// new entry to hold what the project sets.
+    pub refused: bool,
 }
 
 /// What a leftover record says, when `address` is one.
 pub(crate) fn leftover_of(address: &str) -> Option<Leftover<'_>> {
     let (base, rest) = address.split_once(RESERVED)?;
-    let rest = rest.strip_prefix(&SUFFIX[RESERVED.len_utf8()..])?;
+    let (rest, refused) = match rest.strip_prefix(&REFUSED_SUFFIX[RESERVED.len_utf8()..]) {
+        Some(rest) => (rest, true),
+        None => (rest.strip_prefix(&SUFFIX[RESERVED.len_utf8()..])?, false),
+    };
     let rest = rest.trim_start_matches(|c: char| c.is_ascii_digit());
     let new = match rest.strip_prefix(NEW_MARK) {
         Some(id) if !id.is_empty() => Some(id),
         Some(_) => return None,
-        None if rest.is_empty() => None,
+        None if rest.is_empty() && !refused => None,
         None => return None,
     };
-    (!base.is_empty() && !base.ends_with('.')).then_some(Leftover { base, new })
+    (!base.is_empty() && !base.ends_with('.')).then_some(Leftover { base, new, refused })
 }
 
 #[cfg(test)]
@@ -74,23 +94,51 @@ mod tests {
     #[test]
     fn a_record_says_its_label_and_the_entry_that_replaced_it() {
         let state = State::new();
-        let address = leftover_address(&state, "localizationEntries.play", "t/Menu.Play//Play");
+        let address = leftover_address(
+            &state,
+            "localizationEntries.play",
+            "t/Menu.Play//Play",
+            false,
+        );
         assert_eq!(address, "localizationEntries.play~old=t/Menu.Play//Play");
         assert_eq!(
             leftover_of(&address),
             Some(Leftover {
                 base: "localizationEntries.play",
-                new: Some("t/Menu.Play//Play")
+                new: Some("t/Menu.Play//Play"),
+                refused: false
             })
         );
     }
 
     #[test]
+    fn a_record_of_a_refused_create_says_so() {
+        let mut state = State::new();
+        let address = leftover_address(&state, "s.play", "t/A//A", true);
+        assert_eq!(address, "s.play~refused=t/A//A");
+        assert_eq!(
+            leftover_of(&address),
+            Some(Leftover {
+                base: "s.play",
+                new: Some("t/A//A"),
+                refused: true
+            })
+        );
+        state.bind(&address, "t/Old//Old");
+        let second = leftover_address(&state, "s.play", "t/A//A", true);
+        assert_eq!(second, "s.play~refused2=t/A//A");
+        assert_eq!(leftover_of(&second).map(|l| l.refused), Some(true));
+        // It always says its new entry: one that does not is no record.
+        assert_eq!(leftover_of("s.play~refused"), None);
+        assert_eq!(leftover_of("s.play~refused="), None);
+    }
+
+    #[test]
     fn a_record_of_a_second_replacement_has_its_own_address() {
         let mut state = State::new();
-        let first = leftover_address(&state, "s.play", "t/A//A");
+        let first = leftover_address(&state, "s.play", "t/A//A", false);
         state.bind(&first, "t/Old//Old");
-        let second = leftover_address(&state, "s.play", "t/A//A");
+        let second = leftover_address(&state, "s.play", "t/A//A", false);
         assert_eq!(second, "s.play~old2=t/A//A");
         assert_eq!(leftover_of(&second).map(|l| l.base), Some("s.play"));
     }
@@ -101,7 +149,8 @@ mod tests {
             leftover_of("s.play~old"),
             Some(Leftover {
                 base: "s.play",
-                new: None
+                new: None,
+                refused: false
             })
         );
         assert_eq!(leftover_of("s.play~old3").map(|l| l.new), Some(None));
