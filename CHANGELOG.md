@@ -1,5 +1,40 @@
 # Changelog
 
+## 0.4.0 (2026-12-04)
+
+Update with `rokit update nightcycle/rollout`.
+
+### Before you update
+
+- **State moves to format 2.** This version reads state written by 0.3.0 and writes format 2, which 0.3.0 refuses ("state format 2 is newer than supported format 1") instead of misreading it. Once anyone applies with 0.4.0, everyone who shares that state (a data store, or a committed `.rollout` folder, and the CI job) needs 0.4.0 too, and going back to 0.3.0 with the same state is not possible.
+- **Homepage thumbnails are named by your own labels now, not Roblox's IDs.** A 0.3.0 project's thumbnails, imported under their IDs, are still no change; an ID label written by hand and bound to nothing is held ("Roblox requires files") until you import again. **Taking a thumbnail's label out of `rollout.yml` now deletes the thumbnail on Roblox**, where 0.3.0 only forgot it.
+
+### Added
+
+- **Homepage-thumbnail uploads** (`homepageThumbnails`): an image in the project becomes a homepage thumbnail of the experience.
+
+  ```yaml
+  homepageThumbnails:
+    hero:
+      image: art/hero.png
+  ```
+
+  rollout uploads the file, waits for Roblox to finish it, and records it from Roblox's answer. A changed file is a replacement: the new thumbnail is uploaded, and **the old one is removed only once Roblox's moderation has approved the new one**; until then it is kept as a record, which a later plan removes. A new image Roblox rejects keeps the old one, and the plan says so in a note. Taking the label out removes the thumbnail, with a warning if the active personalization configuration shows it. Uploads, replacements held for review, imports and removals were run on the sandbox. See [Homepage thumbnails](docs/guide/project-file.md#homepage-thumbnails).
+- **`rollout state bind <label> <ID> --file-is-current`** adopts an item with the file the project names, so the next plan uploads nothing; the first apply after it reads Roblox's identity for the file. See [`rollout state bind`](docs/guide/state.md#rollout-state-bind-and-rollout-state-unbind).
+- Definition format: a wait that ends when a map in the poll's answer has the operation (`wait.finished-in`, with `$only`), a removal whose answer says whether it was made (`remove.confirmed-by`), a replacement that waits for the list and for approval (`replace-after-listed`, `approved-when`), a warning under a removal (`remove.warn-when`), and a file property for a form field that takes several files. See `docs/13-resource-definitions.md`.
+
+### Changed
+
+- **`rollout import` leaves a file record alone** when state already holds one for a label and the project names the file at its own path (every kind with files): it used to record its own download over it, and the next plan uploaded the file again.
+- Import says which labels of yours that name a file stayed unbound, and what the next plan does about them; it holds a section while a create there was started and not settled.
+- A record a replacement keeps is never removed while a label is bound to its item, and a record that needs a person is a note in the plan (`rollout plan --json`, `notes`).
+
+### Known limits
+
+- **Roblox re-encodes an uploaded image**, so after state is lost `rollout import` cannot tell which thumbnail holds which of your images: it names them itself and says how to adopt each with `--file-is-current`. Read the plan before applying after an import, or the plan uploads your images again.
+- Not yet run on Roblox: an image moderation rejects, a removal Roblox answers without removing, deleting a thumbnail the active configuration shows, and an upload Roblox never finishes. Moderation of the plain test images took seconds; a real image may wait longer, and the old thumbnail stays until it is approved.
+- An unattended deploy job over homepage thumbnails should stop on a plan that has a note, as the example deploy job in [Continuous deployment](docs/guide/continuous-deployment.md) does.
+
 ## 0.3.0 (2026-12-03)
 
 Update with `rokit update nightcycle/rollout`.
