@@ -428,6 +428,15 @@ fn caution_of<'a>(definitions: &'a [Definition], kind: &str, property: &str) -> 
         .and_then(|p| p.caution.as_deref())
 }
 
+/// Whether the plan's removal of a resource is a forget: nothing is sent and nothing is discarded, so the
+/// `remove` call's caution does not apply to it.
+fn is_forget(planned: &rollout_engine::plan::ResourcePlan) -> bool {
+    planned
+        .notes
+        .iter()
+        .any(|note| note.name == rollout_engine::plan::FORGET_NOTE)
+}
+
 /// The caution on the `remove` call of a kind, if it has one.
 fn removal_caution<'a>(definitions: &'a [Definition], kind: &str) -> Option<&'a str> {
     match definitions
@@ -448,6 +457,7 @@ pub(crate) fn add_cautions(value: &mut Value, plan: &Plan, definitions: &[Defini
             continue;
         };
         if planned.action == Action::Remove
+            && !is_forget(planned)
             && let Some(caution) = removal_caution(definitions, &planned.kind)
         {
             entry["caution"] = json!(caution);
@@ -750,6 +760,7 @@ fn print_resource(
         }
     }
     if resource.action == Action::Remove
+        && !is_forget(resource)
         && let Some(caution) = removal_caution(definitions, &resource.kind)
     {
         let _ = writeln!(out, "    caution: {caution}");

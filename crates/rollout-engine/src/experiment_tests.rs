@@ -2440,7 +2440,7 @@ mod lifecycle {
     }
 
     /// What Roblox reads of the experiment in a state, at rest (the operational status ready) or as given.
-    fn read_in(state: &str, status: Option<&str>) -> Value {
+    pub(super) fn read_in(state: &str, status: Option<&str>) -> Value {
         let mut read = body("exp-1", state, &greeting());
         if let Some(status) = status {
             read["experiment"]["operationalStatus"] = json!(status);
@@ -2449,7 +2449,7 @@ mod lifecycle {
     }
 
     /// The variants as Roblox reads them once the experiment runs: each has its ID, which the project never writes.
-    fn with_ids(mut read: Value, ids: [&str; 2]) -> Value {
+    pub(super) fn with_ids(mut read: Value, ids: [&str; 2]) -> Value {
         let variants = &mut read["experiment"]["experimentConfiguration"]["inGameConfigExperimentConfiguration"]
             ["variants"];
         for (index, id) in ids.iter().enumerate() {
@@ -3105,7 +3105,7 @@ mod round40 {
     const SCHEDULE: &str = "POST /universes/100/experiments/exp-1:schedule";
     const PATCH: &str = "PATCH /universes/100/experiments/exp-1";
 
-    fn read_in(state: &str, status: Option<&str>) -> Value {
+    pub(super) fn read_in(state: &str, status: Option<&str>) -> Value {
         let mut read = body("exp-1", state, &greeting());
         if let Some(status) = status {
             read["experiment"]["operationalStatus"] = json!(status);
@@ -3113,7 +3113,7 @@ mod round40 {
         read
     }
 
-    fn with_ids(mut read: Value, ids: &[&str]) -> Value {
+    pub(super) fn with_ids(mut read: Value, ids: &[&str]) -> Value {
         let variants = &mut read["experiment"]["experimentConfiguration"]["inGameConfigExperimentConfiguration"]
             ["variants"];
         for (index, id) in ids.iter().enumerate() {
@@ -3154,7 +3154,7 @@ mod round40 {
         );
     }
 
-    fn new_project(more: Value) -> Value {
+    pub(super) fn new_project(more: Value) -> Value {
         let mut one = greeting();
         for (key, value) in more.as_object().cloned().unwrap_or_default() {
             one[key] = value;
@@ -3742,7 +3742,7 @@ mod round41 {
     const CONFIG: &str = "/configs/universes/100/repositories/InExperienceConfig";
     const COMPLETE: &str = "POST /universes/100/experiments/exp-1:complete";
 
-    fn read_in(state: &str) -> Value {
+    pub(super) fn read_in(state: &str) -> Value {
         let mut read = body("exp-1", state, &greeting());
         read["experiment"]["operationalStatus"] = json!(READY);
         let variants = &mut read["experiment"]["experimentConfiguration"]["inGameConfigExperimentConfiguration"]
@@ -4084,7 +4084,7 @@ mod round41 {
             assert_eq!(one.action, Action::Remove, "{live}: {one:?}");
             assert!(one.skipped.is_empty(), "{live}: {:?}", one.skipped);
             assert_eq!(one.notes.len(), 1, "{live}: {:?}", one.notes);
-            assert_eq!(one.notes[0].name, "(remove)");
+            assert_eq!(one.notes[0].name, "(forget)");
             assert!(
                 one.notes[0].text.contains("keeps exp-1")
                     && one.notes[0].text.contains("stops managing"),
@@ -4097,6 +4097,11 @@ mod round41 {
                 applied.report.succeeded(),
                 "{live}: {:?}",
                 applied.report.resources
+            );
+            assert_eq!(
+                result(&applied, "experiments.greeting").outcome,
+                Outcome::Forgotten,
+                "{live}"
             );
             assert!(
                 applied.state.resource("experiments.greeting").is_none(),
@@ -4156,5 +4161,91 @@ mod round41 {
         );
         assert!(!reason.contains("rollout writes only while"), "{reason}");
         let _ = COMPLETE;
+    }
+}
+
+/// Round 42: the debug build of `rollout apply` of an experiment that is created and started overflowed the
+/// main thread's 1 MB stack on Windows. The engine's part of it has to fit in 512 KB.
+mod round42 {
+    use super::*;
+
+    /// A thread with 512 KB of stack: half what the main thread of the binary has on Windows.
+    const STACK: usize = 512 * 1024;
+
+    /// The apply of `a_create_with_state_running_and_a_start_time_sends_the_create_and_the_start_only`, on a thread
+    /// of a set stack size, under a runtime of its own that polls on that thread. Before the apply path's
+    /// futures were boxed this overflowed the stack and aborted the whole test binary (a debug build: it passed
+    /// with `RUST_MIN_STACK=655360` and not with `524288`).
+    #[test]
+    fn the_apply_of_a_create_then_start_fits_in_512_kb_of_stack() {
+        let thread = std::thread::Builder::new()
+            .name("small-stack".to_owned())
+            .stack_size(STACK)
+            .spawn(|| {
+                let runtime = tokio::runtime::Builder::new_current_thread()
+                    .enable_all()
+                    .build()
+                    .map_err(|error| error.to_string())?;
+                runtime.block_on(async {
+                    let env = Env::new("r42-create-start-small-stack");
+                    env.list(vec![], 0);
+                    env.send(
+                        Method::Post,
+                        &format!("{BASE}/experiments/exp-1:start"),
+                        pending("op-start"),
+                    );
+                    env.get(
+                        &format!("{BASE}/operations/op-start"),
+                        200,
+                        finished("op-start", json!({"id": "exp-1"})),
+                    );
+                    env.send(
+                        Method::Post,
+                        &format!("{BASE}/experiments"),
+                        pending("op-create"),
+                    );
+                    env.get(
+                        &format!("{BASE}/operations/op-create"),
+                        200,
+                        finished(
+                            "op-create",
+                            body("exp-1", DRAFT, &greeting())["experiment"].clone(),
+                        ),
+                    );
+                    env.get_times(
+                        &format!("{BASE}/experiments/exp-1"),
+                        200,
+                        round40::read_in(DRAFT, Some("OPERATIONAL_STATUS_READY")),
+                        1,
+                    );
+                    env.read(
+                        "exp-1",
+                        round40::with_ids(
+                            round40::read_in(
+                                "EXPERIMENT_STATE_RUNNING",
+                                Some("OPERATIONAL_STATUS_READY"),
+                            ),
+                            &["9001", "9002"],
+                        ),
+                    );
+                    let project = round40::new_project(
+                        json!({"state": "running", "scheduledStartTime": "2027-01-15T12:00:00Z"}),
+                    );
+                    let applied = run_apply(&env, project, State::new()).await;
+                    Ok::<_, String>((applied.report.succeeded(), env.writes()))
+                })
+            });
+        let joined = thread
+            .map_err(|error| error.to_string())
+            .and_then(|handle| handle.join().map_err(|_| "the thread panicked".to_owned()));
+        let (succeeded, writes) = joined.and_then(|inner| inner).unwrap_or_default();
+        assert!(succeeded, "the apply did not succeed: {writes:?}");
+        assert_eq!(
+            writes,
+            [
+                "POST /universes/100/experiments",
+                "POST /universes/100/experiments/exp-1:start"
+            ]
+        );
     }
 }

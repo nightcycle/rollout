@@ -2878,6 +2878,10 @@ pub const HELD_RECORD_NOTE: &str = "(held record)";
 /// the item's state" in `docs/13`).
 pub const HELD_WRITE_NOTE: &str = "(held write)";
 
+/// The name of the note a plan has under the removal of a finished item that `forget-when` names: nothing is
+/// sent and nothing is discarded, the label is only forgotten ("An item that is finished" in `docs/13`).
+pub const FORGET_NOTE: &str = "(forget)";
+
 /// What a kind's guard says of an item, from one read of it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Verdict {
@@ -4369,7 +4373,7 @@ async fn plan_checked<T: Transport, C: Clock>(
                     ),
                 }),
                 Verdict::Forget(why) => notes.push(Note {
-                    name: "(remove)".to_owned(),
+                    name: FORGET_NOTE.to_owned(),
                     text: format!(
                         "Roblox keeps {id} ({why}): applying this only forgets {address}, and rollout stops managing it; nothing is sent to Roblox for it, and {id} stays there. {text}",
                         id = bound.id,

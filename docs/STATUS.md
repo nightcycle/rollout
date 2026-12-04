@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 14:43
+Last updated: 2026-12-04 14:59
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 42: a stack overflow in a debug build's apply; a forget's words | Claude Sonnet | M8 | 14:31 |
+| Round 43: config writes while an experiment runs; a completion before the config update it would follow | Claude Sonnet | M8 | 14:59 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 14:59 | Claude (director) | Round 42 committed after the gate (4,376 tests): the command runs on a 16 MB thread; the apply path's futures boxed (create-then-start 288 KB in debug); a forget reads as a forget (`docs/09`). Round 43 started. | A `gone-when` removal still prints the discard caution and reads `removed`; left as it is. |
 | 2026-12-04 14:43 | Claude (director) | Rounds 40 and 41 run live (`docs/09`, "After rounds 40 and 41"): all as built, but a debug build's apply overflowed its stack after a create and start (round 42), and **Roblox refuses every config overwrite while an in-game config experiment runs** (a `PATCH` of other keys is accepted). | Round 43, after 42: config writes while an experiment runs, and a completion before the config update it would follow. The sandbox is back to its base project; three completed experiments stay on Roblox, unbound. |
 | 2026-12-04 14:25 | Claude (director) | Round 41 committed after the gate (4,365 tests): a completion's plan text; a completion the project's configs would undo is held (`translate.publishes`); `moves-on`; `held-when-changed`; `forget-when`; `{found}` (`docs/09`). | Which config repository an experiment's entries go to is inferred from the live run, not the spec. |
 | 2026-12-04 13:47 | Claude (director) | Round 40 committed after the gate (4,338 tests): a call's value never written by itself (`starts-as`); guards read before each call; a move waits for the item's other changes (`after-changes`); a shared label holds the completion; `unknown-when` for a system error (`docs/09`). Round 41 started. | Not run live yet: the live run comes after round 41, then a reading of rounds 40 and 41. |

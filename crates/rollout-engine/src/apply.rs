@@ -187,6 +187,9 @@ pub enum Outcome {
     Replaced,
     Updated,
     Removed,
+    /// A finished item that Roblox keeps was taken out of the project: nothing was sent, and the label is
+    /// forgotten ("An item that is finished" in `docs/13`).
+    Forgotten,
     Skipped,
     Failed,
 }
@@ -199,6 +202,7 @@ impl Outcome {
             Outcome::Replaced => "replaced",
             Outcome::Updated => "updated",
             Outcome::Removed => "removed",
+            Outcome::Forgotten => "forgotten",
             Outcome::Skipped => "skipped",
             Outcome::Failed => "failed",
         }
@@ -410,7 +414,15 @@ pub async fn apply<T: Transport, C: Clock, S: StateStore>(
     version: &mut Option<String>,
     store: &S,
 ) -> Result<ApplyReport, EngineError> {
-    apply_with(client, input, state, version, store, &Sealing::none()).await
+    Box::pin(apply_with(
+        client,
+        input,
+        state,
+        version,
+        store,
+        &Sealing::none(),
+    ))
+    .await
 }
 
 /// As `apply`, with the environment sealed values are taken from and the `--rewrite` arguments.
@@ -424,7 +436,7 @@ pub async fn apply_with<T: Transport, C: Clock, S: StateStore>(
 ) -> Result<ApplyReport, EngineError> {
     // The lock is read before Roblox is, and a run that holds it is refused here: the plan could
     // be out of date before it is read.
-    let planned = plan_for_apply(
+    let planned = Box::pin(plan_for_apply(
         client,
         &PlanInput {
             definitions: input.definitions,
@@ -437,9 +449,12 @@ pub async fn apply_with<T: Transport, C: Clock, S: StateStore>(
         },
         store,
         sealing,
-    )
+    ))
     .await?;
-    apply_plan_with(client, input, &planned, state, version, store, sealing).await
+    Box::pin(apply_plan_with(
+        client, input, &planned, state, version, store, sealing,
+    ))
+    .await
 }
 
 /// Carries out a plan that was already made, so a caller can show it and ask before anything is
@@ -470,7 +485,7 @@ pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
     version: &mut Option<String>,
     store: &S,
 ) -> Result<ApplyReport, EngineError> {
-    apply_plan_with(
+    Box::pin(apply_plan_with(
         client,
         input,
         planned,
@@ -478,7 +493,7 @@ pub async fn apply_plan<T: Transport, C: Clock, S: StateStore>(
         version,
         store,
         &Sealing::none(),
-    )
+    ))
     .await
 }
 
@@ -984,6 +999,8 @@ struct Work {
     made: usize,
     created: bool,
     unbound: bool,
+    /// The removal was a forget: the item is finished, Roblox keeps it, and nothing was sent.
+    forgotten: bool,
     failed: bool,
     /// Something was not attempted.
     blocked: bool,
@@ -1449,7 +1466,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     None
                 };
                 self.retry_context(definition, id).await;
-                self.context_for(definition, rp).await;
+                Box::pin(self.context_for(definition, rp)).await;
             }
         }
         for order in planned.orders.iter().filter(|o| o.is_change()) {
@@ -1664,7 +1681,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 self.finish_pending().await;
                 return Ok((out, orders));
             } else {
-                out.push(self.resource(rp).await?);
+                out.push(Box::pin(self.resource(rp)).await?);
             }
             // A kind's order is written once everything else of the kind is done, its removals
             // included. They are not next to its other resources: every removal comes after every
@@ -1876,9 +1893,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             desired: &rp.desired,
             ..Known::default()
         };
-        self.update_calls(
+        Box::pin(self.update_calls(
             definition, id, ctx, &wanted, known, true, &mut sent, &mut work,
-        )
+        ))
         .await;
         let shown = |names: &[String]| -> String {
             names
@@ -2056,7 +2073,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
 
         let ctx = if needs_context(definition, rp) {
-            self.context_for(definition, rp).await
+            Box::pin(self.context_for(definition, rp)).await
         } else if definition
             .list
             .as_ref()
@@ -2075,8 +2092,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         match rp.action {
             Action::None => {}
             Action::Create => {
-                self.create(definition, rp, ctx, &mut result, &mut work)
-                    .await?;
+                Box::pin(self.create(definition, rp, ctx, &mut result, &mut work)).await?;
             }
             Action::Replace => {
                 // What the plan said of the item the replacement removes (a thumbnail the active
@@ -2087,8 +2103,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         .filter(|note| note.name == crate::plan::REPLACE_NOTE)
                         .cloned(),
                 );
-                self.replace(definition, rp, ctx, &mut result, &mut work)
-                    .await?;
+                Box::pin(self.replace(definition, rp, ctx, &mut result, &mut work)).await?;
             }
             Action::Update => {
                 // The state is read afresh, and again by the kind's guard, so an item that left the state a
@@ -2105,7 +2120,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             .map(|(name, _)| name.as_str())
                             .chain(carried.iter().map(String::as_str))
                             .collect();
-                        self.guard_read(definition, id, ctx, (&more, false)).await
+                        Box::pin(self.guard_read(definition, id, ctx, (&more, false))).await
                     }
                     _ => None,
                 };
@@ -2176,7 +2191,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             address: &rp.address,
                             held: &held,
                         };
-                        self.update_calls(
+                        Box::pin(self.update_calls(
                             definition,
                             id,
                             ctx,
@@ -2185,7 +2200,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             false,
                             &mut result,
                             &mut work,
-                        )
+                        ))
                         .await;
                         // An item named by the project is bound once a write for it has
                         // succeeded, so that taking it out of the project is noticed later. One
@@ -2220,6 +2235,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     self.deleted
                         .insert((definition.kind.clone(), id.to_owned()));
                     self.changed.insert(definition.kind.clone());
+                    work.forgotten = true;
                 } else if let (Some(Verdict::Gone(why)), Some(id)) = (verdict, rp.id.as_deref()) {
                     // The read says Roblox no longer has it (404, or a value `gone-when` names): there is
                     // nothing to remove, so no call is made and the label is forgotten, with a warning in case
@@ -2243,7 +2259,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         desired: values,
                         ..Known::default()
                     };
-                    self.update_calls(
+                    Box::pin(self.update_calls(
                         definition,
                         id,
                         ctx,
@@ -2252,11 +2268,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         false,
                         &mut result,
                         &mut work,
-                    )
+                    ))
                     .await;
                 }
                 (RemoveDef::Call(_), Some(id)) => {
-                    self.remove_call(definition, id, ctx, &mut result, &mut work, true)
+                    Box::pin(self.remove_call(definition, id, ctx, &mut result, &mut work, true))
                         .await;
                 }
                 // Roblox has no call to remove it, or a call it is known to refuse: the item is
@@ -2285,8 +2301,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
         if let Some(id) = result.id.clone() {
             self.finish_files(definition, &mut result, &mut work);
-            self.confirm(definition, &id, ctx, &mut result, &mut work)
-                .await;
+            Box::pin(self.confirm(definition, &id, ctx, &mut result, &mut work)).await;
             self.judge_reported(&mut result, &mut work);
         }
 
@@ -2306,7 +2321,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             work.unbound = true;
             work.unsaved = true;
         }
-        if work.unsaved && !self.save_resource(&mut result, &mut work, None).await? {
+        if work.unsaved && !Box::pin(self.save_resource(&mut result, &mut work, None)).await? {
             // The lock was lost at the save: what the resource's calls did is in its report, and
             // the state they changed was not saved.
             result.outcome = Outcome::Failed;
@@ -2315,6 +2330,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
         result.outcome = if work.failed {
             Outcome::Failed
+        } else if work.unbound && work.forgotten {
+            Outcome::Forgotten
         } else if work.unbound {
             Outcome::Removed
         } else if work.created && rp.action == Action::Replace {
@@ -2414,7 +2431,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         result: &mut ResourceResult,
         work: &mut Work,
     ) -> Result<(), EngineError> {
-        self.create_item(definition, rp, ctx, result, work).await?;
+        Box::pin(self.create_item(definition, rp, ctx, result, work)).await?;
         if !work.created {
             let unknown = self.unknown_outcome.contains(&rp.address);
             self.settle_pending(&rp.address, unknown);
@@ -2537,9 +2554,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     desired: &rp.desired,
                     ..Known::default()
                 };
-                self.update_calls(
+                Box::pin(self.update_calls(
                     definition, &new_id, ctx, &desired, known, false, result, work,
-                )
+                ))
                 .await;
             }
             if work.made > 0 {
@@ -2548,7 +2565,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 self.changed.insert(definition.kind.clone());
                 self.created.insert(rp.address.clone());
                 work.created = true;
-                self.save_resource(result, work, None).await?;
+                Box::pin(self.save_resource(result, work, None)).await?;
             } else {
                 result.id = before;
             }
@@ -2585,7 +2602,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         // `docs/13`): the entry may have been made with only some of what was sent.
         let tolerate =
             call.new_id.is_some() && definition.list.is_some() && reads_back(definition, &call);
-        let (outcome, files, identity) = match self.send_tolerating(&call, tolerate).await {
+        let (outcome, files, identity) = match Box::pin(self.send_tolerating(&call, tolerate)).await
+        {
             Sent::Made(outcome, files, identity) => (outcome, files, identity),
             Sent::NotMade(reason) => {
                 skip(result, work, RESOURCE_CREATE, reason);
@@ -2761,7 +2779,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             .filter(|(name, _)| left.contains(name))
             .cloned()
             .collect();
-        match self.save_resource(result, work, Some(&call)).await {
+        match Box::pin(self.save_resource(result, work, Some(&call))).await {
             Ok(true) => {}
             // The lock was lost at the save. The create was made and answered, and its ID is in
             // the message, not in any saved state: nothing more of the resource is done. A lost
@@ -2806,7 +2824,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 desired: &rp.desired,
                 ..Known::default()
             };
-            self.update_calls(
+            Box::pin(self.update_calls(
                 definition,
                 &new_id,
                 ctx,
@@ -2815,7 +2833,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 false,
                 result,
                 work,
-            )
+            ))
             .await;
         }
         Ok(())
@@ -2962,7 +2980,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             .resource(&rp.address)
             .map(|bound| bound.files.clone())
             .unwrap_or_default();
-        self.create(definition, rp, ctx, result, work).await?;
+        Box::pin(self.create(definition, rp, ctx, result, work)).await?;
         if !work.created {
             // Nothing was made, so the old binding and the old item stand.
             return Ok(());
@@ -3152,15 +3170,22 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             RemoveDef::None => {}
             RemoveDef::Call(_) => {
                 // The label stands for the new item now, so the old one is not "still bound".
-                self.remove_call(definition, &old_id, ctx, &mut gone, &mut gone_work, false)
-                    .await;
+                Box::pin(self.remove_call(
+                    definition,
+                    &old_id,
+                    ctx,
+                    &mut gone,
+                    &mut gone_work,
+                    false,
+                ))
+                .await;
             }
             RemoveDef::Set(values) => {
                 let known = Known {
                     desired: values,
                     ..Known::default()
                 };
-                self.update_calls(
+                Box::pin(self.update_calls(
                     definition,
                     &old_id,
                     ctx,
@@ -3169,12 +3194,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     false,
                     &mut gone,
                     &mut gone_work,
-                )
+                ))
                 .await;
                 // Removing by setting values is evidenced by reading them back, as it is for an
                 // item that is only removed.
                 if !gone_work.failed && !gone_work.blocked {
-                    self.confirm(definition, &old_id, ctx, &mut gone, &mut gone_work)
+                    Box::pin(self.confirm(definition, &old_id, ctx, &mut gone, &mut gone_work))
                         .await;
                 }
             }
@@ -3351,7 +3376,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 });
             }
         } else {
-            let (values, _) = self.item_properties(definition, id, ctx, &named).await;
+            let (values, _) = Box::pin(self.item_properties(definition, id, ctx, &named)).await;
             call_context.extend(values);
         }
         let probe = ParamContext {
@@ -3396,7 +3421,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             // one, a completion for one still running ("A guard of one call" in `docs/13`). It holds for a new
             // item as well, whose state is read after the create. A call whose guard is not met is held, with
             // the reason, and nothing is sent for it.
-            if let Some(reason) = self.call_guard(definition, id, ctx, name).await {
+            if let Some(reason) = Box::pin(self.call_guard(definition, id, ctx, name)).await {
                 for property in calls.carried_by(name) {
                     skip(result, work, property, reason.clone());
                 }
@@ -3464,7 +3489,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
             // What the call quotes from the item is read now, not taken from the plan.
             let reads = fresh_reads(definition, name);
-            let fresh = self.fresh(definition, id, ctx, &reads).await;
+            let fresh = Box::pin(self.fresh(definition, id, ctx, &reads)).await;
             let context = ParamContext {
                 id: Some(id),
                 experience_id: Some(self.input.universe),
@@ -3513,7 +3538,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             // A call whose answer lists failures is judged by the read that confirms it, when the kind
             // can read back each property the call carries.
             let tolerate = !work.removal && reads_back(definition, &call);
-            match self.send_tolerating(&call, tolerate).await {
+            match Box::pin(self.send_tolerating(&call, tolerate)).await {
                 Sent::Made(outcome, files, identity) => {
                     if let Some(said) = self.reported_failure.take() {
                         work.reported = Some(match work.reported.take() {
@@ -3521,7 +3546,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                             None => said,
                         });
                     }
-                    if let Err(message) = self.follow_up(definition, id, ctx, &call, &outcome).await
+                    if let Err(message) =
+                        Box::pin(self.follow_up(definition, id, ctx, &call, &outcome)).await
                     {
                         fail(result, work, message);
                         calls.stopped_at(at, &mut unmade, &unjudged, result, work);
@@ -3582,7 +3608,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         if names.is_empty() {
             return Vec::new();
         }
-        let sources = self.read_again(definition, id, ctx, &names).await;
+        let sources = Box::pin(self.read_again(definition, id, ctx, &names)).await;
         let mut clauses = Vec::new();
         for name in names {
             let Some(property) = definition.property(name) else {
@@ -3638,7 +3664,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         ctx: &ContextRead,
         names: &[&str],
     ) -> Sources {
-        self.read_again_showing(definition, id, ctx, names).await.0
+        Box::pin(self.read_again_showing(definition, id, ctx, names))
+            .await
+            .0
     }
 
     /// As [`Applier::read_again`], and whether the kind's list, read in full, shows the item gone:
@@ -3650,7 +3678,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         ctx: &ContextRead,
         names: &[&str],
     ) -> (Sources, bool) {
-        let (sources, gone, _) = self.read_again_status(definition, id, ctx, names).await;
+        let (sources, gone, _) = Box::pin(self.read_again_status(definition, id, ctx, names)).await;
         (sources, gone)
     }
 
@@ -3721,7 +3749,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return (Vec::new(), false);
         }
         let wanted: Vec<&str> = names.iter().map(String::as_str).collect();
-        let (sources, gone) = self.read_again_showing(definition, id, ctx, &wanted).await;
+        let (sources, gone) = Box::pin(self.read_again_showing(definition, id, ctx, &wanted)).await;
         let place = format!("{} {id}", definition.kind);
         let mut out = Vec::with_capacity(names.len());
         for name in names {
@@ -3818,7 +3846,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
         }
         let kept = std::mem::take(&mut self.warnings);
-        let (sources, _, _) = self.read_again_status(definition, id, ctx, &distinct).await;
+        let (sources, _, _) =
+            Box::pin(self.read_again_status(definition, id, ctx, &distinct)).await;
         let place = format!("{} {id}", definition.kind);
         let holds = target_holds(definition, &sources, &place, &mut self.warnings);
         self.warnings = kept;
@@ -3850,7 +3879,8 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
         // What the read warns of is kept, unless the item is not there: nothing went wrong then.
         let kept = std::mem::take(&mut self.warnings);
-        let (sources, _, statuses) = self.read_again_status(definition, id, ctx, &names).await;
+        let (sources, _, statuses) =
+            Box::pin(self.read_again_status(definition, id, ctx, &names)).await;
         let place = format!("{} {id}", definition.kind);
         let verdict = if removing {
             judge_removal(definition, &sources, &statuses, &place, &mut self.warnings)
@@ -3906,7 +3936,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             return Ok(());
         };
         let reads = then_reads(then);
-        let fresh = self.fresh(definition, id, ctx, &reads).await;
+        let fresh = Box::pin(self.fresh(definition, id, ctx, &reads)).await;
         let nothing = Value::Null;
         let response = outcome.json.as_ref().unwrap_or(&nothing);
         let reason = match finish_then(then, response, &fresh) {
@@ -4146,7 +4176,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         }
         // What the call names of the item with `$property.<name>`, as Roblox has it now.
         let named = item_property_params(definition, "remove");
-        let (values, gone) = self.item_properties(definition, id, ctx, &named).await;
+        let (values, gone) = Box::pin(self.item_properties(definition, id, ctx, &named)).await;
         if gone && not_gone.is_none() {
             // The call is addressed by what the item has, and Roblox's list does not have the item:
             // it is gone, as a 404 to the call would say. Said aloud, in case the list was wrong.
@@ -4164,7 +4194,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
         let mut call_context: ContextValues = ctx.values.clone();
         call_context.extend(values);
         let reads = fresh_reads(definition, "remove");
-        let fresh = self.fresh(definition, id, ctx, &reads).await;
+        let fresh = Box::pin(self.fresh(definition, id, ctx, &reads)).await;
         let context = ParamContext {
             id: Some(id),
             experience_id: Some(self.input.universe),
@@ -4443,7 +4473,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
 
     /// Make one write call, unless a rule says it must not be made.
     async fn send(&mut self, call: &WriteCall) -> Sent {
-        self.send_tolerating(call, false).await
+        Box::pin(self.send_tolerating(call, false)).await
     }
 
     /// As [`Applier::send`]. With `tolerate`, an answer that lists a failure ([`WriteCall::failed`]) is
@@ -4532,7 +4562,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 // With `wait`, what the write returned is only a receipt: the ID and the identity
                 // are read from the response of the finished operation.
                 let outcome = match &call.wait {
-                    Some(wait) => match self.wait_for(call, wait, outcome).await {
+                    Some(wait) => match Box::pin(self.wait_for(call, wait, outcome)).await {
                         Ok(finished) if self.lease_ended() => {
                             self.note_late_create_id(call, &finished);
                             return Sent::Failed(
@@ -4648,8 +4678,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             let named = self
                 .operation_named(&finished, &call.op, wait)
                 .map_err(|message| (message, Fate::Unknown))?;
-            finished = self
-                .poll(call, wait, &named)
+            finished = Box::pin(self.poll(call, wait, &named))
                 .await
                 .map_err(|message| (message, Fate::Unknown))?;
             operation = Some(named);
