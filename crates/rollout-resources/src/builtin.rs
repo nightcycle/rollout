@@ -3,7 +3,7 @@
 use crate::definition::{Definition, DefinitionError};
 
 /// Each built-in file as `(kind, text)`, in the order `builtin` returns them.
-const FILES: [(&str, &str); 33] = [
+const FILES: [(&str, &str); 35] = [
     (
         "experience",
         include_str!(concat!(
@@ -117,11 +117,27 @@ const FILES: [(&str, &str); 33] = [
             "/../../resources/asset.yml"
         )),
     ),
+    // After the asset it belongs to: a version is listed for each asset state binds.
+    (
+        "assetVersion",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/asset-version.yml"
+        )),
+    ),
     (
         "config",
         include_str!(concat!(
             env!("CARGO_MANIFEST_DIR"),
             "/../../resources/config.yml"
+        )),
+    ),
+    // After the config it belongs to: a revision is listed for each config state binds.
+    (
+        "configRevision",
+        include_str!(concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/../../resources/config-revision.yml"
         )),
     ),
     (
@@ -262,7 +278,7 @@ pub fn builtin_with_patches(
             });
         }
     }
-    FILES
+    let definitions = FILES
         .iter()
         .map(|(kind, text)| {
             let mut value: serde_json::Value = serde_yaml_ng::from_str(text)
@@ -274,7 +290,18 @@ pub fn builtin_with_patches(
                 .map_err(|error| DefinitionError::Yaml(error.to_string()))?;
             Definition::from_yaml_str(&patched)
         })
-        .collect()
+        .collect::<Result<Vec<_>, _>>()?;
+    // Rules that need the whole set: a kind listed for each item of its parent has a parent that has items.
+    if let Some(problem) = crate::definition::parent_problems(&definitions)
+        .into_iter()
+        .next()
+    {
+        return Err(DefinitionError::Invalid {
+            location: problem.location,
+            message: problem.message,
+        });
+    }
+    Ok(definitions)
 }
 
 /// The built-in definition of one kind, or `None` when there is no such kind.

@@ -9,6 +9,7 @@ mod groups;
 mod idempotency;
 pub mod import;
 mod leftover;
+pub mod observed;
 mod other_tables;
 pub mod plan;
 pub mod project;
@@ -22,6 +23,10 @@ mod ad_tests;
 mod add_only_tests;
 #[cfg(test)]
 mod asset_tests;
+#[cfg(test)]
+mod asset_version_tests;
+#[cfg(test)]
+mod config_revision_tests;
 #[cfg(test)]
 mod config_tests;
 #[cfg(test)]
@@ -107,6 +112,8 @@ mod settle_tests;
 #[cfg(test)]
 mod shared_source_tests;
 #[cfg(test)]
+mod short_list_tests;
+#[cfg(test)]
 mod signal_id_tests;
 #[cfg(test)]
 mod spending_tests;
@@ -139,8 +146,9 @@ pub use doctor::{
 pub use import::{
     Binding, ImportInput, ImportNote, ImportOptions, ImportResult, ImportedFile, LeftAlone, Merged,
     SkippedImport, apply_to_state, import, import_in_project, import_staged, merge_into_sections,
-    merge_into_sections_for, merge_into_written_for, unnamed_scope_reason,
+    merge_into_sections_for, merge_into_written_for, no_parent_bound_reason, unnamed_scope_reason,
 };
+pub use observed::{Observation, ObservedItem, observe_kind, observed_values};
 pub use other_tables::{
     OtherTables, tables_of_other_environments, tables_of_other_environments_from,
 };
@@ -157,8 +165,8 @@ pub use project::{
 };
 pub use reader::{
     ContextCache, ContextRead, EngineError, Gap, ItemRead, ListRead, Listing, LiveItem,
-    ReadContext, SharedSources, list_items, list_items_noted, list_items_whole, list_read,
-    list_read_per_scope, read_context, read_context_full, read_fresh, read_sources,
+    ReadContext, SharedSources, Shortfall, list_items, list_items_noted, list_items_whole,
+    list_read, list_read_per_scope, read_context, read_context_full, read_fresh, read_sources,
     read_sources_status,
 };
 pub use seal::{SealError, Sealing, Secret, seal};

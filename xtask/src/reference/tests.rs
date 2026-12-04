@@ -689,6 +689,30 @@ fn masked_companions_follow_written_together_in_definition_order() {
 }
 
 #[test]
+fn a_label_made_of_several_fields_names_each_of_them() {
+    let two = LABELLED.replace(
+        "label: { from: item:/name }",
+        "label:
+  from: [item:/name, item:/version]",
+    );
+    let definition = Definition::from_yaml_str(&two).unwrap();
+    assert_eq!(
+        naming(&definition, &Comments::default()),
+        "The label is your choice. `rollout import` derives a label from `item` at `/name` and `item` at `/version`, in lower camel case."
+    );
+    let three = LABELLED.replace(
+        "label: { from: item:/name }",
+        "label:
+  from: [item:/name, item:/version, item:/id]",
+    );
+    let definition = Definition::from_yaml_str(&three).unwrap();
+    assert_eq!(
+        naming(&definition, &Comments::default()),
+        "The label is your choice. `rollout import` derives a label from `item` at `/name`, `item` at `/version` and `item` at `/id`, in lower camel case."
+    );
+}
+
+#[test]
 fn fixed_labels_fallbacks_and_missing_opening_comments() {
     let source = LABELLED.replace(
         "label: { from: item:/name }",
@@ -959,6 +983,18 @@ fn builtins_generate_in_order_every_example_parses_and_repository_page_is_curren
         }
     }
     for (definition, yaml) in definitions.iter().zip(examples) {
+        // A kind that is only observed is never written: its example is a comment saying so.
+        if definition.observed.is_some() {
+            assert_eq!(
+                yaml,
+                format!(
+                    "# {} is reported and never written: leave it out of rollout.yml.
+",
+                    coverage::section(definition)
+                )
+            );
+            continue;
+        }
         assert_example(definition, yaml);
         if definition.id_is_label() {
             let project = Project::from_yaml_str(&format!(

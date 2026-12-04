@@ -72,6 +72,10 @@ pub struct Plan {
     /// create for it now. The ones a resource holds back are on that resource, and
     /// [`Plan::pending_creates`] counts both. In address order.
     pub unsettled: Vec<UnsettledCreate>,
+    /// What was found of each kind that is only observed (`observed` in its definition): for each asset state
+    /// binds, the newest versions and how many there are. Nothing in it is a change, and apply does nothing
+    /// with it. Empty when no kind is observed, and in a plan made to be applied. See [`crate::observed`].
+    pub observed: Vec<crate::observed::Observation>,
 }
 
 /// A create an earlier run started and never recorded, which no resource of the plan holds back
@@ -430,13 +434,24 @@ impl Plan {
             .iter()
             .map(|entry| json!({"address": entry.address, "reason": entry.reason}))
             .collect();
-        json!({
+        let mut value = json!({
             "universe": self.universe,
             "resources": resources,
             "orders": orders,
             "unsettledCreates": unsettled,
             "warnings": warnings,
-        })
+        });
+        // Only when a kind is observed and something was read, as `spendsMoney` is: a plan of a project
+        // with no such kind has no such key.
+        if !self.observed.is_empty() {
+            value["observed"] = Value::Array(
+                self.observed
+                    .iter()
+                    .map(crate::observed::Observation::to_json)
+                    .collect(),
+            );
+        }
+        value
     }
 }
 
@@ -1798,10 +1813,10 @@ fn could_not_tell(what: &str, reason: &str) -> String {
     format!("could not tell whether {what} exists: {reason}")
 }
 
-/// Says once for the kind, in a warning, that the response of its list lacked a list of items there.
-fn warn_of_gap_once(
-    definition: &Definition,
-    gap: &Gap,
+/// Says once for the kind, in a warning, that its list is not whole: its response lacked a list of items there, or
+/// the read stopped short (a full page, an offset not proven against its total).
+fn warn_of_doubt_once(
+    warning: rollout_lenient::Warning,
     listed: &mut Option<Listed>,
     warnings: &mut Warnings,
 ) {
@@ -1809,24 +1824,53 @@ fn warn_of_gap_once(
         && !listed.warned
     {
         listed.warned = true;
-        warnings.push(gap_warning(definition, gap));
+        warnings.push(warning);
     }
 }
 
-/// What a plan says of an item that the kind's list does not show when the response of the list lacked
-/// its list of items ("A list in groups" in `docs/13`): the item may be in the part that was not there, so
-/// nothing says it does not exist, and the plan says it could not tell, with the missing field named once
-/// for the kind. A kind named by the project, and a bound item, are told the same way. `None` when the
-/// list has no gap: the caller then knows what it knew. It is for an item the list was read for and does
-/// not show.
+/// What a plan warns when a list was read in part and not whole: the kind and why.
+fn partial_warning(definition: &Definition, why: &str) -> rollout_lenient::Warning {
+    rollout_lenient::Warning {
+        context: format!("list {}", definition.kind),
+        pointer: String::new(),
+        expected: "the whole list".to_owned(),
+        found: format!("{why}; the list is not complete"),
+    }
+}
+
+/// Why a read that stopped short leaves an item's existence open.
+fn partial_reason(why: &str) -> String {
+    format!("{why}, so a list read in part proves nothing of an item it does not show")
+}
+
+/// The warning and the reason when the kind's list is not whole (a gap, or a read that stopped short), for an item
+/// it does not show: nothing says the item is gone. `None` when the list is whole, or was not read.
+fn doubt_of_list(
+    definition: &Definition,
+    listed: &Option<Listed>,
+) -> Option<(rollout_lenient::Warning, String)> {
+    let listed = listed.as_ref()?;
+    if let Some(gap) = &listed.gap {
+        return Some((gap_warning(definition, gap), gap_reason(gap)));
+    }
+    let why = listed.partial.as_ref()?;
+    Some((partial_warning(definition, why), partial_reason(why)))
+}
+
+/// What a plan says of an item that the kind's list does not show when the list is not whole: the response of the
+/// list lacked its list of items ("A list in groups" in `docs/13`), or the read stopped short of the rows Roblox
+/// lists (a full page of the one-page form, an offset not proven against its total). The item may be in the part
+/// that was not read, so nothing says it does not exist, and the plan says it could not tell, with the doubt named
+/// once for the kind. A kind named by the project, and a bound item, are told the same way. `None` when the list is
+/// whole: the caller then knows what it knew. It is for an item the list was read for and does not show.
 fn unknown_for_a_gap(
     definition: &Definition,
     address: &str,
     (listed, warnings): (&mut Option<Listed>, &mut Warnings),
 ) -> Option<String> {
-    let gap = listed.as_ref().and_then(|l| l.gap.clone())?;
-    warn_of_gap_once(definition, &gap, listed, warnings);
-    Some(could_not_tell(address, &gap_reason(&gap)))
+    let (warning, reason) = doubt_of_list(definition, listed)?;
+    warn_of_doubt_once(warning, listed, warnings);
+    Some(could_not_tell(address, &reason))
 }
 
 /// The names as a list that ends in "or": `a`, `a or b`, `a, b or c`.
@@ -2050,9 +2094,9 @@ async fn refuse_known_id<T: Transport, C: Clock>(
     if let Some(reason) = failure {
         return skip(plan, "(list)", could_not_tell(&what, &reason));
     }
-    if let Some(gap) = listed.as_ref().and_then(|l| l.gap.clone()) {
-        warn_of_gap_once(definition, &gap, listed, warnings);
-        return skip(plan, "(list)", could_not_tell(&what, &gap_reason(&gap)));
+    if let Some((warning, reason)) = doubt_of_list(definition, listed) {
+        warn_of_doubt_once(warning, listed, warnings);
+        return skip(plan, "(list)", could_not_tell(&what, &reason));
     }
     plan
 }
@@ -2559,7 +2603,9 @@ pub async fn plan_for_apply<T: Transport, C: Clock, S: StateStore>(
         }
         LockSeen::Free | LockSeen::Expired { .. } => {}
     }
-    let mut plan = plan_with(client, input, sealing).await?;
+    // What an observed kind would report is no part of a plan that is going to be applied: nothing is applied
+    // for it, and its lists are not read for nothing.
+    let mut plan = plan_inner(client, input, sealing, false).await?;
     plan.lock = Some(lock);
     Ok(plan)
 }
@@ -2570,6 +2616,16 @@ pub async fn plan_with<T: Transport, C: Clock>(
     client: &Client<T, C>,
     input: &PlanInput<'_>,
     sealing: &Sealing<'_>,
+) -> Result<Plan, EngineError> {
+    plan_inner(client, input, sealing, true).await
+}
+
+/// As [`plan_with`], and `observing` says whether a kind that is only observed is read for the report.
+async fn plan_inner<T: Transport, C: Clock>(
+    client: &Client<T, C>,
+    input: &PlanInput<'_>,
+    sealing: &Sealing<'_>,
+    observing: bool,
 ) -> Result<Plan, EngineError> {
     // An ID that state holds with its table in capitals is the ID with the table in small letters: the
     // plan compares and lists the one form ("A table written two ways is one table" in `docs/13`).
@@ -2583,9 +2639,9 @@ pub async fn plan_with<T: Transport, C: Clock>(
             other_tables: input.other_tables,
             unknown_tables: input.unknown_tables,
         };
-        return plan_checked(client, &canonical, sealing).await;
+        return plan_checked(client, &canonical, sealing, observing).await;
     }
-    plan_checked(client, input, sealing).await
+    plan_checked(client, input, sealing, observing).await
 }
 
 /// `state` with each ID of a kind whose list is made for each `uuid` written in its one form (lower case), or
@@ -2617,6 +2673,7 @@ async fn plan_checked<T: Transport, C: Clock>(
     client: &Client<T, C>,
     input: &PlanInput<'_>,
     sealing: &Sealing<'_>,
+    observing: bool,
 ) -> Result<Plan, EngineError> {
     let known: Vec<&str> = input
         .definitions
@@ -2658,6 +2715,27 @@ async fn plan_checked<T: Transport, C: Clock>(
             continue;
         }
 
+        // A kind that is only observed is not named by the project: a section for it is a way to ask for a
+        // write, and it is refused before anything is read ("A kind that is only observed" in `docs/13`).
+        if definition.observed.is_some() {
+            let empty = match section {
+                Value::Null => true,
+                Value::Object(map) => map.is_empty(),
+                _ => false,
+            };
+            if !empty {
+                return Err(EngineError::Invalid {
+                    location: section_key.to_owned(),
+                    message: format!(
+                        "{section_key} is what Roblox reports of each {parent} rollout manages, and rollout never writes it: remove the section from rollout.yml (`rollout plan` shows the newest {kind} items, and `rollout import` binds them in state)",
+                        parent = definition.parent.as_deref().unwrap_or("item"),
+                        kind = definition.kind,
+                    ),
+                });
+            }
+            checked.push((definition, section_key, Vec::new()));
+            continue;
+        }
         let labels: Vec<(&String, &Value)> = match section {
             Value::Null => Vec::new(),
             Value::Object(map) => map.iter().collect(),
@@ -2715,10 +2793,28 @@ async fn plan_checked<T: Transport, C: Clock>(
     let mut resources = Vec::new();
     let mut orders = Vec::new();
     let mut contexts: Vec<(String, ContextValues)> = Vec::new();
+    let mut observed: Vec<crate::observed::Observation> = Vec::new();
     for (definition, section_key, parsed) in &checked {
         let definition = *definition;
         let section_key = *section_key;
         let mut cache = ContextCache::new();
+        // A kind that is only observed has no item of the project and none to remove: it is read for the report.
+        if definition.observed.is_some() {
+            if observing {
+                observed.extend(
+                    crate::observed::observe_kind(
+                        client,
+                        input.definitions,
+                        definition,
+                        input.state,
+                        input.universe,
+                        &mut warnings,
+                    )
+                    .await,
+                );
+            }
+            continue;
+        }
         if definition.singleton {
             for (_, address, desired) in parsed {
                 resources.push(
@@ -3437,6 +3533,7 @@ async fn plan_checked<T: Transport, C: Clock>(
         contexts,
         lock: None,
         unsettled,
+        observed,
     })
 }
 
@@ -3697,6 +3794,9 @@ struct Listed {
     /// The first page or group of the response that had no list of items. The items are those of the
     /// parts that were there, and an item that is not among them may be in the part that was not.
     gap: Option<Gap>,
+    /// Why the read was not whole though every page had its list (a full page in the one-page form, an offset not
+    /// proven against its total): the plan holds what the list does not show, as it does for a gap.
+    partial: Option<String>,
     /// The plan has said so, once for the kind.
     warned: bool,
     /// The values of a list made for each value whose call failed, each with why: an item of such a value is
@@ -3766,6 +3866,7 @@ async fn list_once<'l, T: Transport, C: Clock>(
                 Ok(listing) => Listed {
                     items: Ok(listing.items),
                     gap: listing.gap,
+                    partial: listing.partial,
                     warned: false,
                     unlisted: listing.unlisted,
                     groups: listing.groups,
@@ -3773,6 +3874,7 @@ async fn list_once<'l, T: Transport, C: Clock>(
                 Err(error) => Listed {
                     items: Err(error.to_string()),
                     gap: None,
+                    partial: None,
                     warned: false,
                     unlisted: Vec::new(),
                     groups: Vec::new(),
@@ -3784,6 +3886,7 @@ async fn list_once<'l, T: Transport, C: Clock>(
         .get_or_insert_with(|| Listed {
             items: Err("the list was not read".to_owned()),
             gap: None,
+            partial: None,
             warned: false,
             unlisted: Vec::new(),
             groups: Vec::new(),

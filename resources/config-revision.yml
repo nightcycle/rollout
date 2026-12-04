@@ -1,0 +1,112 @@
+# The published revisions of a config repository: its history, reported and never written.
+# The format is documented in docs/13-resource-definitions.md.
+#
+# Roblox's document lists a repository's revisions and has a call that stages a revision again
+# (`restore`), but none that creates, changes or removes a revision on its own: a revision is made by
+# publishing (`config`), and restoring is a deliberate action that this kind does not make. So nothing is
+# written here, and a project does not name a revision: `rollout plan` reports the newest revisions of
+# each config state binds, and `rollout import` binds the ones the plan shows (so `rollout outputs` lists
+# them) without writing them to rollout.yml.
+kind: configRevision
+section: configRevisions
+parent: config
+
+# The ID is the repository and the revision ID joined by `/`, `InExperienceConfig/<revisionId>`: the document's
+# restore call takes both (the repository in the path, then `/revisions/{revisionId}`), and a revision ID is
+# given only among a repository's, so alone it might repeat across repositories. A repository's name has no `/`,
+# so the ID is taken apart again at the first one. It is not `id: pieces`: there a field that is missing is an
+# empty piece, and a revision with no `revisionId` has no ID: its row is skipped and the count says it is not whole.
+
+# The label is the repository and the version, in lower camel case: version 3 of `InExperienceConfig` is
+# `inExperienceConfig3`. A label is rollout's own name for the revision in state and in `rollout outputs`, so it
+# is made of what says which revision it is and does not change when others are published. The revision ID would
+# not do: Roblox gives it as text made only of digits, which leaves no letter to make a label of, and a label
+# that was only a number by position would move to another revision when one was let go. Two revisions that
+# share a version (the same number twice) are numbered, as any two labels that come out alike are.
+label:
+  from: [item:/repository, item:/version]
+
+# Roblox lists the revisions of one repository, and nothing lists the repositories: the list is made once
+# for each config that state binds under `configs` (`of-parent`), with the config's ID (the repository's
+# name) in `repository`.
+list:
+  op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/revisions
+  # One call asks for the newest 100 revisions, and nothing is read after it. A live probe on 2026-12-04 showed
+  # that `Skip` does not page (it skips within the newest `MaxPageSize`, so a second page is always empty: the
+  # overlay `config-revision-skip-does-not-page` takes it out of the operation) and that `SortOrder` orders only
+  # that page; the document has no cursor and no total. `MaxPageSize=1000` was accepted, and 100 is what the report
+  # needs: it shows the newest five, and the response carries each revision's changes, so a larger page costs
+  # more for nothing shown. `SortOrder` is not sent: the report sorts by time itself.
+  params:
+    universeId: $experience.id
+    MaxPageSize: 100
+  scope: { param: repository, property: repository, of-parent: true }
+  items: /revisions
+  id: [/repository, /revisionId]
+  # A page with as many revisions as asked for may be followed by more that this call cannot reach: the count
+  # is then "at least" what was read, with the reason.
+  page: { size: MaxPageSize }
+
+# What a person is shown: the newest five revisions of each repository (ordered by `time`, whatever order
+# Roblox answers in), and how many there are in all. Only one page is read, so a repository with 100 revisions
+# or more is told "at least 100". (`pages`, the bound on a list that has pages, does not apply to one page.)
+#
+# `newest-first` says Roblox lists the newest revisions first, so that when the page is full the 100 rows read are
+# the newest there are, and the five shown are the newest five whatever lies behind them. Import then keeps in state
+# exactly the revisions shown, and lets go of the others, as it does for a history read whole. The order was seen
+# in the live probe of 2026-12-04 (docs/09-verification.md: Roblox lists revisions newest first and takes the
+# newest `MaxPageSize`); the document does not say so. A read that is not known to hold the newest (a row with no
+# `revisionId`, a response with no `revisions`) changes nothing in state, as before.
+observed: { sort: /time, show: 5, newest-first: true }
+
+# Doubts, from the document and from the live probe of 2026-12-04 (see docs/09-verification.md):
+#   - The most `MaxPageSize` allows is not known: 1000 was accepted with three revisions, so a cap below that
+#     cannot be seen. A page shorter than the 100 asked for is taken as the whole list, so a cap below 100 would
+#     call a longer history whole; nothing has shown one yet.
+#   - SortOrder and SortKey are typed as free text, and their values are given as examples only.
+#   - `revisionId` is a nullable string: a revision without one has no usable ID and is not counted.
+#   - A repository nothing was published to answered 404 (`LeaderboardsConfig`): that config's history says so.
+#   - `changes` (the keys changed, with their values before and after) and `conditionalRulesChanges` are in the
+#     document's response and are not read: they can be large, and the plan shows no value of a config.
+properties:
+  # The repository the revision belongs to, kept from the call that listed it.
+  repository:
+    type: string
+    read: item:/repository
+    read-only: true
+  revisionId:
+    type: string
+    read: item:/revisionId
+    read-only: true
+  # The config's version this revision made: `configVersion` of `config` reads the current one.
+  version:
+    type: integer
+    read: item:/version
+    read-only: true
+  # When it was made or updated, as the document says.
+  time:
+    type: time
+    read: item:/time
+    read-only: true
+  # The user ID of whoever published it.
+  publishedBy:
+    type: string
+    read: item:/publishedBy
+    omitted-when-unset: true
+    read-only: true
+  # What the publisher wrote with the revision (`Published by rollout` for one rollout made).
+  message:
+    type: string
+    read: item:/message
+    omitted-when-unset: true
+    read-only: true
+  deploymentResult:
+    type: string
+    read: item:/deploymentResult
+    omitted-when-unset: true
+    read-only: true
+  # The version this revision restores to by itself, or -1 when it does not, as the document says.
+  autoRestoreToVersion:
+    type: integer
+    read: item:/autoRestoreToVersion
+    read-only: true

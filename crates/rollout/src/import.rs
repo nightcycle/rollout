@@ -928,6 +928,17 @@ fn print_report(report: &Report<'_>, out: &mut dyn Write) {
     print_report_for(report, (false, &[]), &[], out);
 }
 
+/// Whether import said of the section of a kind that is only observed that state binds none of its parent's items.
+fn no_parent_bound(result: &ImportResult, definition: &Definition, section: &str) -> bool {
+    let reason = rollout_engine::no_parent_bound_reason(
+        section,
+        definition.parent.as_deref().unwrap_or("item"),
+    );
+    result.skipped.iter().any(|skipped| {
+        skipped.property.is_none() && skipped.address == section && skipped.reason == reason
+    })
+}
+
 /// The report. For an additional import (`additional`), the values went into the environment's
 /// overrides, and the closing line says so. `left_alone` says of each resource that came from a
 /// fragment that import left it as it is: they are notes, listed after the ones import made of
@@ -978,6 +989,39 @@ fn print_report_for(
             .skipped
             .iter()
             .any(|skipped| skipped.property.is_none() && skipped.address == section);
+        // A kind that is only observed: every item is bound and none is written, and a list of them all
+        // would run to hundreds of labels. The newest are under "Observed" below.
+        if definition.observed.is_some() {
+            // What state held of the kind and no longer shows is let go (what state keeps is what the plan shows).
+            let dropped = result
+                .unbound
+                .iter()
+                .filter(|address| address.starts_with(&prefix))
+                .count();
+            let dropped = if dropped == 0 {
+                String::new()
+            } else {
+                format!(", {dropped} no longer shown, unbound")
+            };
+            if !labels.is_empty() {
+                let _ = writeln!(
+                    out,
+                    "{section}: {} bound, none written to rollout.yml{dropped}",
+                    labels.len()
+                );
+            } else if no_parent_bound(result, definition, section) {
+                let _ = writeln!(
+                    out,
+                    "{section}: none (no {parent} is bound in state to list them for; adopt one with rollout state bind){dropped}",
+                    parent = definition.parent.as_deref().unwrap_or("item")
+                );
+            } else if not_listed {
+                let _ = writeln!(out, "{section}: skipped");
+            } else {
+                let _ = writeln!(out, "{section}: none");
+            }
+            continue;
+        }
         // A kind whose list is made for each value the project names (a table, for a localization
         // entry) has nothing to read until the project names one: said here, not among the skips.
         let unnamed = definition
@@ -1018,6 +1062,18 @@ fn print_report_for(
         }
     }
     let _ = writeln!(out);
+    if !result.observed.is_empty() {
+        let _ = writeln!(
+            out,
+            "Observed (rollout reads these and never writes them; each is bound in state, and rollout outputs lists it):"
+        );
+        for observation in &result.observed {
+            for line in observation.lines() {
+                let _ = writeln!(out, "{line}");
+            }
+        }
+        let _ = writeln!(out);
+    }
     // In an additional import a file the same as the one the project already names is not kept.
     let own_folder = format!("assets/{}/", report.environment.name);
     let kept = |file: &ImportedFile| !additional || file.path.starts_with(&own_folder);
@@ -1067,6 +1123,17 @@ fn print_report_for(
         .skipped
         .iter()
         .filter(|skipped| {
+            // The same for a kind that is only observed and has no parent bound to list for.
+            if skipped.property.is_none()
+                && report.definitions.iter().any(|definition| {
+                    definition.observed.is_some()
+                        && definition.section.as_deref().unwrap_or(&definition.kind)
+                            == skipped.address
+                        && no_parent_bound(result, definition, &skipped.address)
+                })
+            {
+                return false;
+            }
             // A skip that concerns a whole kind is reported on the kind's own line when the kind has
             // none to list, or no value to list for.
             skipped.property.is_some()

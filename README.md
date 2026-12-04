@@ -53,7 +53,7 @@ Three phrases recur in the notes:
 
 These tables are generated from the definitions in `resources/`. The marks follow the legend above: ✅ works with an API key or with no credential, 🍪 needs a `.ROBLOSECURITY` cookie, and ❌ is not available. **Checked** says how far each property has been proven: `documented` means it matches Roblox's document and has not been run, `probed` means the read has been run against Roblox, and `verified` means a full round trip has been run. A level followed by `in doubt` marks a write that Roblox's document, or a read of the live API, gives a reason to think will be refused, and that no live write has settled; the list at the end of the tables says why.
 
-33 kinds, 271 properties: 171 documented, 24 probed, 76 verified, 24 in doubt.
+35 kinds, 287 properties: 187 documented, 24 probed, 76 verified, 24 in doubt.
 
 #### `experience`
 
@@ -350,6 +350,21 @@ Can be created and updated. rollout cannot list this kind. Removing one only dro
 | `moderation` | enum | ❌ | ✅ | ❌ | documented |
 | `revisionTime` | time | ❌ | ✅ | ❌ | documented |
 
+#### `assetVersions`
+
+Can be listed. Reported only: rollout reads these for each asset state binds, shows the newest in `rollout plan` and `rollout import`, and binds only the ones it shows in state. A project does not name one, and rollout never creates, updates or removes one.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `asset` | string | ❌ | ✅ | ❌ | documented |
+| `path` | string | ❌ | ✅ | ❌ | documented |
+| `published` | boolean | ❌ | ✅ | ❌ | documented |
+| `createTime` | time | ❌ | ✅ | ❌ | documented |
+| `moderation` | enum | ❌ | ✅ | ❌ | documented |
+| `creator.user` | string | ❌ | ✅ | ❌ | documented |
+| `creator.group` | string | ❌ | ✅ | ❌ | documented |
+| `creator.experience` | string | ❌ | ✅ | ❌ | documented |
+
 #### `configs`
 
 Can be created and updated. rollout cannot list this kind. Removing one only drops it from state.
@@ -360,6 +375,21 @@ Can be created and updated. rollout cannot list this kind. Removing one only dro
 | `conditionalRules.rules` | json | ✅ | ✅ | ✅ | verified |
 | `conditionalRules.rulesOrder` | json | ✅ | ✅ | ✅ | verified |
 | `configVersion` | integer | ❌ | ✅ | ❌ | documented |
+
+#### `configRevisions`
+
+Can be listed. Reported only: rollout reads these for each config state binds, shows the newest in `rollout plan` and `rollout import`, and binds only the ones it shows in state. A project does not name one, and rollout never creates, updates or removes one.
+
+| Property | Type | Import | Read | Write | Checked |
+|---|---|---|---|---|---|
+| `repository` | string | ❌ | ✅ | ❌ | documented |
+| `revisionId` | string | ❌ | ✅ | ❌ | documented |
+| `version` | integer | ❌ | ✅ | ❌ | documented |
+| `time` | time | ❌ | ✅ | ❌ | documented |
+| `publishedBy` | string | ❌ | ✅ | ❌ | documented |
+| `message` | string | ❌ | ✅ | ❌ | documented |
+| `deploymentResult` | string | ❌ | ✅ | ❌ | documented |
+| `autoRestoreToVersion` | integer | ❌ | ✅ | ❌ | documented |
 
 #### `languages`
 

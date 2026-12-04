@@ -21,10 +21,11 @@ mod writes;
 pub use builtin::{builtin, builtin_definition, builtin_with_patches};
 pub use contract::{ContractProblem, validate};
 pub use definition::{
-    AsList, Definition, DefinitionError, EnumValue, FixedLabel, Grade, IdPart, ImportSource,
-    LabelRule, ListDef, ListId, Money, PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef,
-    ScopeDef, SourceDef, Unlisted, Verified, filtered_by_list, filters_the_project_sets,
-    list_filters_resolve, list_item_matches, unlisted_values,
+    AsList, DEFAULT_OBSERVED_PAGES, Definition, DefinitionError, EnumValue, FixedLabel, Grade,
+    IdPart, ImportSource, LabelRule, ListDef, ListId, Money, ObservedDef, OffsetPage, OnePage,
+    PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, ScopeDef, SourceDef, Unlisted,
+    Verified, filtered_by_list, filters_the_project_sets, list_filters_resolve, list_item_matches,
+    unlisted_values,
 };
 pub use desired::{
     Difference, add_only_extra, canonical_uuid, compare, is_variable_name, merge_extra,
@@ -42,6 +43,7 @@ pub use helpers::{
 pub use id_pieces::{
     canonical_id, escape_piece, id_piece, id_pieces_problem, join_pieces, split_pieces,
 };
+pub use instant::instant_key;
 pub use member::{Through, member_of, through_member};
 pub use observe::{
     Observed, Scheduled, Sources, member_miss, observe, observe_property, observe_property_origin,
@@ -153,6 +155,10 @@ mod kinds_ads_tests;
 mod kinds_asset_metadata_tests;
 #[cfg(test)]
 mod kinds_asset_tests;
+#[cfg(test)]
+mod kinds_asset_version_tests;
+#[cfg(test)]
+mod kinds_config_revision_tests;
 #[cfg(test)]
 mod kinds_config_tests;
 #[cfg(test)]

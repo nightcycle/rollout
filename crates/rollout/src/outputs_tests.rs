@@ -211,3 +211,48 @@ fn conflicting_state_addresses_are_reported_instead_of_losing_ids() {
             .contains("state address `passes` is both an ID and a section")
     );
 }
+
+#[test]
+fn the_versions_import_bound_are_listed_by_label_with_their_paths_for_ids() {
+    let project = Project::with("");
+    project.bind(&[
+        ("assets.logo", "123"),
+        ("assetVersions.assets123Versions2", "assets/123/versions/2"),
+        ("assetVersions.assets123Versions1", "assets/123/versions/1"),
+    ]);
+    let result = outputs(&project, &["--env", "production"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "{\n  \"assetVersions\": {\n    \"assets123Versions1\": \"assets/123/versions/1\",\n    \"assets123Versions2\": \"assets/123/versions/2\"\n  },\n  \"assets\": {\n    \"logo\": \"123\"\n  }\n}\n"
+    );
+    let luau = outputs(&project, &["--env", "production", "--format", "luau"]);
+    assert!(
+        luau.out
+            .contains("\t\tassets123Versions2 = \"assets/123/versions/2\",\n"),
+        "{}",
+        luau.out
+    );
+}
+
+#[test]
+fn the_revisions_import_bound_are_listed_by_label_with_the_repository_and_revision_id_for_ids() {
+    let project = Project::with("");
+    project.bind(&[
+        ("configs.InExperienceConfig", "InExperienceConfig"),
+        (
+            "configRevisions.inExperienceConfig2",
+            "InExperienceConfig/rev-2",
+        ),
+        (
+            "configRevisions.inExperienceConfig1",
+            "InExperienceConfig/rev-1",
+        ),
+    ]);
+    let result = outputs(&project, &["--env", "production"]);
+    assert_eq!(result.code, 0, "{}", result.err);
+    assert_eq!(
+        result.out,
+        "{\n  \"configRevisions\": {\n    \"inExperienceConfig1\": \"InExperienceConfig/rev-1\",\n    \"inExperienceConfig2\": \"InExperienceConfig/rev-2\"\n  },\n  \"configs\": {\n    \"InExperienceConfig\": \"InExperienceConfig\"\n  }\n}\n"
+    );
+}

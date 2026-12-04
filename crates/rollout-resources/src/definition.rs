@@ -42,7 +42,37 @@ pub struct Definition {
     /// A valid label for the generated reference, only for a kind with `id: label`.
     /// Whole numbers in YAML are stored as text. This does not affect resource behaviour.
     pub example_label: Option<String>,
+    /// The kind is a report: Roblox's record of something, shown by the plan and by import and never
+    /// written ("A kind that is only observed" in `docs/13`).
+    pub observed: Option<ObservedDef>,
 }
+
+/// What a kind's `observed` key says: how much of the report a person is shown ("A kind that is only
+/// observed" in `docs/13`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ObservedDef {
+    /// Pointer, within an item, to the time that orders the items, newest first: an RFC 3339 text. An item
+    /// with no time that can be read comes after every item that has one, in the order Roblox listed them.
+    /// Without it the items are shown in the order Roblox listed them.
+    pub sort: Option<String>,
+    /// How many items the plan and import show for each value of the list's scope (or for the whole list,
+    /// when it has none), the first ones after sorting. The rest are counted.
+    pub show: usize,
+    /// The most pages of the list one value of its scope (or the whole list, with none) reads: a report is
+    /// bounded, and when more remain the count is "at least" what was read ([`DEFAULT_OBSERVED_PAGES`] when
+    /// the definition does not say).
+    pub pages: usize,
+    /// Roblox lists the newest items first, so the first rows a read gets are the newest there are, however many
+    /// more there are behind them (`observed.newest-first`). Then a read that stopped short only because a page was
+    /// full or the page bound was reached still holds the newest items, and state may keep exactly the ones shown.
+    /// It is set only for a list whose order was seen to be newest first.
+    pub newest_first: bool,
+}
+
+/// How many pages of its list an observed kind reads for each value of its scope when its definition does not
+/// say (`observed.pages`). Five pages bound a report at five calls for each item of the parent, whatever the
+/// size of a page; a kind whose pages are large, or whose items are many, says its own.
+pub const DEFAULT_OBSERVED_PAGES: usize = 5;
 
 impl Definition {
     /// Parse a definition strictly. Unknown keys and wrong types are errors.
@@ -50,6 +80,22 @@ impl Definition {
         let value: Value =
             serde_yaml_ng::from_str(text).map_err(|e| DefinitionError::Yaml(e.to_string()))?;
         parse_definition(&value)
+    }
+
+    /// For a list made once for each item of the kind's `parent` that state binds (`list.scope.of-parent`): the
+    /// key of the section the parent's items are in, which state's addresses begin with. `None` for any other
+    /// kind, when `definitions` has no kind of the parent's name, and when that kind is a singleton.
+    pub fn parent_section<'a>(&self, definitions: &'a [Definition]) -> Option<&'a str> {
+        if !self.list.as_ref()?.scope.as_ref()?.of_parent {
+            return None;
+        }
+        let parent = self.parent.as_deref()?;
+        let found = definitions.iter().find(|d| d.kind == parent)?;
+        // A singleton has no items under its address ([`parent_problems`] refuses such a parent).
+        if found.singleton {
+            return None;
+        }
+        Some(found.section.as_deref().unwrap_or(found.kind.as_str()))
     }
 
     /// Whether an item's Roblox ID is the name it has in the project (`id: label`).
@@ -122,6 +168,12 @@ pub struct ListDef {
     /// several of those joined ("A list over a map's members" in `docs/13`).
     pub id: ListId,
     pub page: Option<PageDef>,
+    /// The list pages by offset, not by cursor (`page: { offset, size }`; "A list that pages by offset" in
+    /// `docs/13`). Never set together with `page`: a definition writes one form of `page`.
+    pub offset: Option<OffsetPage>,
+    /// The list is one call that asks for `size` rows and reads no more (`page: { size }`; "A list that is one
+    /// page" in `docs/13`). Never set together with `page` or `offset`.
+    pub one_page: Option<OnePage>,
     /// Pointer within an item to the value it must have, in file order (`where`). Only items that
     /// match every entry belong to the kind. A string `$context.<name>` stands for that context
     /// value (the parser accepts no other string that starts with `$`). See `list_item_matches`.
@@ -150,6 +202,10 @@ pub struct ScopeDef {
     /// The property is a `uuid`: the values are kept in one form (lower case), wherever they come from, so
     /// that a table written two ways is one table. Set when the definition is loaded.
     pub uuid: bool,
+    /// The values are the IDs of the items of the kind's `parent` that state binds (`of-parent`), not the
+    /// project's values of a property: Roblox has no list of the parent's items, and the kind's own
+    /// items are never named by the project. The kind then needs no `id: pieces`.
+    pub of_parent: bool,
 }
 
 impl ListDef {
@@ -307,6 +363,31 @@ impl PartialEq<str> for ListId {
 pub struct PageDef {
     pub param: String,
     pub next: String,
+}
+
+/// A list that pages by offset: each call asks for `size` rows, and a later call skips the rows already read. The
+/// response says how many rows there are in all, and that is what tells the list is whole.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OffsetPage {
+    /// The request parameter that carries the number of rows to skip (sent from the second page on).
+    pub param: String,
+    /// The request parameter that carries the page size; the list's `params` give it a literal value.
+    pub size_param: String,
+    /// The page size asked for, the literal the list's `params` give `size_param`. At least 1.
+    pub size: u64,
+    /// Pointer in a page's response to the total number of rows the list has. The list is whole only when the
+    /// rows read reach it.
+    pub total: String,
+}
+
+/// A list that is one page: one call asks for `size` rows, and a page with that many rows or more is not known to
+/// be the whole list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnePage {
+    /// The request parameter that carries the page size; the list's `params` give it a literal value.
+    pub size_param: String,
+    /// The page size asked for. At least 1.
+    pub size: u64,
 }
 
 /// A request parameter: a literal, or an expression the engine fills in.
@@ -560,7 +641,18 @@ pub enum Verified {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LabelRule {
     pub fixed: Vec<FixedLabel>,
+    /// The first value the label is made from (`from`), or the only one.
     pub from: Option<ReadRef>,
+    /// The values after the first, when `from` is a list: the label is made of all of them, in order ("A label from
+    /// several fields" in `docs/13`).
+    pub also: Vec<ReadRef>,
+}
+
+impl LabelRule {
+    /// Every value the label is made from, in order: `from`, then the rest of its list.
+    pub fn sources(&self) -> impl Iterator<Item = &ReadRef> {
+        self.from.iter().chain(self.also.iter())
+    }
 }
 
 /// `{ when: main:/root, equals: true, use: start }`
@@ -887,7 +979,20 @@ pub(crate) fn pieces_problems(definition: &Definition) -> Vec<CreateIdProblem> {
     {
         let member = format!("/{}", scope.property);
         let at = "list.scope.property";
-        if !pieces {
+        if scope.of_parent {
+            if definition.parent.is_none() {
+                say(
+                    "list.scope.of-parent",
+                    "a list made for each item of the parent needs a `parent`".to_owned(),
+                );
+            }
+            if definition.observed.is_none() {
+                say(
+                    "list.scope.of-parent",
+                    "a list made for each item of the parent is for a kind that is only observed: its values are the parent's IDs, and a kind that is written is listed for its own, so the kind needs `observed`".to_owned(),
+                );
+            }
+        } else if !pieces {
             say(
                 "list.scope",
                 "a list made for each value takes the value back out of the IDs state holds, so the kind has `id: pieces`"
@@ -1466,6 +1571,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     let remove_value = o.raw("remove");
     let order_value = o.raw("order");
     let id_value = o.raw("id");
+    let observed_value = o.raw("observed");
     let example_label = match o.raw("example-label") {
         None => None,
         Some(Value::String(text)) => Some(text.clone()),
@@ -1581,6 +1687,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         }
     }
 
+    let observed = observed_value.map(parse_observed).transpose()?;
     let definition = Definition {
         kind,
         section,
@@ -1597,7 +1704,11 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         order,
         id,
         example_label,
+        observed,
     };
+    if let Some(problem) = observed_problems(&definition).into_iter().next() {
+        return invalid(problem.location, problem.message);
+    }
     // An ID of pieces, a list made for each value and `$id.<n>` agree with each other, or a call would
     // be made with a piece that is not there.
     if let Some(problem) = pieces_problems(&definition).into_iter().next() {
@@ -1634,18 +1745,26 @@ fn parse_label(value: &Value) -> Parsed<LabelRule> {
     let mut o = Obj::new(value, "label")?;
     let fixed_value = o.raw("fixed");
     let from_loc = o.at("from");
-    let from = match o.raw("from") {
-        None => None,
-        Some(v) => {
-            let reference = read_ref_value(v, &from_loc, true)?;
-            forbid_id(
-                &reference.pointer,
-                &from_loc,
-                "a label names the item before it has an ID",
-            )?;
-            Some(reference)
+    // `from` is one `source:/pointer`, or a list of them: the label is made of every one.
+    let mut references = Vec::new();
+    match o.raw("from") {
+        None => {}
+        Some(Value::Array(list)) => {
+            if list.is_empty() {
+                return invalid(
+                    from_loc,
+                    "a list of fields to make a label from is not empty",
+                );
+            }
+            for (i, v) in list.iter().enumerate() {
+                references.push(label_reference(v, &format!("{from_loc}[{i}]"))?);
+            }
         }
-    };
+        Some(v) => references.push(label_reference(v, &from_loc)?),
+    }
+    let mut references = references.into_iter();
+    let from = references.next();
+    let also: Vec<ReadRef> = references.collect();
     o.finish()?;
     let mut fixed = Vec::new();
     if let Some(v) = fixed_value {
@@ -1687,7 +1806,17 @@ fn parse_label(value: &Value) -> Parsed<LabelRule> {
     if fixed.is_empty() && from.is_none() {
         return invalid("label", "needs `fixed` rules, `from`, or both");
     }
-    Ok(LabelRule { fixed, from })
+    Ok(LabelRule { fixed, from, also })
+}
+
+fn label_reference(value: &Value, loc: &str) -> Parsed<ReadRef> {
+    let reference = read_ref_value(value, loc, true)?;
+    forbid_id(
+        &reference.pointer,
+        loc,
+        "a label names the item before it has an ID",
+    )?;
+    Ok(reference)
 }
 
 fn parse_list(value: &Value) -> Parsed<ListDef> {
@@ -1768,14 +1897,85 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
         None => Vec::new(),
         Some(v) => parse_where(v, &except_loc)?,
     };
-    let page = match page_value {
-        None => None,
+    // Three forms of `page`: a cursor (`param`, `next`), an offset with the total the response gives (`offset`,
+    // `size`, `total`), or one page of a size (`size` alone).
+    let (page, offset, one_page) = match page_value {
+        None => (None, None, None),
+        Some(v) if v.get("offset").is_some() || v.get("total").is_some() => {
+            let mut p = Obj::new(v, "list.page")?;
+            let size_loc = p.at("size");
+            let param = p.required_string("offset")?;
+            let size_param = p.required_string("size")?;
+            let total_loc = p.at("total");
+            let total = p.required_pointer("total")?;
+            p.finish()?;
+            if total.is_empty() {
+                return invalid(
+                    total_loc,
+                    "the total is a value inside the response, so its pointer names a member",
+                );
+            }
+            if param == size_param {
+                return invalid(
+                    size_loc,
+                    "the page size and the offset are two request parameters",
+                );
+            }
+            if groups.is_some() {
+                return invalid(
+                    "list.page".to_owned(),
+                    "an offset is counted in rows, and a list in groups has rows in more than one place: `page` as an offset cannot be used with `groups`",
+                );
+            }
+            let size = page_size(&params, &params_loc, &size_param, &size_loc)?;
+            if params.iter().any(|(name, _)| *name == param) {
+                return invalid(
+                    join(&params_loc, &param),
+                    "the parameter is the offset's: each call after the first sets it, so `params` does not",
+                );
+            }
+            if scope
+                .as_ref()
+                .is_some_and(|scope| scope.param == param || scope.param == size_param)
+            {
+                return invalid(
+                    size_loc,
+                    "the scope's parameter is not the offset or the page size",
+                );
+            }
+            (
+                None,
+                Some(OffsetPage {
+                    param,
+                    size_param,
+                    size,
+                    total,
+                }),
+                None,
+            )
+        }
+        Some(v)
+            if v.get("size").is_some() && v.get("param").is_none() && v.get("next").is_none() =>
+        {
+            let mut p = Obj::new(v, "list.page")?;
+            let size_loc = p.at("size");
+            let size_param = p.required_string("size")?;
+            p.finish()?;
+            if groups.is_some() {
+                return invalid(
+                    "list.page".to_owned(),
+                    "a list in groups has rows in more than one place: `page` as a size cannot be used with `groups`",
+                );
+            }
+            let size = page_size(&params, &params_loc, &size_param, &size_loc)?;
+            (None, None, Some(OnePage { size_param, size }))
+        }
         Some(v) => {
             let mut p = Obj::new(v, "list.page")?;
             let param = p.required_string("param")?;
             let next = p.required_pointer("next")?;
             p.finish()?;
-            Some(PageDef { param, next })
+            (Some(PageDef { param, next }), None, None)
         }
     };
     let keep = match keep_value {
@@ -1800,6 +2000,8 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
         keep,
         id,
         page,
+        offset,
+        one_page,
         filters,
         except,
         scope,
@@ -1808,12 +2010,36 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
     })
 }
 
+/// The page size a list asks for, the whole number of one or more that `params` gives the parameter `size_param`
+/// names: a page with as many rows as that is not known to be the last, so rollout must know the number.
+fn page_size(
+    params: &[(String, ParamValue)],
+    params_loc: &str,
+    size_param: &str,
+    size_loc: &str,
+) -> Parsed<u64> {
+    match params.iter().find(|(name, _)| name == size_param) {
+        Some((_, ParamValue::Literal(Value::Number(n)))) => match n.as_u64() {
+            Some(size) if size >= 1 => Ok(size),
+            _ => invalid(
+                join(params_loc, size_param),
+                "the page size is a whole number of one or more",
+            ),
+        },
+        _ => invalid(
+            size_loc.to_owned(),
+            "`size` names a parameter of the list that `params` gives a whole number: a page with as many rows as that may not be the last, so rollout must know it",
+        ),
+    }
+}
+
 /// `list.scope`: `{ param: tableId, property: table }` ("A list made for each value" in `docs/13`).
 fn parse_scope(value: &Value, loc: &str) -> Parsed<ScopeDef> {
     let mut o = Obj::new(value, loc)?;
     let param = o.required_string("param")?;
     let property_loc = o.at("property");
     let property = o.required_string("property")?;
+    let of_parent = o.boolean("of-parent")?.unwrap_or(false);
     o.finish()?;
     if !valid_context_name(&property) {
         return invalid(
@@ -1825,7 +2051,164 @@ fn parse_scope(value: &Value, loc: &str) -> Parsed<ScopeDef> {
         param,
         property,
         uuid: false,
+        of_parent,
     })
+}
+
+/// `observed`: `{ sort: /createTime, show: 5, pages: 3, newest-first: true }` ("A kind that is only observed" in `docs/13`).
+fn parse_observed(value: &Value) -> Parsed<ObservedDef> {
+    let mut o = Obj::new(value, "observed")?;
+    let sort = o.pointer("sort")?;
+    let show_loc = o.at("show");
+    let show = match o.raw("show") {
+        Some(Value::Number(number)) => match number.as_u64() {
+            Some(n) if n >= 1 => n as usize,
+            _ => {
+                return invalid(show_loc, "expected a whole number of one or more");
+            }
+        },
+        Some(other) => {
+            return invalid(
+                show_loc,
+                format!("expected a whole number, found {}", describe(other)),
+            );
+        }
+        None => return invalid(show_loc, "required key is missing"),
+    };
+    let pages_loc = o.at("pages");
+    let pages = match o.raw("pages") {
+        Some(Value::Number(number)) => match number.as_u64() {
+            Some(n) if n >= 1 => n as usize,
+            _ => {
+                return invalid(pages_loc, "expected a whole number of one or more");
+            }
+        },
+        Some(other) => {
+            return invalid(
+                pages_loc,
+                format!("expected a whole number, found {}", describe(other)),
+            );
+        }
+        None => DEFAULT_OBSERVED_PAGES,
+    };
+    let newest_first = o.boolean("newest-first")?.unwrap_or(false);
+    o.finish()?;
+    Ok(ObservedDef {
+        sort,
+        show,
+        pages,
+        newest_first,
+    })
+}
+
+/// What is wrong with a kind that says `observed` ("A kind that is only observed" in `docs/13`): it is a report
+/// of what Roblox lists, so it has a `list` to read from and nothing that writes, and a value in it that a
+/// project could set would be a way to write to what the report shows.
+pub(crate) fn observed_problems(definition: &Definition) -> Vec<CreateIdProblem> {
+    let mut out = Vec::new();
+    let Some(observed) = &definition.observed else {
+        return out;
+    };
+    let mut say = |location: &str, message: String| {
+        out.push(CreateIdProblem {
+            location: location.to_owned(),
+            message,
+        });
+    };
+    if definition.singleton {
+        say("observed", "a singleton is not a list to report".to_owned());
+    }
+    if definition.list.is_none() {
+        say(
+            "observed",
+            "a report is made of what the `list` returns, so the kind needs a `list`".to_owned(),
+        );
+    }
+    // A report reads, and plan and import read it every time, so its list is a GET: an operation that writes
+    // would be sent on every plan. The method is the first word of the operation, as every definition writes it.
+    if let Some(list) = &definition.list
+        && let Some(method) = list.op.split_whitespace().next()
+        && !method.eq_ignore_ascii_case("GET")
+        && ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+            .iter()
+            .any(|known| method.eq_ignore_ascii_case(known))
+    {
+        say(
+            "list.op",
+            format!(
+                "an observed kind's list is read by every plan and import, so it must be a GET, and `{}` is not: a call that changes something would be sent each time",
+                list.op
+            ),
+        );
+    }
+    if let Some(list) = &definition.list
+        && let Some(scope) = &list.scope
+        && !scope.of_parent
+    {
+        say(
+            "list.scope",
+            "an observed kind is listed for each item of its parent, so a scope it has says `of-parent: true`: a value the project names would be a way to ask for a write".to_owned(),
+        );
+    }
+    if definition.create.is_some() {
+        say(
+            "create",
+            "an observed kind is never written, so it has no `create`".to_owned(),
+        );
+    }
+    if !definition.update.is_empty() {
+        say(
+            "update",
+            "an observed kind is never written, so it has no `update`".to_owned(),
+        );
+    }
+    if !matches!(definition.remove, RemoveDef::None) {
+        say(
+            "remove",
+            "an observed kind is never written, so it has no `remove` call".to_owned(),
+        );
+    }
+    if definition.order.is_some() {
+        say(
+            "order",
+            "an observed kind is never written, so it has no `order`".to_owned(),
+        );
+    }
+    if definition.id_is_label() {
+        say(
+            "id",
+            "an observed kind is not named by the project, so it has no `id: label`".to_owned(),
+        );
+    }
+    if !definition.context.is_empty() {
+        say(
+            "context",
+            "an observed kind's list is read with nothing but its scope, so it has no `context`"
+                .to_owned(),
+        );
+    }
+    for (name, property) in &definition.properties {
+        let writes = !property.write.is_empty()
+            || !property.write_when.is_empty()
+            || !property.flag_writes.is_empty();
+        if writes {
+            say(
+                &format!("properties.{name}.write"),
+                "an observed kind is never written, so no property of it has a `write`".to_owned(),
+            );
+        } else if !property.read_only {
+            say(
+                &format!("properties.{name}.read-only"),
+                "every property of an observed kind is `read-only: true`: nothing in the project may set one".to_owned(),
+            );
+        }
+    }
+    if let Some(sort) = &observed.sort
+        && !sort.starts_with('/')
+    {
+        say("observed.sort", "a pointer starts with `/`".to_owned());
+    }
+    out
 }
 
 /// `list.keep`: what an item keeps of the group it sits in, as a mapping from the name the kept
@@ -3197,4 +3580,35 @@ fn parse_imports(value: &Value, loc: &str, singleton: bool) -> Parsed<Vec<Import
         });
     }
     Ok(out)
+}
+
+/// What is wrong with a set of definitions taken together: a list made for each item of the parent
+/// (`list.scope.of-parent`) takes the parent's IDs from the addresses state holds under the parent's section,
+/// and state binds a singleton at its bare key (`experience`), with nothing under it to find. Loading the
+/// built-in set says the first of these ([`crate::builtin_with_patches`]).
+pub(crate) fn parent_problems(definitions: &[Definition]) -> Vec<CreateIdProblem> {
+    let mut out = Vec::new();
+    for definition in definitions {
+        let of_parent = definition
+            .list
+            .as_ref()
+            .and_then(|list| list.scope.as_ref())
+            .is_some_and(|scope| scope.of_parent);
+        let Some(parent) = definition.parent.as_deref().filter(|_| of_parent) else {
+            continue;
+        };
+        if definitions
+            .iter()
+            .any(|other| other.kind == parent && other.singleton)
+        {
+            out.push(CreateIdProblem {
+                location: "list.scope.of-parent".to_owned(),
+                message: format!(
+                    "`{}`: the parent `{parent}` is a singleton, and state binds it at one address with no items under it, so the list would never be made for anything",
+                    definition.kind
+                ),
+            });
+        }
+    }
+    out
 }

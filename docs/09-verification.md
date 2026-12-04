@@ -736,6 +736,46 @@ Its judgement: **fit for a supervised run on the sandbox** (no import while an u
 
 Round 33, committed at 03:13 on 2026-12-04 after the gate (3,991 tests), fixed all five, each code fix with a test seen to fail first but one path its report names (a replacement of a kind with no table whose create's answer listed a failure): a started create holds its section in import when it has `replaces` or its kind's items have no ID made from the project, and its warning names the `~old` record; **state format 2**, which this version reads alongside 1 and always writes, and which 0.3.0 refuses ("state format 2 is newer than supported format 1", for the data store and the local file alike, traced in the tag's code); a record held for a `Rejected` or vanished new item is a `(held record)` note; a replacement of a `replace-after-listed` kind that keeps the old item after a failed or blocked write keeps it as a record; the documents agree with the code on import and bytes. The director judged a sixth reading not worth its cost for this kind: what is left needs lost state, a rejected image or an older rollout, and is named in the release notes.
 
+**The thirtieth reading** (received by 04:39 on 2026-12-04), of asset history (`3ffe949`) alone, by a twenty-third Claude Opus agent new to the code. **Nothing it found sends a write or reaches a removal, replacement or forget path**, and a failed history never fails a plan, an import or `--detailed-exitcode`. It found, each reproduced but the documents:
+
+| # | Finding |
+|---|---|
+| 1 | Version bindings are a snapshot from the last import: a version Roblox stops listing, or an asset the project drops, stays bound, and `rollout outputs` lists it. |
+| 2 | `list.scope.of-parent` and `observed` work only together; loading accepts other combinations (a writable kind with `of-parent`, a singleton parent, `observed` with another scope) that read the wrong values or nothing. No built-in kind is affected. |
+| 3 | Every plan reads every page of every bound asset's history to show five: 3 assets with 2,500 versions each made 150 calls, and import bound 7,503 addresses (691 KB of state). |
+| 4 | A history with a row that has no `/path` is shown as whole ("3 in all") though one was not read. |
+| 5 | A sentence of `docs/14` §8 damaged by the edit. |
+
+Its judgement: **fit for use, unattended included**; the engine still fit for everything else; finding 2 closed before a second kind uses either extension. All five are in round 34.
+
+Round 34, committed at 05:04 on 2026-12-04 after the gate (4,067 tests), fixed all five, each with a test seen to fail first but those its report names: import binds only the versions the plan shows (five for each asset) and unbinds the others of the kind, and those of an asset state no longer binds, when every read was complete; an observed kind reads at most `observed.pages` pages for each parent item (`assetVersion`: three, 150 versions), and a read that stops there, or skips a row, is shown as "at least N" with the reason and changes nothing in state for that asset; loading refuses `of-parent` without `observed`, `observed` with another scope, and `of-parent` under a singleton, and plan, import and `rollout check` take the values from one function; the sentence of `docs/14` repaired. Import's unbinding is confined to the observed kind's own section (the director read it).
+
+**The thirty-first reading** (received by 05:52 on 2026-12-04), of config revision history and offset paging (`2cabedf`), by a twenty-fourth Claude Opus agent new to the code. **Nothing in the shipped definitions sends a write or reaches a removal, replacement or forget path**; apply does not read the kind, and a failing history never changes an exit code. It found, each reproduced but the documents:
+
+| # | Finding |
+|---|---|
+| 1 | The offset stop rule calls a list whole at any page shorter than the size asked for, so a server that caps the page size silently is a whole list: a wrong count here, and for a written kind that took the form, a removal "already gone" with the item still on Roblox, or a removal "confirmed". |
+| 2 | An observed kind's list operation need not be a GET: a project patch that points it at a write sends that write on every plan. |
+| 3 | With digit-only revision IDs, labels are the next free number, and a label released by import is later given to a different revision; `rollout outputs` hands it on. |
+| 4 | A missing or null `revisions` field is reported as a whole "none", and import then lets go of that config's bindings. |
+| 5 | Two stale sentences: `docs/14` order row 9 ("every version bound by import") and the page-limit reason printed for a list that asks for an order. |
+
+Its judgement: **fit for use, unattended included**, its faults in what it reports and what state keeps of its own bindings; the engine still fit for everything else, but the offset form not to be given to a written kind until finding 1 is fixed. The director's probe (below, under the live run) showed finding 1 is worse on this list than a cap: `Skip` does not page at all. All five are in round 35.
+
+Round 35, committed at 06:32 on 2026-12-04 after the gate (4,168 tests), fixed all five and acted on the probe, each with a test seen to fail first but those its report names: a list may be **one page** (`list.page: { size }`), and a page as long as the size asked for is "at least N"; config revisions read one page of 100 and send neither `Skip` nor `SortOrder`; the **offset form needs a `total`** and is whole only when the rows read reach it (an empty or short page before it, a page with nothing new, a total that changes or is damaged: not whole), refused at loading without one; **a patch file** (`overlays/config-revision-skip-does-not-page.yml`) takes `Skip` out of the revision list, so the contract refuses a definition that sends it; an observed kind's list must be a GET, at loading after patches and in the contract; **labels from several fields**, so a revision is `inExperienceConfig3`; a missing or null list field is never a whole "none", and import changes nothing for it (asset history too); the two sentences repaired. The worker also registered the patch in `crates/rollout-overlay/src/lib.rs`'s built-in list, outside its brief and needed. A config with 100 revisions or more is "at least", so import binds none of its revisions.
+
+**The thirty-second reading** (received by 06:52 on 2026-12-04), of rounds 34 and 35 together before 0.5.0, by a twenty-fifth Claude Opus agent new to the code. It found import's unbinding confined to the observed kind's own section, older kinds' labels unchanged, state compatible with 0.4.0 both ways, and no regression; and, each reproduced:
+
+| # | Finding |
+|---|---|
+| 1 | The plan does not see that a one-page or offset read was not whole (`list_items_noted` keeps neither `complete` nor the shortfalls), so a written kind given either form by a project patch plans a create for an item past the page, and apply sends it. A regression of round 35 for the offset form (before it, such a list failed); no built-in written kind uses either form. |
+| 2 | Once a config has 100 revisions or more, or any read is not whole, import unbinds nothing of the kind: state keeps old revisions, and those of a config it no longer binds, while plan shows others; `rollout outputs` lists the old ones. The guide says otherwise. |
+| 3 | Every plan reads every observed kind, with no way to skip it: one call per config, up to three per asset, against limits of 100 a minute. |
+
+Its judgement: **0.5.0 can be released, unattended use included, for the definitions it ships**; finding 1 cheap to close and best closed before the tag, and at the latest before a written kind takes either form. Findings 1 and 2 are in round 36; finding 3 is left as a known limit.
+
+Round 36, committed at 07:11 on 2026-12-04 after the gate (4,175 tests), fixed both, each with a test seen to fail first but the controls and the new key's parsing: **the plan treats a list read in part as a gap** (a full single page, an offset list not proven against its total, a page bound), so a create the list does not show is held as "could not tell whether … exists" and apply sends nothing; and a new key, **`observed.newest-first`** (on `configRevision` only, from the probe), lets a read that stopped only at a full page still bind the newest five and count as known, so import lets go of every other revision, those of a config state no longer binds included. Asset history, whose order is not documented, still changes nothing in state at its page bound. The worker also corrected one sentence of `docs/14` §21 that was no longer true.
+
 ### First live writes on 2026-12-01
 
 With the owner's go-ahead, given the same day. Run by the director through the real binary, built from the commit the reviewer judged fit for it (`27dedcf`, with only documents after it), against the sandbox experience alone, one step at a time with a plan read before each apply. State was kept in a data store in the sandbox throughout. The steps are those of `docs/15-first-live-writes.md`. Steps 16 to 18 were run on a binary built from `6e7dcfa`, which reads with the cookie when the key is refused. Step 20 (a translator) was run later the same day, once the owner had named a second account; it is recorded further down. Step 21 (a plugin) has not been run: it needs the ID of a plugin the test account owns.
@@ -1181,6 +1221,23 @@ With a binary built from `caee3d6`, against the sandbox; two plain 1920 by 1080 
 | Z2 | 03:14 | `rollout import`, state kept | The file record left as it was, with the new words; no changes after. |
 | Z3 | 03:14 | The file changed: a replacement | The new thumbnail `Reviewing`: the old one kept as `hero~old`; once the new one was `Approved`, the next apply removed it. |
 | Z4 | 03:15 | The label taken out | The plan named only it; removed; the list empty after. |
+
+### Asset history, read-only, on 2026-12-04
+
+With a binary built from `3ffe949`, against the sandbox; reads only, nothing written to Roblox.
+
+| Step | When | What was run | What it showed |
+|---|---|---|---|
+| H1 | 04:24 | `rollout plan` in the earlier test project (state in a data store), whose asset `rolloutTest` is bound | **The asset's versions listed**: one in all, labelled `assets<id>Versions1` with the ID `assets/<id>/versions/1`, `published: true`, a `createTime`, `moderation: approved`, the creator; plan with no changes. |
+| H2 | 04:25 | A throwaway project with local state: `assets: {logo: {}}`, `rollout state bind assets.logo <the asset's ID>`, `rollout import --no-files` | `assetVersions: 1 bound, none written to rollout.yml`; the next plan showed it under "Observed" with no changes; `rollout outputs` listed it; `rollout.yml` had no `assetVersions`. |
+
+After round 34 (`b725944`, 05:04) the same plan read the asset's history as before ("1 in all"), no changes. Not seen: an asset with more versions than a page (50), or the order Roblox lists them in. The director first bound the literal text `<id>` by mistake (its wrapper masks IDs in output): `rollout state bind` accepted it, and the reads then answered HTTP 400.
+
+### Config revision history, read-only, on 2026-12-04
+
+With a binary built from `2cabedf`, against the sandbox; reads only. `rollout plan` in the earlier test project (state in a data store), whose config `InExperienceConfig` is bound: **three revisions listed**, versions 3, 2 and 1, newest first, each with its time, publisher, message ("Published by rollout", from the first live writes) and `deploymentResult: Published`, `autoRestoreToVersion: -1`; plan with no changes. `SortOrder=SORT_ORDER_DESCENDING` was accepted. **A revision's ID is text made only of digits**, so its label falls back to the kind's name, numbered (`configRevision`, `configRevision2`, `configRevision3`), which says nothing of which revision is which.
+
+**A probe of the list**, the same day at 05:50, read-only, by the director with the API key, printing counts and version numbers only. **`Skip` does not page**: Roblox takes the newest `MaxPageSize` revisions and then skips within them. With three revisions: `MaxPageSize=2` gave versions 3 and 2; `MaxPageSize=2&Skip=1` gave version 2 alone (an offset of rows would give 2 and 1); `MaxPageSize=2&Skip=2`, `MaxPageSize=1&Skip=1` and `MaxPageSize=2&Skip=3` gave none. So a second page is always empty, and the offset paging of `2cabedf` would call a history of more than 50 whole at 50. **`SortOrder` orders only the page**: `MaxPageSize=2&SortOrder=SORT_ORDER_ASCENDING` gave versions 2 and 3, the newest two. `MaxPageSize=1000` was accepted and gave all three; a cap below that cannot be seen with three revisions. Every `revisionId` was a JSON string. A repository with nothing published (`LeaderboardsConfig`) answered 404. After round 35 (`3a18032`, 06:33) the same plan made one call per config (`MaxPageSize=100`) and listed the three revisions as `inExperienceConfig3`, `inExperienceConfig2` and `inExperienceConfig1`, "3 in all", no changes; `rollout patch check` showed the new patch active. After round 36 (`701b2fc`, 07:12) the plan was the same, no changes.
 
 ## Tests
 

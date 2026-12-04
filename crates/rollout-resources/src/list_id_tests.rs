@@ -74,7 +74,7 @@ fn an_id_written_as_one_piece_is_what_it_was() {
     assert_eq!(by_key, "$key");
     // The built-in kinds that have an ID of one piece still read it as one pointer. A custom signal's is
     // its configuration and its name, and a localization entry's is its table and the three parts of its
-    // identifier.
+    // identifier; a config revision's is its repository and its revision ID.
     for definition in builtin().unwrap() {
         let Some(list) = &definition.list else {
             continue;
@@ -82,6 +82,7 @@ fn an_id_written_as_one_piece_is_what_it_was() {
         match definition.kind.as_str() {
             "customSignal" => assert_eq!(list.id.parts().len(), 2),
             "localizationEntry" => assert_eq!(list.id.parts().len(), 4),
+            "configRevision" => assert_eq!(list.id.parts().len(), 2),
             _ => assert!(list.id.parts().len() == 1, "{}", definition.kind),
         }
     }

@@ -7,7 +7,7 @@ use rollout_spec::{Method, Spec, request_fields, response_fields};
 use crate::definition::{
     Definition, IdPart, KEY_ID, ListDef, Money, PIECES_ID, PROPERTY_PLACES, ParamValue,
     PropertyKind, ReadRef, context_name, create_id_problems, example_label_problem,
-    money_name_problems, pieces_problems,
+    money_name_problems, observed_problems, pieces_problems,
 };
 use crate::map_fields::{MEMBER, member_fields};
 use crate::member::{ID_SEGMENT, ONLY_SEGMENT, split_id_segment};
@@ -24,7 +24,7 @@ pub struct ContractProblem {
     /// `bad-expression`, `duplicate-enum-value`, `flag-not-boolean`, `unknown-target`,
     /// `unknown-write-pointer`, `bad-raw-target`, `bad-write`, `bad-context`,
     /// `unknown-context`, `unknown-property`, `bad-label`, `bad-list`, `bad-order`, `bad-wait`,
-    /// `bad-id`, `bad-then`, `bad-read` or `missing-required`.
+    /// `bad-id`, `bad-then`, `bad-read`, `bad-observed` or `missing-required`.
     pub kind: String,
     /// Where in the definition, such as `properties.icon.import[1].op`.
     pub location: String,
@@ -351,8 +351,26 @@ impl Checker<'_> {
         let definition = self.definition;
         self.check_id();
         self.check_create_id();
+        // What a kind that is only observed needs ("A kind that is only observed" in `docs/13`). Loading
+        // says the first of these of a definition made from text; this is for one built another way.
+        for problem in observed_problems(definition) {
+            self.problem("bad-observed", &problem.location, problem.message);
+        }
         if let Some(list) = &definition.list {
             self.check_op(&list.op, "list");
+            // The spec says what the operation is, however the definition names it: a report's list is read by
+            // every plan and import, and only a GET is read.
+            if definition.observed.is_some() && self.info(&list.op).is_some_and(|info| !info.is_get)
+            {
+                self.problem(
+                    "bad-observed",
+                    "list.op",
+                    format!(
+                        "`{}` must be a GET: a report's list is read by every plan and import",
+                        list.op
+                    ),
+                );
+            }
             self.check_params(&list.op, &list.params, "list", false);
             let prefix = item_prefix(list);
             match &list.groups {
@@ -393,9 +411,21 @@ impl Checker<'_> {
                 }
             }
             self.check_list_elements(list);
+            // What orders a report is a field of the item.
+            if let Some(sort) = definition.observed.as_ref().and_then(|o| o.sort.as_deref()) {
+                self.check_pointer(&list.op, &prefix, sort, "observed.sort", false);
+            }
             if let Some(page) = &list.page {
                 self.check_param_name(&list.op, &page.param, "list.page.param");
                 self.check_pointer(&list.op, "", &page.next, "list.page.next", false);
+            }
+            if let Some(offset) = &list.offset {
+                self.check_param_name(&list.op, &offset.param, "list.page.offset");
+                self.check_param_name(&list.op, &offset.size_param, "list.page.size");
+                self.check_pointer(&list.op, "", &offset.total, "list.page.total", false);
+            }
+            if let Some(one) = &list.one_page {
+                self.check_param_name(&list.op, &one.size_param, "list.page.size");
             }
             for (key, filters) in [("where", &list.filters), ("except", &list.except)] {
                 for (pointer, wanted) in filters {
@@ -417,14 +447,21 @@ impl Checker<'_> {
             for (i, fixed) in label.fixed.iter().enumerate() {
                 self.check_ref(&fixed.when, &format!("label.fixed[{i}].when"), false);
             }
-            if let Some(from) = &label.from {
-                self.check_ref(from, "label.from", false);
+            // `from` is one field or a list of them; a list's fields are checked as `label.from[0]`, ...
+            let several = !label.also.is_empty();
+            for (i, from) in label.sources().enumerate() {
+                let here = if several {
+                    format!("label.from[{i}]")
+                } else {
+                    "label.from".to_owned()
+                };
+                self.check_ref(from, &here, false);
                 if definition.properties.iter().any(|(_, property)| {
                     matches!(property.kind, PropertyKind::Json) && property.read.contains(from)
                 }) {
                     self.problem(
                         "bad-label",
-                        "label.from",
+                        &here,
                         "a json property cannot be a label source".to_owned(),
                     );
                 }

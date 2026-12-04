@@ -216,6 +216,78 @@ fn event_prose_requirements_pass_contract_and_apply_only_to_create() {
     );
 }
 
+const REVISIONS_LIST: &str = "GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/revisions";
+
+fn parameter_names(spec: &Spec, id: &str) -> Vec<String> {
+    spec.operation(id)
+        .unwrap()
+        .transports
+        .iter()
+        .flat_map(|transport| transport.parameters.iter())
+        .map(|parameter| parameter.name.clone())
+        .collect()
+}
+
+#[test]
+fn the_revisions_overlay_takes_skip_out_and_the_contract_refuses_a_definition_that_sends_it() {
+    // The document lists `Skip`; a live probe showed it does not page, and the overlay leaves it out.
+    assert!(parameter_names(&pinned(), REVISIONS_LIST).contains(&"Skip".to_owned()));
+    let overlays = rollout_overlay::builtin().unwrap();
+    let mut patched = pinned();
+    rollout_overlay::apply_to_spec(&mut patched, &overlays).unwrap();
+    let names = parameter_names(&patched, REVISIONS_LIST);
+    assert!(!names.contains(&"Skip".to_owned()), "{names:?}");
+    for kept in [
+        "universeId",
+        "repository",
+        "MaxPageSize",
+        "SortOrder",
+        "SortKey",
+    ] {
+        assert!(names.contains(&kept.to_owned()), "{kept}: {names:?}");
+    }
+
+    let text = include_str!("../../../resources/config-revision.yml");
+    // The shipped definition sends no `Skip` and passes.
+    let shipped = rollout_resources::Definition::from_yaml_str(text).unwrap();
+    assert_eq!(rollout_resources::validate(&shipped, &patched), []);
+    // One that pages by offset names it as the offset parameter, and one that sets it in `params` sends it: both
+    // are refused with the overlays applied, and the second is not refused by the document alone.
+    let by_offset = text.replace(
+        "page: { size: MaxPageSize }",
+        "page: { offset: Skip, size: MaxPageSize, total: /total }",
+    );
+    let by_offset = rollout_resources::Definition::from_yaml_str(&by_offset).unwrap();
+    let problems = rollout_resources::validate(&by_offset, &patched);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.kind == "unknown-parameter" && p.location == "list.page.offset"),
+        "{problems:?}"
+    );
+    let in_params = text.replace(
+        "MaxPageSize: 100
+",
+        "MaxPageSize: 100
+    Skip: 0
+",
+    );
+    assert_ne!(in_params, text);
+    let in_params = rollout_resources::Definition::from_yaml_str(&in_params).unwrap();
+    let problems = rollout_resources::validate(&in_params, &patched);
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.kind == "unknown-parameter" && p.location == "list.params.Skip"),
+        "{problems:?}"
+    );
+    let unpatched = rollout_resources::validate(&in_params, &pinned());
+    assert!(
+        !unpatched.iter().any(|p| p.location == "list.params.Skip"),
+        "{unpatched:?}"
+    );
+}
+
 #[test]
 fn place_list_overlay_is_active_and_preserves_the_referenced_response_fields() {
     let mut spec = pinned();

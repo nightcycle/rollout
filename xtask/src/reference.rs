@@ -202,6 +202,22 @@ fn naming(definition: &Definition, comments: &Comments) -> String {
         }
         return text;
     }
+    if definition.observed.is_some() {
+        // A report: the project names none of it.
+        let mut text = "A project does not name these: the section is reported and never written, and a project that has it is refused. Each item's label is rollout's".to_owned();
+        if let Some(rule) = definition.label.as_ref().filter(|rule| rule.from.is_some()) {
+            let fields: Vec<String> = rule
+                .sources()
+                .map(|from| format!("`{}` at `{}`", from.source, from.pointer))
+                .collect();
+            text.push_str(&format!(
+                ", derived by `rollout import` from {} in lower camel case",
+                join_and(&fields)
+            ));
+        }
+        text.push_str("; it is what `rollout outputs` lists the item under.");
+        return text;
+    }
     let mut sentences = vec!["The label is your choice.".to_owned()];
     if let Some(rule) = &definition.label {
         for fixed in &rule.fixed {
@@ -213,16 +229,19 @@ fn naming(definition: &Definition, comments: &Comments) -> String {
                 code(&yaml_value(&fixed.equals)),
             ));
         }
-        if let Some(from) = &rule.from {
+        if rule.from.is_some() {
+            let fields: Vec<String> = rule
+                .sources()
+                .map(|from| format!("`{}` at `{}`", from.source, from.pointer))
+                .collect();
             sentences.push(format!(
-                "`rollout import` {}derives a label from `{}` at `{}`, in lower camel case.",
+                "`rollout import` {}derives a label from {}, in lower camel case.",
                 if rule.fixed.is_empty() {
                     ""
                 } else {
                     "otherwise "
                 },
-                from.source,
-                from.pointer,
+                join_and(&fields),
             ));
         } else {
             sentences.push(format!(
@@ -235,6 +254,20 @@ fn naming(definition: &Definition, comments: &Comments) -> String {
 }
 
 fn lifecycle(definition: &Definition, comments: &Comments) -> Result<String, String> {
+    // A report: read for each item of the parent, shown by the plan and import, bound by import, never written.
+    if let Some(observed) = &definition.observed {
+        let parent = definition.parent.as_deref().unwrap_or("item");
+        let order = observed
+            .sort
+            .as_ref()
+            .map(|sort| format!(", newest first by `{sort}`"))
+            .unwrap_or_default();
+        return Ok(format!(
+            "`rollout plan` and `rollout import` read these for each {parent} that state binds, and show the {} newest of each{order} with a count. `rollout import` binds only the ones shown in state (it lets go of the others), so that `rollout outputs` lists them, and writes none of them to `rollout.yml`.
+rollout never creates, changes or removes one.",
+            observed.show
+        ));
+    }
     let mut lines = vec![if let Some(scope) = definition
         .list
         .as_ref()
@@ -554,6 +587,15 @@ fn code(text: &str) -> String {
     }
 }
 
+/// `a`, `a and b`, `a, b and c`.
+fn join_and(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
 fn code_names<'a>(names: impl Iterator<Item = &'a str>) -> String {
     names.map(code).collect::<Vec<_>>().join(", ")
 }
@@ -585,6 +627,14 @@ fn sample(property: &PropertyDef) -> Result<Value, String> {
 }
 
 fn example(definition: &Definition, comments: &Comments) -> Result<String, String> {
+    // Nothing of a report is written, so there is no example of one to write.
+    if definition.observed.is_some() {
+        return Ok(format!(
+            "# {section} is reported and never written: leave it out of rollout.yml.
+",
+            section = coverage::section(definition)
+        ));
+    }
     let mut properties = json!({});
     for (name, property) in &definition.properties {
         if writable(property) && !set_path(&mut properties, name, sample(property)?) {

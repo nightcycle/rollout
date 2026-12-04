@@ -553,7 +553,14 @@ fn new_report() -> String {
         if let Some(section) = &definition.section
             && !filled.contains(&section.as_str())
         {
-            if definition.list.is_none() && definition.id_is_label() {
+            if definition.observed.is_some() {
+                // A report on the parent's items has nothing to read until state binds one.
+                let parent = definition.parent.as_deref().unwrap();
+                empty.push_str(&format!(
+                    "{section}: none (no {parent} is bound in state to list them for; adopt one with rollout state bind)
+"
+                ));
+            } else if definition.list.is_none() && definition.id_is_label() {
                 empty.push_str(&format!(
                     "{section}: none named (Roblox cannot list these; name one in rollout.yml)
 "
@@ -890,6 +897,8 @@ fn an_empty_result() -> rollout_engine::ImportResult {
         files: Vec::new(),
         skipped: Vec::new(),
         notes: Vec::new(),
+        observed: Vec::new(),
+        unbound: Vec::new(),
         warnings: Default::default(),
     }
 }
@@ -2786,6 +2795,8 @@ properties: {}
             files: Vec::new(),
             skipped: vec![skip.clone()],
             notes: Vec::new(),
+            observed: Vec::new(),
+            unbound: Vec::new(),
             warnings: Default::default(),
         };
         let mut out = Vec::new();
@@ -2876,6 +2887,8 @@ fn the_report_lists_what_import_left_out_and_the_queued_values_it_wrote() {
             property: "budget.amountMicros".to_owned(),
             text: "Roblox has \"5000000\" now and \"3000000\" queued (from 2026-12-03T05:00:00Z); rollout.yml gets the queued value".to_owned(),
         }],
+        observed: Vec::new(),
+        unbound: Vec::new(),
         warnings: Default::default(),
     };
     let mut out = Vec::new();
@@ -5047,3 +5060,256 @@ fn a_warning_for_an_override_comes_once_for_each_resource_in_the_order_given_and
 
 #[path = "import_retry_tests.rs"]
 mod retried_saves;
+
+// ---------------------------------------------------------- an asset's history (a kind that is only observed)
+
+#[test]
+fn import_binds_an_assets_versions_in_state_and_writes_none_of_them_to_the_project() {
+    let dir = Dir::local();
+    let mut seeded = State::new();
+    seeded.bind("assets.logo", "123");
+    runtime()
+        .block_on(FileStore::new(dir.state_dir("production")).write(&seeded, None))
+        .unwrap();
+    let router = scenario("100", "VIP");
+    router
+        .json_first(
+            "assets/v1/assets/123/versions",
+            json!({"assetVersions": [
+                {"path": "assets/123/versions/1", "createTime": "2026-12-01T10:01:00Z", "published": true},
+                {"path": "assets/123/versions/2", "createTime": "2026-12-01T10:02:00Z", "published": false}
+            ]}),
+        )
+        .json_first(
+            "assets/v1/assets/123?",
+            json!({"assetType": "Image", "displayName": "Logo", "description": "", "state": "Active"}),
+        );
+    let result = dir.import(
+        &["--env", "production", "--universe", "100", "--no-files"],
+        &router,
+    );
+    ok(&result);
+    // Nothing of the versions is in rollout.yml.
+    assert!(!dir.yml().unwrap_or_default().contains("assetVersions"));
+    // Every version is in state, under a label from its path.
+    let state = dir.state("production").unwrap();
+    assert_eq!(
+        state
+            .resource("assetVersions.assets123Versions1")
+            .map(|b| b.id.as_str()),
+        Some("assets/123/versions/1")
+    );
+    assert_eq!(
+        state
+            .resource("assetVersions.assets123Versions2")
+            .map(|b| b.id.as_str()),
+        Some("assets/123/versions/2")
+    );
+    // The report says so, newest first.
+    assert!(
+        result
+            .out
+            .contains("assetVersions: 2 bound, none written to rollout.yml"),
+        "{}",
+        result.out
+    );
+    assert!(
+        result
+            .out
+            .contains("Observed (rollout reads these and never writes them;"),
+        "{}",
+        result.out
+    );
+    let first = result.out.find("assets123Versions2 (").unwrap();
+    let second = result.out.find("assets123Versions1 (").unwrap();
+    assert!(first < second, "{}", result.out);
+}
+
+#[test]
+fn import_with_no_asset_bound_says_what_to_do_for_versions() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let result = dir.import(
+        &["--env", "production", "--universe", "100", "--no-files"],
+        &router,
+    );
+    ok(&result);
+    assert!(
+        result.out.contains(
+            "assetVersions: none (no asset is bound in state to list them for; adopt one with rollout state bind)"
+        ),
+        "{}",
+        result.out
+    );
+    assert!(!router.urls().iter().any(|u| u.contains("/versions")));
+}
+
+#[test]
+fn import_lets_go_of_a_version_state_holds_and_roblox_no_longer_lists_and_says_so() {
+    let dir = Dir::local();
+    let mut seeded = State::new();
+    seeded.bind("assets.logo", "123");
+    seeded.bind("assetVersions.assets123Versions9", "assets/123/versions/9");
+    seeded.bind("assetVersions.assets777Versions1", "assets/777/versions/1");
+    runtime()
+        .block_on(FileStore::new(dir.state_dir("production")).write(&seeded, None))
+        .unwrap();
+    let router = scenario("100", "VIP");
+    router
+        .json_first(
+            "assets/v1/assets/123/versions",
+            json!({"assetVersions": [
+                {"path": "assets/123/versions/1", "createTime": "2026-12-01T10:01:00Z", "published": true}
+            ]}),
+        )
+        .json_first(
+            "assets/v1/assets/123?",
+            json!({"assetType": "Image", "displayName": "Logo", "description": "", "state": "Active"}),
+        );
+    let result = dir.import(
+        &["--env", "production", "--universe", "100", "--no-files"],
+        &router,
+    );
+    ok(&result);
+    let state = dir.state("production").unwrap();
+    assert!(state.resource("assetVersions.assets123Versions1").is_some());
+    // Version 9 is not listed any more, and asset 777 is not bound: what state held of them is let go.
+    assert!(state.resource("assetVersions.assets123Versions9").is_none());
+    assert!(state.resource("assetVersions.assets777Versions1").is_none());
+    assert!(
+        result.out.contains(
+            "assetVersions: 1 bound, none written to rollout.yml, 2 no longer shown, unbound"
+        ),
+        "{}",
+        result.out
+    );
+}
+
+// ---------------------------------------------------------- a config's history (a kind that is only observed)
+
+/// What the router answers for the config itself and for the revisions of `InExperienceConfig`, the longer path
+/// first: a route is tried by what the URL contains, and the config's URL begins the revisions'.
+fn config_history_router(revisions: Value) -> Router {
+    let router = scenario("100", "VIP");
+    router
+        .json_first(
+            "repositories/InExperienceConfig",
+            json!({"entries": {}, "conditionalRules": {"rules": [], "rulesOrder": []}, "metadata": {"configVersion": 3}}),
+        )
+        .json_first("repositories/InExperienceConfig/revisions", revisions);
+    router
+}
+
+#[test]
+fn import_binds_a_configs_revisions_in_state_and_writes_none_of_them_to_the_project() {
+    let dir = Dir::local();
+    let mut seeded = State::new();
+    seeded.bind("configs.InExperienceConfig", "InExperienceConfig");
+    runtime()
+        .block_on(FileStore::new(dir.state_dir("production")).write(&seeded, None))
+        .unwrap();
+    let router = config_history_router(json!({"revisions": [
+        {"revisionId": "rev-1", "version": 1, "time": "2026-12-01T10:01:00Z", "autoRestoreToVersion": -1},
+        {"revisionId": "rev-2", "version": 2, "time": "2026-12-01T10:02:00Z", "autoRestoreToVersion": -1}
+    ]}));
+    let result = dir.import(
+        &["--env", "production", "--universe", "100", "--no-files"],
+        &router,
+    );
+    ok(&result);
+    // Nothing of the revisions is in rollout.yml.
+    assert!(!dir.yml().unwrap_or_default().contains("configRevisions"));
+    // Each is in state, under a label from its repository and version, with the repository and the revision ID for its ID.
+    let state = dir.state("production").unwrap();
+    assert_eq!(
+        state
+            .resource("configRevisions.inExperienceConfig1")
+            .map(|b| b.id.as_str()),
+        Some("InExperienceConfig/rev-1")
+    );
+    assert_eq!(
+        state
+            .resource("configRevisions.inExperienceConfig2")
+            .map(|b| b.id.as_str()),
+        Some("InExperienceConfig/rev-2")
+    );
+    assert!(
+        result
+            .out
+            .contains("configRevisions: 2 bound, none written to rollout.yml"),
+        "{}",
+        result.out
+    );
+    let first = result.out.find("inExperienceConfig2 (").unwrap();
+    let second = result.out.find("inExperienceConfig1 (").unwrap();
+    assert!(first < second, "{}", result.out);
+    // Only reads: nothing was sent that changes anything.
+    assert!(
+        router.urls().iter().all(|u| !u.contains("restore")),
+        "{:?}",
+        router.urls()
+    );
+}
+
+#[test]
+fn import_with_no_config_bound_says_what_to_do_for_revisions() {
+    let dir = Dir::local();
+    let router = scenario("100", "VIP");
+    let result = dir.import(
+        &["--env", "production", "--universe", "100", "--no-files"],
+        &router,
+    );
+    ok(&result);
+    assert!(
+        result.out.contains(
+            "configRevisions: none (no config is bound in state to list them for; adopt one with rollout state bind)"
+        ),
+        "{}",
+        result.out
+    );
+    assert!(!router.urls().iter().any(|u| u.contains("/revisions")));
+}
+
+#[test]
+fn import_keeps_only_the_five_newest_revisions_and_lets_go_of_the_rest() {
+    let dir = Dir::local();
+    let mut seeded = State::new();
+    seeded.bind("configs.InExperienceConfig", "InExperienceConfig");
+    seeded.bind("configRevisions.old", "InExperienceConfig/rev-0");
+    seeded.bind("configRevisions.other", "LeaderboardsConfig/rev-1");
+    runtime()
+        .block_on(FileStore::new(dir.state_dir("production")).write(&seeded, None))
+        .unwrap();
+    let rows: Vec<Value> = (1..=7u32)
+        .map(|n| {
+            json!({"revisionId": format!("rev-{n}"), "version": n,
+                "time": format!("2026-12-01T10:0{n}:00Z"), "autoRestoreToVersion": -1})
+        })
+        .collect();
+    let router = config_history_router(json!({ "revisions": rows }));
+    let result = dir.import(
+        &["--env", "production", "--universe", "100", "--no-files"],
+        &router,
+    );
+    ok(&result);
+    let state = dir.state("production").unwrap();
+    let kept: Vec<&String> = state
+        .resources
+        .keys()
+        .filter(|a| a.starts_with("configRevisions."))
+        .collect();
+    assert_eq!(kept.len(), 5, "{kept:?}");
+    assert!(
+        state
+            .resource("configRevisions.inExperienceConfig7")
+            .is_some()
+    );
+    assert!(
+        state
+            .resource("configRevisions.inExperienceConfig2")
+            .is_none()
+    );
+    // A revision Roblox does not list, and one of a config state does not bind, are let go.
+    assert!(state.resource("configRevisions.old").is_none());
+    assert!(state.resource("configRevisions.other").is_none());
+}

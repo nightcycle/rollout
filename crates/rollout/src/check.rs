@@ -9,8 +9,8 @@ use rollout_client::{Client, CookiePolicy, Credentials};
 use rollout_engine::project::StateBackend;
 use rollout_engine::{
     AuthMode, ContextRead, EngineError, Environment, Head, Project, ReadContext, git_head,
-    list_items, read_context_full, read_sources, read_sources_status, select_environment,
-    select_environment_for_head,
+    list_items, observed_values, read_context_full, read_sources, read_sources_status,
+    select_environment, select_environment_for_head,
 };
 use rollout_http::{
     Clock, HttpRequest, HttpResponse, Method, RetryPolicy, Sender, Transport, TransportError,
@@ -510,22 +510,19 @@ async fn check<T: Transport, C: Clock>(
     let patches = dir.join("patches");
     let loaded = rollout_overlay::load_spec(patches.is_dir().then_some(patches.as_path()))
         .map_err(|error| error.to_string())?;
-    let definitions = definitions(&loaded.overlays)?;
+    let all = definitions(&loaded.overlays)?;
     // With `--project`, the project's names are read from it as the other commands read it, with
     // its fragments in: a project that does not resolve is an error, not a check of less.
     let resolved = match project.as_ref().filter(|_| args.project.is_some()) {
-        Some(project) => Some(resolve_fragments(dir, project, &definitions, lookup)?),
+        Some(project) => Some(resolve_fragments(dir, project, &all, lookup)?),
         None => None,
     };
     for kind in &args.kind {
-        if !definitions
-            .iter()
-            .any(|definition| matches_kind(definition, kind))
-        {
+        if !all.iter().any(|definition| matches_kind(definition, kind)) {
             return Err(format!("unknown kind `{kind}`"));
         }
     }
-    let definitions: Vec<_> = definitions
+    let definitions: Vec<_> = all
         .iter()
         .filter(|definition| {
             args.kind.is_empty() || args.kind.iter().any(|kind| matches_kind(definition, kind))
@@ -556,10 +553,10 @@ async fn check<T: Transport, C: Clock>(
             sections: environment
                 .map(|environment| resolved.project.resolved_sections(environment))
                 .ok_or_else(|| "no project environment selected; pass --env".to_owned()),
-            state: if definitions
-                .iter()
-                .any(|definition| item_source(definition) == "state")
-            {
+            // A list made for each item of the parent needs the parent's IDs, which only state holds.
+            state: if definitions.iter().any(|definition| {
+                item_source(definition) == "state" || definition.parent_section(&all).is_some()
+            }) {
                 read_state(
                     dir,
                     project,
@@ -580,6 +577,7 @@ async fn check<T: Transport, C: Clock>(
         kinds.push(
             check_kind(
                 &client,
+                &all,
                 definition,
                 &universe,
                 args.limit,
@@ -657,6 +655,7 @@ async fn read_state<T: Transport, C: Clock>(
 
 async fn check_kind<T: Transport, C: Clock>(
     client: &Client<T, C>,
+    all: &[Definition],
     definition: &Definition,
     universe: &str,
     limit: usize,
@@ -795,6 +794,35 @@ async fn check_kind<T: Transport, C: Clock>(
     // carry, which check knows only with a project ("A list made for each value" in `docs/13`).
     if let Some(list) = &definition.list
         && let Some(scope) = &list.scope
+        && definition.parent_section(all).is_some()
+    {
+        // A list made for each item of the parent: the values are the IDs state binds under the parent's
+        // section, which check knows only with a project.
+        let Some(project) = project else {
+            report.status = "unavailable";
+            report.reason = Some(format!(
+                "Roblox lists these a {name} at a time and offers no list of them, so there is nothing to read without rollout's state; pass --project to read the ones for the {parent} in rollout's state",
+                name = scope.property,
+                parent = definition.parent.as_deref().unwrap_or("parent")
+            ));
+            return report;
+        };
+        // The values the plan and import list for, from the one function that makes them.
+        let values = match &project.state {
+            Ok(state) => observed_values(all, definition, state).unwrap_or_default(),
+            Err(reason) => {
+                report.status = "unavailable";
+                report.reason = Some(reason.clone());
+                return report;
+            }
+        };
+        if values.is_empty() {
+            report.status = "none bound in state";
+            return report;
+        }
+        ctx.scope = Some(values);
+    } else if let Some(list) = &definition.list
+        && let Some(scope) = &list.scope
     {
         let Some(project) = project else {
             report.status = "unavailable";
@@ -930,7 +958,7 @@ fn print_text(report: &Report, out: &mut dyn Write) -> std::io::Result<()> {
         }
         if matches!(
             kind.status,
-            "no items" | "no items in state" | "none named in the project"
+            "no items" | "no items in state" | "none named in the project" | "none bound in state"
         ) {
             writeln!(out, ": {}", kind.status)?;
             continue;

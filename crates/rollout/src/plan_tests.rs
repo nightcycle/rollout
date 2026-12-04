@@ -1881,3 +1881,319 @@ fn an_environment_does_not_plan_changes_in_a_table_another_environment_names() {
         );
     }
 }
+
+// ---------------------------------------------------------- an asset's history (a kind that is only observed)
+
+/// Two versions of asset 123, as Roblox lists them.
+fn versions_body() -> Value {
+    json!({"assetVersions": [
+        {
+            "path": "assets/123/versions/1",
+            "createTime": "2026-12-01T10:01:00Z",
+            "published": false,
+            "moderationResult": {"moderationState": "Approved"},
+            "creationContext": {"creator": {"userId": "42"}}
+        },
+        {
+            "path": "assets/123/versions/2",
+            "createTime": "2026-12-01T10:02:00Z",
+            "published": true,
+            "moderationResult": {"moderationState": "Approved"},
+            "creationContext": {"creator": {"userId": "42"}}
+        }
+    ]})
+}
+
+/// A project that names the asset `logo` and has nothing to set on it, with state that binds it.
+fn history_project() -> Project {
+    let project = Project::with_yml(&project_text("assets:\n  logo: {}\n"));
+    project.write_state("production", &[("assets.logo", "123")]);
+    project
+}
+
+const HISTORY_TEXT: &str = "\
+rollout plan: production (universe 100)
+
+Observed (rollout reads these and never writes them):
+  asset 123: 2 in all
+    assets123Versions2 (assets/123/versions/2): published: true, createTime: 2026-12-01T10:02:00Z, moderation: approved, creator.user: 42
+    assets123Versions1 (assets/123/versions/1): published: false, createTime: 2026-12-01T10:01:00Z, moderation: approved, creator.user: 42
+
+Plan: no changes.
+";
+
+#[test]
+fn the_plan_shows_an_assets_versions_newest_first_and_they_are_no_change() {
+    let project = history_project();
+    let transport = FakeTransport::new();
+    transport.push_json(200, versions_body());
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert_eq!(result.out, HISTORY_TEXT);
+    // One call, the list of the asset's versions, and nothing that changes anything.
+    let requests = result.requests();
+    assert_eq!(requests.len(), 1);
+    assert!(
+        requests[0]
+            .url
+            .ends_with("/assets/v1/assets/123/versions?maxPageSize=50")
+    );
+    assert_eq!(requests[0].method, rollout_http::Method::Get);
+}
+
+#[test]
+fn the_json_form_of_the_plan_has_the_versions_and_no_change() {
+    let project = history_project();
+    let transport = FakeTransport::new();
+    transport.push_json(200, versions_body());
+    let result = project.plan(&["--env", "production", "--json"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let observed = &value["observed"][0];
+    assert_eq!(observed["section"], "assetVersions");
+    assert_eq!(
+        observed["place"],
+        json!({"property": "asset", "value": "123"})
+    );
+    assert_eq!(observed["total"], 2);
+    assert_eq!(observed["shown"][0]["id"], "assets/123/versions/2");
+    assert_eq!(observed["shown"][0]["values"]["published"], true);
+    assert_eq!(value["summary"]["create"], 0);
+    assert_eq!(value["summary"]["update"], 0);
+    assert_eq!(value["summary"]["remove"], 0);
+}
+
+#[test]
+fn a_history_that_cannot_be_listed_is_said_and_is_no_failure_of_the_plan() {
+    let project = history_project();
+    let transport = FakeTransport::new();
+    transport.push_json(
+        403,
+        json!({"code": "PERMISSION_DENIED", "message": "Scope not authorized."}),
+    );
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert!(
+        result.out.contains("  asset 123: could not be listed: "),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.ends_with("Plan: no changes.\n"),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn a_project_that_names_a_version_is_refused_before_anything_is_read() {
+    let project = Project::with_yml(&project_text(
+        "assets:\n  logo: {}\nassetVersions:\n  first: {}\n",
+    ));
+    project.write_state("production", &[("assets.logo", "123")]);
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result
+            .err
+            .contains("error: assetVersions: assetVersions is what Roblox reports of each asset rollout manages, and rollout never writes it"),
+        "{}",
+        result.err
+    );
+    assert!(result.out.is_empty());
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn a_project_with_no_asset_bound_makes_no_call_for_versions() {
+    let project = Project::with_yml(&project_text("assets:\n  logo: {}\n"));
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert!(!result.out.contains("Observed"), "{}", result.out);
+    assert!(result.requests().is_empty());
+}
+
+// ---------------------------------------------------------- a config's history (a kind that is only observed)
+
+/// Two revisions of the config `InExperienceConfig`, as Roblox lists them.
+fn revisions_body() -> Value {
+    json!({"revisions": [
+        {
+            "revisionId": "rev-1", "version": 1, "time": "2026-12-01T10:01:00Z",
+            "publishedBy": "42", "message": "First", "deploymentResult": "Success",
+            "autoRestoreToVersion": -1
+        },
+        {
+            "revisionId": "rev-2", "version": 2, "time": "2026-12-01T10:02:00Z",
+            "publishedBy": "42", "message": "Published by rollout", "deploymentResult": "Success",
+            "autoRestoreToVersion": -1
+        }
+    ]})
+}
+
+/// The answer to the read of the config itself, which the plan makes before it lists the revisions.
+fn push_published(transport: &FakeTransport) {
+    transport.push_json(
+        200,
+        json!({"entries": {}, "metadata": {"configVersion": 3}}),
+    );
+}
+
+/// A project that names the config `InExperienceConfig` and sets nothing on it, with state that binds it.
+fn config_history_project() -> Project {
+    let project = Project::with_yml(&project_text("configs:\n  InExperienceConfig: {}\n"));
+    project.write_state(
+        "production",
+        &[("configs.InExperienceConfig", "InExperienceConfig")],
+    );
+    project
+}
+
+const CONFIG_HISTORY_TEXT: &str = "\
+rollout plan: production (universe 100)
+
+Observed (rollout reads these and never writes them):
+  repository InExperienceConfig: 2 in all
+    inExperienceConfig2 (InExperienceConfig/rev-2): revisionId: rev-2, version: 2, time: 2026-12-01T10:02:00Z, publishedBy: 42, message: Published by rollout, deploymentResult: Success, autoRestoreToVersion: -1
+    inExperienceConfig1 (InExperienceConfig/rev-1): revisionId: rev-1, version: 1, time: 2026-12-01T10:01:00Z, publishedBy: 42, message: First, deploymentResult: Success, autoRestoreToVersion: -1
+
+Plan: no changes.
+";
+
+#[test]
+fn the_plan_shows_a_configs_revisions_newest_first_and_they_are_no_change() {
+    let project = config_history_project();
+    let transport = FakeTransport::new();
+    push_published(&transport);
+    transport.push_json(200, revisions_body());
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert_eq!(result.out, CONFIG_HISTORY_TEXT);
+    // One call, the list of the config's revisions, and nothing that changes anything.
+    let requests = result.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].url.ends_with(
+        "/configs/universes/100/repositories/InExperienceConfig/revisions?MaxPageSize=100"
+    ));
+    assert!(
+        requests
+            .iter()
+            .all(|r| r.method == rollout_http::Method::Get)
+    );
+}
+
+#[test]
+fn the_json_form_of_the_plan_has_the_revisions_and_no_change() {
+    let project = config_history_project();
+    let transport = FakeTransport::new();
+    push_published(&transport);
+    transport.push_json(200, revisions_body());
+    let result = project.plan(&["--env", "production", "--json"], transport);
+    assert_eq!(result.code, 0, "{}", result.err);
+    let value: Value = serde_json::from_str(&result.out).unwrap();
+    let observed = &value["observed"][0];
+    assert_eq!(observed["section"], "configRevisions");
+    assert_eq!(
+        observed["place"],
+        json!({"property": "repository", "value": "InExperienceConfig"})
+    );
+    assert_eq!(observed["total"], 2);
+    assert_eq!(observed["shown"][0]["id"], "InExperienceConfig/rev-2");
+    assert_eq!(observed["shown"][0]["values"]["version"], 2);
+    assert_eq!(value["summary"]["create"], 0);
+    assert_eq!(value["summary"]["update"], 0);
+    assert_eq!(value["summary"]["remove"], 0);
+}
+
+#[test]
+fn a_config_history_of_a_full_page_is_one_call_and_the_plan_says_at_least() {
+    let project = config_history_project();
+    let transport = FakeTransport::new();
+    push_published(&transport);
+    let rows: Vec<Value> = (1..=100u32)
+        .map(|number| {
+            json!({
+                "revisionId": number.to_string(), "version": number,
+                "time": format!("2026-12-01T{:02}:{:02}:00Z", number / 60, number % 60),
+                "autoRestoreToVersion": -1
+            })
+        })
+        .collect();
+    transport.push_json(200, json!({ "revisions": rows }));
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert!(
+        result.out.contains(
+            "  repository InExperienceConfig: at least 100 in all (the list is read as one page of 100 and this page was full (100 rows)"
+        ),
+        "{}",
+        result.out
+    );
+    // The config and its one page of revisions: no second page is asked for.
+    let urls: Vec<String> = result.requests().iter().map(|r| r.url.clone()).collect();
+    assert_eq!(urls.len(), 2, "{urls:?}");
+    assert!(urls.iter().all(|u| !u.contains("Skip")), "{urls:?}");
+}
+
+#[test]
+fn a_configs_history_that_cannot_be_listed_is_said_and_is_no_failure_of_the_plan() {
+    let project = config_history_project();
+    let transport = FakeTransport::new();
+    push_published(&transport);
+    transport.push_json(
+        403,
+        json!({"code": "PERMISSION_DENIED", "message": "Scope not authorized."}),
+    );
+    let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert!(
+        result
+            .out
+            .contains("  repository InExperienceConfig: could not be listed: "),
+        "{}",
+        result.out
+    );
+    assert!(
+        result.out.ends_with("Plan: no changes.\n"),
+        "{}",
+        result.out
+    );
+}
+
+#[test]
+fn a_project_that_names_a_revision_is_refused_before_anything_is_read() {
+    let project = Project::with_yml(&project_text(
+        "configs:\n  InExperienceConfig: {}\nconfigRevisions:\n  first: {}\n",
+    ));
+    project.write_state(
+        "production",
+        &[("configs.InExperienceConfig", "InExperienceConfig")],
+    );
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 1);
+    assert!(
+        result.err.contains(
+            "error: configRevisions: configRevisions is what Roblox reports of each config rollout manages, and rollout never writes it"
+        ),
+        "{}",
+        result.err
+    );
+    assert!(result.out.is_empty());
+    assert!(result.requests().is_empty());
+}
+
+#[test]
+fn a_project_with_no_config_bound_makes_no_call_for_revisions() {
+    let project = Project::with_yml(&project_text("configs:\n  InExperienceConfig: {}\n"));
+    let result = project.plan(&["--env", "production"], FakeTransport::new());
+    assert_eq!(result.code, 0, "{}{}", result.out, result.err);
+    assert!(!result.out.contains("Observed"), "{}", result.out);
+    assert!(
+        result
+            .requests()
+            .iter()
+            .all(|r| !r.url.contains("/revisions")),
+        "{:?}",
+        result.requests()
+    );
+}

@@ -770,6 +770,8 @@ fn sample_result() -> ImportResult {
         }],
         skipped: Vec::new(),
         notes: Vec::new(),
+        observed: Vec::new(),
+        unbound: Vec::new(),
         warnings: Warnings::new(),
     }
 }
@@ -1024,6 +1026,8 @@ fn result_of(sections: Value) -> ImportResult {
         files: Vec::new(),
         skipped: Vec::new(),
         notes: Vec::new(),
+        observed: Vec::new(),
+        unbound: Vec::new(),
         warnings: Warnings::new(),
     }
 }

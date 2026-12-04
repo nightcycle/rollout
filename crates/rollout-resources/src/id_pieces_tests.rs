@@ -364,9 +364,13 @@ fn a_scope_names_a_parameter_and_a_property() {
 fn a_list_of_a_built_in_kind_is_made_once_unless_it_says_a_scope() {
     for definition in builtin().unwrap() {
         if let Some(list) = &definition.list {
+            // A list made for each value the project names, or for each item of the parent (the asset's versions).
             assert_eq!(
                 list.scope.is_some(),
-                definition.kind == "localizationEntry",
+                matches!(
+                    definition.kind.as_str(),
+                    "localizationEntry" | "assetVersion" | "configRevision"
+                ),
                 "{}",
                 definition.kind
             );

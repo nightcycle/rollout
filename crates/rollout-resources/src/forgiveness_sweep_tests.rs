@@ -166,9 +166,14 @@ fn targets(definition: &Definition) -> Vec<Target> {
                 label: true,
             });
         }
-        if let Some(from) = &label.from {
+        for (i, from) in label.sources().enumerate() {
             out.push(Target {
-                owner: "<label.from>".into(),
+                // The first field of `from` is `<label.from>`, and each field after it has a place of its own.
+                owner: if i == 0 {
+                    "<label.from>".into()
+                } else {
+                    format!("<label.from.{i}>")
+                },
                 reference: from.clone(),
                 kind: PropertyKind::String,
                 label: true,
@@ -250,7 +255,7 @@ fn fixture(definition: &Definition) -> Fixture {
         for fixed in &label.fixed {
             seed(&mut sources, &fixed.when, fixed.equals.clone());
         }
-        if let Some(from) = &label.from {
+        for from in label.sources() {
             seed(&mut sources, from, json!("Sweep Name"));
         }
     }
@@ -412,7 +417,12 @@ fn replacements(kind: &PropertyKind, original: &Value) -> Vec<(&'static str, Val
                 ),
                 (
                     "different-case",
-                    json!(changed_case(original.as_str().expect("string seed"))),
+                    // A label field that is also a number property (a version) holds its number, not text.
+                    json!(
+                        original
+                            .as_str()
+                            .map_or_else(|| original.to_string(), changed_case)
+                    ),
                 ),
             ]);
             if let PropertyKind::Enum { values } = kind {
@@ -866,9 +876,23 @@ fn assert_label(definition: &Definition, sources: &Sources, case: &str) {
     let expected = fixed
         .map(|f| f.label.clone())
         .or_else(|| {
-            let value = read(rule.from.as_ref()?)?;
-            let text = value.as_str()?;
-            let label = to_label(text);
+            // Every field of `from`, in order, each readable as text; a number would be its digits.
+            rule.from.as_ref()?;
+            let texts: Option<Vec<String>> = rule
+                .sources()
+                .map(|reference| {
+                    let value = read(reference)?;
+                    match &value {
+                        Value::String(text) => Some(text.clone()),
+                        Value::Number(number) => number
+                            .as_i64()
+                            .map(|n| n.to_string())
+                            .or_else(|| number.as_u64().map(|n| n.to_string())),
+                        _ => None,
+                    }
+                })
+                .collect();
+            let label = to_label(&texts?.join(" "));
             (!label.is_empty()).then_some(label)
         })
         .unwrap_or_else(|| to_label(&definition.kind));
@@ -1049,7 +1073,7 @@ fn definition_minimum(definition: &Definition, sources: &Sources) -> usize {
                 &resolved(&fixed.when, sources),
             );
         }
-        if let Some(from) = &label.from {
+        for from in label.sources() {
             source_names.insert(from.source.clone());
             count += implied_cases(&PropertyKind::String, &resolved(from, sources));
         }
@@ -1155,7 +1179,7 @@ fn every_builtin_survives_forgiveness_sweep_with_definition_derived_counts() {
         // must not prevent the kind-name fallback from ever being exercised.
         if let Some(label) = &definition.label {
             let mut sources = fixture.sources.clone();
-            for reference in label.fixed.iter().map(|f| &f.when).chain(label.from.iter()) {
+            for reference in label.fixed.iter().map(|f| &f.when).chain(label.sources()) {
                 sources.insert_failure(&reference.source, "synthetic label failure");
             }
             assert_label(definition, &sources, "all-label-sources-failed");
