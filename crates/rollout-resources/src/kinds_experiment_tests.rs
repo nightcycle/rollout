@@ -787,10 +787,13 @@ fn a_guard_that_names_nothing_it_can_judge_is_refused_with_its_location() {
         other => unreachable!("{other:?}"),
     }
     // A property with no read has nothing to compare.
-    let no_read = guarded(GUARD).replace(
-        "    read: main:/experiment/state\n    write-when:",
-        "    write-when:",
-    );
+    // (The create's `starts-as` names `state` too, and it needs a read as well, so it goes.)
+    let no_read = guarded(GUARD)
+        .replace("  starts-as: { state: draft }\n", "")
+        .replace(
+            "    read: main:/experiment/state\n    write-when:",
+            "    write-when:",
+        );
     assert_ne!(no_read, guarded(GUARD));
     assert!(matches!(
         Definition::from_yaml_str(&no_read).unwrap_err(),

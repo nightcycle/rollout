@@ -770,6 +770,15 @@ fn failed_create_note(address: &str) -> String {
     )
 }
 
+/// What a create says when the operation it waited for finished with an error that leaves its outcome open
+/// (`unknown-when`): Roblox may have made the item, so the create is kept as one that was started and the next plan
+/// does not offer it again.
+fn open_create_note(address: &str, kind: &str) -> String {
+    format!(
+        " {address} is kept as a create that was started, and the next plan does not offer it again: look on Roblox for the {kind}, then rollout state bind {address} <id> if it is there, or rollout state unbind {address} if it is not."
+    )
+}
+
 /// What a run says of a save of the state that failed and may have been made all the same: an attempt
 /// of the request may have been carried out before the failure, so nobody can say. `serial` is the
 /// serial the save carried, which `rollout state show` shows if it was made. When the entry holds a
@@ -896,6 +905,10 @@ enum Fate {
     /// The request may have reached Roblox and its outcome is not known: a transport error, a
     /// timeout, a 5xx, a failure reported after the call was accepted.
     Unknown,
+    /// The operation the request started finished with a failure whose type the definition says leaves the outcome
+    /// open (`unknown-when`): Roblox said it failed, and what it did is not known. Treated as [`Fate::Unknown`],
+    /// and said so.
+    Open,
 }
 
 /// What one write call came to.
@@ -1000,6 +1013,10 @@ struct Work {
     /// What a call's answer listed as failed, for a call whose kind's read can say what was made ("A failure
     /// inside a success" in `docs/13`): the read that confirms the writes then decides, property by property.
     reported: Option<String>,
+    /// The properties of the item whose change the project asks for and that are not made before the calls begin:
+    /// the plan skipped them, or a guard held them just before. A call that waits for the item's other changes
+    /// (`after-changes`) waits for these too ("A move that waits for the item's other changes" in `docs/13`).
+    held_before: Vec<String>,
 }
 
 /// What reading an item's table before a removal says of the item, for a kind whose ID is made of pieces.
@@ -1971,6 +1988,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 .map(|c| (c.name.clone(), c.from.clone()))
                 .collect(),
             unjudged: rp.unjudged.iter().map(|s| s.name.clone()).collect(),
+            held_before: rp.skipped.iter().map(|s| s.name.clone()).collect(),
             ..Work::default()
         };
         let input = self.input;
@@ -2115,6 +2133,9 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                         )
                     });
                     if let Some(reason) = reason {
+                        if !work.held_before.contains(&change.name) {
+                            work.held_before.push(change.name.clone());
+                        }
                         held_changes.push((change.name.clone(), reason));
                     }
                 }
@@ -2566,7 +2587,7 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
             Sent::Failed(message, _, fate) => {
                 // A request that may have reached Roblox may have made the item.
-                if fate == Fate::Unknown {
+                if matches!(fate, Fate::Unknown | Fate::Open) {
                     self.unknown_outcome.insert(rp.address.clone());
                 }
                 // A create that came back after the lease ended is not trusted, but the ID in its
@@ -2588,10 +2609,15 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 let (adopt, said) = if fate == Fate::Failed {
                     (String::new(), failed_create_note(&rp.address))
                 } else {
-                    (
-                        adoption_hint(&rp.address, replaces, known.as_deref(), how),
-                        String::new(),
-                    )
+                    let hint = adoption_hint(&rp.address, replaces, known.as_deref(), how);
+                    // An operation that failed with an error that leaves the outcome open may have made the
+                    // item, and the answer has no ID to adopt it by: say what a person does.
+                    let said = if fate == Fate::Open && hint.is_empty() {
+                        open_create_note(&rp.address, &definition.kind)
+                    } else {
+                        String::new()
+                    };
+                    (hint, said)
                 };
                 fail(
                     result,
@@ -3282,33 +3308,6 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 return;
             }
         }
-        // A call that has a guard of its own is judged by what Roblox says of the item now, read once for
-        // the run's calls to it: a start for a draft that is still one, a completion for one still running
-        // ("A guard of one call" in `docs/13`). It holds for a new item as well, whose state is read after
-        // the create. A call whose guard is not met is held, with the reason, and nothing is sent for it.
-        let mut call_holds: Vec<(String, String)> = Vec::new();
-        let mut guard_names: Vec<&str> = Vec::new();
-        for name in &targets {
-            for guard in definition
-                .update
-                .iter()
-                .filter(|(n, _)| n == name)
-                .flat_map(|(_, call)| &call.only_when)
-            {
-                if !guard_names.contains(&guard.property.as_str()) {
-                    guard_names.push(guard.property.as_str());
-                }
-            }
-        }
-        if !guard_names.is_empty() {
-            let kept = std::mem::take(&mut self.warnings);
-            let (sources, _, _) = self
-                .read_again_status(definition, id, ctx, &guard_names)
-                .await;
-            let place = format!("{} {id}", definition.kind);
-            call_holds = target_holds(definition, &sources, &place, &mut self.warnings);
-            self.warnings = kept;
-        }
         // Build every call once with stand-in fresh values, so a call that cannot be built stops
         // the resource before anything is written. The real values are read call by call below.
         let mut stand_ins: Vec<FreshValue> = Vec::new();
@@ -3386,7 +3385,12 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             carries: &carries,
         };
         for (at, name) in targets.iter().enumerate() {
-            if let Some((_, reason)) = call_holds.iter().find(|(held, _)| held == name) {
+            // A call that has a guard of its own is judged by what Roblox says of the item now, read just before
+            // the call, after the calls before it were made and waited for: a start for a draft that is still
+            // one, a completion for one still running ("A guard of one call" in `docs/13`). It holds for a new
+            // item as well, whose state is read after the create. A call whose guard is not met is held, with
+            // the reason, and nothing is sent for it.
+            if let Some(reason) = self.call_guard(definition, id, ctx, name).await {
                 for property in calls.carried_by(name) {
                     skip(result, work, property, reason.clone());
                 }
@@ -3394,9 +3398,31 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 note_unmade(&mut unmade, calls.carried_by(name));
                 continue;
             }
-            // A call that goes after every other is made only if each of them was.
-            if calls.waits(name).is_some() && !(unmade.is_empty() && unjudged.is_empty()) {
-                calls.hold(std::slice::from_ref(name), &unmade, &unjudged, result, work);
+            // A call that goes after every other is made only if each of them was. A move that waits for the
+            // item's other changes (`after-changes`) waits for the ones held before the calls began as well,
+            // and the item fails for it: the project asked for the move, and it was not made.
+            let strict = calls.strict(name);
+            if calls.waits(name).is_some()
+                && !(unmade.is_empty()
+                    && unjudged.is_empty()
+                    && (!strict || work.held_before.is_empty()))
+            {
+                let mut not_made = if strict {
+                    work.held_before.clone()
+                } else {
+                    Vec::new()
+                };
+                note_unmade(&mut not_made, &unmade);
+                calls.hold(
+                    std::slice::from_ref(name),
+                    &not_made,
+                    &unjudged,
+                    result,
+                    work,
+                );
+                if strict {
+                    calls.fail_the_move(name, &not_made, &unjudged, result, work);
+                }
                 note_unmade(&mut unmade, calls.carried_by(name));
                 continue;
             }
@@ -3756,6 +3782,44 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             }
         }
         live
+    }
+
+    /// Why the call to the update target `target` is held by the guard of its own, judged by what Roblox says of the
+    /// item now ("A guard of one call" in `docs/13`): the properties its conditions name are read afresh, just before
+    /// the call. `None` for a target with no guard of its own, and for one the item meets. What the read warns of is
+    /// not kept.
+    async fn call_guard(
+        &mut self,
+        definition: &Definition,
+        id: &str,
+        ctx: &ContextRead,
+        target: &str,
+    ) -> Option<String> {
+        let names: Vec<&str> = definition
+            .update
+            .iter()
+            .filter(|(n, _)| n == target)
+            .flat_map(|(_, call)| &call.only_when)
+            .map(|guard| guard.property.as_str())
+            .collect();
+        if names.is_empty() {
+            return None;
+        }
+        let mut distinct: Vec<&str> = Vec::new();
+        for name in names {
+            if !distinct.contains(&name) {
+                distinct.push(name);
+            }
+        }
+        let kept = std::mem::take(&mut self.warnings);
+        let (sources, _, _) = self.read_again_status(definition, id, ctx, &distinct).await;
+        let place = format!("{} {id}", definition.kind);
+        let holds = target_holds(definition, &sources, &place, &mut self.warnings);
+        self.warnings = kept;
+        holds
+            .into_iter()
+            .find(|(held, _)| held == target)
+            .map(|(_, reason)| reason)
     }
 
     /// What the kind's guard says of the item `id`, read afresh just before a call: whether `only-when` holds it
@@ -4592,6 +4656,29 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             _ => None,
         };
         if let Some(reason) = reason {
+            // A failure whose type the definition says leaves the outcome open ("An operation whose failure
+            // leaves the outcome open" in `docs/13`): Roblox said it failed, and the call may have taken effect all
+            // the same, so nothing is said of it but what Roblox said.
+            let open = wait.unknown_when.as_ref().and_then(|unknown| {
+                let json = finished.json.as_ref()?;
+                let found = json.pointer(&unknown.at).map(text_of)?;
+                unknown.is.contains(&found).then_some(found)
+            });
+            if let Some(kind) = open {
+                let named = operation.map_or_else(String::new, |id| format!(" {id}"));
+                let mut message = format!(
+                    "{}: operation{named} finished with an error ({reason}). Roblox's error type {kind} says nothing of whether the call was carried out, so its outcome is not known: it may have taken effect",
+                    call.op
+                );
+                // A create is kept as one that was started, and says what a person does; any other call is judged
+                // by the next plan, which reads the item.
+                message.push_str(if call.target == "create" {
+                    "."
+                } else {
+                    "; the next plan reads what happened."
+                });
+                return Err((message, Fate::Open));
+            }
             let message = match operation {
                 Some(id) => format!("{}: operation {id} failed: {reason}", call.op),
                 None => format!("{}: the operation failed: {reason}", call.op),
@@ -5341,7 +5428,7 @@ fn queued_clause(name: &str, at: Option<&str>) -> String {
 /// made, which properties that commit money could not be judged, and what the definition says
 /// that going before them would do (`after-all`). Each of the first two is named only when there is
 /// one: `the change to a was not made, b could not be judged, and <why>`.
-fn waiting_reason(unmade: &[String], unjudged: &[String], why: &str) -> String {
+pub(crate) fn waiting_reason(unmade: &[String], unjudged: &[String], why: &str) -> String {
     let mut parts: Vec<String> = Vec::new();
     if !unmade.is_empty() {
         let (noun, verb) = if unmade.len() == 1 {
@@ -5377,7 +5464,43 @@ impl Calls<'_> {
             .update
             .iter()
             .find(|(name, _)| name == target)
-            .and_then(|(_, found)| found.after_all.as_deref())
+            .and_then(|(_, found)| {
+                found
+                    .after_all
+                    .as_deref()
+                    .or(found.after_changes.as_deref())
+            })
+    }
+
+    /// Whether the call to `target` is a move that waits for the item's other changes (`after-changes`): one that is
+    /// held fails the item.
+    fn strict(&self, target: &str) -> bool {
+        self.definition
+            .update
+            .iter()
+            .any(|(name, found)| name == target && found.after_changes.is_some())
+    }
+
+    /// The call to `target`, a move that waits for the item's other changes, was held for want of them: the item
+    /// fails, and says which move was not sent and why.
+    fn fail_the_move(
+        &self,
+        target: &str,
+        unmade: &[String],
+        unjudged: &[String],
+        result: &mut ResourceResult,
+        work: &mut Work,
+    ) {
+        let Some(why) = self.waits(target) else {
+            return;
+        };
+        let carried = self.carried_by(target);
+        let message = format!(
+            "{} was not sent: {}",
+            name_list(carried),
+            waiting_reason(unmade, unjudged, why)
+        );
+        fail_also(result, work, message);
     }
 
     /// The properties the call to `target` carries.

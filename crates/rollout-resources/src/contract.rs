@@ -7,7 +7,8 @@ use rollout_spec::{Method, Spec, request_fields, response_fields};
 use crate::definition::{
     Definition, IdPart, KEY_ID, ListDef, Money, PIECES_ID, PROPERTY_PLACES, ParamValue,
     PropertyKind, ReadRef, context_name, create_id_problems, example_label_problem, input_problems,
-    money_name_problems, observed_problems, pieces_problems, write_guard_problems,
+    money_name_problems, observed_problems, pieces_problems, starts_as_problems,
+    write_guard_problems,
 };
 use crate::map_fields::{MEMBER, member_fields};
 use crate::member::{ID_SEGMENT, ONLY_SEGMENT, split_id_segment};
@@ -368,6 +369,10 @@ impl Checker<'_> {
         // chooses" in `docs/13`). Loading says the first of these; this is for a definition built another way.
         for problem in input_problems(definition) {
             self.problem("bad-input", &problem.location, problem.message);
+        }
+        // The values a new item reads as ("What a new item reads as" in `docs/13`). Loading says the first of these.
+        for problem in starts_as_problems(definition) {
+            self.problem("bad-starts-as", &problem.location, problem.message);
         }
         if let Some(list) = &definition.list {
             self.check_op(&list.op, "list");
@@ -1450,6 +1455,43 @@ impl Checker<'_> {
                     "`after-all` is only allowed on an update target".to_owned(),
                 );
             }
+            // A move that waits for the item's other changes is a call of an update, and is not one that
+            // another way of going last (`after-all`) or of going whatever becomes of the rest
+            // (`even-if-unsaved`) also names. Loading refuses each of these, so only a definition built
+            // another way gets here with one.
+            if target.after_changes.is_some() {
+                if !is_update {
+                    self.problem(
+                        "bad-write",
+                        &format!("{loc}.after-changes"),
+                        "`after-changes` is only allowed on an update target".to_owned(),
+                    );
+                } else {
+                    if target.after_all.is_some() {
+                        self.problem(
+                            "bad-write",
+                            &format!("{loc}.after-changes"),
+                            "`after-changes` and `after-all` cannot be used together".to_owned(),
+                        );
+                    }
+                    if target.even_if_unsaved {
+                        self.problem(
+                            "bad-write",
+                            &format!("{loc}.after-changes"),
+                            "`after-changes` and `even-if-unsaved` cannot be used together"
+                                .to_owned(),
+                        );
+                    }
+                }
+            }
+            // The values a new item reads as are about the create alone.
+            if !target.starts_as.is_empty() && loc != "create" {
+                self.problem(
+                    "bad-write",
+                    &format!("{loc}.starts-as"),
+                    "`starts-as` is only allowed on `create`".to_owned(),
+                );
+            }
             // A call that is sent when the ID of a new item could not be saved is a call of an update,
             // and neither waits for the others nor commits money. Loading refuses the first two, so
             // only a definition built another way gets here with one; the third, a call that commits
@@ -1820,6 +1862,25 @@ impl Checker<'_> {
                 &format!("{here}.failed"),
                 format!("`{failed}` is not in the response of `{}`", wait.op),
             );
+        }
+        // `unknown-when` says which of the failures `failed` reports leave the outcome open, and reads its value
+        // from the same response. Loading refuses one without `failed`; only a definition built another way gets here.
+        if let Some(unknown) = &wait.unknown_when {
+            if wait.failed.is_none() {
+                self.problem(
+                    "bad-wait",
+                    &format!("{here}.unknown-when"),
+                    "`unknown-when` needs `failed`: it says which of the failures that key reports leave the outcome open"
+                        .to_owned(),
+                );
+            }
+            if self.lookup(&wait.op, &prefix, &unknown.at) == Some(None) {
+                self.problem(
+                    "bad-wait",
+                    &format!("{here}.unknown-when.at"),
+                    format!("`{}` is not in the response of `{}`", unknown.at, wait.op),
+                );
+            }
         }
     }
 

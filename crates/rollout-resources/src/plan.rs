@@ -8,8 +8,8 @@ use crate::definition::{
 };
 use crate::helpers::{FreshValue, ParamContext, fresh_value, resolve_params};
 use crate::writes::{
-    BodyKind, Done, FixedValue, RemoveDef, TargetDef, ThenDef, WHOLE_BODY, WaitDef, WriteRef,
-    is_position, segments,
+    BodyKind, Done, FixedValue, RemoveDef, TargetDef, ThenDef, UnknownWhen, WHOLE_BODY, WaitDef,
+    WriteRef, is_position, segments,
 };
 
 /// One call an apply would make.
@@ -124,6 +124,8 @@ pub struct WaitCall {
     pub done: Done,
     /// Pointer to the reason, when the operation finished by failing.
     pub failed: Option<String>,
+    /// The failures of the operation whose outcome is not known (`unknown-when` in `docs/13`).
+    pub unknown_when: Option<UnknownWhen>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -788,9 +790,10 @@ pub fn held_value<'a>(property: &'a PropertyDef, desired: &Value) -> Option<&'a 
 }
 
 /// The value a call carries for a label the project writes, from what Roblox's read of the item pairs with it
-/// (`translate`): the entry of the first list in `lives` that holds the label, and the value at `take` in it.
-/// `lives` is each of the properties `translate.from` names, with the value its read gave, in that order, or `None`
-/// for one the read did not give. `Err` is the sentence that says why the call is not made.
+/// (`translate`): the entry in `lives` that holds the label, and the value at `take` in it. `lives` is each of the
+/// properties `translate.from` names, with the value its read gave, in that order, or `None` for one the read did not
+/// give. A label that more than one entry holds, in one list or in several, is not translated: the call would carry
+/// one of them by chance. `Err` is the sentence that says why the call is not made.
 pub fn translate_label(
     name: &str,
     translate: &Translate,
@@ -798,6 +801,8 @@ pub fn translate_label(
     lives: &[(&str, Option<&Value>)],
 ) -> Result<Value, String> {
     let mut seen: Vec<String> = Vec::new();
+    // The entries that hold the label, each with the list it is in.
+    let mut holding: Vec<(&str, &Value)> = Vec::new();
     for (from, live) in lives {
         let Some(Value::Array(entries)) = live else {
             continue;
@@ -806,19 +811,34 @@ pub fn translate_label(
             let Some(found) = entry.pointer(&translate.label).and_then(Value::as_str) else {
                 continue;
             };
-            if found != label {
+            if found == label {
+                holding.push((from, entry));
+            } else {
                 seen.push(found.to_owned());
-                continue;
             }
-            return match entry.pointer(&translate.take) {
-                Some(taken @ (Value::Number(_) | Value::Bool(_))) => Ok(taken.clone()),
-                Some(taken @ Value::String(text)) if !text.is_empty() => Ok(taken.clone()),
-                _ => Err(format!(
-                    "{name}: the entry of {from} labelled `{label}` has no value at {} yet, and the call needs it",
-                    translate.take
-                )),
-            };
         }
+    }
+    if holding.len() > 1 {
+        let mut lists: Vec<&str> = Vec::new();
+        for (from, _) in &holding {
+            if !lists.contains(from) {
+                lists.push(from);
+            }
+        }
+        return Err(format!(
+            "{name}: `{label}` is the label of more than one entry (in {}), so rollout cannot tell which the call is for: give each entry a label of its own",
+            lists.join(" and ")
+        ));
+    }
+    if let Some((from, entry)) = holding.first() {
+        return match entry.pointer(&translate.take) {
+            Some(taken @ (Value::Number(_) | Value::Bool(_))) => Ok(taken.clone()),
+            Some(taken @ Value::String(text)) if !text.is_empty() => Ok(taken.clone()),
+            _ => Err(format!(
+                "{name}: the entry of {from} labelled `{label}` has no value at {} yet, and the call needs it",
+                translate.take
+            )),
+        };
     }
     let shown = if seen.is_empty() {
         "Roblox's read shows none".to_owned()
@@ -1417,6 +1437,7 @@ fn resolve_wait(
         param: wait.param.clone(),
         done: wait.done.clone(),
         failed: wait.failed.clone(),
+        unknown_when: wait.unknown_when.clone(),
     })
 }
 
@@ -1825,7 +1846,9 @@ pub fn update_targets(
         let at = definition.update.iter().position(|(n, _)| n == name);
         let last = at
             .and_then(|at| definition.update.get(at))
-            .is_some_and(|(_, target)| target.after_all.is_some());
+            .is_some_and(|(_, target)| {
+                target.after_all.is_some() || target.after_changes.is_some()
+            });
         (last, at.unwrap_or(usize::MAX))
     });
     let left = definition

@@ -1406,6 +1406,11 @@ async fn plan_existing<T: Transport, C: Clock>(
             });
         }
     }
+    // A move that waits for the item's other changes goes only when every one of them is made: with one held or
+    // skipped, the move is held too ("A move that waits for the item's other changes" in `docs/13`).
+    if !gone {
+        hold_waiting_moves(definition, &mut changes, &mut skipped, &mut notes);
+    }
     note_missing_credentials(client, definition, &mut changes, replacing);
     let action = if changes.is_empty() {
         Action::None
@@ -1435,6 +1440,58 @@ async fn plan_existing<T: Transport, C: Clock>(
         gone,
         gone_reason,
     })
+}
+
+/// Hold each change whose call is a move that waits for the item's other changes (`after-changes`) while the plan
+/// holds or skips any other change of the item: the change leaves `changes` for `skipped`, with the reason the apply
+/// gives, and a `(held write)` note, so that the plan and the apply say the same.
+fn hold_waiting_moves(
+    definition: &Definition,
+    changes: &mut Vec<PropertyChange>,
+    skipped: &mut Vec<Skipped>,
+    notes: &mut Vec<Note>,
+) {
+    let waiting: Vec<(String, String)> = changes
+        .iter()
+        .filter_map(|change| {
+            update_targets_for(definition, change)
+                .iter()
+                .find_map(|target| {
+                    definition
+                        .update
+                        .iter()
+                        .find(|(name, _)| name == target)
+                        .and_then(|(_, call)| call.after_changes.clone())
+                })
+                .map(|why| (change.name.clone(), why))
+        })
+        .collect();
+    if waiting.is_empty() {
+        return;
+    }
+    let mut unmade: Vec<String> = Vec::new();
+    for skip in skipped.iter() {
+        if !waiting.iter().any(|(name, _)| *name == skip.name) && !unmade.contains(&skip.name) {
+            unmade.push(skip.name.clone());
+        }
+    }
+    if unmade.is_empty() {
+        return;
+    }
+    for (name, why) in waiting {
+        changes.retain(|change| change.name != name);
+        let reason = format!("held: {}", crate::apply::waiting_reason(&unmade, &[], &why));
+        if !notes
+            .iter()
+            .any(|n| n.name == HELD_WRITE_NOTE && n.text == reason)
+        {
+            notes.push(Note {
+                name: HELD_WRITE_NOTE.to_owned(),
+                text: reason.clone(),
+            });
+        }
+        skipped.push(Skipped { name, reason });
+    }
 }
 
 fn key_text(value: &Value) -> String {
@@ -1870,6 +1927,10 @@ fn plan_create<T: Transport, C: Clock>(
     if !missing.is_empty() {
         return Ok(skipped_resource(definition, address, id, desired, missing));
     }
+    // A value for a call is never written by itself: the create carries what it carries, and the calls after it go
+    // only for the values that choose them ("What a new item reads as" in `docs/13`).
+    let after = judge_after_create(definition, address, desired);
+    changes.retain(|change| !after.leave_out.contains(&change.name));
     note_missing_credentials(client, definition, &mut changes, !carries_nothing);
     Ok(ResourcePlan {
         address: address.to_owned(),
@@ -1877,8 +1938,8 @@ fn plan_create<T: Transport, C: Clock>(
         id: id.map(str::to_owned),
         action: Action::Create,
         changes,
-        skipped: Vec::new(),
-        notes: Vec::new(),
+        skipped: after.skipped,
+        notes: after.notes,
         desired: desired.clone(),
         live: Vec::new(),
         defaulted: Vec::new(),
@@ -1886,6 +1947,150 @@ fn plan_create<T: Transport, C: Clock>(
         uploads,
         unjudged: Vec::new(),
     })
+}
+
+/// What the plan makes of the values of a create that are for the calls after it ("What a new item reads as" in
+/// `docs/13`): the project's values for a property that a call chooses (`write-when`), and the values for those calls
+/// (`input-for`).
+#[derive(Debug, Default)]
+struct AfterCreate {
+    /// The properties that are no change of the create: a value for a call (carried only by the call its owner's value
+    /// chooses), a value the new item already has, and a value that is held.
+    leave_out: Vec<String>,
+    skipped: Vec<Skipped>,
+    notes: Vec<Note>,
+}
+
+/// The reason each update target that has a guard of its own holds its call for an item that reads as the kind's
+/// `create.starts-as` says: a property not listed there reads as not set.
+fn holds_for_a_new_item(definition: &Definition) -> Vec<(String, String)> {
+    let Some(create) = &definition.create else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for (name, call) in &definition.update {
+        for guard in &call.only_when {
+            let observed = create
+                .starts_as
+                .iter()
+                .find(|(n, _)| *n == guard.property)
+                .map_or(Observed::Absent, |(_, value)| {
+                    Observed::Known(value.clone())
+                });
+            if let Some(reason) = guard.hold_reason(&observed) {
+                out.push((name.clone(), reason));
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Judge the values of a create that choose a call, or are values for one, as the plan of an update judges them of an
+/// item that reads as the create's `starts-as`: a value the new item already has is no change (`state: draft`), a value
+/// that no call writes is held with its sentence, a call whose guard the new item does not meet is held with the guard's
+/// reason, a call that lacks a value the project leaves out is held, and a value for a call goes only with the call its
+/// owner's value chooses. Each hold is a skip and a `(held write)` note, and the create still goes.
+fn judge_after_create(definition: &Definition, address: &str, desired: &Desired) -> AfterCreate {
+    let mut judged = AfterCreate::default();
+    let Some(create) = &definition.create else {
+        return judged;
+    };
+    let live: Vec<(String, Value)> = create.starts_as.clone();
+    let known = crate::companions::Known {
+        desired,
+        live: &live,
+        unread: &[],
+        address,
+        held: &[],
+    };
+    let by_target = holds_for_a_new_item(definition);
+    for (name, value) in desired {
+        let Some(property) = definition.property(name) else {
+            continue;
+        };
+        // A value for a call is carried by the call, when its owner's value chooses one, and is no change of its own.
+        if property.input_for.is_some() {
+            judged.leave_out.push(name.clone());
+            continue;
+        }
+        if property.written_to_create()
+            || (property.write_when.is_empty() && property.write_hold.is_empty())
+        {
+            continue;
+        }
+        // A hold is a skip, and a note when the text of the note is given.
+        let hold = |judged: &mut AfterCreate, reason: String, note: Option<String>| {
+            if let Some(text) = note
+                && !judged
+                    .notes
+                    .iter()
+                    .any(|n| n.name == HELD_WRITE_NOTE && n.text == text)
+            {
+                judged.notes.push(Note {
+                    name: HELD_WRITE_NOTE.to_owned(),
+                    text,
+                });
+            }
+            judged.skipped.push(Skipped {
+                name: name.clone(),
+                reason,
+            });
+        };
+        judged.leave_out.push(name.clone());
+        let change = PropertyChange {
+            name: name.clone(),
+            from: None,
+            to: value.clone(),
+            note: None,
+        };
+        // What a new item already is asks for nothing.
+        let same = create
+            .starts_as
+            .iter()
+            .find(|(n, _)| n == name)
+            .is_some_and(|(_, start)| {
+                matches!(
+                    compare(property, value, &Observed::Known(start.clone())),
+                    Difference::Same
+                )
+            });
+        if same {
+            continue;
+        }
+        // A value that no call writes.
+        if let Some(text) = rollout_resources::held_value(property, value) {
+            let reason = format!(
+                "held: {name} cannot be set to {}: {text}",
+                crate::apply::show_value(value, false)
+            );
+            hold(&mut judged, reason.clone(), Some(reason));
+            continue;
+        }
+        let targets = update_targets_for(definition, &change);
+        if targets.is_empty() {
+            judged.skipped.push(Skipped {
+                name: name.clone(),
+                reason: format!("rollout cannot write {name}"),
+            });
+            continue;
+        }
+        // A call whose guard the new item does not meet.
+        if let Some(reason) = hold_of_change(definition, &targets, None, &by_target) {
+            hold(&mut judged, reason.clone(), Some(reason));
+            continue;
+        }
+        // A call that lacks a value the project leaves out, or that cannot be translated.
+        if let Err(refused) = crate::companions::together(definition, name, value, known) {
+            let note = (!rollout_resources::call_inputs(definition, name, value).is_empty())
+                .then(|| format!("held: {}", refused.reason));
+            hold(&mut judged, refused.reason, note);
+            continue;
+        }
+        // The call goes: the value stays a change of the create's plan.
+        judged.leave_out.retain(|n| n != name);
+    }
+    judged
 }
 
 /// The `name` of the skip that concerns the creation of a whole resource, not one property.

@@ -1704,7 +1704,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         Some(v) => parse_context(v)?,
         None => Vec::new(),
     };
-    let create = create_value.map(parse_create).transpose()?;
+    let mut create = create_value.map(parse_create).transpose()?;
     let mut update = update_value
         .map(parse_update)
         .transpose()?
@@ -1722,6 +1722,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
     };
     check_sent_with(&properties)?;
     parse_target_guards(update_value, &mut update, &properties)?;
+    parse_starts_as(create_value, create.as_mut(), &properties)?;
     check_inputs(&properties, &update)?;
     // A create that makes the new item's ID of the project's values makes the ID the list gives it, or
     // every create would bind an ID that no list shows.
@@ -2355,6 +2356,57 @@ fn parse_target_guards(
             call.only_when = guards;
         }
     }
+    Ok(())
+}
+
+/// `create.starts-as`, parsed once the kind's properties are known: a mapping from a property of the kind to the value a
+/// new item reads as for it ("What a new item reads as" in `docs/13`). Each property is one the kind reads (a new item's
+/// read is what the value stands for), not a file or a sealed value, and each value goes through the check the project's
+/// own values do.
+fn parse_starts_as(
+    create_value: Option<&Value>,
+    create: Option<&mut crate::writes::TargetDef>,
+    properties: &[(String, PropertyDef)],
+) -> Parsed<()> {
+    let (Some(Value::Object(target)), Some(create)) = (create_value, create) else {
+        return Ok(());
+    };
+    let Some(raw) = target.get("starts-as") else {
+        return Ok(());
+    };
+    let loc = "create.starts-as";
+    let Value::Object(map) = raw else {
+        return invalid(loc, format!("expected a mapping, found {}", describe(raw)));
+    };
+    if map.is_empty() {
+        return invalid(loc, "needs a property, and the mapping is empty");
+    }
+    let mut out: Vec<(String, Value)> = Vec::new();
+    for (name, value) in map {
+        let here = join(loc, name);
+        let Some((_, def)) = properties.iter().find(|(n, _)| n == name) else {
+            return invalid(here, format!("there is no property `{name}`"));
+        };
+        if def.read.is_empty()
+            || matches!(
+                def.kind,
+                PropertyKind::File { .. } | PropertyKind::Sealed { .. }
+            )
+        {
+            return invalid(
+                here,
+                format!(
+                    "`{name}` has no `read`, or is a file or a sealed value: a new item reads as a value only for a property Roblox reports"
+                ),
+            );
+        }
+        match normalize_desired(name, def, value) {
+            Ok(Value::Null) => return invalid(here, "a value is needed, and `null` is none"),
+            Ok(canonical) => out.push((name.clone(), canonical)),
+            Err(message) => return invalid(here, message),
+        }
+    }
+    create.starts_as = out;
     Ok(())
 }
 
@@ -4534,4 +4586,44 @@ fn parse_check(value: &Value, loc: &str, kind: &PropertyKind) -> Parsed<ValueRul
         max,
         text,
     })
+}
+
+/// What the contract check says of `create.starts-as` ([`parse_starts_as`]), for a definition built another way:
+/// loading says the first of these.
+pub(crate) fn starts_as_problems(definition: &Definition) -> Vec<CreateIdProblem> {
+    let mut out = Vec::new();
+    let Some(create) = &definition.create else {
+        return out;
+    };
+    for (name, value) in &create.starts_as {
+        let here = format!("create.starts-as.{name}");
+        let Some(property) = definition.property(name) else {
+            out.push(CreateIdProblem {
+                location: here,
+                message: format!("there is no property `{name}`"),
+            });
+            continue;
+        };
+        if property.read.is_empty()
+            || matches!(
+                property.kind,
+                PropertyKind::File { .. } | PropertyKind::Sealed { .. }
+            )
+        {
+            out.push(CreateIdProblem {
+                location: here,
+                message: format!(
+                    "`{name}` has no `read`, or is a file or a sealed value: a new item reads as a value only for a property Roblox reports"
+                ),
+            });
+            continue;
+        }
+        if let Err(message) = normalize_desired(name, property, value) {
+            out.push(CreateIdProblem {
+                location: here,
+                message,
+            });
+        }
+    }
+    out
 }

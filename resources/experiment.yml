@@ -71,6 +71,10 @@ create:
   # The ID is in the finished operation (the response of the poll). Roblox's document says the
   # create answers with an operation describing the async call.
   id: /operation/experiment/id
+  # What a new experiment reads as: a draft (the document's words: an experiment is a draft until it is started or scheduled,
+  # and a draft at rest read `OPERATIONAL_STATUS_READY` on 2026-12-04). A project that says `state: draft` for a new
+  # experiment asks for nothing, and the call a `state` makes after the create is judged by its guard against this.
+  starts-as: { state: draft }
   wait:
     op: GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/operations/{operationId}
     params: { universeId: $experience.id }
@@ -79,6 +83,11 @@ create:
     done: /operation/done
     # The whole error object: its type, code and message say why, and any of them being there says the operation failed.
     failed: /operation/error
+    # An operation that finishes with the error type SYSTEM_ERROR ("An internal system error occurred. Please try again
+    # later.") may have done what was asked: on 2026-12-04 (12:55) a start answered so took effect all the same. The
+    # outcome of such a failure is not known (`unknown-when`): a create keeps its started mark, and an update or a move
+    # is reported as of unknown outcome, so the next plan reads what happened.
+    unknown-when: { at: /operation/error/errorType, is: [EXPERIMENT_API_ERROR_TYPE_SYSTEM_ERROR] }
 
 # Roblox's document says the payload is a full replacement of the mutable experiment fields, so a
 # field left out may be cleared: the call is `whole`, and carries every property of the kind, with
@@ -97,8 +106,11 @@ update:
       param: operationId
       done: /operation/done
       failed: /operation/error
+      # As the create's: a system error leaves the outcome open (`unknown-when`).
+      unknown-when: { at: /operation/error/errorType, is: [EXPERIMENT_API_ERROR_TYPE_SYSTEM_ERROR] }
 
-  # The three moves of the lifecycle, each chosen by the value the project gives `state` and each waited for like any
+  # The three moves of the lifecycle, each chosen by the value the project gives `state`, each made after every other
+  # change of the experiment in the run and only if each was made (`after-changes`), and each waited for like any
   # other mutation: Roblox answers with an operation. Each has a guard of its own, which stands in for the kind's
   # `only-when` for this call alone: the move is made only from the state at rest it is for, and only while no
   # operation is in flight on the experiment. A move the state does not allow is held, with the reason, and
@@ -111,6 +123,7 @@ update:
     op: POST apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments/{experimentId}:start
     params: { universeId: $experience.id, experimentId: $id }
     body: none
+    after-changes: "starting first would run the experiment on the values it had before the project's edits"
     wait:
       op: GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/operations/{operationId}
       params: { universeId: $experience.id }
@@ -118,6 +131,8 @@ update:
       param: operationId
       done: /operation/done
       failed: /operation/error
+      # As the create's: a system error leaves the outcome open (`unknown-when`).
+      unknown-when: { at: /operation/error/errorType, is: [EXPERIMENT_API_ERROR_TYPE_SYSTEM_ERROR] }
     only-when:
       - property: state
         is: draft
@@ -132,6 +147,7 @@ update:
     op: POST apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments/{experimentId}:schedule
     params: { universeId: $experience.id, experimentId: $id }
     body: json
+    after-changes: "scheduling first would start the experiment on the values it had before the project's edits"
     wait:
       op: GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/operations/{operationId}
       params: { universeId: $experience.id }
@@ -139,6 +155,8 @@ update:
       param: operationId
       done: /operation/done
       failed: /operation/error
+      # As the create's: a system error leaves the outcome open (`unknown-when`).
+      unknown-when: { at: /operation/error/errorType, is: [EXPERIMENT_API_ERROR_TYPE_SYSTEM_ERROR] }
     only-when:
       - property: state
         is: draft
@@ -154,6 +172,7 @@ update:
     op: POST apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments/{experimentId}:complete
     params: { universeId: $experience.id, experimentId: $id }
     body: json
+    after-changes: "completing first would stop the experiment and roll out a variant before the project's other changes were made"
     wait:
       op: GET apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/operations/{operationId}
       params: { universeId: $experience.id }
@@ -161,6 +180,8 @@ update:
       param: operationId
       done: /operation/done
       failed: /operation/error
+      # As the create's: a system error leaves the outcome open (`unknown-when`).
+      unknown-when: { at: /operation/error/errorType, is: [EXPERIMENT_API_ERROR_TYPE_SYSTEM_ERROR] }
     only-when:
       - property: state
         is: running
@@ -183,6 +204,8 @@ remove:
     param: operationId
     done: /operation/done
     failed: /operation/error
+    # As the create's: a system error leaves the outcome open (`unknown-when`).
+    unknown-when: { at: /operation/error/errorType, is: [EXPERIMENT_API_ERROR_TYPE_SYSTEM_ERROR] }
   caution: "Roblox's document says a discarded experiment's record is retained with the state Deleted, so the experiment is not erased from Roblox."
 
 properties:

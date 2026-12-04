@@ -58,7 +58,7 @@ pub use plan::{
 pub use required::{MissingField, missing_required};
 pub use writes::{
     Approval, BodyKind, Done, FixedValue, OrderDef, RemovalWarning, RemoveDef, TargetDef, ThenDef,
-    WaitDef, WriteRef,
+    UnknownWhen, WaitDef, WriteRef,
 };
 
 #[cfg(test)]
@@ -203,5 +203,7 @@ mod kinds_translator_tests;
 mod lifecycle_tests;
 #[cfg(test)]
 mod new_kinds_tests;
+#[cfg(test)]
+mod round40_tests;
 #[cfg(test)]
 mod upload_wait_tests;

@@ -1325,6 +1325,8 @@ What it settles, and what it leaves to the next round: a start, a guarded hold, 
 
 Its judgement: **not releasable**, unattended use least of all, for findings 1 to 3; "no flag on apply" defensible for a start once they are fixed, not yet for a completion. Round 40 takes findings 1, 2, 3, 5 and 9 with the outcome of an operation that says a system error; round 41 the rest, with a completed experiment taken out of the project.
 
+Round 40, committed at 13:47 on 2026-12-04 after the gate (4,338 tests), fixed findings 1, 2, 3, 5 and 9 and the system error, each with a test seen to fail first but those its report names: **a value for a call is never written by itself**, on a create as on an update (a new item's starting values are data, `starts-as`, so the plan judges `state` on a create as on an existing item); **each guarded call's guard is read just before that call**; **a move waits for the item's other changes** (`after-changes`): a held, refused, unreadable or failed edit holds the start, schedule or completion beside it and fails the item, so a completion beside an edit of a running experiment is held too; **a label two variants share holds the completion**; **an operation that says a system error has an unknown outcome** (`unknown-when` on every experiment `wait`): a create keeps its mark, and a move is reported as possibly made, still not a success.
+
 ## Tests
 
 ### Unit tests

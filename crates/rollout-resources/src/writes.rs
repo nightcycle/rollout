@@ -68,6 +68,11 @@ pub struct TargetDef {
     /// `update`, and is made only if each of them was made. The text says what going before them
     /// would do; a call that is held says it. `None`: the call goes where its target is written.
     pub after_all: Option<String>,
+    /// Set on an update target only ("A move that waits for the item's other changes" in `docs/13`): the call goes after
+    /// every other call the resource makes in the run, as `after-all` does, and is made only if every other change of the
+    /// item in the run was made: a change that was held, refused, skipped as unreadable or failed holds it, the item fails
+    /// for it, and the plan holds it too. The text says what going before them would do.
+    pub after_changes: Option<String>,
     /// Set on an update target only ("A call that is sent when the ID of a new item could not be
     /// saved" in `docs/13`): when a run created the item, has its ID and still holds the lock, and
     /// the save of that ID failed, the call is still sent to the new item, and then the run stops.
@@ -109,6 +114,10 @@ pub struct TargetDef {
     /// kind's `only-when` for the call; empty means the kind's guard (if it has one) holds this call as it holds
     /// every other.
     pub only_when: Vec<WriteGuard>,
+    /// Set on `create` only ("What a new item reads as" in `docs/13`): the values a new item reads as, for judging the
+    /// calls the project's values make after the create. A value the project sets that is the one listed is no change;
+    /// the guard of each such call is judged against them. Property and value, in file order.
+    pub starts_as: Vec<(String, Value)>,
 }
 
 /// What `approved-when` says: where, in a row of the kind's list, the item's review status is, which value is
@@ -157,6 +166,17 @@ pub struct WaitDef {
     /// Pointer to the reason, present when the operation finished by failing. With
     /// [`Done::Member`], below the operation's member.
     pub failed: Option<String>,
+    /// `unknown-when`: a failure of the operation whose error says Roblox could not tell whether it did what was
+    /// asked, so the outcome of the call is not known ("An operation whose failure says nothing was made" in `docs/13`).
+    pub unknown_when: Option<UnknownWhen>,
+}
+
+/// Which failures of an operation leave its outcome open: the value at `at` in the finished operation, read as
+/// text, is one of `is`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct UnknownWhen {
+    pub at: String,
+    pub is: Vec<String>,
 }
 
 /// How a poll says an operation has finished ("Waiting for an operation" in `docs/13`).
@@ -495,6 +515,11 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     let approved_when = parse_approval(&mut o, is_create, replace_after_listed)?;
     let warn_when = parse_warning(&mut o, role)?;
     // The conditions are parsed with the kind, once its properties are known (`parse_definition`).
+    // The values a new item reads as are parsed with the kind, once its properties are known (`parse_definition`).
+    let starts_as_loc = o.at("starts-as");
+    if o.raw("starts-as").is_some() && !is_create {
+        return invalid(starts_as_loc, "`starts-as` is only allowed on `create`");
+    }
     let only_when_loc = o.at("only-when");
     if o.raw("only-when").is_some() && role != TargetRole::Update {
         return invalid(
@@ -557,12 +582,32 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
             "`after-all` is only allowed on an update target",
         );
     }
+    let after_changes_loc = o.at("after-changes");
+    let after_changes = o.string("after-changes")?;
+    if after_changes.is_some() && role != TargetRole::Update {
+        return invalid(
+            after_changes_loc,
+            "`after-changes` is only allowed on an update target",
+        );
+    }
+    if after_changes.is_some() && after_all.is_some() {
+        return invalid(
+            after_changes_loc,
+            "`after-changes` and `after-all` cannot be used together: both put the call after every other, and `after-changes` is the stricter",
+        );
+    }
     let unsaved_loc = o.at("even-if-unsaved");
     let even_if_unsaved = o.boolean("even-if-unsaved")?.unwrap_or(false);
     if even_if_unsaved && role != TargetRole::Update {
         return invalid(
             unsaved_loc,
             "`even-if-unsaved` is only allowed on an update target",
+        );
+    }
+    if even_if_unsaved && after_changes.is_some() {
+        return invalid(
+            unsaved_loc,
+            "`even-if-unsaved` and `after-changes` cannot be used together: a call that waits for every other change to have been made is not one to send when the rest cannot be",
         );
     }
     if even_if_unsaved && after_all.is_some() {
@@ -626,6 +671,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         then,
         whole,
         after_all,
+        after_changes,
         even_if_unsaved,
         failed,
         judged_by_read,
@@ -636,6 +682,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         approved_when,
         warn_when,
         only_when: Vec::new(),
+        starts_as: Vec::new(),
     })
 }
 
@@ -736,6 +783,7 @@ fn parse_wait(value: &Value, loc: &str) -> Parsed<WaitDef> {
         }
         other => other,
     };
+    let unknown_when = parse_unknown_when(&mut o, failed.is_some())?;
     o.finish()?;
     Ok(WaitDef {
         op,
@@ -744,6 +792,7 @@ fn parse_wait(value: &Value, loc: &str) -> Parsed<WaitDef> {
         param,
         done,
         failed,
+        unknown_when,
     })
 }
 
@@ -1390,4 +1439,50 @@ pub(crate) fn check_bodies(
         check_one_body("order", BodyKind::Json, &fixed)?;
     }
     Ok(())
+}
+
+/// `unknown-when` of a `wait`: `{ at: <pointer>, is: <text or a list of texts> }`, the failures of the operation whose
+/// outcome is not known. It needs `failed`: it says which of the failures that key reports are of that kind.
+fn parse_unknown_when(o: &mut Obj<'_>, has_failed: bool) -> Parsed<Option<UnknownWhen>> {
+    let loc = o.at("unknown-when");
+    let Some(value) = o.raw("unknown-when") else {
+        return Ok(None);
+    };
+    if !has_failed {
+        return invalid(
+            loc,
+            "`unknown-when` says which of the failures `failed` reports leave the outcome open, so the wait needs `failed`",
+        );
+    }
+    let mut inner = Obj::new(value, &loc)?;
+    let at_loc = inner.at("at");
+    let at = inner.required_pointer("at")?;
+    if at.is_empty() {
+        return invalid(at_loc, "a pointer here must name a field");
+    }
+    let is_loc = inner.at("is");
+    let raw = inner.raw("is").cloned();
+    inner.finish()?;
+    let listed: Vec<Value> = match raw {
+        None => return invalid(is_loc, "required key is missing"),
+        Some(Value::Array(items)) if items.is_empty() => {
+            return invalid(is_loc, "needs a value, and the list is empty");
+        }
+        Some(Value::Array(items)) => items,
+        Some(single) => vec![single],
+    };
+    let mut is: Vec<String> = Vec::new();
+    for item in listed {
+        match item {
+            Value::String(text) if !text.is_empty() => {
+                if !is.contains(&text) {
+                    is.push(text);
+                }
+            }
+            other => {
+                return invalid(is_loc, format!("expected text, found {}", describe(&other)));
+            }
+        }
+    }
+    Ok(Some(UnknownWhen { at, is }))
 }
