@@ -1271,6 +1271,8 @@ What was found wrong in rollout:
 
 Also seen: **the list's `skip` pages** (with two experiments, `maxPageSize=1&skip=1` gave the second, and the two pages together were the list); a discarded experiment is not in the default list; `stateFilters=EXPERIMENT_STATE_DELETED` was refused with 400 ("not valid"). The `rolloutTest` entry stays in the sandbox's config for the next run.
 
+**After round 37** (`04846de`), from 09:52 to 09:54, in the same project: the two drafts created by one apply, and **the next plan had no changes** (the empty fields Roblox adds were no change); a third draft named `rollout test C` **stopped the plan** at `experiments.expC.name` with the rule and its source, nothing sent; renamed, with no baseline variant, it was refused by Roblox ("Exactly one variant must be marked as baseline"), and **the next plan offered the create again** with no mark to clear; one exposure updated 20 to 30, then no changes; both discarded, then no changes, and the list empty.
+
 ## Tests
 
 ### Unit tests
