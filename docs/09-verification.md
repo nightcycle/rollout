@@ -1170,6 +1170,18 @@ With a binary built from `e809512`, against the sandbox, state local in a throwa
 | Y2 | 02:27 | `rollout import`, state kept | **The file record was left as it was** (the same hash before and after, the project's file's), import said why, nothing was downloaded for the thumbnail, `rollout.yml` kept `image: art/hero.png`; the next plan had no changes (the live run's X4 does not happen). |
 | Y3 | 02:28 | The label taken out | The plan named only it; removed; the list empty after. |
 
+### Homepage-thumbnail uploads after round 33, on 2026-12-04
+
+With a binary built from `caee3d6`, against the sandbox; two plain 1920 by 1080 PNG images made for the run.
+
+| Step | When | What was planned and sent | What it showed |
+|---|---|---|---|
+| Z0 | 03:13 | A plan in the earlier test project, whose state is in a data store at format 1 | Read without a word; no changes (a plan writes nothing, so the store stays at format 1). |
+| Z1 | 03:14 | `homepageThumbnails.hero` created, state local | Made; **the state file written at format 2**; no changes after. |
+| Z2 | 03:14 | `rollout import`, state kept | The file record left as it was, with the new words; no changes after. |
+| Z3 | 03:14 | The file changed: a replacement | The new thumbnail `Reviewing`: the old one kept as `hero~old`; once the new one was `Approved`, the next apply removed it. |
+| Z4 | 03:15 | The label taken out | The plan named only it; removed; the list empty after. |
+
 ## Tests
 
 ### Unit tests
