@@ -1309,6 +1309,22 @@ Run by the director through the real binary built from `3ae70b6`, on the sandbox
 
 What it settles, and what it leaves to the next round: a start, a guarded hold, `completeWith`'s translation into the assigned ID, and a completion work on Roblox as built, and a completion rolls the variant out by publishing the config. **An operation can say it failed while its move took effect**: the error type is Roblox's own `SYSTEM_ERROR`, which says to try again, so the outcome of such a failure is unknown, not "nothing happened". Apply reported the start as failed though it happened; and round 37's rule that a create whose operation failed made nothing (the mark is cleared and the next plan offers the create again) would make a create twice after such an error. The completed experiment stays bound in the sandbox project, to test the next round's answer to a completed experiment taken out of the project.
 
+**The thirty-fifth reading** (received by 13:15 on 2026-12-04), of the lifecycle (`3ae70b6`), by a twenty-eighth Claude Opus agent new to the code, offline. It found other kinds untouched by the new paths, a label typo, a variant with no ID or an unreadable read each holding the completion, the ID taken from apply's own read, and a create that fails or reads back late holding the start; and, each reproduced but 4's effect on Roblox, which the live run above has since shown:
+
+| # | Finding |
+|---|---|
+| 1 | A create treats a value meant only for a call as a value of its own: a new experiment with `scheduledStartTime` and no `state` (or `state: completed`) is **scheduled**, which the definition, `docs/13` and the guide say asks for nothing. |
+| 2 | Apply reads the guards of an item's calls once, before its first call, not just before each: a create with `state: running` and a start time is started, then **scheduled while running**; an edit then a start reads the start's guard before the edit. |
+| 3 | A start goes when the edit of the draft it follows is held or refused at apply, and the run says it succeeded: players get the old values, and the edit is held for good. |
+| 4 | The plan of a completion shows only a variant ID, and none of what it does to the config: the next deploy puts the project's config value back and so rolls the winner back for every player. |
+| 5 | Two variants that share a label: the completion takes the first, with no note. |
+| 6 | Import now writes `state: draft`, so a draft started in the Creator Hub stops every deploy; a `state` the experiment has moved past by itself (scheduled, then running) does the same. The guide says otherwise. |
+| 7 | A new start time for a scheduled experiment is ignored with no note. |
+| 8 | A completion with no winner reads like one with a winner, and the caution says it rolls a variant out. |
+| 9 | A create does not judge `state`: `scheduled` with no time, `draft` or `deleted` plans as a clean create and is skipped at apply. |
+
+Its judgement: **not releasable**, unattended use least of all, for findings 1 to 3; "no flag on apply" defensible for a start once they are fixed, not yet for a completion. Round 40 takes findings 1, 2, 3, 5 and 9 with the outcome of an operation that says a system error; round 41 the rest, with a completed experiment taken out of the project.
+
 ## Tests
 
 ### Unit tests
