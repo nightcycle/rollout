@@ -166,6 +166,9 @@ pub struct ListDef {
     /// The list pages by offset, not by cursor (`page: { offset, size }`; "A list that pages by offset" in
     /// `docs/13`). Never set together with `page`: a definition writes one form of `page`.
     pub offset: Option<OffsetPage>,
+    /// The list is one call that asks for `size` rows and reads no more (`page: { size }`; "A list that is one
+    /// page" in `docs/13`). Never set together with `page` or `offset`.
+    pub one_page: Option<OnePage>,
     /// Pointer within an item to the value it must have, in file order (`where`). Only items that
     /// match every entry belong to the kind. A string `$context.<name>` stands for that context
     /// value (the parser accepts no other string that starts with `$`). See `list_item_matches`.
@@ -357,7 +360,8 @@ pub struct PageDef {
     pub next: String,
 }
 
-/// A list that pages by offset: each call asks for `size` rows, and a later call skips the rows already read.
+/// A list that pages by offset: each call asks for `size` rows, and a later call skips the rows already read. The
+/// response says how many rows there are in all, and that is what tells the list is whole.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct OffsetPage {
     /// The request parameter that carries the number of rows to skip (sent from the second page on).
@@ -365,6 +369,19 @@ pub struct OffsetPage {
     /// The request parameter that carries the page size; the list's `params` give it a literal value.
     pub size_param: String,
     /// The page size asked for, the literal the list's `params` give `size_param`. At least 1.
+    pub size: u64,
+    /// Pointer in a page's response to the total number of rows the list has. The list is whole only when the
+    /// rows read reach it.
+    pub total: String,
+}
+
+/// A list that is one page: one call asks for `size` rows, and a page with that many rows or more is not known to
+/// be the whole list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnePage {
+    /// The request parameter that carries the page size; the list's `params` give it a literal value.
+    pub size_param: String,
+    /// The page size asked for. At least 1.
     pub size: u64,
 }
 
@@ -619,7 +636,18 @@ pub enum Verified {
 #[derive(Debug, Clone, PartialEq)]
 pub struct LabelRule {
     pub fixed: Vec<FixedLabel>,
+    /// The first value the label is made from (`from`), or the only one.
     pub from: Option<ReadRef>,
+    /// The values after the first, when `from` is a list: the label is made of all of them, in order ("A label from
+    /// several fields" in `docs/13`).
+    pub also: Vec<ReadRef>,
+}
+
+impl LabelRule {
+    /// Every value the label is made from, in order: `from`, then the rest of its list.
+    pub fn sources(&self) -> impl Iterator<Item = &ReadRef> {
+        self.from.iter().chain(self.also.iter())
+    }
 }
 
 /// `{ when: main:/root, equals: true, use: start }`
@@ -1712,18 +1740,26 @@ fn parse_label(value: &Value) -> Parsed<LabelRule> {
     let mut o = Obj::new(value, "label")?;
     let fixed_value = o.raw("fixed");
     let from_loc = o.at("from");
-    let from = match o.raw("from") {
-        None => None,
-        Some(v) => {
-            let reference = read_ref_value(v, &from_loc, true)?;
-            forbid_id(
-                &reference.pointer,
-                &from_loc,
-                "a label names the item before it has an ID",
-            )?;
-            Some(reference)
+    // `from` is one `source:/pointer`, or a list of them: the label is made of every one.
+    let mut references = Vec::new();
+    match o.raw("from") {
+        None => {}
+        Some(Value::Array(list)) => {
+            if list.is_empty() {
+                return invalid(
+                    from_loc,
+                    "a list of fields to make a label from is not empty",
+                );
+            }
+            for (i, v) in list.iter().enumerate() {
+                references.push(label_reference(v, &format!("{from_loc}[{i}]"))?);
+            }
         }
-    };
+        Some(v) => references.push(label_reference(v, &from_loc)?),
+    }
+    let mut references = references.into_iter();
+    let from = references.next();
+    let also: Vec<ReadRef> = references.collect();
     o.finish()?;
     let mut fixed = Vec::new();
     if let Some(v) = fixed_value {
@@ -1765,7 +1801,17 @@ fn parse_label(value: &Value) -> Parsed<LabelRule> {
     if fixed.is_empty() && from.is_none() {
         return invalid("label", "needs `fixed` rules, `from`, or both");
     }
-    Ok(LabelRule { fixed, from })
+    Ok(LabelRule { fixed, from, also })
+}
+
+fn label_reference(value: &Value, loc: &str) -> Parsed<ReadRef> {
+    let reference = read_ref_value(value, loc, true)?;
+    forbid_id(
+        &reference.pointer,
+        loc,
+        "a label names the item before it has an ID",
+    )?;
+    Ok(reference)
 }
 
 fn parse_list(value: &Value) -> Parsed<ListDef> {
@@ -1846,15 +1892,24 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
         None => Vec::new(),
         Some(v) => parse_where(v, &except_loc)?,
     };
-    // Two forms of `page`: a cursor (`param`, `next`) or an offset (`offset`, `size`).
-    let (page, offset) = match page_value {
-        None => (None, None),
-        Some(v) if v.get("offset").is_some() || v.get("size").is_some() => {
+    // Three forms of `page`: a cursor (`param`, `next`), an offset with the total the response gives (`offset`,
+    // `size`, `total`), or one page of a size (`size` alone).
+    let (page, offset, one_page) = match page_value {
+        None => (None, None, None),
+        Some(v) if v.get("offset").is_some() || v.get("total").is_some() => {
             let mut p = Obj::new(v, "list.page")?;
             let size_loc = p.at("size");
             let param = p.required_string("offset")?;
             let size_param = p.required_string("size")?;
+            let total_loc = p.at("total");
+            let total = p.required_pointer("total")?;
             p.finish()?;
+            if total.is_empty() {
+                return invalid(
+                    total_loc,
+                    "the total is a value inside the response, so its pointer names a member",
+                );
+            }
             if param == size_param {
                 return invalid(
                     size_loc,
@@ -1867,24 +1922,7 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
                     "an offset is counted in rows, and a list in groups has rows in more than one place: `page` as an offset cannot be used with `groups`",
                 );
             }
-            // The size asked for is what tells a short page from a full one, so the list says it as a whole number.
-            let size = match params.iter().find(|(name, _)| *name == size_param) {
-                Some((_, ParamValue::Literal(Value::Number(n)))) => match n.as_u64() {
-                    Some(size) if size >= 1 => size,
-                    _ => {
-                        return invalid(
-                            join(&params_loc, &size_param),
-                            "the page size is a whole number of one or more",
-                        );
-                    }
-                },
-                _ => {
-                    return invalid(
-                        size_loc,
-                        "`size` names a parameter of the list that `params` gives a whole number: a page shorter than that is the last, so rollout must know it",
-                    );
-                }
-            };
+            let size = page_size(&params, &params_loc, &size_param, &size_loc)?;
             if params.iter().any(|(name, _)| *name == param) {
                 return invalid(
                     join(&params_loc, &param),
@@ -1906,15 +1944,33 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
                     param,
                     size_param,
                     size,
+                    total,
                 }),
+                None,
             )
+        }
+        Some(v)
+            if v.get("size").is_some() && v.get("param").is_none() && v.get("next").is_none() =>
+        {
+            let mut p = Obj::new(v, "list.page")?;
+            let size_loc = p.at("size");
+            let size_param = p.required_string("size")?;
+            p.finish()?;
+            if groups.is_some() {
+                return invalid(
+                    "list.page".to_owned(),
+                    "a list in groups has rows in more than one place: `page` as a size cannot be used with `groups`",
+                );
+            }
+            let size = page_size(&params, &params_loc, &size_param, &size_loc)?;
+            (None, None, Some(OnePage { size_param, size }))
         }
         Some(v) => {
             let mut p = Obj::new(v, "list.page")?;
             let param = p.required_string("param")?;
             let next = p.required_pointer("next")?;
             p.finish()?;
-            (Some(PageDef { param, next }), None)
+            (Some(PageDef { param, next }), None, None)
         }
     };
     let keep = match keep_value {
@@ -1940,12 +1996,36 @@ fn parse_list(value: &Value) -> Parsed<ListDef> {
         id,
         page,
         offset,
+        one_page,
         filters,
         except,
         scope,
         // The definition sets it from its top-level `id`, which the list does not know.
         pieces: false,
     })
+}
+
+/// The page size a list asks for, the whole number of one or more that `params` gives the parameter `size_param`
+/// names: a page with as many rows as that is not known to be the last, so rollout must know the number.
+fn page_size(
+    params: &[(String, ParamValue)],
+    params_loc: &str,
+    size_param: &str,
+    size_loc: &str,
+) -> Parsed<u64> {
+    match params.iter().find(|(name, _)| name == size_param) {
+        Some((_, ParamValue::Literal(Value::Number(n)))) => match n.as_u64() {
+            Some(size) if size >= 1 => Ok(size),
+            _ => invalid(
+                join(params_loc, size_param),
+                "the page size is a whole number of one or more",
+            ),
+        },
+        _ => invalid(
+            size_loc.to_owned(),
+            "`size` names a parameter of the list that `params` gives a whole number: a page with as many rows as that may not be the last, so rollout must know it",
+        ),
+    }
 }
 
 /// `list.scope`: `{ param: tableId, property: table }` ("A list made for each value" in `docs/13`).
@@ -2031,6 +2111,23 @@ pub(crate) fn observed_problems(definition: &Definition) -> Vec<CreateIdProblem>
         say(
             "observed",
             "a report is made of what the `list` returns, so the kind needs a `list`".to_owned(),
+        );
+    }
+    // A report reads, and plan and import read it every time, so its list is a GET: an operation that writes
+    // would be sent on every plan. The method is the first word of the operation, as every definition writes it.
+    if let Some(list) = &definition.list
+        && let Some(method) = list.op.split_whitespace().next()
+        && !method.eq_ignore_ascii_case("GET")
+        && ["POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"]
+            .iter()
+            .any(|known| method.eq_ignore_ascii_case(known))
+    {
+        say(
+            "list.op",
+            format!(
+                "an observed kind's list is read by every plan and import, so it must be a GET, and `{}` is not: a call that changes something would be sent each time",
+                list.op
+            ),
         );
     }
     if let Some(list) = &definition.list

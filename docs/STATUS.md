@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 05:52
+Last updated: 2026-12-04 06:32
 
 ## Progress
 
@@ -51,7 +51,7 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Round 35: the thirty-first reading's findings and the probe (one page for config revisions, offset paging only against a total, labels from the version) | Claude Sonnet | M8 | 05:52 |
+| Round 35 live on the sandbox (read-only), then experiments | Claude (director) | M8 | 06:32 |
 
 ## Next
 
@@ -118,6 +118,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 06:32 | Claude (director) | Round 35 committed after the gate (4,168 tests): one-page lists, offset paging only against a total, a patch file for `Skip`, observed lists are GETs, labels from several fields (`inExperienceConfig3`), a missing list field is never "none" (`docs/09`). | A config with 100 or more revisions binds none in import: Roblox lists the newest first (probed), so binding the newest five of a full page would be safe, but is not built. |
 | 2026-12-04 05:52 | Claude (director) | The thirty-first reading recorded (`docs/09`): config revision history fit for use, unattended included; five findings, the first that offset paging calls a short page the end. A read-only probe showed the revision list's `Skip` does not page at all (Roblox takes the newest `MaxPageSize`, then skips within them) and `SortOrder` orders only the page; revision IDs are digit-only text, not numbers; an unpublished repository answers 404. Round 35 started. | The offset form must not reach a written kind without a total to prove the end. |
 | 2026-12-04 05:36 | Claude (director) | Config revision history run live, read-only (`docs/09`): three revisions, newest first; revision IDs are numbers, so labels fall back to `configRevision`, `configRevision2`, …. The thirty-first reading started. | A label made from the version (`version3`) would need the label rule to take a prefix. |
 | 2026-12-04 05:35 | Claude (director) | Config revision history committed after the gate (4,144 tests), by a Claude Sonnet worker: `configRevision` (`resources/config-revision.yml`), an observed kind like asset history, with a general offset paging (`list.page: { offset, size }`). 35 kinds. Not run live. | The spec gives no maximum page size; a cap below 50 would look like a short last page. |

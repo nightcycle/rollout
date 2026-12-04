@@ -66,24 +66,15 @@ impl Env {
         }
     }
 
-    /// A page of `repository`'s revisions, answered to the call that skips `skip` rows (the first page skips none
-    /// and says no `Skip`). Routed ahead of the repository's other pages by the query it is asked with.
-    fn page(&self, repository: &str, skip: u32, status: u16, body: Value) {
-        let at = if skip == 0 {
-            format!(
-                "/repositories/{repository}/revisions?MaxPageSize=50&SortOrder=SORT_ORDER_DESCENDING"
-            )
-        } else {
-            format!(
-                "/repositories/{repository}/revisions?MaxPageSize=50&Skip={skip}&SortOrder=SORT_ORDER_DESCENDING"
-            )
-        };
+    /// The page of `repository`'s revisions: the one call the list makes, with the size asked for and nothing else.
+    fn page(&self, repository: &str, status: u16, body: Value) {
+        let at = format!("/repositories/{repository}/revisions?MaxPageSize=100");
         self.transport.route_json(Method::Get, &at, status, body);
     }
 
     /// Everything of `repository`'s history in one short page.
     fn history(&self, repository: &str, revisions: Vec<Value>) {
-        self.page(repository, 0, 200, listing(revisions));
+        self.page(repository, 200, listing(revisions));
     }
 
     fn requests(&self) -> Vec<HttpRequest> {
@@ -292,11 +283,11 @@ async fn the_plan_shows_the_newest_five_of_a_configs_revisions_and_how_many_ther
     assert_eq!(
         labels(first),
         [
-            "revision7",
-            "revision6",
-            "revision5",
-            "revision4",
-            "revision3"
+            "inExperienceConfig7",
+            "inExperienceConfig6",
+            "inExperienceConfig5",
+            "inExperienceConfig4",
+            "inExperienceConfig3"
         ]
     );
     // Every one read is kept in the report, for import to tell what it no longer shows.
@@ -307,8 +298,11 @@ async fn the_plan_shows_the_newest_five_of_a_configs_revisions_and_how_many_ther
         Some(("repository".to_owned(), "LeaderboardsConfig".to_owned()))
     );
     assert_eq!(second.total, 2);
-    // The first config has the labels `revision1` to `revision7`, so the second's are numbered.
-    assert_eq!(labels(second), ["revision22", "revision12"]);
+    // A label is the repository and the version, so the two configs' revisions never share one.
+    assert_eq!(
+        labels(second),
+        ["leaderboardsConfig2", "leaderboardsConfig1"]
+    );
     // The config's own change (none) is all the plan has to say of the configs; the history is no change.
     assert!(
         plan.resources
@@ -331,7 +325,7 @@ async fn a_revision_has_the_repository_and_its_revision_id_as_its_id_and_every_v
     let newest = &seen.shown[0];
     // The ID names the repository and the revision, as pieces: what a restore call would take.
     assert_eq!(newest.id, "InExperienceConfig/revision-3");
-    assert_eq!(newest.label, "revision3");
+    assert_eq!(newest.label, "inExperienceConfig3");
     let expected = [
         ("repository", json!("InExperienceConfig")),
         ("revisionId", json!("revision-3")),
@@ -344,7 +338,7 @@ async fn a_revision_has_the_repository_and_its_revision_id_as_its_id_and_every_v
     ];
     for (name, wanted) in expected {
         assert_eq!(
-            value(seen, "revision3", name),
+            value(seen, "inExperienceConfig3", name),
             &Observed::Known(wanted),
             "{name}"
         );
@@ -353,7 +347,7 @@ async fn a_revision_has_the_repository_and_its_revision_id_as_its_id_and_every_v
 }
 
 #[tokio::test]
-async fn the_list_is_asked_for_each_config_by_its_own_name_with_the_page_size_and_newest_first() {
+async fn the_list_is_asked_for_each_config_by_its_own_name_with_the_page_size_and_nothing_else() {
     let env = Env::new("parameters");
     env.history("InExperienceConfig", run_of(1, 1));
     env.history("AntiCheatConfig", run_of(1, 1));
@@ -363,11 +357,16 @@ async fn the_list_is_asked_for_each_config_by_its_own_name_with_the_page_size_an
     for (url, repository) in urls.iter().zip(["AntiCheatConfig", "InExperienceConfig"]) {
         assert!(
             url.ends_with(&format!(
-                "/configs/universes/100/repositories/{repository}/revisions?MaxPageSize=50&SortOrder=SORT_ORDER_DESCENDING"
+                "/configs/universes/100/repositories/{repository}/revisions?MaxPageSize=100"
             )),
             "{url}"
         );
     }
+    // One call each, with no `Skip` (it does not page) and no `SortOrder` (it orders only the page).
+    assert!(
+        urls.iter()
+            .all(|url| !url.contains("Skip") && !url.contains("SortOrder"))
+    );
     // Only the list of revisions, never a restore.
     assert!(urls.iter().all(|url| !url.contains("restore")));
     env.assert_no_writes();
@@ -388,10 +387,17 @@ async fn revisions_are_ordered_by_the_instant_not_the_text_and_one_with_no_time_
         ],
     );
     let plan = run_plan(&env, &bound(&["InExperienceConfig"])).await;
-    assert_eq!(labels(&plan.observed[0]), ["b", "a", "revision3"]);
+    assert_eq!(
+        labels(&plan.observed[0]),
+        [
+            "inExperienceConfig2",
+            "inExperienceConfig1",
+            "inExperienceConfig3"
+        ]
+    );
     // The one with no time is unknown in its time, and only there; a warning says so.
     assert_eq!(
-        value(&plan.observed[0], "revision3", "time"),
+        value(&plan.observed[0], "inExperienceConfig3", "time"),
         &Observed::Unknown
     );
     assert!(!plan.warnings.is_empty());
@@ -400,9 +406,7 @@ async fn revisions_are_ordered_by_the_instant_not_the_text_and_one_with_no_time_
 #[tokio::test]
 async fn a_page_that_fails_fails_that_configs_history_and_no_other() {
     let env = Env::new("page-fails");
-    let full: Vec<Value> = run_of(1, 50);
-    env.page("InExperienceConfig", 50, 500, json!({"message": "boom"}));
-    env.page("InExperienceConfig", 0, 200, listing(full));
+    env.page("InExperienceConfig", 500, json!({"message": "boom"}));
     env.history("LeaderboardsConfig", run_of(1, 2));
     let state = bound(&["InExperienceConfig", "LeaderboardsConfig"]);
     let plan = run_plan(&env, &state).await;
@@ -427,7 +431,6 @@ async fn a_repository_with_nothing_published_says_so_and_the_plan_goes_on() {
     let env = Env::new("not-found");
     env.page(
         "InExperienceConfig",
-        0,
         404,
         json!({"message": "Repository not found."}),
     );
@@ -447,8 +450,8 @@ async fn a_repository_with_nothing_published_says_so_and_the_plan_goes_on() {
 async fn a_config_with_no_revisions_is_none_and_not_a_failure() {
     let env = Env::new("empty");
     // Roblox leaves an empty list out, or answers null.
-    env.page("InExperienceConfig", 0, 200, json!({}));
-    env.page("LeaderboardsConfig", 0, 200, json!({"revisions": null}));
+    env.page("InExperienceConfig", 200, json!({}));
+    env.page("LeaderboardsConfig", 200, json!({"revisions": null}));
     let state = bound(&["InExperienceConfig", "LeaderboardsConfig"]);
     let plan = run_plan(&env, &state).await;
     for seen in &plan.observed {
@@ -482,20 +485,29 @@ async fn a_damaged_field_makes_only_that_property_unknown_and_the_rest_are_still
     let plan = run_plan(&env, &bound(&["InExperienceConfig"])).await;
     let seen = &plan.observed[0];
     assert_eq!(seen.total, 2);
-    assert_eq!(labels(seen), ["bad", "revision2"]);
+    // The label is the repository and the version, and a version that is text is read as text for it, though as a
+    // property it is unknown.
+    assert_eq!(
+        labels(seen),
+        ["inExperienceConfigThree", "inExperienceConfig2"]
+    );
     for name in ["version", "publishedBy", "message"] {
-        assert_eq!(value(seen, "bad", name), &Observed::Unknown, "{name}");
+        assert_eq!(
+            value(seen, "inExperienceConfigThree", name),
+            &Observed::Unknown,
+            "{name}"
+        );
     }
     assert_eq!(
-        value(seen, "bad", "deploymentResult"),
+        value(seen, "inExperienceConfigThree", "deploymentResult"),
         &Observed::Known(json!("Success"))
     );
     assert_eq!(
-        value(seen, "bad", "time"),
+        value(seen, "inExperienceConfigThree", "time"),
         &Observed::Known(json!("2026-12-01T10:01:00Z"))
     );
     assert_eq!(
-        value(seen, "revision2", "message"),
+        value(seen, "inExperienceConfig2", "message"),
         &Observed::Known(json!("Published 2"))
     );
     assert!(plan.warnings.len() >= 4, "{:?}", plan.warnings);
@@ -518,7 +530,11 @@ async fn a_publisher_message_and_deployment_result_left_out_are_not_set_and_not_
     let plan = run_plan(&env, &bound(&["InExperienceConfig"])).await;
     let seen = &plan.observed[0];
     for name in ["publishedBy", "message", "deploymentResult"] {
-        assert_eq!(value(seen, "x", name), &Observed::Absent, "{name}");
+        assert_eq!(
+            value(seen, "inExperienceConfig1", name),
+            &Observed::Absent,
+            "{name}"
+        );
     }
     assert!(plan.warnings.is_empty(), "{:?}", plan.warnings);
 }
@@ -546,7 +562,10 @@ async fn a_revision_state_binds_is_neither_planned_for_removal_nor_a_new_label()
     state.bind("configRevisions.gone", "InExperienceConfig/revision-99");
     let plan = run_plan(&env, &state).await;
     assert!(!plan.has_changes());
-    assert_eq!(labels(&plan.observed[0]), ["shipped", "revision1"]);
+    assert_eq!(
+        labels(&plan.observed[0]),
+        ["shipped", "inExperienceConfig1"]
+    );
     env.assert_no_writes();
 }
 
@@ -585,7 +604,10 @@ async fn apply_does_not_list_revisions_and_sends_nothing_for_them() {
     let env = Env::new("apply");
     let defs = definitions();
     let mut state = bound(&["InExperienceConfig"]);
-    state.bind("configRevisions.revision1", "InExperienceConfig/revision-1");
+    state.bind(
+        "configRevisions.inExperienceConfig1",
+        "InExperienceConfig/revision-1",
+    );
     published_for(&env, &state);
     let sections = sections(&state);
     let input = ApplyInput {
@@ -644,7 +666,7 @@ async fn the_report_says_how_many_there_are_and_the_values_that_are_set() {
     // The repository is the place, and the revision ID is in the label, so the line leaves out the repository.
     assert_eq!(
         lines[1],
-        "    revision7 (InExperienceConfig/revision-7): revisionId: revision-7, version: 7, time: 2026-12-01T10:00:07Z, publishedBy: 42, message: Published 7, deploymentResult: Success, autoRestoreToVersion: -1"
+        "    inExperienceConfig7 (InExperienceConfig/revision-7): revisionId: revision-7, version: 7, time: 2026-12-01T10:00:07Z, publishedBy: 42, message: Published 7, deploymentResult: Success, autoRestoreToVersion: -1"
     );
     assert_eq!(
         plan.observed[1].lines(),
@@ -671,7 +693,7 @@ async fn the_json_form_has_the_values_and_names_the_ones_that_could_not_be_read(
     );
     assert_eq!(seen["total"], 1);
     let item = &seen["shown"][0];
-    assert_eq!(item["label"], "r1");
+    assert_eq!(item["label"], "configRevision");
     assert_eq!(item["id"], "InExperienceConfig/r1");
     assert_eq!(item["values"]["time"], "2026-12-01T10:01:00Z");
     assert_eq!(item["values"]["message"], Value::Null);
@@ -696,35 +718,10 @@ fn the_values_are_the_ids_state_binds_under_the_parents_section() {
 
 // ----------------------------------------------------------------------- long histories
 
-/// `pages` full pages of fifty revisions of `repository`, and a last page of `last` revisions after them (none
-/// for `None`: the history then ends at a full page).
-fn long_history(env: &Env, repository: &str, pages: u32, last: Option<u32>) {
-    for page in 0..pages {
-        let first = page * 50 + 1;
-        env.page(
-            repository,
-            page * 50,
-            200,
-            listing(run_of(first, first + 49)),
-        );
-    }
-    if let Some(last) = last {
-        let first = pages * 50 + 1;
-        env.page(
-            repository,
-            pages * 50,
-            200,
-            listing(run_of(first, first + last - 1)),
-        );
-    } else {
-        env.page(repository, pages * 50, 200, listing(vec![]));
-    }
-}
-
 #[tokio::test]
-async fn a_history_that_ends_in_a_short_page_is_read_in_full_and_counted_whole() {
-    let env = Env::new("short-last");
-    long_history(&env, "InExperienceConfig", 1, Some(20));
+async fn a_history_shorter_than_the_page_is_one_call_and_counted_whole() {
+    let env = Env::new("short-page");
+    env.history("InExperienceConfig", run_of(1, 70));
     let plan = run_plan(&env, &bound(&["InExperienceConfig"])).await;
     let seen = &plan.observed[0];
     assert_eq!(seen.total, 70);
@@ -733,93 +730,51 @@ async fn a_history_that_ends_in_a_short_page_is_read_in_full_and_counted_whole()
         seen.lines()[0],
         "  repository InExperienceConfig: 70 in all, the newest 5 shown"
     );
-    // Two calls: the page of fifty, and the page of twenty that said it was the last.
+    // One call: the list has no page after the first (`Skip` does not page).
     let urls = env.urls_of_revisions();
-    assert_eq!(urls.len(), 2, "{urls:?}");
-    assert!(!urls[0].contains("Skip"), "{urls:?}");
-    assert!(urls[1].contains("MaxPageSize=50&Skip=50&"), "{urls:?}");
+    assert_eq!(urls.len(), 1, "{urls:?}");
     env.assert_no_writes();
 }
 
 #[tokio::test]
-async fn a_history_that_ends_at_a_full_page_ends_at_the_empty_page_after_it() {
-    let env = Env::new("empty-last");
-    long_history(&env, "InExperienceConfig", 2, None);
+async fn a_full_page_is_not_a_whole_count_and_says_at_least_and_why() {
+    let env = Env::new("full-page");
+    env.history("InExperienceConfig", run_of(1, 100));
     let plan = run_plan(&env, &bound(&["InExperienceConfig"])).await;
     let seen = &plan.observed[0];
     assert_eq!(seen.total, 100);
-    assert_eq!(seen.incomplete, None);
-    let urls = env.urls_of_revisions();
-    assert_eq!(urls.len(), 3, "{urls:?}");
-    assert!(urls[2].contains("Skip=100"), "{urls:?}");
-}
-
-#[tokio::test]
-async fn a_history_longer_than_the_bound_reads_three_pages_and_says_at_least() {
-    let env = Env::new("bounded");
-    // A fourth page exists and is never asked for: no route, so a request for it would be seen as unmatched.
-    long_history(&env, "InExperienceConfig", 3, Some(10));
-    let plan = run_plan(&env, &bound(&["InExperienceConfig"])).await;
-    let seen = &plan.observed[0];
-    assert_eq!(env.urls_of_revisions().len(), 3);
-    assert_eq!(seen.total, 150);
     assert!(
         seen.incomplete
             .as_deref()
-            .is_some_and(|why| why.contains("only the first 3 pages were read")),
+            .is_some_and(|why| why.contains("100") && why.contains("one page")),
         "{seen:?}"
     );
     let lines = seen.lines();
     assert!(
-        lines[0].starts_with("  repository InExperienceConfig: at least 150 in all"),
+        lines[0].starts_with("  repository InExperienceConfig: at least 100 in all ("),
         "{lines:?}"
     );
-    assert!(lines[0].contains("of those read"), "{lines:?}");
-    // The newest of what was read are shown: the oldest-first answer here makes them the last of the three pages.
-    assert_eq!(labels(seen)[0], "revision150");
+    assert!(
+        lines[0].ends_with(", the newest 5 of those read shown"),
+        "{lines:?}"
+    );
+    // The one call is all there is: no second page is asked for.
+    assert_eq!(env.urls_of_revisions().len(), 1);
     env.assert_no_writes();
 }
 
 #[tokio::test]
-async fn a_server_that_ignores_the_offset_fails_that_history_and_does_not_loop() {
-    let env = Env::new("ignores-skip");
-    // Every call is answered with the first page, whatever it skips.
-    env.transport
-        .route_json(Method::Get, REVISIONS, 200, listing(run_of(1, 50)));
+async fn a_page_with_more_rows_than_asked_for_is_not_whole_either() {
+    let env = Env::new("over-full");
+    env.history("InExperienceConfig", run_of(1, 120));
     let plan = run_plan(&env, &bound(&["InExperienceConfig"])).await;
     let seen = &plan.observed[0];
+    assert_eq!(seen.total, 120);
+    assert!(seen.incomplete.is_some(), "{seen:?}");
     assert!(
-        seen.failed
-            .as_deref()
-            .is_some_and(|why| why.contains("brought no row not listed before")),
-        "{seen:?}"
-    );
-    // The second call found it out: no third.
-    assert_eq!(env.urls_of_revisions().len(), 2);
-}
-
-#[tokio::test]
-async fn a_revision_published_between_two_pages_is_listed_once_and_none_is_lost() {
-    let env = Env::new("shifted");
-    // Newest first. After the first page was read a revision was published, so every row moved down by one: the
-    // second page starts with the last row of the first. The two answers together are every revision, once.
-    let first: Vec<Value> = (11..=60).rev().map(revision).collect();
-    let second: Vec<Value> = (1..=11).rev().map(revision).collect();
-    env.page("InExperienceConfig", 50, 200, listing(second));
-    env.page("InExperienceConfig", 0, 200, listing(first));
-    let plan = run_plan(&env, &bound(&["InExperienceConfig"])).await;
-    let seen = &plan.observed[0];
-    assert_eq!(seen.failed, None);
-    // 11 to 60 is fifty, and 1 to 11 adds ten new ones: sixty in all, the repeated row counted once.
-    assert_eq!(seen.total, 60);
-    assert_eq!(seen.incomplete, None);
-    assert_eq!(labels(seen)[0], "revision60");
-    assert!(
-        seen.items
-            .iter()
-            .filter(|(label, _)| label == "revision11")
-            .count()
-            == 1
+        seen.lines()[0].contains("at least 120 in all"),
+        "{:?}",
+        seen.lines()
     );
 }
 
@@ -844,9 +799,12 @@ async fn import_binds_only_the_revisions_shown_and_writes_none_of_them_to_the_pr
         .map(|b| (b.address.as_str(), b.id.as_str()))
         .collect();
     assert_eq!(bindings.len(), 7, "{bindings:?}");
-    assert!(bindings.contains(&("configRevisions.revision7", "InExperienceConfig/revision-7")));
+    assert!(bindings.contains(&(
+        "configRevisions.inExperienceConfig7",
+        "InExperienceConfig/revision-7"
+    )));
     // The two revisions of the first config that are not among the newest five are not bound; the second config's
-    // two are, under labels the first's labels leave free (a label is numbered when another has it).
+    // two are, under labels of their own repository.
     let ids: Vec<&str> = bindings.iter().map(|(_, id)| *id).collect();
     assert!(!ids.contains(&"InExperienceConfig/revision-1"), "{ids:?}");
     assert!(!ids.contains(&"InExperienceConfig/revision-2"), "{ids:?}");
@@ -876,8 +834,8 @@ async fn a_second_import_unbinds_a_revision_no_longer_shown_and_those_of_a_confi
     crate::import::apply_to_state(&mut state, &second);
     let kept = kept(&state);
     assert_eq!(kept.len(), 5, "{kept:?}");
-    assert!(kept.contains(&"configRevisions.revision6".to_owned()));
-    assert!(!kept.contains(&"configRevisions.revision1".to_owned()));
+    assert!(kept.contains(&"configRevisions.inExperienceConfig6".to_owned()));
+    assert!(!kept.contains(&"configRevisions.inExperienceConfig1".to_owned()));
     env.assert_no_writes();
 }
 
@@ -890,9 +848,9 @@ async fn an_import_whose_read_of_a_config_was_not_whole_changes_nothing_for_that
     crate::import::apply_to_state(&mut state, &first);
     assert_eq!(kept(&state).len(), 3);
 
-    // Three full pages: the read stops at the bound, and says it was not whole.
+    // A full page: there may be more than the call can reach, and the read says it was not whole.
     let env = Env::new("not-whole-again");
-    long_history(&env, "InExperienceConfig", 3, Some(5));
+    env.history("InExperienceConfig", run_of(1, 100));
     let second = run_import(&env, &state).await;
     crate::import::apply_to_state(&mut state, &second);
     assert_eq!(kept(&state).len(), 3, "{:?}", kept(&state));
@@ -921,12 +879,16 @@ async fn import_keeps_the_label_state_already_gives_a_revision() {
         .collect();
     assert_eq!(
         bound_here,
-        ["configRevisions.shipped", "configRevisions.revision1"]
+        [
+            "configRevisions.shipped",
+            "configRevisions.inExperienceConfig1"
+        ]
     );
 }
 
 #[tokio::test]
-async fn revisions_of_two_configs_with_one_revision_id_are_two_items_and_get_two_labels() {
+async fn revisions_of_two_configs_with_one_revision_id_are_two_items_with_two_labels_of_their_own()
+{
     let env = Env::new("same-id");
     env.history("InExperienceConfig", vec![revision(1)]);
     env.history("LeaderboardsConfig", vec![revision(1)]);
@@ -942,10 +904,43 @@ async fn revisions_of_two_configs_with_one_revision_id_are_two_items_and_get_two
     assert_eq!(
         bound_here,
         [
-            ("configRevisions.revision1", "InExperienceConfig/revision-1"),
             (
-                "configRevisions.revision12",
+                "configRevisions.inExperienceConfig1",
+                "InExperienceConfig/revision-1"
+            ),
+            (
+                "configRevisions.leaderboardsConfig1",
                 "LeaderboardsConfig/revision-1"
+            ),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn two_revisions_of_one_config_with_one_version_are_numbered() {
+    let env = Env::new("same-version");
+    let mut twin = revision(3);
+    twin["revisionId"] = json!("twin");
+    twin["time"] = json!("2026-12-01T09:00:00Z");
+    env.history("InExperienceConfig", vec![revision(3), twin]);
+    let result = run_import(&env, &bound(&["InExperienceConfig"])).await;
+    let mut bound_here: Vec<(&str, &str)> = result
+        .bindings
+        .iter()
+        .filter(|b| b.address.starts_with("configRevisions."))
+        .map(|b| (b.address.as_str(), b.id.as_str()))
+        .collect();
+    bound_here.sort();
+    assert_eq!(
+        bound_here,
+        [
+            (
+                "configRevisions.inExperienceConfig3",
+                "InExperienceConfig/revision-3"
+            ),
+            (
+                "configRevisions.inExperienceConfig32",
+                "InExperienceConfig/twin"
             ),
         ]
     );
@@ -972,12 +967,7 @@ async fn import_with_no_config_bound_says_so_and_asks_nothing() {
 #[tokio::test]
 async fn import_of_a_config_that_cannot_be_listed_binds_nothing_of_it_and_goes_on() {
     let env = Env::new("import-fails");
-    env.page(
-        "InExperienceConfig",
-        0,
-        403,
-        json!({"message": "Forbidden"}),
-    );
+    env.page("InExperienceConfig", 403, json!({"message": "Forbidden"}));
     env.history("LeaderboardsConfig", run_of(1, 2));
     let state = bound(&["InExperienceConfig", "LeaderboardsConfig"]);
     let result = run_import(&env, &state).await;
@@ -1005,11 +995,140 @@ async fn import_of_a_config_that_cannot_be_listed_binds_nothing_of_it_and_goes_o
     env.assert_no_writes();
 }
 
+// ----------------------------------------------------------------------- labels that stay
+
+/// A revision as seen live on 2026-12-04: `revisionId` a string made only of digits.
+fn numeric(n: u32) -> Value {
+    let mut r = revision(n);
+    r["revisionId"] = json!(n.to_string());
+    r
+}
+
+fn numeric_run(first: u32, last: u32) -> Vec<Value> {
+    (first..=last).rev().map(numeric).collect()
+}
+
+fn revision_bindings(state: &State) -> Vec<(String, String)> {
+    state
+        .resources
+        .iter()
+        .filter(|(address, _)| address.starts_with("configRevisions."))
+        .map(|(address, bound)| (address.clone(), bound.id.clone()))
+        .collect()
+}
+
+// A revision's label is its repository and its version, so a label names one revision however many are published
+// later, and one import let go of is never given to another revision.
+#[tokio::test]
+async fn labels_are_made_of_the_repository_and_the_version_and_never_move_to_another_revision() {
+    let mut state = bound(&["InExperienceConfig"]);
+
+    let env = Env::new("labels-a");
+    env.history("InExperienceConfig", numeric_run(1, 7));
+    let first = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &first);
+    assert_eq!(
+        state
+            .resource("configRevisions.inExperienceConfig3")
+            .map(|b| b.id.clone()),
+        Some("InExperienceConfig/3".to_owned())
+    );
+    let before = revision_bindings(&state);
+    assert_eq!(before.len(), 5, "{before:?}");
+
+    // Revision 8 is published: 3 is let go, and the others keep the labels they had.
+    let env = Env::new("labels-b");
+    env.history("InExperienceConfig", numeric_run(1, 8));
+    let second = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &second);
+    assert!(
+        state
+            .resource("configRevisions.inExperienceConfig3")
+            .is_none()
+    );
+    for (address, id) in before.iter().filter(|(_, id)| id != "InExperienceConfig/3") {
+        assert_eq!(
+            state.resource(address).map(|b| b.id.as_str()),
+            Some(id.as_str()),
+            "{address} kept its revision"
+        );
+    }
+
+    // Revision 9 is published: the label that named 3 is not given to 9.
+    let env = Env::new("labels-c");
+    env.history("InExperienceConfig", numeric_run(1, 9));
+    let third = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &third);
+    assert!(
+        state
+            .resource("configRevisions.inExperienceConfig3")
+            .is_none()
+    );
+    assert_eq!(
+        state
+            .resource("configRevisions.inExperienceConfig9")
+            .map(|b| b.id.clone()),
+        Some("InExperienceConfig/9".to_owned())
+    );
+    env.assert_no_writes();
+}
+
+// ----------------------------------------------------------------------- a gap is not none
+
+#[tokio::test]
+async fn a_missing_or_null_list_is_not_a_whole_none_in_the_plan_and_import_changes_nothing_for_it()
+{
+    let mut state = bound(&["InExperienceConfig"]);
+    let env = Env::new("gap-a");
+    env.history("InExperienceConfig", run_of(1, 3));
+    let first = run_import(&env, &state).await;
+    crate::import::apply_to_state(&mut state, &first);
+    assert_eq!(kept(&state).len(), 3);
+
+    for body in [json!({}), json!({"revisions": null})] {
+        let env = Env::new("gap-plan");
+        env.page("InExperienceConfig", 200, body.clone());
+        let plan = run_plan(&env, &state).await;
+        let seen = &plan.observed[0];
+        assert!(seen.incomplete.is_some(), "{body}: {seen:?}");
+        assert!(
+            seen.lines()[0].starts_with("  repository InExperienceConfig: none read ("),
+            "{body}: {:?}",
+            seen.lines()
+        );
+        assert!(
+            seen.lines()[0].contains("could not be read in full"),
+            "{body}: {:?}",
+            seen.lines()
+        );
+    }
+
+    let env = Env::new("gap-import");
+    env.page("InExperienceConfig", 200, json!({}));
+    let second = run_import(&env, &state).await;
+    assert!(second.unbound.is_empty(), "{:?}", second.unbound);
+    assert!(
+        second
+            .skipped
+            .iter()
+            .any(|s| s.address == "configRevisions" && s.reason.contains("was not read in full")),
+        "{:?}",
+        second.skipped
+    );
+    crate::import::apply_to_state(&mut state, &second);
+    assert_eq!(kept(&state).len(), 3, "{:?}", kept(&state));
+}
+
 // ----------------------------------------------------------------------- offset paging on its own
 
-/// A list that is not the config's, made up: a list of the revisions with three to a page and no scope, no
-/// parent and no report. Nothing of the config revision kind is used.
+/// A list that is not the config's, made up: a list of the revisions with `size` to a page and no scope, no parent
+/// and no report, that pages by offset and reads its total from `/total`. Nothing of the config revision kind is
+/// used. (Roblox's own list of revisions does not page by offset: `Skip` does not page there.)
 fn made_up(size: u32) -> Definition {
+    made_up_with(size, "{ offset: Skip, size: MaxPageSize, total: /total }")
+}
+
+fn made_up_with(size: u32, page: &str) -> Definition {
     Definition::from_yaml_str(&format!(
         "kind: note
 section: notes
@@ -1020,7 +1139,7 @@ list:
   params: {{ universeId: $experience.id, repository: InExperienceConfig, MaxPageSize: {size} }}
   items: /revisions
   id: /revisionId
-  page: {{ offset: Skip, size: MaxPageSize }}
+  page: {page}
 properties:
   version:
     type: integer
@@ -1031,7 +1150,10 @@ properties:
     .unwrap()
 }
 
-async fn read_made_up(env: &Env, definition: &Definition) -> Result<Vec<String>, EngineError> {
+async fn read_whole(
+    env: &Env,
+    definition: &Definition,
+) -> Result<crate::reader::ListRead, EngineError> {
     let context = ReadContext {
         experience_id: "100",
         parent_id: None,
@@ -1045,28 +1167,40 @@ async fn read_made_up(env: &Env, definition: &Definition) -> Result<Vec<String>,
         &mut warnings,
     )
     .await
-    .map(|read| read.items.into_iter().map(|item| item.id).collect())
 }
 
-fn made_up_page(env: &Env, size: u32, skip: u32, rows: Vec<Value>) {
+fn ids_of(read: &crate::reader::ListRead) -> Vec<String> {
+    read.items.iter().map(|item| item.id.clone()).collect()
+}
+
+async fn read_made_up(env: &Env, definition: &Definition) -> Result<Vec<String>, EngineError> {
+    read_whole(env, definition).await.map(|read| ids_of(&read))
+}
+
+/// The page that skips `skip` rows (the first skips none and says no `Skip`), with the total the response gives.
+fn made_up_page(env: &Env, size: u32, skip: u32, total: Value, rows: Vec<Value>) {
     let at = if skip == 0 {
         format!("{REVISIONS}?MaxPageSize={size}")
     } else {
         format!("{REVISIONS}?MaxPageSize={size}&Skip={skip}")
     };
-    env.transport
-        .route_json(Method::Get, &at, 200, listing(rows));
+    env.transport.route_json(
+        Method::Get,
+        &at,
+        200,
+        json!({ "revisions": rows, "total": total }),
+    );
 }
 
 #[tokio::test]
-async fn offset_paging_stops_at_a_page_shorter_than_the_size_asked_for() {
-    let env = Env::new("offset-short");
-    made_up_page(&env, 3, 6, run_of(7, 7));
-    made_up_page(&env, 3, 3, run_of(4, 6));
-    made_up_page(&env, 3, 0, run_of(1, 3));
-    let ids = read_made_up(&env, &made_up(3)).await.unwrap();
+async fn offset_paging_is_whole_when_the_rows_read_reach_the_total() {
+    let env = Env::new("offset-total");
+    made_up_page(&env, 3, 6, json!(7), run_of(7, 7));
+    made_up_page(&env, 3, 3, json!(7), run_of(4, 6));
+    made_up_page(&env, 3, 0, json!(7), run_of(1, 3));
+    let read = read_whole(&env, &made_up(3)).await.unwrap();
     assert_eq!(
-        ids,
+        ids_of(&read),
         [
             "revision-1",
             "revision-2",
@@ -1077,32 +1211,36 @@ async fn offset_paging_stops_at_a_page_shorter_than_the_size_asked_for() {
             "revision-7"
         ]
     );
-    // Three calls, no fourth: the page of one was short.
+    assert!(read.complete);
+    assert!(read.shows_absent("revision-8"));
     assert_eq!(env.requests().len(), 3);
 }
 
 #[tokio::test]
-async fn offset_paging_stops_at_an_empty_page_when_the_last_full_page_was_the_end() {
-    let env = Env::new("offset-empty");
-    made_up_page(&env, 3, 6, vec![]);
-    made_up_page(&env, 3, 3, run_of(4, 6));
-    made_up_page(&env, 3, 0, run_of(1, 3));
-    let ids = read_made_up(&env, &made_up(3)).await.unwrap();
-    assert_eq!(ids.len(), 6);
-    assert_eq!(env.requests().len(), 3);
+async fn offset_paging_stops_at_the_total_and_does_not_ask_for_the_page_after_it() {
+    let env = Env::new("offset-exact");
+    // No route for Skip=6: a request for it would be seen as unmatched.
+    made_up_page(&env, 3, 3, json!(6), run_of(4, 6));
+    made_up_page(&env, 3, 0, json!(6), run_of(1, 3));
+    let read = read_whole(&env, &made_up(3)).await.unwrap();
+    assert_eq!(read.items.len(), 6);
+    assert!(read.complete);
+    assert_eq!(env.requests().len(), 2);
+    assert!(env.transport.unmatched().is_empty());
     // A list that is empty from the first page is one call.
     let env = Env::new("offset-nothing");
-    made_up_page(&env, 3, 0, vec![]);
-    assert_eq!(read_made_up(&env, &made_up(3)).await.unwrap().len(), 0);
+    made_up_page(&env, 3, 0, json!(0), vec![]);
+    let read = read_whole(&env, &made_up(3)).await.unwrap();
+    assert!(read.items.is_empty());
+    assert!(read.complete);
     assert_eq!(env.requests().len(), 1);
 }
 
 #[tokio::test]
 async fn offset_paging_sends_the_size_every_time_and_the_offset_from_the_second_page() {
     let env = Env::new("offset-params");
-    made_up_page(&env, 3, 6, vec![]);
-    made_up_page(&env, 3, 3, run_of(4, 6));
-    made_up_page(&env, 3, 0, run_of(1, 3));
+    made_up_page(&env, 3, 3, json!(6), run_of(4, 6));
+    made_up_page(&env, 3, 0, json!(6), run_of(1, 3));
     read_made_up(&env, &made_up(3)).await.unwrap();
     let queries: Vec<String> = env
         .requests()
@@ -1114,14 +1252,7 @@ async fn offset_paging_sends_the_size_every_time_and_the_offset_from_the_second_
                 .unwrap_or_default()
         })
         .collect();
-    assert_eq!(
-        queries,
-        [
-            "MaxPageSize=3",
-            "MaxPageSize=3&Skip=3",
-            "MaxPageSize=3&Skip=6"
-        ]
-    );
+    assert_eq!(queries, ["MaxPageSize=3", "MaxPageSize=3&Skip=3"]);
     assert!(env.requests().iter().all(|r| r.method == Method::Get));
 }
 
@@ -1129,39 +1260,109 @@ async fn offset_paging_sends_the_size_every_time_and_the_offset_from_the_second_
 async fn offset_paging_counts_the_rows_a_page_gave_not_the_rows_it_kept() {
     // A page that gave more than was asked for (a server that ignores the size) moves the offset by what it gave.
     let env = Env::new("offset-more");
-    made_up_page(&env, 3, 5, vec![]);
-    made_up_page(&env, 3, 0, run_of(1, 5));
-    let ids = read_made_up(&env, &made_up(3)).await.unwrap();
-    assert_eq!(ids.len(), 5);
+    made_up_page(&env, 3, 5, json!(7), run_of(6, 7));
+    made_up_page(&env, 3, 0, json!(7), run_of(1, 5));
+    let read = read_whole(&env, &made_up(3)).await.unwrap();
+    assert_eq!(read.items.len(), 7);
+    assert!(read.complete);
+    assert_eq!(env.requests().len(), 2);
+}
+
+// A server that caps the page below the size asked for: its first page is short before the total is reached. The
+// list is not whole, so no item is shown absent.
+#[tokio::test]
+async fn offset_paging_does_not_call_a_capped_list_whole() {
+    let env = Env::new("offset-capped");
+    // Asked for 3 a page; the server caps at 2, and says there are 4.
+    made_up_page(&env, 3, 2, json!(4), run_of(3, 4));
+    made_up_page(&env, 3, 0, json!(4), run_of(1, 2));
+    let read = read_whole(&env, &made_up(3)).await.unwrap();
+    assert!(!read.complete);
+    assert!(!read.shows_absent("revision-3"), "revision-3 is on Roblox");
+    assert_eq!(read.items.len(), 2);
+    assert_eq!(env.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn offset_paging_does_not_call_a_list_whole_that_ends_in_an_empty_page_before_its_total() {
+    let env = Env::new("offset-empty-early");
+    made_up_page(&env, 3, 3, json!(9), vec![]);
+    made_up_page(&env, 3, 0, json!(9), run_of(1, 3));
+    let read = read_whole(&env, &made_up(3)).await.unwrap();
+    assert!(!read.complete);
+    assert_eq!(read.items.len(), 3);
+}
+
+#[tokio::test]
+async fn offset_paging_stops_at_a_page_that_brings_no_new_row_and_does_not_call_the_list_whole() {
+    let env = Env::new("offset-ignored");
+    // Every call is answered with the first page, whatever it skips.
+    env.transport.route_json(
+        Method::Get,
+        REVISIONS,
+        200,
+        json!({"revisions": run_of(1, 3), "total": 9}),
+    );
+    let read = read_whole(&env, &made_up(3)).await.unwrap();
+    assert!(!read.complete);
+    assert_eq!(read.items.len(), 3);
+    assert!(read.row_ids.len() == 3);
+    assert!(!read.shows_absent("revision-8"));
+    // The second call found it out: no third.
+    assert_eq!(env.requests().len(), 2, "{:?}", env.requests());
+}
+
+#[tokio::test]
+async fn offset_paging_does_not_call_a_list_whole_whose_total_changed_between_pages() {
+    let env = Env::new("offset-total-moves");
+    made_up_page(&env, 3, 3, json!(7), run_of(4, 6));
+    made_up_page(&env, 3, 0, json!(6), run_of(1, 3));
+    let read = read_whole(&env, &made_up(3)).await.unwrap();
+    assert!(!read.complete);
+    // The rows of both pages are still read, but the list is not shown to be whole at 6 or at 7.
+    assert_eq!(read.items.len(), 6);
+    assert!(!read.shows_absent("revision-7"));
     assert_eq!(env.requests().len(), 2);
 }
 
 #[tokio::test]
-async fn offset_paging_fails_a_list_that_comes_round_instead_of_looping() {
-    let env = Env::new("offset-ignored");
-    env.transport
-        .route_json(Method::Get, REVISIONS, 200, listing(run_of(1, 3)));
-    let error = read_made_up(&env, &made_up(3)).await.unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("brought no row not listed before"),
-        "{error}"
-    );
-    assert!(env.requests().len() <= 2, "{}", env.requests().len());
+async fn offset_paging_does_not_call_a_list_whole_whose_total_is_missing_or_damaged() {
+    for (name, total) in [
+        ("missing", None),
+        ("null", Some(Value::Null)),
+        ("text", Some(json!("3"))),
+        ("negative", Some(json!(-3))),
+        ("fraction", Some(json!(3.5))),
+        ("boolean", Some(json!(true))),
+        ("list", Some(json!([3]))),
+    ] {
+        let env = Env::new(&format!("offset-total-{name}"));
+        let mut body = json!({ "revisions": run_of(1, 3) });
+        if let Some(total) = total {
+            body["total"] = total;
+        }
+        env.transport.route_json(Method::Get, REVISIONS, 200, body);
+        let read = read_whole(&env, &made_up(3)).await.unwrap();
+        assert!(!read.complete, "{name}");
+        assert_eq!(read.items.len(), 3, "{name}");
+        assert!(!read.shows_absent("revision-4"), "{name}");
+        // The read stops: with no total it cannot know how many pages there are.
+        assert_eq!(env.requests().len(), 1, "{name}");
+    }
 }
 
 #[tokio::test]
 async fn offset_paging_lists_a_row_that_moved_between_two_pages_once() {
     let env = Env::new("offset-shift");
     // Something was added at the front between the calls: the second page begins with the first page's last row.
-    made_up_page(&env, 3, 3, run_of(3, 4));
-    made_up_page(&env, 3, 0, run_of(1, 3));
-    let ids = read_made_up(&env, &made_up(3)).await.unwrap();
+    made_up_page(&env, 3, 3, json!(4), run_of(3, 4));
+    made_up_page(&env, 3, 0, json!(4), run_of(1, 3));
+    let read = read_whole(&env, &made_up(3)).await.unwrap();
     assert_eq!(
-        ids,
+        ids_of(&read),
         ["revision-1", "revision-2", "revision-3", "revision-4"]
     );
+    assert!(read.complete);
 }
 
 #[tokio::test]
@@ -1173,38 +1374,159 @@ async fn offset_paging_fails_the_list_when_a_page_fails_and_never_calls_a_short_
         500,
         json!({"message": "boom"}),
     );
-    made_up_page(&env, 3, 0, run_of(1, 3));
+    made_up_page(&env, 3, 0, json!(6), run_of(1, 3));
     let error = read_made_up(&env, &made_up(3)).await.unwrap_err();
     assert!(error.to_string().contains("500"), "{error}");
 }
 
 #[tokio::test]
 async fn offset_paging_marks_a_page_with_no_list_field_as_a_gap_and_stops() {
-    // Roblox leaves an empty list out: the page ends the list, and proves nothing of what it did not show.
+    // Roblox leaves an empty list out: the page proves nothing of what it did not show.
     let env = Env::new("offset-gap");
     env.transport.route_json(
         Method::Get,
         &format!("{REVISIONS}?MaxPageSize=3&Skip=3"),
         200,
-        json!({}),
+        json!({"total": 6}),
     );
-    made_up_page(&env, 3, 0, run_of(1, 3));
-    let definition = made_up(3);
-    let context = ReadContext {
-        experience_id: "100",
-        parent_id: None,
-    };
-    let mut warnings = Warnings::new();
-    let read = list_read(
-        &env.client,
-        &definition,
-        &context,
-        &ContextRead::default(),
-        &mut warnings,
-    )
-    .await
-    .unwrap();
+    made_up_page(&env, 3, 0, json!(6), run_of(1, 3));
+    let read = read_whole(&env, &made_up(3)).await.unwrap();
     assert_eq!(read.items.len(), 3);
     assert!(read.gap.is_some());
     assert!(!read.complete);
+}
+
+// ----------------------------------------------------------------------- one page on its own
+
+#[tokio::test]
+async fn a_one_page_list_is_one_call_with_the_size_and_whole_when_the_page_is_short() {
+    let env = Env::new("one-page-short");
+    env.transport.route_json(
+        Method::Get,
+        &format!("{REVISIONS}?MaxPageSize=3"),
+        200,
+        listing(run_of(1, 2)),
+    );
+    let definition = made_up_with(3, "{ size: MaxPageSize }");
+    let read = read_whole(&env, &definition).await.unwrap();
+    assert_eq!(read.items.len(), 2);
+    assert!(read.complete);
+    assert!(read.shows_absent("revision-3"));
+    assert_eq!(env.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_one_page_list_with_a_full_page_is_not_whole_and_shows_nothing_absent() {
+    let env = Env::new("one-page-full");
+    env.transport.route_json(
+        Method::Get,
+        &format!("{REVISIONS}?MaxPageSize=3"),
+        200,
+        listing(run_of(1, 3)),
+    );
+    let definition = made_up_with(3, "{ size: MaxPageSize }");
+    let read = read_whole(&env, &definition).await.unwrap();
+    assert_eq!(read.items.len(), 3);
+    assert!(!read.complete);
+    assert!(!read.shows_absent("revision-4"));
+    assert_eq!(env.requests().len(), 1);
+}
+
+#[tokio::test]
+async fn a_one_page_list_that_has_no_list_field_is_a_gap() {
+    let env = Env::new("one-page-gap");
+    env.transport.route_json(
+        Method::Get,
+        &format!("{REVISIONS}?MaxPageSize=3"),
+        200,
+        json!({}),
+    );
+    let definition = made_up_with(3, "{ size: MaxPageSize }");
+    let read = read_whole(&env, &definition).await.unwrap();
+    assert!(read.items.is_empty());
+    assert!(read.gap.is_some());
+    assert!(!read.complete);
+}
+
+// ----------------------------------------------------------------------- what a report says of them
+
+/// The config revision definition with its `page` replaced, and the config before it.
+fn revisions_paged_as(page: &str) -> Vec<Definition> {
+    let text = include_str!("../../../resources/config-revision.yml")
+        .replace("page: { size: MaxPageSize }", &format!("page: {page}"));
+    vec![
+        definition("config"),
+        Definition::from_yaml_str(&text).unwrap(),
+    ]
+}
+
+async fn observe_one(env: &Env, defs: &[Definition]) -> Observation {
+    let mut warnings = Warnings::new();
+    let seen = crate::observed::observe_kind(
+        &env.client,
+        defs,
+        &defs[1],
+        &bound(&["InExperienceConfig"]),
+        "100",
+        &mut warnings,
+    )
+    .await;
+    seen.into_iter().next().unwrap()
+}
+
+#[tokio::test]
+async fn a_report_of_an_offset_list_that_is_not_whole_says_at_least_and_why() {
+    let defs = revisions_paged_as("{ offset: Skip, size: MaxPageSize, total: /total }");
+    let env = Env::new("report-capped");
+    // The server caps the page at 40 of the 100 asked for, and says there are 90.
+    env.transport.route_json(
+        Method::Get,
+        &format!("{REVISIONS}?MaxPageSize=100"),
+        200,
+        json!({"revisions": run_of(1, 40), "total": 90}),
+    );
+    let seen = observe_one(&env, &defs).await;
+    assert_eq!(seen.total, 40);
+    let why = seen.incomplete.clone().unwrap();
+    assert!(why.contains("90") && why.contains("40"), "{why}");
+    assert!(
+        seen.lines()[0].starts_with("  repository InExperienceConfig: at least 40 in all ("),
+        "{:?}",
+        seen.lines()
+    );
+}
+
+#[tokio::test]
+async fn a_report_of_an_offset_list_with_no_total_says_so() {
+    let defs = revisions_paged_as("{ offset: Skip, size: MaxPageSize, total: /total }");
+    let env = Env::new("report-no-total");
+    env.transport.route_json(
+        Method::Get,
+        &format!("{REVISIONS}?MaxPageSize=100"),
+        200,
+        listing(run_of(1, 40)),
+    );
+    let seen = observe_one(&env, &defs).await;
+    let why = seen.incomplete.clone().unwrap();
+    assert!(why.contains("total"), "{why}");
+    assert!(
+        seen.lines()[0].contains("at least 40 in all"),
+        "{:?}",
+        seen.lines()
+    );
+}
+
+#[tokio::test]
+async fn a_report_whose_list_field_is_missing_is_not_a_whole_none() {
+    let env = Env::new("report-gap");
+    // No `revisions` at all: Roblox leaves an empty list out, and so does a body that lost it.
+    env.page("InExperienceConfig", 200, json!({}));
+    let seen = observe_one(&env, &definitions()).await;
+    assert_eq!(seen.total, 0);
+    let why = seen.incomplete.clone().unwrap();
+    assert!(why.contains("/revisions"), "{why}");
+    assert_eq!(
+        seen.lines()[0].split(" (").next().unwrap(),
+        "  repository InExperienceConfig: none read"
+    );
 }

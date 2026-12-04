@@ -230,6 +230,10 @@ const BUILTIN: &[(&str, &str)] = &[
         include_str!("../../../overlays/asset-create-required.yml"),
     ),
     (
+        "config-revision-skip-does-not-page.yml",
+        include_str!("../../../overlays/config-revision-skip-does-not-page.yml"),
+    ),
+    (
         "event-create-required.yml",
         include_str!("../../../overlays/event-create-required.yml"),
     ),

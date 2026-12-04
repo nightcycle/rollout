@@ -533,6 +533,18 @@ pub enum Shortfall {
     RowWithoutId,
     /// The list had more pages, and the read stopped after this many (`observed.pages`).
     PageLimit(usize),
+    /// A list that is one page ("A list that is one page" in `docs/13`) gave as many rows as it asked for, or
+    /// more: the rows it gave, and the size asked for. There may be more that one call cannot reach.
+    PageFull { rows: usize, size: u64 },
+    /// A list that pages by offset could not be shown to reach the total its response gives (or the response gave
+    /// none that could be used): why, in words.
+    Unproven(String),
+    /// A page had no list of items, or a null one, so nothing is known of what it holds: the pointer that was
+    /// missing and, in a list in groups, the group (counted from 1).
+    NoList {
+        pointer: String,
+        group: Option<usize>,
+    },
 }
 
 impl ListRead {
@@ -1062,19 +1074,33 @@ async fn read_pages<T: Transport, C: Clock>(
     let mut listed_ids: BTreeSet<String> = BTreeSet::new();
     // What the read fell short of, for the value this read is for (`cut` when its pages ran out).
     let place = scope_member.map_or_else(String::new, |(_, value)| value.to_owned());
-    let shortfalls = |row_without_id: bool, cut: bool| {
-        let mut out = Vec::new();
-        if row_without_id {
-            out.push((place.clone(), Shortfall::RowWithoutId));
-        }
-        if let (true, Some(limit)) = (cut, *page_limit) {
-            out.push((place.clone(), Shortfall::PageLimit(limit)));
-        }
-        out
-    };
+    let shortfalls =
+        |row_without_id: bool, cut: bool, gap: &Option<Gap>, more: Option<Shortfall>| {
+            let mut out = Vec::new();
+            if row_without_id {
+                out.push((place.clone(), Shortfall::RowWithoutId));
+            }
+            // A list field that is missing or null proves nothing of what it did not show: not an empty list.
+            if let Some(gap) = gap {
+                out.push((
+                    place.clone(),
+                    Shortfall::NoList {
+                        pointer: gap.pointer.clone(),
+                        group: gap.group,
+                    },
+                ));
+            }
+            if let (true, Some(limit)) = (cut, *page_limit) {
+                out.push((place.clone(), Shortfall::PageLimit(limit)));
+            }
+            out.extend(more.map(|shortfall| (place.clone(), shortfall)));
+            out
+        };
     let mut cursor: Option<String> = None;
-    // For a list that pages by offset: how many rows the pages before this one gave.
+    // For a list that pages by offset: how many rows the pages before this one gave, and the total the first page
+    // gave (every later page must give the same).
     let mut skip: u64 = 0;
+    let mut total_seen: Option<u64> = None;
     for _ in 0..MAX_PAGES {
         let mut params: Map<String, Value> = base.clone();
         if let (Some(page), Some(cursor)) = (&list.page, &cursor) {
@@ -1086,6 +1112,10 @@ async fn read_pages<T: Transport, C: Clock>(
             if skip > 0 {
                 params.insert(offset.param.clone(), Value::from(skip));
             }
+        }
+        // A list that is one page asks for its size, once.
+        if let Some(one) = &list.one_page {
+            params.insert(one.size_param.clone(), Value::from(one.size));
         }
         let outcome = client
             .call(&list.op, &params, CallBody::None, options)
@@ -1169,41 +1199,111 @@ async fn read_pages<T: Transport, C: Clock>(
             }
         }
 
-        // A list that pages by offset ends at a page of fewer rows than were asked for, an empty one included
-        // ("A list that pages by offset" in `docs/13`). A missing list field is an empty page, and has said so in
-        // `complete` already.
+        // A list that is one page is whole when the page is not full: a page with as many rows as were asked for
+        // may be followed by more, which this call cannot reach ("A list that is one page" in `docs/13`).
+        if let Some(one) = &list.one_page {
+            let rows = page.rows.len();
+            let full = rows as u64 >= one.size;
+            return Ok(ListRead {
+                items,
+                row_ids,
+                complete: complete && !full,
+                items_whole,
+                gap: gap.clone(),
+                unlisted: Vec::new(),
+                groups: kept_groups,
+                shortfalls: shortfalls(
+                    row_without_id,
+                    false,
+                    &gap,
+                    full.then_some(Shortfall::PageFull {
+                        rows,
+                        size: one.size,
+                    }),
+                ),
+            });
+        }
+        // A list that pages by offset is whole only when the rows read reach the total its response gives
+        // ("A list that pages by offset" in `docs/13`). Anything else that ends the read leaves the list not
+        // whole: a page that is empty or short before the total, a page with no row not listed before, a total
+        // that changed or that cannot be read.
         if let Some(offset) = &list.offset {
             let rows = page.rows.len() as u64;
-            if rows < offset.size {
+            let read_so_far = seen_rows.len() as u64;
+            let unproven = |why: String, complete_now: &mut bool| {
+                *complete_now = false;
+                Some(Shortfall::Unproven(why))
+            };
+            let mut why: Option<Shortfall> = None;
+            match offset_total(&body, &offset.total) {
+                Err(reason) => why = unproven(reason, &mut complete),
+                Ok(total) if total_seen.is_some_and(|first| first != total) => {
+                    why = unproven(
+                        format!(
+                            "the total at `{}` changed from {} to {total} between pages, so the rows read are not known to be the whole list",
+                            offset.total,
+                            total_seen.unwrap_or(0)
+                        ),
+                        &mut complete,
+                    );
+                }
+                Ok(total) => {
+                    total_seen = Some(total);
+                    if read_so_far >= total {
+                        return Ok(ListRead {
+                            items,
+                            row_ids,
+                            complete,
+                            items_whole,
+                            gap: gap.clone(),
+                            unlisted: Vec::new(),
+                            groups: kept_groups,
+                            shortfalls: shortfalls(row_without_id, false, &gap, None),
+                        });
+                    }
+                    if rows == 0 || rows < offset.size {
+                        why = unproven(
+                            format!(
+                                "a page of {rows} rows came before the total of {total} was reached ({read_so_far} read), so the server may give fewer rows a page than the {} asked for",
+                                offset.size
+                            ),
+                            &mut complete,
+                        );
+                    } else if !page_brought_something {
+                        // A full page of rows all listed before: a server that ignores the offset gives the first
+                        // page again, and what is past it is not known.
+                        why = unproven(
+                            format!(
+                                "the page at offset {skip} brought no row not listed before, with {read_so_far} of {total} read, so the list does not end where it can be seen"
+                            ),
+                            &mut complete,
+                        );
+                    }
+                }
+            }
+            if why.is_some() {
                 return Ok(ListRead {
                     items,
                     row_ids,
                     complete,
                     items_whole,
-                    gap,
+                    gap: gap.clone(),
                     unlisted: Vec::new(),
                     groups: kept_groups,
-                    shortfalls: shortfalls(row_without_id, false),
+                    shortfalls: shortfalls(row_without_id, false, &gap, why),
                 });
             }
-            // A full page of rows all listed before: a server that ignores the offset gives the first page
-            // again, and what is past it is not known, so the list does not end.
-            if !page_brought_something {
-                return Err(list_error(format!(
-                    "the page at offset {skip} brought no row not listed before; the list does not end"
-                )));
-            }
-            // An observed kind reads a bounded number of pages: a full page may be followed by more.
+            // An observed kind reads a bounded number of pages: the total is not reached, and more remain.
             if page_limit.is_some_and(|limit| page_was_empty.len() >= limit) {
                 return Ok(ListRead {
                     items,
                     row_ids,
                     complete: false,
                     items_whole,
-                    gap,
+                    gap: gap.clone(),
                     unlisted: Vec::new(),
                     groups: kept_groups,
-                    shortfalls: shortfalls(row_without_id, true),
+                    shortfalls: shortfalls(row_without_id, true, &gap, None),
                 });
             }
             skip += rows;
@@ -1215,10 +1315,10 @@ async fn read_pages<T: Transport, C: Clock>(
                 row_ids,
                 complete,
                 items_whole,
-                gap,
+                gap: gap.clone(),
                 unlisted: Vec::new(),
                 groups: kept_groups,
-                shortfalls: shortfalls(row_without_id, false),
+                shortfalls: shortfalls(row_without_id, false, &gap, None),
             });
         };
         // A missing or null cursor, or an empty one, is the end. A cursor of any other type is a
@@ -1244,10 +1344,10 @@ async fn read_pages<T: Transport, C: Clock>(
                 row_ids,
                 complete,
                 items_whole,
-                gap,
+                gap: gap.clone(),
                 unlisted: Vec::new(),
                 groups: kept_groups,
-                shortfalls: shortfalls(row_without_id, false),
+                shortfalls: shortfalls(row_without_id, false, &gap, None),
             });
         };
         if !seen_cursors.insert(next.clone()) {
@@ -1277,10 +1377,10 @@ async fn read_pages<T: Transport, C: Clock>(
                 row_ids,
                 complete,
                 items_whole,
-                gap,
+                gap: gap.clone(),
                 unlisted: Vec::new(),
                 groups: kept_groups,
-                shortfalls: shortfalls(row_without_id, false),
+                shortfalls: shortfalls(row_without_id, false, &gap, None),
             });
         }
         // An observed kind reads a bounded number of pages: more remain, and the read says it is not whole.
@@ -1290,16 +1390,35 @@ async fn read_pages<T: Transport, C: Clock>(
                 row_ids,
                 complete: false,
                 items_whole,
-                gap,
+                gap: gap.clone(),
                 unlisted: Vec::new(),
                 groups: kept_groups,
-                shortfalls: shortfalls(row_without_id, true),
+                shortfalls: shortfalls(row_without_id, true, &gap, None),
             });
         }
         followed_at.insert(next.clone(), page_was_empty.len());
         cursor = Some(next);
     }
     Err(list_error(format!("more than {MAX_PAGES} pages; stopped")))
+}
+
+/// The total number of rows a page of a list that pages by offset says the list has, at `pointer`: a whole number
+/// of zero or more. `Err` says why there is none to use.
+fn offset_total(body: &Value, pointer: &str) -> Result<u64, String> {
+    match body.pointer(pointer) {
+        None | Some(Value::Null) => Err(format!(
+            "the response had no total at `{pointer}`, so the rows read are not known to be the whole list"
+        )),
+        Some(value) => value.as_u64().ok_or_else(|| {
+            let mut found = value.to_string();
+            if found.chars().count() > 40 {
+                found = found.chars().take(40).collect::<String>() + "...";
+            }
+            format!(
+                "the total at `{pointer}` ({found}) is not a whole number of zero or more, so the rows read are not known to be the whole list"
+            )
+        }),
+    }
 }
 
 /// Call one named source and record what it returns, or why it failed, in `sources`. Returns the

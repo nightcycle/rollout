@@ -108,13 +108,13 @@ fn the_shape_is_a_report_on_the_revisions_of_each_config() {
         Some(ObservedDef {
             sort: Some("/time".to_owned()),
             show: 5,
-            pages: 3
+            pages: DEFAULT_OBSERVED_PAGES
         })
     );
 }
 
 #[test]
-fn the_list_reads_the_documented_call_a_page_at_a_time_newest_first() {
+fn the_list_reads_the_documented_call_as_one_page_of_a_hundred_and_asks_for_no_order() {
     let definition = revisions();
     let list = definition.list.as_ref().unwrap();
     assert_eq!(list.op, LIST);
@@ -126,25 +126,22 @@ fn the_list_reads_the_documented_call_a_page_at_a_time_newest_first() {
             IdPart::Pointer("/revisionId".to_owned())
         ]
     );
+    // The size and nothing else: `Skip` does not page, and `SortOrder` orders only the page.
     assert_eq!(
         list.params,
         [
             ("universeId".to_owned(), ParamValue::ExperienceId),
-            ("MaxPageSize".to_owned(), ParamValue::Literal(json!(50))),
-            (
-                "SortOrder".to_owned(),
-                ParamValue::Literal(json!("SORT_ORDER_DESCENDING"))
-            ),
+            ("MaxPageSize".to_owned(), ParamValue::Literal(json!(100))),
         ]
     );
-    // There is no next cursor in the document: the list pages by offset.
+    // The document has no cursor and no total, and its offset does not page: one call, and no more.
     assert_eq!(list.page, None);
+    assert_eq!(list.offset, None);
     assert_eq!(
-        list.offset,
-        Some(OffsetPage {
-            param: "Skip".to_owned(),
+        list.one_page,
+        Some(OnePage {
             size_param: "MaxPageSize".to_owned(),
-            size: 50
+            size: 100
         })
     );
     let scope = list.scope.as_ref().unwrap();
@@ -196,28 +193,43 @@ fn nothing_is_marked_verified() {
 // --------------------------------------------------------------- the label and the ID
 
 #[test]
-fn the_label_is_the_revision_id_in_camel_case() {
+fn the_label_is_the_repository_and_the_version_in_camel_case() {
     let definition = revisions();
     let mut sources = Sources::new();
     sources.insert("item", revision());
     assert_eq!(
         suggest_label(&definition, &sources, &BTreeSet::new()),
-        "rev1"
+        "inExperienceConfig12"
     );
-    let mut other = Sources::new();
-    other.insert("item", json!({"revisionId": "2f0a-9C"}));
-    assert_eq!(
-        suggest_label(&definition, &other, &BTreeSet::new()),
-        "f0a9c"
-    );
-    // A label already taken is numbered, as any label is: two repositories may have a revision of one ID.
-    let taken: BTreeSet<String> = ["rev1".to_owned()].into();
-    assert_eq!(suggest_label(&definition, &sources, &taken), "rev12");
-    // A revision ID with no letter in it leaves nothing to make a label of, and the kind's name is used.
+    // The revision ID, which is only digits live, is not in it: the label is the same whatever it is.
     let mut digits = Sources::new();
-    digits.insert("item", json!({"revisionId": "12345"}));
+    let mut body = revision();
+    body["revisionId"] = json!("12345");
+    digits.insert("item", body);
     assert_eq!(
         suggest_label(&definition, &digits, &BTreeSet::new()),
+        "inExperienceConfig12"
+    );
+    // Two revisions with one version are numbered, as any two labels that come out alike are.
+    let taken: BTreeSet<String> = ["inExperienceConfig12".to_owned()].into();
+    assert_eq!(
+        suggest_label(&definition, &sources, &taken),
+        "inExperienceConfig122"
+    );
+    // A revision whose version cannot be read leaves nothing to make a label of, and the kind's name is used.
+    let mut damaged = Sources::new();
+    damaged.insert(
+        "item",
+        json!({"repository": "InExperienceConfig", "version": "x y"}),
+    );
+    assert_eq!(
+        suggest_label(&definition, &damaged, &BTreeSet::new()),
+        "inExperienceConfigXY"
+    );
+    let mut missing = Sources::new();
+    missing.insert("item", json!({"repository": "InExperienceConfig"}));
+    assert_eq!(
+        suggest_label(&definition, &missing, &BTreeSet::new()),
         "configRevision"
     );
 }
@@ -356,7 +368,8 @@ fn the_values_of_the_list_are_the_configs_ids_as_they_are() {
 
 // ----------------------------------------------------------------------- the format: offset
 
-const BY_OFFSET: &str = "{ offset: Skip, size: MaxPageSize }";
+const BY_OFFSET: &str = "{ offset: Skip, size: MaxPageSize, total: /total }";
+const ONE_PAGE: &str = "{ size: MaxPageSize }";
 
 #[test]
 fn a_page_may_be_an_offset_and_a_size() {
@@ -368,7 +381,8 @@ fn a_page_may_be_an_offset_and_a_size() {
         Some(OffsetPage {
             param: "Skip".to_owned(),
             size_param: "MaxPageSize".to_owned(),
-            size: 50
+            size: 50,
+            total: "/total".to_owned()
         })
     );
 }
@@ -385,9 +399,11 @@ fn a_page_as_a_cursor_is_as_it_was_and_has_no_offset() {
 #[test]
 fn the_two_forms_of_page_are_not_mixed() {
     for page in [
-        "{ offset: Skip, size: MaxPageSize, param: Skip, next: /next }",
-        "{ offset: Skip, size: MaxPageSize, next: /next }",
+        "{ offset: Skip, size: MaxPageSize, total: /total, param: Skip, next: /next }",
+        "{ offset: Skip, size: MaxPageSize, total: /total, next: /next }",
         "{ param: Skip, size: MaxPageSize }",
+        "{ size: MaxPageSize, next: /next }",
+        "{ size: MaxPageSize, total: /total }",
     ] {
         let message = refused(&inline(page, ""));
         assert!(message.contains("list.page"), "{page}: {message}");
@@ -397,10 +413,16 @@ fn the_two_forms_of_page_are_not_mixed() {
 #[test]
 fn an_offset_needs_a_parameter_for_the_offset_and_one_for_the_size() {
     for (page, at) in [
-        ("{ offset: Skip }", "list.page.size"),
-        ("{ size: MaxPageSize }", "list.page.offset"),
-        ("{ offset: '', size: MaxPageSize }", "list.page.offset"),
-        ("{ offset: 5, size: MaxPageSize }", "list.page.offset"),
+        ("{ offset: Skip, total: /total }", "list.page.size"),
+        ("{ total: /total }", "list.page.offset"),
+        (
+            "{ offset: '', size: MaxPageSize, total: /total }",
+            "list.page.offset",
+        ),
+        (
+            "{ offset: 5, size: MaxPageSize, total: /total }",
+            "list.page.offset",
+        ),
     ] {
         let message = refused(&inline(page, ""));
         assert!(message.contains(at), "{page}: {message}");
@@ -410,7 +432,10 @@ fn an_offset_needs_a_parameter_for_the_offset_and_one_for_the_size() {
 #[test]
 fn the_size_names_a_parameter_that_params_gives_a_whole_number_of_one_or_more() {
     // Not in `params` at all.
-    let message = refused(&inline("{ offset: Skip, size: Elsewhere }", ""));
+    let message = refused(&inline(
+        "{ offset: Skip, size: Elsewhere, total: /total }",
+        "",
+    ));
     assert!(message.contains("list.page.size"), "{message}");
     // In `params`, and not a number, or not a whole one of one or more.
     for bad in ["\"fifty\"", "0", "-5", "2.5", "true", "null"] {
@@ -430,7 +455,10 @@ fn the_size_names_a_parameter_that_params_gives_a_whole_number_of_one_or_more() 
 fn the_offset_is_not_a_parameter_the_list_gives_and_not_the_size() {
     let message = refused(&inline(BY_OFFSET, ", Skip: 0"));
     assert!(message.contains("list.params.Skip"), "{message}");
-    let message = refused(&inline("{ offset: MaxPageSize, size: MaxPageSize }", ""));
+    let message = refused(&inline(
+        "{ offset: MaxPageSize, size: MaxPageSize, total: /total }",
+        "",
+    ));
     assert!(message.contains("list.page.size"), "{message}");
 }
 
@@ -443,7 +471,7 @@ fn the_scope_parameter_is_neither_the_offset_nor_the_size() {
 
 #[test]
 fn an_offset_is_not_used_with_groups() {
-    let text = "kind: note\nsection: notes\nlabel: { from: item:/id }\nlist:\n  op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/revisions\n  params: { universeId: $experience.id, repository: InExperienceConfig, MaxPageSize: 5 }\n  groups: /groups\n  items: /revisions\n  id: /revisionId\n  page: { offset: Skip, size: MaxPageSize }\nproperties:\n  version: { type: integer, read: item:/version, read-only: true }\n";
+    let text = "kind: note\nsection: notes\nlabel: { from: item:/id }\nlist:\n  op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/revisions\n  params: { universeId: $experience.id, repository: InExperienceConfig, MaxPageSize: 5 }\n  groups: /groups\n  items: /revisions\n  id: /revisionId\n  page: { offset: Skip, size: MaxPageSize, total: /total }\nproperties:\n  version: { type: integer, read: item:/version, read-only: true }\n";
     let message = refused(text);
     assert!(
         message.contains("list.page") && message.contains("groups"),
@@ -453,7 +481,7 @@ fn an_offset_is_not_used_with_groups() {
 
 #[test]
 fn an_offset_page_is_allowed_for_a_list_that_is_not_observed() {
-    let text = "kind: note\nsection: notes\nlabel: { from: item:/revisionId }\nlist:\n  op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/revisions\n  params: { universeId: $experience.id, repository: InExperienceConfig, MaxPageSize: 5 }\n  items: /revisions\n  id: /revisionId\n  page: { offset: Skip, size: MaxPageSize }\nproperties:\n  version: { type: integer, read: item:/version, read-only: true }\n";
+    let text = "kind: note\nsection: notes\nlabel: { from: item:/revisionId }\nlist:\n  op: GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/revisions\n  params: { universeId: $experience.id, repository: InExperienceConfig, MaxPageSize: 5 }\n  items: /revisions\n  id: /revisionId\n  page: { offset: Skip, size: MaxPageSize, total: /total }\nproperties:\n  version: { type: integer, read: item:/version, read-only: true }\n";
     let definition = load(text).unwrap();
     assert_eq!(definition.list.unwrap().offset.unwrap().size, 5);
 }
@@ -461,28 +489,231 @@ fn an_offset_page_is_allowed_for_a_list_that_is_not_observed() {
 #[test]
 fn an_unknown_key_in_page_is_still_refused() {
     let message = refused(&inline(
-        "{ offset: Skip, size: MaxPageSize, last: /last }",
+        "{ offset: Skip, size: MaxPageSize, total: /total, last: /last }",
         "",
     ));
     assert!(message.contains("last"), "{message}");
+}
+
+#[test]
+fn an_offset_needs_a_total_the_response_gives() {
+    // Without it the list cannot be known to be whole: `Skip` may not page, and a server may cap a page.
+    let message = refused(&inline("{ offset: Skip, size: MaxPageSize }", ""));
+    assert!(message.contains("list.page.total"), "{message}");
+    for bad in ["''", "5", "[]", "true"] {
+        let message = refused(&inline(
+            &format!("{{ offset: Skip, size: MaxPageSize, total: {bad} }}"),
+            "",
+        ));
+        assert!(message.contains("list.page.total"), "{bad}: {message}");
+    }
+    // A total is a pointer into the response; a pointer is written as one.
+    assert!(load(&inline(BY_OFFSET, "")).is_ok());
+}
+
+// ----------------------------------------------------------------------- the format: one page
+
+#[test]
+fn a_page_may_be_only_a_size_and_then_the_list_is_one_call() {
+    let definition = load(&inline(ONE_PAGE, "")).unwrap();
+    let list = definition.list.unwrap();
+    assert_eq!(list.page, None);
+    assert_eq!(list.offset, None);
+    assert_eq!(
+        list.one_page,
+        Some(OnePage {
+            size_param: "MaxPageSize".to_owned(),
+            size: 50
+        })
+    );
+}
+
+#[test]
+fn the_size_of_a_one_page_list_is_a_whole_number_of_one_or_more_that_params_gives() {
+    let message = refused(&inline("{ size: Elsewhere }", ""));
+    assert!(message.contains("list.page.size"), "{message}");
+    for bad in ["\"fifty\"", "0", "-5", "2.5", "true", "null"] {
+        let text = inline(ONE_PAGE, "").replace("MaxPageSize: 50", &format!("MaxPageSize: {bad}"));
+        let message = refused(&text);
+        assert!(
+            message.contains("list.page.size") || message.contains("list.params.MaxPageSize"),
+            "{bad}: {message}"
+        );
+    }
+}
+
+// ----------------------------------------------------------------------- an observed list is a GET
+
+#[test]
+fn an_observed_kind_whose_list_is_not_a_get_is_refused_at_loading() {
+    for verb in ["POST", "PATCH", "PUT", "DELETE"] {
+        let text = include_str!("../../../resources/config-revision.yml").replace(
+            &format!("op: {LIST}"),
+            &format!("op: {verb} apis/creator-configs-public-api/v1/configs/universes/{{universeId}}/repositories/{{repository}}/revisions"),
+        );
+        assert!(text.contains(verb));
+        let message = refused(&text);
+        assert!(
+            message.contains("list.op") && message.contains("GET"),
+            "{verb}: {message}"
+        );
+    }
+}
+
+#[test]
+fn the_contract_finds_an_observed_list_that_the_spec_does_not_say_is_a_get() {
+    let mut definition = revisions();
+    let list = definition.list.as_mut().unwrap();
+    list.op = "POST apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/revisions/{revisionId}/restore".to_owned();
+    let problems = validate(&definition, &Spec::embedded().unwrap());
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.kind == "bad-observed" && p.location == "list.op"),
+        "{problems:?}"
+    );
+}
+
+// ----------------------------------------------------------------------- a label from several fields
+
+fn labelled(from: &str) -> Definition {
+    load(&format!(
+        "kind: note\nsection: notes\nlabel:\n  from: {from}\nlist:
+  op: {LIST}
+  params: {{ universeId: $experience.id, repository: InExperienceConfig }}
+  items: /revisions
+  id: /revisionId\nproperties:\n  version: {{ type: integer, read: item:/version, read-only: true }}\n"
+    ))
+    .unwrap()
+}
+
+fn item(body: Value) -> Sources {
+    let mut sources = Sources::new();
+    sources.insert("item", body);
+    sources
+}
+
+#[test]
+fn a_label_may_be_made_of_several_fields_and_a_number_is_taken_as_its_digits() {
+    let definition = labelled("[item:/repository, item:/version]");
+    let none = BTreeSet::new();
+    assert_eq!(
+        suggest_label(&definition, &item(revision()), &none),
+        "inExperienceConfig12"
+    );
+    // Text and text, in order.
+    let definition = labelled("[item:/message, item:/repository]");
+    assert_eq!(
+        suggest_label(&definition, &item(revision()), &none),
+        "publishedByRolloutInExperienceConfig"
+    );
+    // One field is still written as one.
+    let definition = labelled("item:/repository");
+    assert_eq!(
+        suggest_label(&definition, &item(revision()), &none),
+        "inExperienceConfig"
+    );
+}
+
+#[test]
+fn a_label_of_several_fields_needs_every_one_and_is_numbered_when_taken() {
+    let definition = labelled("[item:/repository, item:/version]");
+    // A field that is missing, or neither text nor a whole number, leaves no label to make.
+    for body in [
+        json!({"repository": "InExperienceConfig"}),
+        json!({"repository": "InExperienceConfig", "version": null}),
+        json!({"repository": "InExperienceConfig", "version": [1]}),
+        json!({"repository": "InExperienceConfig", "version": 1.5}),
+        json!({"version": 3}),
+    ] {
+        assert_eq!(
+            suggest_label(&definition, &item(body.clone()), &BTreeSet::new()),
+            "note",
+            "{body}"
+        );
+    }
+    let taken: BTreeSet<String> = ["inExperienceConfig12".to_owned()].into();
+    assert_eq!(
+        suggest_label(&definition, &item(revision()), &taken),
+        "inExperienceConfig122"
+    );
+}
+
+#[test]
+fn a_label_list_is_a_list_of_read_pointers_and_never_empty() {
+    for bad in ["[]", "[item:/a, 5]", "[item:/a, '']", "[item:/a, a]"] {
+        let text = format!(
+            "kind: note\nsection: notes\nlabel:\n  from: {bad}\nlist:
+  op: {LIST}
+  params: {{ universeId: $experience.id, repository: InExperienceConfig }}
+  items: /revisions
+  id: /revisionId\nproperties:\n  version: {{ type: integer, read: item:/version, read-only: true }}\n"
+        );
+        let message = refused(&text);
+        assert!(message.contains("label"), "{bad}: {message}");
+    }
+}
+
+#[test]
+fn the_contract_checks_every_field_of_a_label_against_the_response() {
+    let definition = labelled("[item:/repository, item:/nowhere]");
+    let problems = validate(&definition, &Spec::embedded().unwrap());
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.kind == "unknown-pointer" && p.location == "label.from[1]"),
+        "{problems:?}"
+    );
 }
 
 // ----------------------------------------------------------------------- the contract
 
 #[test]
 fn the_contract_finds_an_offset_parameter_the_operation_does_not_have() {
-    let text = inline("{ offset: Offset, size: MaxPageSize }", "");
+    let text = inline("{ offset: Offset, size: MaxPageSize, total: /total }", "");
     let definition = load(&text).unwrap();
     let problems = validate(&definition, &Spec::embedded().unwrap());
-    assert_eq!(problems.len(), 1, "{problems:?}");
-    assert_eq!(problems[0].kind, "unknown-parameter");
-    assert_eq!(problems[0].location, "list.page.offset");
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.kind == "unknown-parameter" && p.location == "list.page.offset"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn the_contract_finds_a_total_the_response_does_not_have() {
+    // Roblox's list of revisions has no total in its response: the contract says so.
+    let definition = load(&inline(BY_OFFSET, "")).unwrap();
+    let problems = validate(&definition, &Spec::embedded().unwrap());
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.kind == "unknown-pointer" && p.location == "list.page.total"),
+        "{problems:?}"
+    );
 }
 
 #[test]
 fn the_contract_finds_a_size_parameter_the_operation_does_not_have() {
-    let text = inline("{ offset: Skip, size: PageLength }", ", PageLength: 5")
-        .replace("MaxPageSize: 50, ", "");
+    let text = inline(
+        "{ offset: Skip, size: PageLength, total: /total }",
+        ", PageLength: 5",
+    )
+    .replace("MaxPageSize: 50, ", "");
+    let definition = load(&text).unwrap();
+    let problems = validate(&definition, &Spec::embedded().unwrap());
+    assert!(
+        problems
+            .iter()
+            .any(|p| p.kind == "unknown-parameter" && p.location == "list.page.size"),
+        "{problems:?}"
+    );
+}
+
+#[test]
+fn the_contract_finds_a_size_parameter_of_a_one_page_list_the_operation_does_not_have() {
+    let text = inline("{ size: PageLength }", ", PageLength: 5").replace("MaxPageSize: 50, ", "");
     let definition = load(&text).unwrap();
     let problems = validate(&definition, &Spec::embedded().unwrap());
     assert!(

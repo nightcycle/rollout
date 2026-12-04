@@ -240,13 +240,19 @@ fn the_revisions_import_bound_are_listed_by_label_with_the_repository_and_revisi
     let project = Project::with("");
     project.bind(&[
         ("configs.InExperienceConfig", "InExperienceConfig"),
-        ("configRevisions.rev2", "InExperienceConfig/rev-2"),
-        ("configRevisions.rev1", "InExperienceConfig/rev-1"),
+        (
+            "configRevisions.inExperienceConfig2",
+            "InExperienceConfig/rev-2",
+        ),
+        (
+            "configRevisions.inExperienceConfig1",
+            "InExperienceConfig/rev-1",
+        ),
     ]);
     let result = outputs(&project, &["--env", "production"]);
     assert_eq!(result.code, 0, "{}", result.err);
     assert_eq!(
         result.out,
-        "{\n  \"configRevisions\": {\n    \"rev1\": \"InExperienceConfig/rev-1\",\n    \"rev2\": \"InExperienceConfig/rev-2\"\n  },\n  \"configs\": {\n    \"InExperienceConfig\": \"InExperienceConfig\"\n  }\n}\n"
+        "{\n  \"configRevisions\": {\n    \"inExperienceConfig1\": \"InExperienceConfig/rev-1\",\n    \"inExperienceConfig2\": \"InExperienceConfig/rev-2\"\n  },\n  \"configs\": {\n    \"InExperienceConfig\": \"InExperienceConfig\"\n  }\n}\n"
     );
 }

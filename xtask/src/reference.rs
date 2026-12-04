@@ -205,14 +205,14 @@ fn naming(definition: &Definition, comments: &Comments) -> String {
     if definition.observed.is_some() {
         // A report: the project names none of it.
         let mut text = "A project does not name these: the section is reported and never written, and a project that has it is refused. Each item's label is rollout's".to_owned();
-        if let Some(from) = definition
-            .label
-            .as_ref()
-            .and_then(|rule| rule.from.as_ref())
-        {
+        if let Some(rule) = definition.label.as_ref().filter(|rule| rule.from.is_some()) {
+            let fields: Vec<String> = rule
+                .sources()
+                .map(|from| format!("`{}` at `{}`", from.source, from.pointer))
+                .collect();
             text.push_str(&format!(
-                ", derived by `rollout import` from `{}` at `{}` in lower camel case",
-                from.source, from.pointer
+                ", derived by `rollout import` from {} in lower camel case",
+                join_and(&fields)
             ));
         }
         text.push_str("; it is what `rollout outputs` lists the item under.");
@@ -229,16 +229,19 @@ fn naming(definition: &Definition, comments: &Comments) -> String {
                 code(&yaml_value(&fixed.equals)),
             ));
         }
-        if let Some(from) = &rule.from {
+        if rule.from.is_some() {
+            let fields: Vec<String> = rule
+                .sources()
+                .map(|from| format!("`{}` at `{}`", from.source, from.pointer))
+                .collect();
             sentences.push(format!(
-                "`rollout import` {}derives a label from `{}` at `{}`, in lower camel case.",
+                "`rollout import` {}derives a label from {}, in lower camel case.",
                 if rule.fixed.is_empty() {
                     ""
                 } else {
                     "otherwise "
                 },
-                from.source,
-                from.pointer,
+                join_and(&fields),
             ));
         } else {
             sentences.push(format!(
@@ -581,6 +584,15 @@ fn code(text: &str) -> String {
         format!("{fence} {text} {fence}")
     } else {
         format!("{fence}{text}{fence}")
+    }
+}
+
+/// `a`, `a and b`, `a, b and c`.
+fn join_and(parts: &[String]) -> String {
+    match parts {
+        [] => String::new(),
+        [only] => only.clone(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
     }
 }
 

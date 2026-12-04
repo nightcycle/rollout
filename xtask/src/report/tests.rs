@@ -580,6 +580,7 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
         json!([
             "analytics-alert-create-required",
             "asset-create-required",
+            "config-revision-skip-does-not-page",
             "event-create-required",
             "legacy-settings-text",
             "log-rule-list-status",
@@ -590,6 +591,7 @@ fn stale_builtin_overlays_are_listed_in_json_and_body() {
     let body = report["body"].as_str().unwrap();
     assert!(body.contains("- analytics-alert-create-required: can be deleted"));
     assert!(body.contains("- asset-create-required: can be deleted"));
+    assert!(body.contains("- config-revision-skip-does-not-page: can be deleted"));
     assert!(body.contains("- event-create-required: can be deleted"));
     assert!(body.contains("- legacy-settings-text: can be deleted"));
     // The earlier cookie patch restores the old key option on three reads, then the new

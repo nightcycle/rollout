@@ -2054,8 +2054,8 @@ rollout plan: production (universe 100)
 
 Observed (rollout reads these and never writes them):
   repository InExperienceConfig: 2 in all
-    rev2 (InExperienceConfig/rev-2): revisionId: rev-2, version: 2, time: 2026-12-01T10:02:00Z, publishedBy: 42, message: Published by rollout, deploymentResult: Success, autoRestoreToVersion: -1
-    rev1 (InExperienceConfig/rev-1): revisionId: rev-1, version: 1, time: 2026-12-01T10:01:00Z, publishedBy: 42, message: First, deploymentResult: Success, autoRestoreToVersion: -1
+    inExperienceConfig2 (InExperienceConfig/rev-2): revisionId: rev-2, version: 2, time: 2026-12-01T10:02:00Z, publishedBy: 42, message: Published by rollout, deploymentResult: Success, autoRestoreToVersion: -1
+    inExperienceConfig1 (InExperienceConfig/rev-1): revisionId: rev-1, version: 1, time: 2026-12-01T10:01:00Z, publishedBy: 42, message: First, deploymentResult: Success, autoRestoreToVersion: -1
 
 Plan: no changes.
 ";
@@ -2073,7 +2073,7 @@ fn the_plan_shows_a_configs_revisions_newest_first_and_they_are_no_change() {
     let requests = result.requests();
     assert_eq!(requests.len(), 2);
     assert!(requests[1].url.ends_with(
-        "/configs/universes/100/repositories/InExperienceConfig/revisions?MaxPageSize=50&SortOrder=SORT_ORDER_DESCENDING"
+        "/configs/universes/100/repositories/InExperienceConfig/revisions?MaxPageSize=100"
     ));
     assert!(
         requests
@@ -2106,36 +2106,33 @@ fn the_json_form_of_the_plan_has_the_revisions_and_no_change() {
 }
 
 #[test]
-fn a_long_config_history_is_read_at_most_three_pages_and_the_plan_says_at_least() {
+fn a_config_history_of_a_full_page_is_one_call_and_the_plan_says_at_least() {
     let project = config_history_project();
     let transport = FakeTransport::new();
     push_published(&transport);
-    for page in 0..3u32 {
-        let rows: Vec<Value> = (0..50u32)
-            .map(|n| {
-                let number = page * 50 + n + 1;
-                json!({
-                    "revisionId": format!("rev-{number}"), "version": number,
-                    "time": format!("2026-12-01T{:02}:{:02}:00Z", number / 60, number % 60),
-                    "autoRestoreToVersion": -1
-                })
+    let rows: Vec<Value> = (1..=100u32)
+        .map(|number| {
+            json!({
+                "revisionId": number.to_string(), "version": number,
+                "time": format!("2026-12-01T{:02}:{:02}:00Z", number / 60, number % 60),
+                "autoRestoreToVersion": -1
             })
-            .collect();
-        transport.push_json(200, json!({ "revisions": rows }));
-    }
+        })
+        .collect();
+    transport.push_json(200, json!({ "revisions": rows }));
     let result = project.plan(&["--env", "production", "--detailed-exitcode"], transport);
     assert_eq!(result.code, 0, "{}{}", result.out, result.err);
     assert!(
         result.out.contains(
-            "  repository InExperienceConfig: at least 150 in all (only the first 3 pages were read"
+            "  repository InExperienceConfig: at least 100 in all (the list is read as one page of 100 and this page was full (100 rows)"
         ),
         "{}",
         result.out
     );
+    // The config and its one page of revisions: no second page is asked for.
     let urls: Vec<String> = result.requests().iter().map(|r| r.url.clone()).collect();
-    assert_eq!(urls.len(), 4, "{urls:?}");
-    assert!(urls[2].contains("&Skip=50&"), "{urls:?}");
-    assert!(urls[3].contains("&Skip=100&"), "{urls:?}");
+    assert_eq!(urls.len(), 2, "{urls:?}");
+    assert!(urls.iter().all(|u| !u.contains("Skip")), "{urls:?}");
 }
 
 #[test]

@@ -360,8 +360,20 @@ fn incomplete_of(read: &ListRead, place: &str) -> Option<String> {
                 "a row of the list had no usable ID, so it is not counted".to_owned()
             }
             Shortfall::PageLimit(pages) => format!(
-                "only the first {pages} pages were read, and the order Roblox lists them in is not documented, so these may not be the newest there are"
+                "only the first {pages} pages were read, so there may be more than these"
             ),
+            Shortfall::PageFull { rows, size } => format!(
+                "the list is read as one page of {size} and this page was full ({rows} rows), so there may be more that one call cannot reach"
+            ),
+            Shortfall::Unproven(why) => why.clone(),
+            Shortfall::NoList { pointer, group } => match group {
+                None => format!(
+                    "the response had no `{pointer}` list, so what it holds could not be read in full"
+                ),
+                Some(group) => format!(
+                    "the response had no `{pointer}` list in group {group}, so what it holds could not be read in full"
+                ),
+            },
         })
         .collect();
     (!reasons.is_empty()).then(|| reasons.join("; "))

@@ -1,0 +1,68 @@
+rollout-patch:
+  reason: >-
+    A live probe on 2026-12-04 showed that `Skip` does not page. Roblox takes the newest `MaxPageSize`
+    revisions and then skips within them, so with three revisions `MaxPageSize=2&Skip=1` gave one revision
+    (an offset of rows would give two) and every later offset gave none: a second page is always empty.
+    The document lists `Skip` as the number of items to skip. It is left out of the parameters here so that
+    no definition sends it. The other parameters are as the document gives them, with the long list of
+    repository names left out of the description (the schema lists them).
+  verified: 2026-12-04
+
+operations:
+  "GET apis/creator-configs-public-api/v1/configs/universes/{universeId}/repositories/{repository}/revisions":
+    parameters:
+      - name: universeId
+        in: path
+        required: true
+        schema:
+          type: string
+      - name: repository
+        in: path
+        required: true
+        description: Public API repository identifier.
+        schema:
+          allOf:
+            - $ref: "#/components/schemas/Repository"
+          x-enum-varnames:
+            - InExperienceConfig
+            - RecommendationServicesConfig
+            - DataStoresConfig
+            - ExtendedServicesConfig
+            - LeaderboardsConfig
+            - ExperienceUserConfig
+            - JourneysConfig
+            - AntiCheatConfig
+            - DataCaptureConfig
+      - name: startTime
+        in: query
+        description: Optional start time for filtering revisions.
+        schema:
+          type: string
+          format: date-time
+      - name: endTime
+        in: query
+        description: Optional end time for filtering revisions.
+        schema:
+          type: string
+          format: date-time
+      - name: MaxPageSize
+        in: query
+        description: Maximum page size.
+        schema:
+          type: integer
+          format: int32
+      - name: SearchKey
+        in: query
+        description: Search key to filter by.
+        schema:
+          type: string
+      - name: SortOrder
+        in: query
+        description: Sort order (e.g., "SORT_ORDER_DESCENDING", "SORT_ORDER_ASCENDING").
+        schema:
+          type: string
+      - name: SortKey
+        in: query
+        description: Sort key (e.g., "SORT_KEY_LAST_MODIFIED_TIME").
+        schema:
+          type: string

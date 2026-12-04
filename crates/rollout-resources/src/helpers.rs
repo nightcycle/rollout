@@ -504,7 +504,7 @@ pub fn labelling_uses_context(definition: &Definition) -> bool {
             .fixed
             .iter()
             .map(|f| &f.when)
-            .chain(label.from.iter())
+            .chain(label.sources())
             .any(|r| pointer_uses_context(&r.pointer))
     })
 }
@@ -767,11 +767,14 @@ pub fn suggest_label(
                 break;
             }
         }
-        if base.is_none()
-            && let Some(from) = &rule.from
-            && let Some(Value::String(text)) = read_value(sources, from)
-        {
-            let label = to_label(&text);
+        // `from` is one field or several: the label is made of the texts of all of them, in order, and of none
+        // when one cannot be read. A number is taken as its digits.
+        if base.is_none() && rule.from.is_some() {
+            let texts: Option<Vec<String>> = rule
+                .sources()
+                .map(|from| read_value(sources, from).and_then(|value| label_text(&value)))
+                .collect();
+            let label = to_label(&texts.unwrap_or_default().join(" "));
             if !label.is_empty() {
                 base = Some(label);
             }
@@ -792,6 +795,18 @@ pub fn suggest_label(
         .map(|n| format!("{base}{n}"))
         .find(|candidate| !taken.contains(candidate))
         .unwrap_or(base)
+}
+
+/// What a value says to a label: its text, or a whole number as its digits. Anything else says nothing.
+fn label_text(value: &Value) -> Option<String> {
+    match value {
+        Value::String(text) => Some(text.clone()),
+        Value::Number(number) => number
+            .as_i64()
+            .map(|n| n.to_string())
+            .or_else(|| number.as_u64().map(|n| n.to_string())),
+        _ => None,
+    }
 }
 
 fn read_value(sources: &Sources, reference: &ReadRef) -> Option<Value> {

@@ -5219,17 +5219,17 @@ fn import_binds_a_configs_revisions_in_state_and_writes_none_of_them_to_the_proj
     ok(&result);
     // Nothing of the revisions is in rollout.yml.
     assert!(!dir.yml().unwrap_or_default().contains("configRevisions"));
-    // Each is in state, under a label from its revision ID, with the repository and the revision ID for its ID.
+    // Each is in state, under a label from its repository and version, with the repository and the revision ID for its ID.
     let state = dir.state("production").unwrap();
     assert_eq!(
         state
-            .resource("configRevisions.rev1")
+            .resource("configRevisions.inExperienceConfig1")
             .map(|b| b.id.as_str()),
         Some("InExperienceConfig/rev-1")
     );
     assert_eq!(
         state
-            .resource("configRevisions.rev2")
+            .resource("configRevisions.inExperienceConfig2")
             .map(|b| b.id.as_str()),
         Some("InExperienceConfig/rev-2")
     );
@@ -5240,8 +5240,8 @@ fn import_binds_a_configs_revisions_in_state_and_writes_none_of_them_to_the_proj
         "{}",
         result.out
     );
-    let first = result.out.find("rev2 (").unwrap();
-    let second = result.out.find("rev1 (").unwrap();
+    let first = result.out.find("inExperienceConfig2 (").unwrap();
+    let second = result.out.find("inExperienceConfig1 (").unwrap();
     assert!(first < second, "{}", result.out);
     // Only reads: nothing was sent that changes anything.
     assert!(
@@ -5299,8 +5299,16 @@ fn import_keeps_only_the_five_newest_revisions_and_lets_go_of_the_rest() {
         .filter(|a| a.starts_with("configRevisions."))
         .collect();
     assert_eq!(kept.len(), 5, "{kept:?}");
-    assert!(state.resource("configRevisions.rev7").is_some());
-    assert!(state.resource("configRevisions.rev2").is_none());
+    assert!(
+        state
+            .resource("configRevisions.inExperienceConfig7")
+            .is_some()
+    );
+    assert!(
+        state
+            .resource("configRevisions.inExperienceConfig2")
+            .is_none()
+    );
     // A revision Roblox does not list, and one of a config state does not bind, are let go.
     assert!(state.resource("configRevisions.old").is_none());
     assert!(state.resource("configRevisions.other").is_none());

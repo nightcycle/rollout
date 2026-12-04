@@ -2159,7 +2159,7 @@ fn a_config_history_has_nothing_to_read_without_a_project_and_asks_nothing() {
 }
 
 #[test]
-fn a_config_history_is_read_for_the_configs_state_binds_by_offset() {
+fn a_config_history_is_read_for_the_configs_state_binds_as_one_page() {
     let project = Project::with_project();
     local_state(
         &project,
@@ -2187,7 +2187,7 @@ fn a_config_history_is_read_for_the_configs_state_binds_by_offset() {
     let urls: Vec<String> = result.requests.iter().map(|r| r.url.clone()).collect();
     assert_eq!(urls.len(), 1, "{urls:?}");
     assert!(
-        urls[0].contains("/repositories/InExperienceConfig/revisions?MaxPageSize=50"),
+        urls[0].contains("/repositories/InExperienceConfig/revisions?MaxPageSize=100"),
         "{urls:?}"
     );
 }

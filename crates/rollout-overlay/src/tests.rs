@@ -613,6 +613,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
         [
             "analytics-alert-create-required",
             "asset-create-required",
+            "config-revision-skip-does-not-page",
             "event-create-required",
             "legacy-settings-text",
             "localization-reads-cookie",
@@ -626,6 +627,8 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
         assert_eq!(overlay.origin, Origin::Builtin);
         let verified = if overlay.name.ends_with("-create-required") {
             None
+        } else if overlay.name == "config-revision-skip-does-not-page" {
+            Some("2026-12-04")
         } else {
             Some("2026-12-01")
         };
@@ -646,6 +649,7 @@ fn builtins_load_and_every_one_changes_the_embedded_spec() {
     // It changes a model two responses share, and no operation's own entry.
     assert_eq!(changed("analytics-alert-create-required"), Some(1));
     assert_eq!(changed("asset-create-required"), Some(1));
+    assert_eq!(changed("config-revision-skip-does-not-page"), Some(1));
     assert_eq!(changed("event-create-required"), Some(1));
     assert_eq!(changed("legacy-settings-text"), Some(0));
     assert_eq!(changed("localization-reads-cookie"), Some(3));

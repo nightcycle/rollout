@@ -689,6 +689,30 @@ fn masked_companions_follow_written_together_in_definition_order() {
 }
 
 #[test]
+fn a_label_made_of_several_fields_names_each_of_them() {
+    let two = LABELLED.replace(
+        "label: { from: item:/name }",
+        "label:
+  from: [item:/name, item:/version]",
+    );
+    let definition = Definition::from_yaml_str(&two).unwrap();
+    assert_eq!(
+        naming(&definition, &Comments::default()),
+        "The label is your choice. `rollout import` derives a label from `item` at `/name` and `item` at `/version`, in lower camel case."
+    );
+    let three = LABELLED.replace(
+        "label: { from: item:/name }",
+        "label:
+  from: [item:/name, item:/version, item:/id]",
+    );
+    let definition = Definition::from_yaml_str(&three).unwrap();
+    assert_eq!(
+        naming(&definition, &Comments::default()),
+        "The label is your choice. `rollout import` derives a label from `item` at `/name`, `item` at `/version` and `item` at `/id`, in lower camel case."
+    );
+}
+
+#[test]
 fn fixed_labels_fallbacks_and_missing_opening_comments() {
     let source = LABELLED.replace(
         "label: { from: item:/name }",

@@ -727,7 +727,7 @@ configs:
 
 The published revisions of a config repository: its history, reported and never written.
 
-A project does not name these: the section is reported and never written, and a project that has it is refused. Each item's label is rollout's, derived by `rollout import` from `item` at `/revisionId` in lower camel case; it is what `rollout outputs` lists the item under.
+A project does not name these: the section is reported and never written, and a project that has it is refused. Each item's label is rollout's, derived by `rollout import` from `item` at `/repository` and `item` at `/version` in lower camel case; it is what `rollout outputs` lists the item under.
 
 `rollout plan` and `rollout import` read these for each config that state binds, and show the 5 newest of each, newest first by `/time` with a count. `rollout import` binds only the ones shown in state (it lets go of the others), so that `rollout outputs` lists them, and writes none of them to `rollout.yml`.
 rollout never creates, changes or removes one.
