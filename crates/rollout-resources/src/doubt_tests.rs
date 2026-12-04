@@ -213,12 +213,13 @@ fn unresolved_built_in_doubts_carry_their_sentences_after_the_live_writes() {
     // homepage thumbnail's image (what an upload accepts, and what a failed upload looks like). And four
     // for a draft experiment: its product type, in-game variants, matchmaking variants and targeting rule
     // (`kinds_experiment_tests` pins them; the live run of 2026-12-04 settled the doubts of its name, exposure and
-    // duration, which are rules the plan checks).
+    // duration, which are rules the plan checks). And two for its lifecycle: the state, whose moves the spec says
+    // little of, and the start time of a schedule.
     let count: usize = builtin()
         .unwrap()
         .iter()
         .flat_map(|d| &d.properties)
         .filter(|(_, p)| p.doubt.is_some())
         .count();
-    assert_eq!(count, 28);
+    assert_eq!(count, 30);
 }

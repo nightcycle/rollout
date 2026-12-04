@@ -572,6 +572,31 @@ pub struct PropertyDef {
     /// The map is kept by Roblox as a list of objects, one for each entry ("A map kept as a list" in
     /// `docs/13`): what it reads is turned into a map, and what it writes into a list.
     pub as_list: Option<AsList>,
+    /// Values of a property that chooses its call with `write-when` for which no call is made: each is held,
+    /// with the sentence that says why (`write-when: { draft: { hold: "..." } }`, "A value that no call writes"
+    /// in `docs/13`). Empty for any other property.
+    pub write_hold: Vec<(Value, String)>,
+    /// `input-for: <property>`: this property is a value for the call that the named property's `write-when`
+    /// chooses, never a change of its own ("A value for the call another property chooses" in `docs/13`).
+    pub input_for: Option<String>,
+    /// `optional: true`, with `input-for`: the call is made without it when the project does not set it.
+    pub optional: bool,
+    /// `translate`, with `input-for`: the value the project writes names something Roblox's own read shows, and the
+    /// call carries what that read pairs it with.
+    pub translate: Option<Translate>,
+}
+
+/// What a property's `translate` says ("A value for the call another property chooses" in `docs/13`): the project
+/// writes a label, and the call carries the ID that Roblox's read of the item pairs with it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Translate {
+    /// The properties, of the same kind, whose live values are lists of objects: the label is looked for in each,
+    /// in this order (an in-game experiment's variants, then a matchmaking experiment's).
+    pub from: Vec<String>,
+    /// Pointer, inside one object of the list, to the text the project's value is matched with.
+    pub label: String,
+    /// Pointer, inside the same object, to the value the call carries.
+    pub take: String,
 }
 
 /// What a property's `as-list` says ("A map kept as a list" in `docs/13`): where each object of the
@@ -1680,7 +1705,7 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         None => Vec::new(),
     };
     let create = create_value.map(parse_create).transpose()?;
-    let update = update_value
+    let mut update = update_value
         .map(parse_update)
         .transpose()?
         .unwrap_or_default();
@@ -1696,6 +1721,8 @@ fn parse_definition(value: &Value) -> Parsed<Definition> {
         )?,
     };
     check_sent_with(&properties)?;
+    parse_target_guards(update_value, &mut update, &properties)?;
+    check_inputs(&properties, &update)?;
     // A create that makes the new item's ID of the project's values makes the ID the list gives it, or
     // every create would bind an ID that no list shows.
     if let (Some(create), Some(list)) = (&create, &list)
@@ -2288,18 +2315,134 @@ fn parse_condition(
 
 /// `only-when`: one condition as a mapping, or a list of conditions that must all be met.
 fn parse_only_when(value: &Value, properties: &[(String, PropertyDef)]) -> Parsed<Vec<WriteGuard>> {
+    parse_only_when_at(value, properties, "only-when")
+}
+
+/// `only-when` of the kind, or of one update target (`update.<target>.only-when`): `loc` is where it stands.
+fn parse_only_when_at(
+    value: &Value,
+    properties: &[(String, PropertyDef)],
+    loc: &str,
+) -> Parsed<Vec<WriteGuard>> {
     match value {
-        Value::Array(items) if items.is_empty() => invalid(
-            "only-when",
-            "a guard needs a condition, and the list is empty",
-        ),
+        Value::Array(items) if items.is_empty() => {
+            invalid(loc, "a guard needs a condition, and the list is empty")
+        }
         Value::Array(items) => items
             .iter()
             .enumerate()
-            .map(|(index, item)| parse_condition(item, properties, &format!("only-when[{index}]")))
+            .map(|(index, item)| parse_condition(item, properties, &format!("{loc}[{index}]")))
             .collect(),
-        single => Ok(vec![parse_condition(single, properties, "only-when")?]),
+        single => Ok(vec![parse_condition(single, properties, loc)?]),
     }
+}
+
+/// The `only-when` of each update target that has one, parsed once the kind's properties are known.
+fn parse_target_guards(
+    update_value: Option<&Value>,
+    update: &mut [(String, crate::writes::TargetDef)],
+    properties: &[(String, PropertyDef)],
+) -> Parsed<()> {
+    let Some(Value::Object(targets)) = update_value else {
+        return Ok(());
+    };
+    for (name, target) in targets {
+        let Some(raw) = target.get("only-when") else {
+            continue;
+        };
+        let guards = parse_only_when_at(raw, properties, &format!("update.{name}.only-when"))?;
+        if let Some((_, call)) = update.iter_mut().find(|(n, _)| n == name) {
+            call.only_when = guards;
+        }
+    }
+    Ok(())
+}
+
+/// What is wrong with the properties that are values for another property's call (`input-for`, "A value for the
+/// call another property chooses" in `docs/13`): the property they are for chooses a call with `write-when`, each
+/// call the value is written to is one of those, and a `translate` reads a property of the kind that holds a list.
+fn check_inputs(
+    properties: &[(String, PropertyDef)],
+    update: &[(String, crate::writes::TargetDef)],
+) -> Parsed<()> {
+    for (name, property) in properties {
+        let Some(owner) = &property.input_for else {
+            continue;
+        };
+        let here = format!("properties.{name}.input-for");
+        let Some((_, chooser)) = properties.iter().find(|(n, _)| n == owner) else {
+            return invalid(here, format!("there is no property `{owner}`"));
+        };
+        if chooser.write_when.is_empty() {
+            return invalid(
+                here,
+                format!(
+                    "`{owner}` chooses no call with `write-when`, so there is no call for this value"
+                ),
+            );
+        }
+        if chooser.input_for.is_some() {
+            return invalid(
+                here,
+                format!("`{owner}` is itself a value for another call"),
+            );
+        }
+        for reference in &property.write {
+            let chosen = chooser
+                .write_when
+                .iter()
+                .any(|(_, r)| r.target == reference.target && r.pointer.is_empty());
+            if !chosen {
+                return invalid(
+                    format!("properties.{name}.write"),
+                    format!(
+                        "`{}` is not a call that `{owner}` chooses by name in `write-when`: a value for a call is written only into one",
+                        reference.target
+                    ),
+                );
+            }
+            let json = update
+                .iter()
+                .any(|(n, t)| *n == reference.target && t.body == crate::writes::BodyKind::Json);
+            if !json {
+                return invalid(
+                    format!("properties.{name}.write"),
+                    format!(
+                        "`{}` has no `body: json` for the value to go in",
+                        reference.target
+                    ),
+                );
+            }
+        }
+        if let Some(translate) = &property.translate {
+            for from_name in &translate.from {
+                let there = properties
+                    .iter()
+                    .find(|(n, _)| n == from_name)
+                    .map(|(_, p)| p);
+                match there {
+                    None => {
+                        return invalid(
+                            format!("properties.{name}.translate.from"),
+                            format!("there is no property `{from_name}`"),
+                        );
+                    }
+                    Some(from)
+                        if from.read.is_empty() || !matches!(from.kind, PropertyKind::Json) =>
+                    {
+                        return invalid(
+                            format!("properties.{name}.translate.from"),
+                            format!(
+                                "`{from_name}` must be a `json` property with a `read`: its live value is the list the label is looked up in"
+                            ),
+                        );
+                    }
+                    Some(_) => {}
+                }
+            }
+        }
+    }
+    Ok(())
 }
 
 /// `gone-when`: `{ property: state, is: deleted }`. `is` goes through the check the project's own values do.
@@ -2384,6 +2527,17 @@ pub(crate) fn write_guard_problems(definition: &Definition) -> Vec<CreateIdProbl
         };
         guard_property_problems(definition, &guard.property, &location, &mut say);
     }
+    for (target, call) in &definition.update {
+        let several = call.only_when.len() > 1;
+        for (index, guard) in call.only_when.iter().enumerate() {
+            let location = if several {
+                format!("update.{target}.only-when[{index}].property")
+            } else {
+                format!("update.{target}.only-when.property")
+            };
+            guard_property_problems(definition, &guard.property, &location, &mut say);
+        }
+    }
     if let Some(gone) = &definition.gone_when {
         guard_property_problems(definition, &gone.property, "gone-when.property", &mut say);
     }
@@ -2397,7 +2551,11 @@ pub(crate) fn write_guard_problems(definition: &Definition) -> Vec<CreateIdProbl
                 .to_owned(),
         );
     }
-    if !definition.only_when.is_empty() || definition.gone_when.is_some() {
+    let target_guarded = definition
+        .update
+        .iter()
+        .any(|(_, call)| !call.only_when.is_empty());
+    if !definition.only_when.is_empty() || definition.gone_when.is_some() || target_guarded {
         for (name, property) in &definition.properties {
             if property.recreate {
                 say(
@@ -2408,6 +2566,21 @@ pub(crate) fn write_guard_problems(definition: &Definition) -> Vec<CreateIdProbl
         }
     }
     out
+}
+
+/// What the contract check says of the properties that are values for another property's call
+/// ([`check_inputs`]), for a definition built another way: loading says the first of these.
+pub(crate) fn input_problems(definition: &Definition) -> Vec<CreateIdProblem> {
+    match check_inputs(&definition.properties, &definition.update) {
+        Ok(()) => Vec::new(),
+        Err(DefinitionError::Invalid { location, message }) => {
+            vec![CreateIdProblem { location, message }]
+        }
+        Err(DefinitionError::Yaml(message)) => vec![CreateIdProblem {
+            location: "properties".to_owned(),
+            message,
+        }],
+    }
 }
 
 /// What is wrong with a kind that says `observed` ("A kind that is only observed" in `docs/13`): it is a report
@@ -3027,6 +3200,12 @@ fn parse_property(
     let scheduled_value = o.raw("scheduled");
     let scheduled_at_loc = o.at("scheduled-at");
     let scheduled_at_value = o.raw("scheduled-at");
+    let input_for_loc = o.at("input-for");
+    let input_for = o.string("input-for")?;
+    let optional_loc = o.at("optional");
+    let optional = o.boolean("optional")?.unwrap_or(false);
+    let translate_loc = o.at("translate");
+    let translate_value = o.raw("translate");
 
     let mut flag_writes = Vec::new();
     let mut each: Option<String> = None;
@@ -3172,9 +3351,9 @@ fn parse_property(
             }
         }
     }
-    let write_when = match write_when_value {
+    let (write_when, write_hold) = match write_when_value {
         Some(v) => parse_write_when(v, &write_when_loc, targets)?,
-        None => Vec::new(),
+        None => (Vec::new(), Vec::new()),
     };
     // The create takes the project's value of this property in a parameter: it carries it too.
     let in_create_params = targets.create.is_some_and(|create| {
@@ -3500,6 +3679,72 @@ fn parse_property(
         );
     }
 
+    if write_when.is_empty() && !write_hold.is_empty() {
+        return invalid(
+            write_when_loc,
+            "a value that no call writes needs at least one value that a call does",
+        );
+    }
+    let translate = match translate_value {
+        None => None,
+        Some(v) => Some(parse_translate(v, &translate_loc)?),
+    };
+    if input_for.is_none() {
+        for (here, present, key) in [
+            (optional_loc.clone(), optional, "optional"),
+            (translate_loc.clone(), translate.is_some(), "translate"),
+        ] {
+            if present {
+                return invalid(here, format!("`{key}` is only allowed with `input-for`"));
+            }
+        }
+    } else {
+        for (here, present, what) in [
+            (
+                write_when_loc.clone(),
+                !write_when.is_empty(),
+                "choose a call with `write-when`",
+            ),
+            (recreate_loc.clone(), recreate, "be recreated"),
+            (default_key_loc.clone(), default.is_some(), "have a default"),
+            (
+                sent_with_loc.clone(),
+                !sent_with.is_empty(),
+                "be sent with another property",
+            ),
+            (
+                unset_loc.clone(),
+                unset.is_some(),
+                "be taken away by a call",
+            ),
+        ] {
+            if present {
+                return invalid(
+                    here,
+                    format!("a property that is a value for another property's call cannot {what}"),
+                );
+            }
+        }
+        if write.is_empty() {
+            return invalid(
+                input_for_loc,
+                "`input-for` is about a write: the property is written into the call, so it needs a `write`",
+            );
+        }
+        if read_only || money.is_marked() || is_flags {
+            return invalid(
+                input_for_loc,
+                "a property that is a value for another property's call is a plain value the project sets: it is not read-only, not `money` and not `flags`",
+            );
+        }
+        if translate.is_some() && !matches!(kind, PropertyKind::String) {
+            return invalid(
+                translate_loc,
+                "`translate` turns a label into a value, so the property is a string",
+            );
+        }
+    }
+
     let mut property = PropertyDef {
         kind,
         read,
@@ -3530,6 +3775,10 @@ fn parse_property(
         scheduled,
         scheduled_at,
         as_list,
+        write_hold,
+        input_for,
+        optional,
+        translate,
     };
     if let Some(default) = default {
         let default_loc = join(loc, "default");
@@ -3559,6 +3808,56 @@ fn parse_property(
         }
     }
     Ok(property)
+}
+
+/// `translate`: `{ from: inGameConfigVariants, label: /variantMeta/label, take: /variantMeta/variantId }`
+/// ("A value for the call another property chooses" in `docs/13`). The pointers are inside one object of the
+/// list the property `from` reads.
+fn parse_translate(value: &Value, loc: &str) -> Parsed<Translate> {
+    let mut o = Obj::new(value, loc)?;
+    let from_loc = o.at("from");
+    let from: Vec<String> = match o.raw("from") {
+        Some(Value::String(one)) => vec![one.clone()],
+        Some(Value::Array(items)) if !items.is_empty() => {
+            let mut names = Vec::new();
+            for item in items {
+                match item {
+                    Value::String(name) => names.push(name.clone()),
+                    other => {
+                        return invalid(
+                            from_loc,
+                            format!("expected a property name, found {}", describe(other)),
+                        );
+                    }
+                }
+            }
+            names
+        }
+        Some(other) => {
+            return invalid(
+                from_loc,
+                format!(
+                    "expected a property name or a list of them, found {}",
+                    describe(other)
+                ),
+            );
+        }
+        None => return invalid(from_loc, "required key is missing"),
+    };
+    let label_loc = o.at("label");
+    let label = o.required_string("label")?;
+    let take_loc = o.at("take");
+    let take = o.required_string("take")?;
+    o.finish()?;
+    for (here, pointer) in [(&label_loc, &label), (&take_loc, &take)] {
+        if let Some(message) = pointer_problem(pointer, false) {
+            return invalid(here.clone(), message);
+        }
+        if pointer.is_empty() {
+            return invalid(here.clone(), "a pointer here must name a field");
+        }
+    }
+    Ok(Translate { from, label, take })
 }
 
 /// `as-list`: `{ key: /locale, value: /translationText, delete: /delete }` ("A map kept as a list" in

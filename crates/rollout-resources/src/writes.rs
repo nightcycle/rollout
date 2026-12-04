@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use crate::definition::{
-    Expressions, Obj, ParamValue, Parsed, PropertyDef, describe, invalid, join,
+    Expressions, Obj, ParamValue, Parsed, PropertyDef, WriteGuard, describe, invalid, join,
     parse_param_value_with, parse_params_with, parse_read_ref, pointer_problem,
     pointer_problem_with,
 };
@@ -104,6 +104,11 @@ pub struct TargetDef {
     /// Set on a `remove` call only ("A removal that warns" in `docs/13`): the plan and the apply say so when the
     /// item the list shows has the value the definition names.
     pub warn_when: Option<RemovalWarning>,
+    /// Set on an update target only ("A guard of one call" in `docs/13`): the conditions the item must meet, as
+    /// Roblox reads it now, for this call to be made. Where a target has them they stand in place of the
+    /// kind's `only-when` for the call; empty means the kind's guard (if it has one) holds this call as it holds
+    /// every other.
+    pub only_when: Vec<WriteGuard>,
 }
 
 /// What `approved-when` says: where, in a row of the kind's list, the item's review status is, which value is
@@ -489,6 +494,14 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
     }
     let approved_when = parse_approval(&mut o, is_create, replace_after_listed)?;
     let warn_when = parse_warning(&mut o, role)?;
+    // The conditions are parsed with the kind, once its properties are known (`parse_definition`).
+    let only_when_loc = o.at("only-when");
+    if o.raw("only-when").is_some() && role != TargetRole::Update {
+        return invalid(
+            only_when_loc,
+            "`only-when` is only allowed on an update target",
+        );
+    }
     let mask_loc = o.at("mask");
     let mask = o.string("mask")?;
     if mask.is_some() && !matches!(body, BodyKind::Json | BodyKind::Multipart) {
@@ -622,6 +635,7 @@ fn parse_target(value: &Value, loc: &str, role: TargetRole) -> Parsed<TargetDef>
         replace_after_listed,
         approved_when,
         warn_when,
+        only_when: Vec::new(),
     })
 }
 
@@ -1038,7 +1052,7 @@ pub(crate) fn parse_write_when(
     value: &Value,
     loc: &str,
     targets: &Targets<'_>,
-) -> Parsed<Vec<(Value, WriteRef)>> {
+) -> Parsed<WriteWhen> {
     let Value::Object(map) = value else {
         return invalid(
             loc,
@@ -1049,9 +1063,22 @@ pub(crate) fn parse_write_when(
         return invalid(loc, "needs at least one value");
     }
     let mut out = Vec::new();
+    let mut holds: Vec<(Value, String)> = Vec::new();
     for (key, target) in map {
         let here = join(loc, key);
         match target {
+            // `{ hold: "reason" }`: a value no call writes. The plan holds a change to it, with the sentence.
+            Value::Object(entry) => {
+                let mut o = Obj::new(target, &here)?;
+                let text_loc = o.at("hold");
+                let text = o.required_string("hold")?;
+                o.finish()?;
+                if text.trim().is_empty() {
+                    return invalid(text_loc, "the sentence that says why is empty");
+                }
+                let _ = entry;
+                holds.push((when_key(key), text));
+            }
             Value::String(name) if name == "remove" => {
                 return invalid(here, "`remove` is reserved and cannot be selected");
             }
@@ -1088,8 +1115,12 @@ pub(crate) fn parse_write_when(
             }
         }
     }
-    Ok(out)
+    Ok((out, holds))
 }
+
+/// What a property's `write-when` says: the value to the call it chooses, and the values that no call writes,
+/// each with the sentence that says why.
+pub(crate) type WriteWhen = (Vec<(Value, WriteRef)>, Vec<(Value, String)>);
 
 /// The `failed` key of a write call: a pointer, in its response, to a failure reported inside a
 /// success.

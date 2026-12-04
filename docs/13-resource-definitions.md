@@ -1383,6 +1383,59 @@ A mapping is one condition, as it always was. `experiment` says two: `state` is 
 - **The contract** reports the same for a definition built another way (`bad-guard` at `only-when.property` or `only-when[<i>].property`, `gone-when.property`, `only-when` and `properties.<p>.recreate`); the property's own read is checked against the spec as any property's is.
 - **The model.** `Definition::only_when` is a `Vec<WriteGuard>` (empty for a kind with no guard) of `WriteGuard { property, is: Vec<Value>, unset_passes, text }`, and `WriteGuard::hold_reason(&Observed)` gives the reason (or `None`) for one condition; the plan and the apply both judge an item with the same function (`judge_guard`), so that they say the same.
 
+#### A guard of one call
+
+Status: **Proposed**, written 2026-12-04 for starting, scheduling and completing an experiment (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
+
+The kind's `only-when` holds every call on an item that exists. A move of an experiment's lifecycle is the one write allowed when the item is *not* a draft, and each move is allowed from its own state, so an **update target** may carry an `only-when` of its own, in the same forms as the kind's (a mapping, or a list whose conditions must all be met):
+
+```yaml
+update:
+  start:
+    op: POST apis/creator-configs-public-api/v1/experimentation/universes/{universeId}/experiments/{experimentId}:start
+    params: { universeId: $experience.id, experimentId: $id }
+    body: none
+    wait: { ... }
+    only-when:
+      - { property: state, is: draft, text: "..." }
+      - { property: operationalStatus, is: ready, unset-passes: true, text: "..." }
+```
+
+- **A target with a guard is judged by it alone.** A target with none takes the kind's. A change whose call has a guard is not held by the kind's guard, so a start from a draft is allowed even though the kind says "only drafts" for every other write.
+- **The plan** judges each call a change would make by that call's guard (the first condition it fails is the one the hold says), and holds the change with the reason: a skip, and a `(held write)` note. The properties the guards name are read whatever the project sets.
+- **The apply** reads the properties of each such call's guard again, afresh, immediately before that call, so a move is judged against the state at that moment: an item that was started, or whose operation is still in flight, between the plan and the call is held, with the reason, nothing is sent, and the properties the call carries are skipped with it. A freshly created item is read after the create, so a start in the same apply sees the draft that was just made.
+- **Loading refuses** an `only-when` on `create` or `remove` (`create.only-when`, `remove.only-when`: they are held by the kind's, or have nothing to read), an empty list (`update.<target>.only-when`), and a property or value that the kind's own guard would refuse (`update.<target>.only-when[<i>].property`, `.is`). A kind with a guard on any target may not have a `recreate` property.
+- **The contract** reports `bad-guard` at `update.<target>.only-when[<i>].property`, for a property with no read, and at `properties.<p>.recreate`.
+
+#### A value that no call writes
+
+A `write-when` entry may be `{ hold: <sentence> }` in place of the name of a call: the value is one that no call can write, and a project that sets it is **held**, with that sentence, and nothing is sent (a skip and a `(held write)` note). A `write-when` must still name a call for at least one value, or loading refuses it (`properties.<p>.write-when`). `experiment` uses it for `state: draft` (nothing returns a started experiment to a draft) and `deleted` (the project takes the experiment out instead).
+
+#### A value for the call another property chooses
+
+`write-when` chooses a call from a property's value, and some calls need more than the choice: `:schedule` needs the time, `:complete` may carry a variant. A property says it is such a value with `input-for: <property that chooses>`:
+
+```yaml
+scheduledStartTime:
+  type: time
+  input-for: state
+  read: main:/experiment/scheduledTime
+  write: schedule:/scheduledStartTime
+completeWith:
+  type: string
+  input-for: state
+  optional: true
+  write: complete:/variantId
+  translate: { from: [inGameConfigVariants, matchmakingVariants], label: /variantMeta/label, take: /variantMeta/variantId }
+```
+
+- **It is no change of its own.** It is never compared or written alone: a time with no `state: scheduled` asks for nothing, and a label with no `state: completed` asks for nothing. When the chosen call is made, the project's value goes into the call's body at the field `write` names (`call_inputs` says which properties a value of the choosing property carries).
+- **`optional: true`** lets the call go without it (a completion with no `completeWith` is sent with an empty body). Without it, the call is held when the project has not set the value: `held: <input> is needed by the call that setting <property> to <value> makes: set it in the project too`.
+- **`translate`** says the project's value is a label that Roblox's read shows beside a value the call needs. `from` is the property (or properties) that hold the list, as the item reads now (read again just before the call), `label` the pointer of the label in an element, `take` the pointer of the value. A label that is not among them holds the call (`` `x` is not one of the labels Roblox's read of the item shows (a, b) ``), and so does an entry that has no value at `take` (`the entry of <from> labelled `x` has no value at <take> yet, and the call needs it`). A value for a call that has no `read` has nothing to confirm after the call; the call's own answer is its evidence.
+- **Loading refuses** an `input-for` that names no property, or one with no `write-when` (`properties.<p>.input-for`); a value with no `write`, a `write` to a call that the owner does not choose (`properties.<p>.write`), or one that is also `read-only`, `money`, `flags`, a `default`, `recreate`, `sent-with`, `unset` or has a `write-when` of its own; `optional` or `translate` with no `input-for` (`properties.<p>.optional`); a `translate` on a property that is not a string, or whose `from` is not a `json` property of the kind (`properties.<p>.translate.from`).
+- **The contract** reports `bad-input` for the same on a definition built another way, and a `write-when` entry that names a call with a JSON body is now allowed when a value for the call writes to that call (it was refused before: a body had nothing to say it).
+- **Plan and apply** share `together()`: a change of the choosing property is grouped with the inputs its value carries (`sent_with`), the label is translated from the live read, and a refusal is a skip and a `(held write)` note in both.
+
 #### An item that is gone
 
 Status: **Proposed**, written 2026-12-04 after the thirty-third reading (see [11-decisions.md](11-decisions.md)). Nothing here has been run against Roblox.
@@ -1650,4 +1703,5 @@ The rules behind all three:
 - `confirmed-by` is a pointer with one `$id` segment in the answer of a `remove` call, to a boolean (`unknown-pointer` and `flag-not-boolean` at `remove.confirmed-by`); loading refuses it elsewhere;
 - `replace-after-listed` is on `create` of a kind with a `list`, a `remove` call and an ID that is not its label (`bad-write` at `create.replace-after-listed`; loading refuses it on any other target); `approved-when` is with it, and its pointer, like that of `warn-when` on `remove`, is a field of the list's row (`bad-write` at `create.approved-when`, `unknown-pointer` at `create.approved-when.at` and `remove.warn-when.at`);
 - a `file` property may fill a form field the spec types as a list of binary parts, and a property that is not a file may not (`bad-write` at `properties.<p>.write`);
+- an `only-when` on an update target names a property of the kind with a `read` (`bad-guard` at `update.<target>.only-when[<i>].property`); a value for a call (`input-for`) belongs to a property that chooses a call, is written to a call it chooses, and a `translate` reads `json` properties of the kind (`bad-input`);
 - an `only-when` or a `gone-when` names a property of the kind with a `read` from a source, no file or sealed value, and the kind has a call to hold and no `recreate` property (`bad-guard` at `only-when.property`, `only-when[<i>].property`, `gone-when.property`, `only-when` and `properties.<p>.recreate`); a `remove` call's `wait` is checked as any wait (`bad-wait` at `remove.wait.<key>`).

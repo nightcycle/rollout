@@ -207,6 +207,7 @@ fn the_contract_says_it_of_a_definition_built_another_way() {
         replace_after_listed: false,
         approved_when: None,
         warn_when: None,
+        only_when: Vec::new(),
     });
     assert_eq!(
         contract(&d)

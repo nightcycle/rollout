@@ -1494,6 +1494,45 @@ mod caution_tests {
     }
 
     #[test]
+    fn a_move_of_an_experiment_s_lifecycle_says_the_caution_and_the_doubt_under_it() {
+        let mut all = definitions();
+        all.extend(
+            builtin_with_patches(&[])
+                .unwrap()
+                .into_iter()
+                .filter(|d| d.kind == "experiment"),
+        );
+        let mut run = resource(
+            "experiments.greeting",
+            "experiment",
+            Action::Update,
+            vec![change("state", Some(json!("draft")), json!("running"))],
+        );
+        run.id = Some("exp-1".to_owned());
+        let plan = plan_of(vec![run]);
+        let mut output = Vec::new();
+        print_text(&plan, "production", &all, &Undocumented::new(), &mut output);
+        let shown = String::from_utf8(output).unwrap();
+        assert!(
+            shown.contains("    state: draft \u{2192} running\n"),
+            "{shown}"
+        );
+        assert!(shown.contains("        caution: Roblox's document says starting an experiment starts it immediately"), "{shown}");
+        assert!(shown.contains("each acts on players."), "{shown}");
+        assert!(
+            shown.contains("        in doubt: The spec does not say from which states"),
+            "{shown}"
+        );
+        let mut value = plan_json(&plan, "production", &Undocumented::new());
+        add_cautions(&mut value, &plan, &all);
+        assert!(
+            value["resources"][0]["changes"][0]["caution"]
+                .as_str()
+                .is_some_and(|c| c.contains("acts on players"))
+        );
+    }
+
+    #[test]
     fn a_caution_alone_adds_no_line_after_the_summary() {
         let plan = plan_of(vec![resource(
             "places.main",

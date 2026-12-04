@@ -3,7 +3,9 @@
 use rollout_lenient::{Lookup, Reader, Warnings};
 use serde_json::{Map, Value};
 
-use crate::definition::{AsList, Definition, ParamValue, PropertyDef, PropertyKind, ReadRef};
+use crate::definition::{
+    AsList, Definition, ParamValue, PropertyDef, PropertyKind, ReadRef, Translate,
+};
 use crate::helpers::{FreshValue, ParamContext, fresh_value, resolve_params};
 use crate::writes::{
     BodyKind, Done, FixedValue, RemoveDef, TargetDef, ThenDef, WHOLE_BODY, WaitDef, WriteRef,
@@ -742,6 +744,90 @@ pub fn sent_with(definition: &Definition, name: &str, create: bool) -> Vec<Strin
         })
         .cloned()
         .collect()
+}
+
+/// The properties that are values for the call that `name`'s `value` chooses by name in its `write-when`
+/// (`input-for`, "A value for the call another property chooses" in `docs/13`), with whether each is optional:
+/// those of them written to the chosen call. Empty for a value that chooses a call with no such property, and for
+/// a property that chooses none by name.
+pub fn call_inputs(definition: &Definition, name: &str, value: &Value) -> Vec<(String, bool)> {
+    let Some(chooser) = definition.property(name) else {
+        return Vec::new();
+    };
+    let chosen: Vec<&str> = chooser
+        .write_when
+        .iter()
+        .filter(|(key, reference)| reference.pointer.is_empty() && matches_key(key, value))
+        .map(|(_, reference)| reference.target.as_str())
+        .collect();
+    if chosen.is_empty() {
+        return Vec::new();
+    }
+    definition
+        .properties
+        .iter()
+        .filter(|(_, input)| {
+            input.input_for.as_deref() == Some(name)
+                && input
+                    .write
+                    .iter()
+                    .any(|reference| chosen.contains(&reference.target.as_str()))
+        })
+        .map(|(input_name, input)| (input_name.clone(), input.optional))
+        .collect()
+}
+
+/// The sentence of the property's `write-when` that holds a change to `desired`, when it names that value as one no
+/// call writes (`{ hold: "..." }`).
+pub fn held_value<'a>(property: &'a PropertyDef, desired: &Value) -> Option<&'a str> {
+    property
+        .write_hold
+        .iter()
+        .find(|(key, _)| matches_key(key, desired))
+        .map(|(_, text)| text.as_str())
+}
+
+/// The value a call carries for a label the project writes, from what Roblox's read of the item pairs with it
+/// (`translate`): the entry of the first list in `lives` that holds the label, and the value at `take` in it.
+/// `lives` is each of the properties `translate.from` names, with the value its read gave, in that order, or `None`
+/// for one the read did not give. `Err` is the sentence that says why the call is not made.
+pub fn translate_label(
+    name: &str,
+    translate: &Translate,
+    label: &str,
+    lives: &[(&str, Option<&Value>)],
+) -> Result<Value, String> {
+    let mut seen: Vec<String> = Vec::new();
+    for (from, live) in lives {
+        let Some(Value::Array(entries)) = live else {
+            continue;
+        };
+        for entry in entries {
+            let Some(found) = entry.pointer(&translate.label).and_then(Value::as_str) else {
+                continue;
+            };
+            if found != label {
+                seen.push(found.to_owned());
+                continue;
+            }
+            return match entry.pointer(&translate.take) {
+                Some(taken @ (Value::Number(_) | Value::Bool(_))) => Ok(taken.clone()),
+                Some(taken @ Value::String(text)) if !text.is_empty() => Ok(taken.clone()),
+                _ => Err(format!(
+                    "{name}: the entry of {from} labelled `{label}` has no value at {} yet, and the call needs it",
+                    translate.take
+                )),
+            };
+        }
+    }
+    let shown = if seen.is_empty() {
+        "Roblox's read shows none".to_owned()
+    } else {
+        seen.join(", ")
+    };
+    Err(format!(
+        "{name}: `{label}` is not one of the labels Roblox's read of the item shows ({shown})"
+    ))
 }
 
 fn flag_on(desired: &Value, member: &str) -> bool {

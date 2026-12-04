@@ -112,6 +112,7 @@ fn by_hand_create() -> TargetDef {
         replace_after_listed: false,
         approved_when: None,
         warn_when: None,
+        only_when: Vec::new(),
     }
 }
 

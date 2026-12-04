@@ -24,7 +24,7 @@ pub use definition::{
     AsList, CharClass, DEFAULT_OBSERVED_PAGES, Definition, DefinitionError, EnumValue, FixedLabel,
     GoneWhen, Grade, IdPart, ImportSource, LabelRule, ListDef, ListId, Money, ObservedDef,
     OffsetPage, OnePage, PageDef, ParamValue, PropertyDef, PropertyKind, ReadRef, ScopeDef,
-    SourceDef, Unlisted, ValueRule, Verified, WriteGuard, filtered_by_list,
+    SourceDef, Translate, Unlisted, ValueRule, Verified, WriteGuard, filtered_by_list,
     filters_the_project_sets, list_filters_resolve, list_item_matches, unlisted_values,
 };
 pub use desired::{
@@ -50,10 +50,10 @@ pub use observe::{
     observe_scheduled,
 };
 pub use plan::{
-    FilePart, ThenCall, ThenField, WaitCall, WriteBody, WriteCall, carry_held_text,
-    create_carries_nothing, finish_then, fresh_reads, goes_out_unsaved, plan_create, plan_order,
-    plan_remove, plan_update, plan_update_target, reported_failure, sent_with, then_reads,
-    update_targets, wire_value, written_together,
+    FilePart, ThenCall, ThenField, WaitCall, WriteBody, WriteCall, call_inputs, carry_held_text,
+    create_carries_nothing, finish_then, fresh_reads, goes_out_unsaved, held_value, plan_create,
+    plan_order, plan_remove, plan_update, plan_update_target, reported_failure, sent_with,
+    then_reads, translate_label, update_targets, wire_value, written_together,
 };
 pub use required::{MissingField, missing_required};
 pub use writes::{
@@ -199,6 +199,8 @@ mod kinds_report_fields_tests;
 mod kinds_store_product_tests;
 #[cfg(test)]
 mod kinds_translator_tests;
+#[cfg(test)]
+mod lifecycle_tests;
 #[cfg(test)]
 mod new_kinds_tests;
 #[cfg(test)]

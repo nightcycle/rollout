@@ -33,7 +33,8 @@ use sha2::{Digest, Sha256};
 use crate::companions::{Known, together, unread_names};
 use crate::plan::{
     Action, LiveFile, LockSeen, Note, OrderPlan, Plan, PlanInput, PlannedUpload, ResourcePlan,
-    Skipped, Verdict, guarded_properties, judge_guard, name_list, plan_for_apply, scheduled_text,
+    Skipped, Verdict, guarded_properties, hold_of_change, judge_guard, name_list, plan_for_apply,
+    scheduled_text, target_holds, update_targets_for,
 };
 use crate::reader::{
     ContextCache, ContextRead, EngineError, ItemRead, LIST_LACKS_ITEM, ListRead, LiveItem,
@@ -2090,29 +2091,49 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                     }
                     _ => None,
                 };
-                let held = match &guard {
-                    Some((Verdict::Hold { reason, .. }, _)) => Some(reason.clone()),
+                // An item that is gone holds every change; one the kind's guard holds, only the changes whose
+                // calls have no guard of their own ("A guard of one call" in `docs/13`): those are judged
+                // by theirs, just before the call.
+                let gone = match &guard {
                     Some((Verdict::Gone(why), _)) => {
                         Some(format!("Roblox no longer has it ({why})"))
                     }
                     _ => None,
                 };
+                let kind_hold = match &guard {
+                    Some((Verdict::Hold { reason, .. }, _)) => Some(reason.clone()),
+                    _ => None,
+                };
+                let mut held_changes: Vec<(String, String)> = Vec::new();
+                for change in &rp.changes {
+                    let reason = gone.clone().or_else(|| {
+                        hold_of_change(
+                            definition,
+                            &update_targets_for(definition, change),
+                            kind_hold.as_deref(),
+                            &[],
+                        )
+                    });
+                    if let Some(reason) = reason {
+                        held_changes.push((change.name.clone(), reason));
+                    }
+                }
+                let held = !held_changes.is_empty();
                 match rp.id.as_deref() {
                     Some(_) if rp.changes.is_empty() => {}
-                    Some(_) if held.is_some() => {
-                        for change in &rp.changes {
-                            skip(
-                                &mut result,
-                                &mut work,
-                                &change.name,
-                                held.clone().unwrap_or_default(),
-                            );
+                    Some(_) if held && held_changes.len() == rp.changes.len() => {
+                        for (name, reason) in &held_changes {
+                            skip(&mut result, &mut work, name, reason.clone());
                         }
                     }
                     Some(id) => {
+                        for (name, reason) in &held_changes {
+                            skip(&mut result, &mut work, name, reason.clone());
+                        }
                         let values: Vec<(String, Value)> = rp
                             .changes
                             .iter()
+                            .filter(|c| !held_changes.iter().any(|(name, _)| *name == c.name))
                             .map(|c| (c.name.clone(), c.to.clone()))
                             .collect();
                         let mut unread = unread_names(&rp.skipped);
@@ -3261,6 +3282,33 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 return;
             }
         }
+        // A call that has a guard of its own is judged by what Roblox says of the item now, read once for
+        // the run's calls to it: a start for a draft that is still one, a completion for one still running
+        // ("A guard of one call" in `docs/13`). It holds for a new item as well, whose state is read after
+        // the create. A call whose guard is not met is held, with the reason, and nothing is sent for it.
+        let mut call_holds: Vec<(String, String)> = Vec::new();
+        let mut guard_names: Vec<&str> = Vec::new();
+        for name in &targets {
+            for guard in definition
+                .update
+                .iter()
+                .filter(|(n, _)| n == name)
+                .flat_map(|(_, call)| &call.only_when)
+            {
+                if !guard_names.contains(&guard.property.as_str()) {
+                    guard_names.push(guard.property.as_str());
+                }
+            }
+        }
+        if !guard_names.is_empty() {
+            let kept = std::mem::take(&mut self.warnings);
+            let (sources, _, _) = self
+                .read_again_status(definition, id, ctx, &guard_names)
+                .await;
+            let place = format!("{} {id}", definition.kind);
+            call_holds = target_holds(definition, &sources, &place, &mut self.warnings);
+            self.warnings = kept;
+        }
         // Build every call once with stand-in fresh values, so a call that cannot be built stops
         // the resource before anything is written. The real values are read call by call below.
         let mut stand_ins: Vec<FreshValue> = Vec::new();
@@ -3338,6 +3386,14 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
             carries: &carries,
         };
         for (at, name) in targets.iter().enumerate() {
+            if let Some((_, reason)) = call_holds.iter().find(|(held, _)| held == name) {
+                for property in calls.carried_by(name) {
+                    skip(result, work, property, reason.clone());
+                }
+                work.blocked = true;
+                note_unmade(&mut unmade, calls.carried_by(name));
+                continue;
+            }
             // A call that goes after every other is made only if each of them was.
             if calls.waits(name).is_some() && !(unmade.is_empty() && unjudged.is_empty()) {
                 calls.hold(std::slice::from_ref(name), &unmade, &unjudged, result, work);
@@ -4993,6 +5049,11 @@ impl<T: Transport, C: Clock, S: StateStore> Applier<'_, '_, T, C, S> {
                 continue;
             };
             if is_file(name) || is_sealed(name) {
+                continue;
+            }
+            // A value for another property's call that Roblox does not read back (the variant a completion rolls
+            // out) has nothing to be confirmed by: the call's own answer is its evidence.
+            if property.input_for.is_some() && property.read.is_empty() {
                 continue;
             }
             let Some((_, desired)) = work.values.iter().find(|(n, _)| n == name) else {

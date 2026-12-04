@@ -6,7 +6,7 @@ use rollout_spec::{Method, Spec, request_fields, response_fields};
 
 use crate::definition::{
     Definition, IdPart, KEY_ID, ListDef, Money, PIECES_ID, PROPERTY_PLACES, ParamValue,
-    PropertyKind, ReadRef, context_name, create_id_problems, example_label_problem,
+    PropertyKind, ReadRef, context_name, create_id_problems, example_label_problem, input_problems,
     money_name_problems, observed_problems, pieces_problems, write_guard_problems,
 };
 use crate::map_fields::{MEMBER, member_fields};
@@ -363,6 +363,11 @@ impl Checker<'_> {
         // another way.
         for problem in write_guard_problems(definition) {
             self.problem("bad-guard", &problem.location, problem.message);
+        }
+        // The properties that are values for another property's call ("A value for the call another property
+        // chooses" in `docs/13`). Loading says the first of these; this is for a definition built another way.
+        for problem in input_problems(definition) {
+            self.problem("bad-input", &problem.location, problem.message);
         }
         if let Some(list) = &definition.list {
             self.check_op(&list.op, "list");
@@ -2003,6 +2008,17 @@ impl Checker<'_> {
         self.problem("bad-write", location, message);
     }
 
+    /// Whether a property is a value for the call `target` that the property `name` chooses (`input-for`).
+    fn has_input_for(&self, name: &str, target: &str) -> bool {
+        self.definition.properties.iter().any(|(_, input)| {
+            input.input_for.as_deref() == Some(name)
+                && input
+                    .write
+                    .iter()
+                    .any(|reference| reference.target == target)
+        })
+    }
+
     fn check_property_writes(&mut self, name: &str, property: &crate::definition::PropertyDef) {
         let loc = format!("properties.{name}");
         // `money: [active]` names values, so the property must have values, and each name must be
@@ -2111,10 +2127,15 @@ impl Checker<'_> {
                         None => self.check_write(reference, &here, property.undocumented, false),
                     }
                 }
+                // A call with `body: json` may be chosen by name too, when properties that are values for it
+                // (`input-for`) fill its body: without one, the call would send nothing the value chose.
+                Some(t) if t.body == BodyKind::Json && self.has_input_for(name, target) => {}
                 Some(t) if t.body != BodyKind::None => self.problem(
                     "bad-write",
                     &here,
-                    format!("`{target}` must have `body: none` to be selected by `write-when`"),
+                    format!(
+                        "`{target}` must have `body: none` to be selected by `write-when`, or `body: json` with a property that is `input-for` `{name}` written to it"
+                    ),
                 ),
                 Some(_) => {}
             }

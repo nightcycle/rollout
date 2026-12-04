@@ -305,8 +305,9 @@ fn the_eighteen_built_in_cautions_carry_their_sentences() {
         };
         assert_eq!(target.caution.as_deref(), Some(sentence), "{kind_name}");
     }
-    // Only these eighteen, and the five a draft experiment has (its exposure, its two sets of variants and its
-    // targeting rule, and the discard: `kinds_experiment_tests` pins them).
+    // Only these eighteen, the five a draft experiment has (its exposure, its two sets of variants and its
+    // targeting rule, and the discard) and the two of its lifecycle (the state, and the variant a completion rolls
+    // out): `kinds_experiment_tests` pins them.
     let count: usize = builtin()
         .unwrap()
         .iter()
@@ -318,7 +319,7 @@ fn the_eighteen_built_in_cautions_carry_their_sentences() {
                 + usize::from(matches!(&d.remove, RemoveDef::Call(t) if t.caution.is_some()))
         })
         .sum();
-    assert_eq!(count, 23);
+    assert_eq!(count, 25);
 }
 
 // ------------------------------------------------------------------------------- part 2
@@ -425,8 +426,8 @@ fn the_built_in_events_moderated_visibility_is_the_one_read_only_value() {
         .collect();
     assert_eq!(read_only, ["moderated"]);
     // The ads add five that Roblox reports and the API does not take: four objectives, and a
-    // campaign that is cancelled.
-    assert_eq!(others, 2 + 5);
+    // campaign that is cancelled. An experiment that is cancelled is read the same way.
+    assert_eq!(others, 2 + 5 + 1);
 }
 
 // ------------------------------------------------------------------------------- part 3

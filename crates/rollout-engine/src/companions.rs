@@ -6,7 +6,9 @@
 //! properties that must go with it, and those to theirs, until nothing more is added. The plan
 //! uses the same function to say what a change will send, so the plan and the apply agree.
 
-use rollout_resources::{Definition, PropertyKind, sent_with, written_together};
+use rollout_resources::{
+    Definition, PropertyKind, call_inputs, sent_with, translate_label, written_together,
+};
 use serde_json::Value;
 
 use crate::plan::{Action, ResourcePlan};
@@ -184,6 +186,66 @@ pub(crate) fn together(
                     });
                 }
             }
+        }
+        // The values for the call this value chooses ("A value for the call another property chooses" in
+        // `docs/13`): the project's, each in the call that goes with the one asked for. One that is not optional
+        // and that the project leaves out refuses the change, and a label is turned into what Roblox's read
+        // pairs it with.
+        let current_value = group
+            .iter()
+            .find(|(n, _)| *n == current)
+            .map(|(_, v)| v.clone())
+            .unwrap_or(Value::Null);
+        for (input, optional) in call_inputs(definition, &current, &current_value) {
+            if group.iter().any(|(n, _)| *n == input) {
+                continue;
+            }
+            let Some((_, set)) = known.desired.iter().find(|(n, _)| *n == input) else {
+                if optional {
+                    continue;
+                }
+                return Err(Refused {
+                    reason: format!(
+                        "`{input}` is needed by the call that setting `{current}` to {} makes: set it in the project too",
+                        crate::apply::show_value(&current_value, false)
+                    ),
+                });
+            };
+            let value = match definition
+                .property(&input)
+                .and_then(|p| p.translate.as_ref())
+            {
+                Some(translate) => {
+                    let Some(label) = set.as_str() else {
+                        return Err(Refused {
+                            reason: format!("`{input}` must be text: the label of an entry"),
+                        });
+                    };
+                    let lives: Vec<(&str, Option<&Value>)> = translate
+                        .from
+                        .iter()
+                        .map(|from| {
+                            let live = known.live.iter().find(|(n, _)| n == from).map(|(_, v)| v);
+                            (from.as_str(), live)
+                        })
+                        .collect();
+                    if let Some(from) = translate
+                        .from
+                        .iter()
+                        .find(|from| known.unread.contains(from))
+                    {
+                        return Err(Refused {
+                            reason: format!(
+                                "`{input}` is looked up in `{from}`, and its live value could not be read"
+                            ),
+                        });
+                    }
+                    translate_label(&input, translate, label, &lives)
+                        .map_err(|reason| Refused { reason })?
+                }
+                None => set.clone(),
+            };
+            group.push((input, value));
         }
         for listed in sent_with(definition, &current, false) {
             if group.iter().any(|(n, _)| *n == listed) {

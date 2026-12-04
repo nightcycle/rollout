@@ -912,6 +912,8 @@ async fn plan_existing<T: Transport, C: Clock>(
         })
         // A sealed value is never read: nothing is compared, so nothing is asked for.
         .filter(|n| !definition.property(n).is_some_and(is_sealed))
+        // Nor is a value for another property's call: it is never compared.
+        .filter(|n| definition.property(n).is_none_or(|p| p.input_for.is_none()))
         .collect();
     // A property that another lists under `sent-with` is read when the project does not set it:
     // it travels with a change, with its live value. What it lists in turn is read too. A file is
@@ -933,6 +935,24 @@ async fn plan_existing<T: Transport, C: Clock>(
             .any(|(d, value)| d == root && crate::companions::is_taken_away(definition, d, value))
         {
             continue;
+        }
+        // The lists a label for the call this value chooses is looked up in are read too, with their live values.
+        let looked_up: Vec<&str> = desired
+            .iter()
+            .filter(|(d, _)| d == root)
+            .flat_map(|(_, value)| rollout_resources::call_inputs(definition, root, value))
+            .filter_map(|(input, _)| {
+                definition
+                    .property(&input)
+                    .and_then(|p| p.translate.as_ref())
+            })
+            .flat_map(|translate| translate.from.iter().map(String::as_str))
+            .collect();
+        // Whatever the project sets of them, it is the live value that holds the IDs.
+        for name in looked_up {
+            if !listed.contains(&name) {
+                listed.push(name);
+            }
         }
         for name in property.sent_with.iter().map(String::as_str) {
             if desired.iter().any(|(d, _)| d == name)
@@ -1034,6 +1054,12 @@ async fn plan_existing<T: Transport, C: Clock>(
         let Some(property) = definition.property(name) else {
             continue;
         };
+        // A value for the call another property chooses is never a change of its own: it goes with that
+        // property's change, and a project that sets it alone asks for nothing ("A value for the call another
+        // property chooses" in `docs/13`).
+        if property.input_for.is_some() {
+            continue;
+        }
         if let Some(FileCheck::Settled(change, _)) = files.get(name.as_str()) {
             changes.push(change.clone());
             continue;
@@ -1231,6 +1257,32 @@ async fn plan_existing<T: Transport, C: Clock>(
                 if !unwritable.contains(&change.name) {
                     return true;
                 }
+                // A value no call writes, which the definition holds with a reason of its own ("A value that no
+                // call writes" in `docs/13`): said in a note too, so that a job that stops on held writes does.
+                if let Some(text) = definition
+                    .property(&change.name)
+                    .and_then(|p| rollout_resources::held_value(p, &change.to))
+                {
+                    let reason = format!(
+                        "held: {} cannot be set to {}: {text}",
+                        change.name,
+                        crate::apply::show_value(&change.to, false)
+                    );
+                    skipped.push(Skipped {
+                        name: change.name.clone(),
+                        reason: reason.clone(),
+                    });
+                    if !notes
+                        .iter()
+                        .any(|n| n.name == HELD_WRITE_NOTE && n.text == reason)
+                    {
+                        notes.push(Note {
+                            name: HELD_WRITE_NOTE.to_owned(),
+                            text: reason,
+                        });
+                    }
+                    return false;
+                }
                 let create_only = definition
                     .property(&change.name)
                     .is_some_and(PropertyDef::written_to_create);
@@ -1284,6 +1336,18 @@ async fn plan_existing<T: Transport, C: Clock>(
                 break;
             };
             let change = changes.remove(index);
+            // A call that lacks a value another property gives it (a start time, a variant) is held, and a note
+            // says so as a held write does.
+            if !rollout_resources::call_inputs(definition, &change.name, &change.to).is_empty()
+                && !notes
+                    .iter()
+                    .any(|n| n.name == HELD_WRITE_NOTE && n.text == reason)
+            {
+                notes.push(Note {
+                    name: HELD_WRITE_NOTE.to_owned(),
+                    text: format!("held: {reason}"),
+                });
+            }
             skipped.push(Skipped {
                 name: change.name,
                 reason,
@@ -1292,24 +1356,52 @@ async fn plan_existing<T: Transport, C: Clock>(
     }
     // An item not in the state the guard names is reported and not written: every change is held, with the
     // reason, and the plan says so even when the project asks for nothing. An item that is not there (the
-    // read said 404) has nothing to hold.
+    // read said 404) has nothing to hold. A call that has a guard of its own is judged by that guard, and
+    // every other call by the kind's.
     // A hold is a note when something was held: an update the project asks for that is not sent. An item the
-    // project asks nothing of is only reported, under the property's name.
-    if !gone && let Verdict::Hold { property, reason } = verdict {
-        if changes.is_empty() {
+    // project asks nothing of is only reported, under the property's name, unless the project itself says the
+    // state it wants of it (and Roblox has it): that needs no word.
+    if !gone {
+        let kind_hold = match &verdict {
+            Verdict::Hold { property, reason } => Some((property.clone(), reason.clone())),
+            _ => None,
+        };
+        let by_target = target_holds(definition, &sources, address, warnings);
+        let asked = !changes.is_empty();
+        let mut kept: Vec<PropertyChange> = Vec::new();
+        for change in changes.drain(..) {
+            let reason = hold_of_change(
+                definition,
+                &update_targets_for(definition, &change),
+                kind_hold.as_ref().map(|(_, reason)| reason.as_str()),
+                &by_target,
+            );
+            match reason {
+                Some(reason) => {
+                    if !notes
+                        .iter()
+                        .any(|n| n.name == HELD_WRITE_NOTE && n.text == reason)
+                    {
+                        notes.push(Note {
+                            name: HELD_WRITE_NOTE.to_owned(),
+                            text: reason.clone(),
+                        });
+                    }
+                    skipped.push(Skipped {
+                        name: change.name,
+                        reason,
+                    });
+                }
+                None => kept.push(change),
+            }
+        }
+        changes = kept;
+        if let Some((property, reason)) = kind_hold
+            && !asked
+            && !desired.iter().any(|(name, _)| *name == property)
+        {
             notes.push(Note {
                 name: property,
-                text: reason,
-            });
-        } else {
-            for change in changes.drain(..) {
-                skipped.push(Skipped {
-                    name: change.name,
-                    reason: reason.clone(),
-                });
-            }
-            notes.push(Note {
-                name: HELD_WRITE_NOTE.to_owned(),
                 text: reason,
             });
         }
@@ -1355,7 +1447,7 @@ fn key_text(value: &Value) -> String {
 /// The update targets that write a change, by name: the calls an apply would make for it. A value
 /// that is taken away (a null, for a property with `unset`) is the call of its own that the
 /// property names, and not the call that sets it.
-fn update_targets_for(definition: &Definition, change: &PropertyChange) -> Vec<String> {
+pub(crate) fn update_targets_for(definition: &Definition, change: &PropertyChange) -> Vec<String> {
     rollout_resources::update_targets(definition, &[(change.name.clone(), change.to.clone())])
         .map(|(targets, _)| targets)
         .unwrap_or_default()
@@ -2307,6 +2399,12 @@ pub(crate) fn guarded_properties(definition: &Definition) -> Vec<&str> {
     for name in definition
         .only_when
         .iter()
+        .chain(
+            definition
+                .update
+                .iter()
+                .flat_map(|(_, call)| &call.only_when),
+        )
         .map(|guard| guard.property.as_str())
         .chain(
             definition
@@ -2379,6 +2477,60 @@ pub(crate) fn judge_guard(
         }
     }
     Verdict::Go
+}
+
+/// The reason each update target that has a guard of its own holds its call for an item whose guarded properties
+/// were read into `sources`: the first condition the item does not meet, or cannot be judged by. A target the item
+/// meets is not listed ("A guard of one call" in `docs/13`).
+pub(crate) fn target_holds(
+    definition: &Definition,
+    sources: &Sources,
+    place: &str,
+    warnings: &mut Warnings,
+) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (name, call) in &definition.update {
+        for guard in &call.only_when {
+            let observed = match definition.property(&guard.property) {
+                Some(property) => {
+                    observe_property(&guard.property, property, sources, place, warnings)
+                }
+                None => Observed::Unknown,
+            };
+            if let Some(reason) = guard.hold_reason(&observed) {
+                out.push((name.clone(), reason));
+                break;
+            }
+        }
+    }
+    out
+}
+
+/// Why a change is held, when it is: the first of the calls that write it whose guard the item does not meet. A
+/// call with a guard of its own is judged by it (`by_target`), every other call by the kind's (`kind`).
+pub(crate) fn hold_of_change(
+    definition: &Definition,
+    targets: &[String],
+    kind: Option<&str>,
+    by_target: &[(String, String)],
+) -> Option<String> {
+    if targets.is_empty() {
+        return kind.map(str::to_owned);
+    }
+    targets.iter().find_map(|target| {
+        let own = definition
+            .update
+            .iter()
+            .any(|(name, call)| name == target && !call.only_when.is_empty());
+        if own {
+            by_target
+                .iter()
+                .find(|(name, _)| name == target)
+                .map(|(_, reason)| reason.clone())
+        } else {
+            kind.map(str::to_owned)
+        }
+    })
 }
 
 /// What the kind's guard says of the item `id` before it is removed, read afresh. `Go` when the kind has no

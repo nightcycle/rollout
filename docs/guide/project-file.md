@@ -713,9 +713,9 @@ A CI job that may create a campaign, change its budget, schedule or creatives, o
 
 ## Experiments
 
-Status: **Proposed**, built 2026-12-04 and run live on the sandbox the same day (two drafts created, updated and discarded). Draft experiments only: **starting, scheduling and completing an experiment are not built.**
+Status: **Proposed**, drafts built 2026-12-04 and run live on the sandbox the same day (two drafts created, updated and discarded); **starting, scheduling and completing built the same day and not run live**: nothing about them is marked verified.
 
-An experiment is an A/B test of in-game configs (or of matchmaking). rollout makes, changes and discards **draft** experiments from `rollout.yml`, under `experiments`, and nothing else: a draft has not started, so it affects no player. What you do with one after that (start it, schedule it, complete it and roll out a variant) you do on Roblox.
+An experiment is an A/B test of in-game configs (or of matchmaking). rollout makes, changes and discards **draft** experiments from `rollout.yml`, under `experiments`: a draft has not started, so it affects no player. It can also **start, schedule and complete** one, from `state` (below). Those moves act on players, so read the plan before you apply.
 
 ```yaml
 configs:
@@ -758,7 +758,45 @@ rollout plan: production (universe 5678901234)
 Plan: 1 to create.
 ```
 
-- **What is written.** The name, description, exposure, duration, product type, goal metric, the variants of an in-game configs experiment (`inGameConfigVariants`: each variant's label, baseline flag, weight and config entry), the variants of a matchmaking experiment (`matchmakingVariants`, with the places of each) and the targeting rule. The variants and the rule are written as Roblox reads them, as one piece each, so a change to one variant sends the whole list. **`state` and `operationalStatus` are only reported**: they are read from Roblox and cannot be set (the project is refused if it sets either), and import leaves them out. `operationalStatus` is the status of an operation in flight on the experiment (a start, a schedule, an update, a delete): `ready`, `creating`, `updating`, `starting`, `stopping`, `scheduling`, `deleting`, `rampingUp`, `syncing` or `rollingOut`. A draft has no variant IDs (Roblox assigns them when the experiment runs), so a variant is told apart by its `label`, and you do not write `variantId`.
+- **What is written.** The name, description, exposure, duration, product type, goal metric, the variants of an in-game configs experiment (`inGameConfigVariants`: each variant's label, baseline flag, weight and config entry), the variants of a matchmaking experiment (`matchmakingVariants`, with the places of each) and the targeting rule. The variants and the rule are written as Roblox reads them, as one piece each, so a change to one variant sends the whole list. **`operationalStatus` is only reported** (it cannot be set; the project is refused if it sets either), and import leaves them out. `operationalStatus` is the status of an operation in flight on the experiment (a start, a schedule, an update, a delete): `ready`, `creating`, `updating`, `starting`, `stopping`, `scheduling`, `deleting`, `rampingUp`, `syncing` or `rollingOut`. A draft has no variant IDs (Roblox assigns them when the experiment runs), so a variant is told apart by its `label`, and you do not write `variantId`.
+- **The lifecycle: `state`.** An experiment is a draft until you say otherwise, and one the project names with no `state` is left as it is. `state: running` starts it now, `state: scheduled` with `scheduledStartTime` (a UTC time) schedules it, and `state: completed` stops it. `completeWith` names, by its label, the variant to roll out; leave it out and the experiment is stopped with no winner. Each is a call of its own that rollout waits for:
+
+  ```yaml
+  experiments:
+    greeting:
+      name: rolloutTestA
+      # ...the draft's properties, as above...
+      state: running          # a draft started now: players are in the experiment from this apply on
+  ```
+
+  ```
+  ~ experiments.greeting
+      state: draft -> running
+        in doubt: The spec does not say from which states a start, a schedule or a completion is allowed, ...
+        caution: Roblox's document says starting an experiment starts it immediately, ... each acts on players.
+  ```
+
+  Later, to end it and keep the winner:
+
+  ```yaml
+      state: completed
+      completeWith: friendly   # a label of the variants; rollout finds its ID in the running experiment
+  ```
+
+  ```
+  ~ experiments.greeting
+      state: running -> completed
+        sent with it:
+            completeWith: 9002
+        in doubt: The spec does not say from which states a start, a schedule or a completion is allowed, ...
+        caution: Roblox's document says ... completing one stops it and rolls out the requested variant: each acts on players.
+  ```
+
+- **Only the moves Roblox allows, and only from a state at rest.** A start or a schedule is made from a draft, and a completion from a running experiment, and only while `operationalStatus` is ready or not set (an operation still in flight is not interrupted). rollout reads the experiment again just before each call. Any other move is **held**, with a note, and nothing is sent: a completed experiment set to `running`, a running one set to `draft` or `scheduled`, a scheduled or draft one set to `completed` (the spec says nothing of completing a scheduled experiment, so rollout does not), a schedule with no `scheduledStartTime`, a `completeWith` that is not a label of the variants, or one whose variant has no ID yet. An experiment already in the state the project says (a `completed` one with `state: completed`) is no change and no note. Every other property keeps the draft-only rule: a move is the only write to an experiment that is not a draft, so an edit beside it is held.
+- **What completing does to players and to config.** The spec says completing "rolls out the selected variant": players get that variant's config value from then on, and the experiment stops. The project's `configs` are not changed by it, so they then differ from Roblox until you put the variant's value in them.
+- **Order within one apply.** An experiment that is created, edited and started in one apply is created first, then edited while it is still a draft, then started, each waited for. A start never goes before the edit of the draft it starts.
+- **Import** writes `state` for a running, scheduled or completed experiment (and `scheduledStartTime` for a scheduled one) so the project says what Roblox has; a cancelled experiment's state is not written, since it cannot be set. `completeWith` is never imported: Roblox does not say which variant won.
+- **Doubts.** The spec does not say whether an experience that is private or not active can run an experiment, from which states each call is allowed (these rules are rollout's, from the draft/running/completed states the spec names), or how to repeat a start safely. There is no flag on `apply` for these moves (a proposal in `docs/11-decisions.md`, open to the owner): the plan's caution and your review of the pull request are the check.
 - **What Roblox refuses, and what rollout checks first.** Roblox refused four things on the live run (2026-12-04), each with a message of its own that the spec does not give. rollout checks two before it sends anything, and the other two are yours to know:
   - **A name** must start with a letter, may include letters, numbers, underscores (_) and periods (.), and be at most 100 characters (`rollout test A` was refused, `rolloutTestA` taken). **A duration** must be between 14 and 60 days, written in seconds (86,400 was refused, 1,209,600 taken). **The exposure** is 0 to 100 (the spec's words). A value that breaks one stops the plan with the property, what is wrong and the rule, and nothing is sent. **Only a value rollout would send is judged**: a value that equals what Roblox has (the name of a running experiment that the rule would refuse, say) is no change, nothing sends it, and it does not stop the plan. A value you change to one the rule refuses stops it. **Import** writes the name, duration or exposure Roblox has as Roblox has it, even when the rule refuses it, and says so in a note that names the experiment, the property and the rule; the value stays until you change it.
   - **The baseline variant's value is left unset.** "The control defers to the published config value": the control is `configEntry: { key: ... }` with no `entryValue`, and the other variants say theirs.
@@ -781,7 +819,6 @@ Plan: 1 to create.
 - **An experiment Roblox no longer has.** An experiment whose read answers 404, or whose record reads `deleted`, is gone. **A removal of it only forgets the label** (the plan says `Roblox no longer has <id> (...): applying this only forgets experiments.greeting`, and apply sends nothing): so a discard that finished after the wait ran out (the run said `operation <id> had not finished after 5 minutes`) is forgotten by the next run, and an experiment someone deleted in the Creator Hub, or one whose read says 404, does not stay bound. **A label the project still names** that is bound to such an experiment is said to be gone: each value is skipped with `Roblox no longer has <id> (...)`, nothing is sent, and a note tells you to take the label out of the project (the next plan forgets it) or to run `rollout state unbind experiments.greeting`, after which the next plan creates the experiment again from the project's values. rollout does not make it again by itself: a discarded experiment may have been discarded on purpose.
 - **Removing a draft discards it.** Taking a label out of `rollout.yml` sends the discard, waits for it, and then forgets the label. **Roblox keeps a record of a discarded experiment with the state Deleted** (its document says so), so it is not erased: the plan prints a caution under the removal. The list leaves a Deleted record out, so `rollout import` does not bind it and a project is not asked to hold it.
 - **What import does.** `rollout import` binds every experiment Roblox lists except a Deleted one, as `experiments.<label>` (the label comes from the name, in lower camel case), and writes it to `rollout.yml` like any other kind, a running or completed one included: it is yours to see, and every later change to it is held. The list is read by offset with the total Roblox gives (100 at a time); a read that does not reach the total is not taken as the whole list, and a bound experiment the list does not show is not taken as gone. Whether Roblox's `skip` pages on this list is to be probed.
-- **Not built.** Starting, scheduling and completing: they act on players now or later, and completing rolls a variant out. Their calls are not sent by anything, and a project cannot hold them as a value.
 - **Verified, and not.** The live run made a real round trip of the name, description, exposure (created and updated), duration, product type, goal metric, in-game variants and state. **Not tried:** matchmaking variants and the targeting rule. **Seen:** `skip` pages on the list (two experiments, `maxPageSize=1&skip=1` gave the second). `stateFilters=EXPERIMENT_STATE_DELETED` is refused by Roblox, and rollout does not send it (the patch file `experiment-state-filter-not-deleted`). The document says exactly one variant must be the baseline and weights need not total 100; rollout does not check that and passes on the error Roblox gives. The README lists each doubt.
 
 ## Removing a resource

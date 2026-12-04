@@ -184,7 +184,15 @@ fn create_update_and_discard_each_wait_for_the_operation_they_answer_with() {
         // The whole error object: any of its fields being there says the operation failed.
         assert_eq!(wait.failed.as_deref(), Some("/operation/error"), "{name}");
     }
-    assert_eq!(definition.update.len(), 1);
+    // The update, and the three moves of the lifecycle, in the order they are made.
+    assert_eq!(
+        definition
+            .update
+            .iter()
+            .map(|(name, _)| name.as_str())
+            .collect::<Vec<_>>(),
+        ["main", "start", "schedule", "complete"]
+    );
     // The document says the payload is a full replacement of the mutable fields.
     assert!(update.whole);
     assert!(update.mask.is_none());
@@ -271,9 +279,34 @@ fn every_property_reads_and_writes_the_fields_the_document_names() {
             "main:/targetingCriteria/rule/tokens"
         ]
     );
-    // The state is reported and never set: it has a read and no write, and the project cannot set it.
+    // The state is the lifecycle the project declares: its value chooses the call, and no field is written by it.
     let state = definition.property("state").unwrap();
-    assert!(state.read_only && state.write.is_empty());
+    assert!(!state.read_only && state.write.is_empty());
+    assert_eq!(
+        state
+            .write_when
+            .iter()
+            .map(|(key, call)| (
+                key.as_str().unwrap_or_default(),
+                call.target.as_str(),
+                call.pointer.as_str()
+            ))
+            .collect::<Vec<_>>(),
+        [
+            ("running", "start", ""),
+            ("scheduled", "schedule", ""),
+            ("completed", "complete", ""),
+        ]
+    );
+    // Two values are held with a reason, and none is written: nothing returns an experiment to a draft.
+    assert_eq!(
+        state
+            .write_hold
+            .iter()
+            .map(|(key, _)| key.as_str().unwrap_or_default())
+            .collect::<Vec<_>>(),
+        ["draft", "deleted"]
+    );
     assert_eq!(state.read[0].pointer, "/experiment/state");
     let PropertyKind::Enum { values } = &state.kind else {
         unreachable!("the state is an enum");
@@ -329,7 +362,6 @@ fn nothing_is_marked_verified_and_what_the_document_doubts_or_players_feel_is_sa
             "productType",
             "universeGoalMetric",
             "inGameConfigVariants",
-            "state",
         ]
         .contains(&name.as_str());
         let expected = if round_tripped {
@@ -351,7 +383,9 @@ fn nothing_is_marked_verified_and_what_the_document_doubts_or_players_feel_is_sa
             "productType",
             "inGameConfigVariants",
             "matchmakingVariants",
-            "targetingRule"
+            "targetingRule",
+            "state",
+            "scheduledStartTime"
         ]
     );
     let cautions: Vec<&str> = definition
@@ -366,7 +400,9 @@ fn nothing_is_marked_verified_and_what_the_document_doubts_or_players_feel_is_sa
             "exposurePercent",
             "inGameConfigVariants",
             "matchmakingVariants",
-            "targetingRule"
+            "targetingRule",
+            "state",
+            "completeWith"
         ]
     );
     // The doubts say what the spec says: one baseline, weights that need not total 100, matchmaking errors.
@@ -752,8 +788,8 @@ fn a_guard_that_names_nothing_it_can_judge_is_refused_with_its_location() {
     }
     // A property with no read has nothing to compare.
     let no_read = guarded(GUARD).replace(
-        "    read: main:/experiment/state\n    read-only: true\n",
-        "    read-only: true\n",
+        "    read: main:/experiment/state\n    write-when:",
+        "    write-when:",
     );
     assert_ne!(no_read, guarded(GUARD));
     assert!(matches!(

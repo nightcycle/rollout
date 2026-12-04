@@ -1,6 +1,6 @@
 # Status
 
-Last updated: 2026-12-04 12:07
+Last updated: 2026-12-04 12:53
 
 ## Progress
 
@@ -51,7 +51,8 @@ The live results are in `docs/09-verification.md`.
 
 | Work | Implementer | Milestone | Started |
 |---|---|---|---|
-| Experiments: start, schedule and complete | Claude Sonnet | M8 | 12:07 |
+| The experiment lifecycle live on the sandbox (start, complete, held moves) | Claude (director) | M8 | 12:53 |
+| The thirty-fifth reading, of the experiment lifecycle | Claude Opus | M8 | 12:53 |
 
 ## Next
 
@@ -118,6 +119,7 @@ Newest first. One line per handoff.
 
 | Date | Agent | What changed | For the next agent |
 |---|---|---|---|
+| 2026-12-04 12:53 | Claude Sonnet, then the director | **The experiment lifecycle built** after the gate (4,312 tests): `state` chooses `:start`, `:schedule` or `:complete`, each waited for; a guard per call (start and schedule from a draft, complete from running, each with `operationalStatus` ready or unset); `completeWith` names the winning variant by label; held moves are notes; no flag on `apply` (Proposed). Three format extensions: a guard on one update target, a held `write-when` value, a value for the call another property chooses (`input-for`, `translate`). Not run live; `state` is now in doubt for its write. | The spec's start, schedule and complete answers are the same operation as create's (checked). Whether `completed` needs a flag is put to the owner. |
 | 2026-12-04 12:07 | Claude (director) | **0.6.0 released** (pull request #14, tag on `2b1fa54`): five builds, checksums checked, the Windows binary run, published as latest, installed through Rokit. Overall about 96% (M8 91%). The experiment lifecycle started. | |
 | 2026-12-04 11:11 | Claude (director) | Round 39 run live: created, no change after, a description the project leaves out kept through a whole update, discarded. Version 0.6.0 and its changelog; release started. | |
 | 2026-12-04 11:09 | Claude (director) | Round 39 committed after the gate (4,281 tests): the whole PATCH carries every field the fresh read shows; `assigned` members; the 404 rule respects `not-found-is-not-gone`; `check` judges only what is sent; the forget warning (`docs/09`). | A started experiment's assigned variant IDs are from the spec, not seen live: starting one is the lifecycle unit. |

@@ -1471,9 +1471,11 @@ async fn import_binds_what_the_list_shows_writes_it_to_the_project_and_leaves_di
     );
     assert_eq!(greeting_written["inGameConfigVariants"], variants());
     assert_eq!(greeting_written["targetingRule"], targeting());
-    // The state is only reported, so it is not written to the project; a running experiment is bound and written
-    // like the drafts, and every later write to it is held.
-    assert!(greeting_written.get("state").is_none());
+    // The state is the lifecycle the project declares, so it is written as Roblox has it: a draft is a draft, and a
+    // running experiment is bound and written like the drafts, with `state: running`; every later write to it other
+    // than a move of its lifecycle is held.
+    assert_eq!(greeting_written["state"], json!("draft"));
+    assert_eq!(written["oldTest"]["state"], json!("running"));
     assert_eq!(written["oldTest"]["name"], json!("LayoutTest"));
     assert!(imported.skipped.is_empty(), "{:?}", imported.skipped);
     env.assert_no_writes();
@@ -2399,5 +2401,681 @@ mod round39_ad {
         let (_, plain_writes, plain_after) = run(false).await;
         assert_eq!(plain_writes, writes);
         assert!(plain_after.resource("adCampaigns.summer").is_some());
+    }
+}
+
+// ---- the lifecycle: start, schedule and complete, chosen by the value of `state`
+
+mod lifecycle {
+    use super::*;
+
+    const RUNNING: &str = "EXPERIMENT_STATE_RUNNING";
+    const SCHEDULED: &str = "EXPERIMENT_STATE_SCHEDULED";
+    const COMPLETED: &str = "EXPERIMENT_STATE_COMPLETED";
+    const CANCELLED: &str = "EXPERIMENT_STATE_CANCELLED";
+    const READY: &str = "OPERATIONAL_STATUS_READY";
+    const START: &str = "POST /universes/100/experiments/exp-1:start";
+    const SCHEDULE: &str = "POST /universes/100/experiments/exp-1:schedule";
+    const COMPLETE: &str = "POST /universes/100/experiments/exp-1:complete";
+    const AT: &str = "2027-01-15T12:00:00Z";
+
+    /// What the project says of the experiment, with the lifecycle it declares.
+    fn declared(state: &str) -> Value {
+        let mut one = greeting();
+        one["state"] = json!(state);
+        project_of(one)
+    }
+
+    fn declared_with(state: &str, more: Value) -> Value {
+        let mut project = declared(state);
+        for (key, value) in more.as_object().cloned().unwrap_or_default() {
+            project["experiments"]["greeting"][key] = value;
+        }
+        project
+    }
+
+    /// What Roblox reads of the experiment in a state, at rest (the operational status ready) or as given.
+    fn read_in(state: &str, status: Option<&str>) -> Value {
+        let mut read = body("exp-1", state, &greeting());
+        if let Some(status) = status {
+            read["experiment"]["operationalStatus"] = json!(status);
+        }
+        read
+    }
+
+    /// The variants as Roblox reads them once the experiment runs: each has its ID, which the project never writes.
+    fn with_ids(mut read: Value, ids: [&str; 2]) -> Value {
+        let variants = &mut read["experiment"]["experimentConfiguration"]["inGameConfigExperimentConfiguration"]
+            ["variants"];
+        for (index, id) in ids.iter().enumerate() {
+            variants[index]["variantMeta"]["variantId"] = json!(id);
+        }
+        read
+    }
+
+    fn running() -> Value {
+        with_ids(read_in(RUNNING, Some(READY)), ["9001", "9002"])
+    }
+
+    /// The operation a move starts, finished at once.
+    fn done(env: &Env, call: &str, operation: &str) {
+        env.send(
+            Method::Post,
+            &format!("{BASE}/experiments/exp-1:{call}"),
+            pending(operation),
+        );
+        env.get(
+            &format!("{BASE}/operations/{operation}"),
+            200,
+            finished(operation, json!({"id": "exp-1"})),
+        );
+    }
+
+    async fn plan_of(env: &Env, project: Value) -> Plan {
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        run_plan(env, project, &bound(&[("greeting", "exp-1")])).await
+    }
+
+    #[tokio::test]
+    async fn a_draft_is_started_by_the_start_call_which_is_waited_for() {
+        let env = Env::new("lc-start");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        // Drafts at rest for the plan, the apply's own plan, the kind's guard and the guard of the call; then the read
+        // that confirms.
+        env.get_times(
+            &format!("{BASE}/experiments/exp-1"),
+            200,
+            read_in(DRAFT, Some(READY)),
+            4,
+        );
+        env.read("exp-1", running());
+        done(&env, "start", "op-start");
+        let state = bound(&[("greeting", "exp-1")]);
+        let planned = run_plan(&env, declared("running"), &state).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert_eq!(one.action, Action::Update);
+        assert_eq!(one.changes.len(), 1, "{one:?}");
+        assert_eq!(one.changes[0].name, "state");
+        assert_eq!(one.changes[0].to, json!("running"));
+        assert!(one.skipped.is_empty() && one.notes.is_empty(), "{one:?}");
+        assert!(env.writes().is_empty());
+        let applied = run_apply(&env, declared("running"), state).await;
+        assert!(applied.report.succeeded(), "{:?}", applied.report.resources);
+        let one = result(&applied, "experiments.greeting");
+        assert_eq!(one.outcome, Outcome::Updated, "{one:?}");
+        assert_eq!(one.written, ["state"]);
+        assert!(one.unconfirmed.is_empty(), "{:?}", one.unconfirmed);
+        assert_eq!(env.writes(), [START]);
+        // The call has no body, and the operation it answers with was polled until it was done.
+        let start = env
+            .requests()
+            .into_iter()
+            .find(|r| r.method == Method::Post)
+            .unwrap();
+        assert!(start.body.is_none(), "{:?}", start.body);
+        assert!(
+            env.sequence()
+                .iter()
+                .any(|s| s == "GET /operations/op-start")
+        );
+        env.assert_matched();
+    }
+
+    /// `n` reads of the experiment as it is, and then every read as it is after the move.
+    fn reads(env: &Env, before: Value, n: usize, after: Value) {
+        env.get_times(&format!("{BASE}/experiments/exp-1"), 200, before, n);
+        env.read("exp-1", after);
+    }
+
+    #[tokio::test]
+    async fn a_draft_is_scheduled_by_the_schedule_call_with_the_start_time_in_its_body() {
+        let env = Env::new("lc-schedule");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        let mut after = read_in(SCHEDULED, Some(READY));
+        after["experiment"]["scheduledTime"] = json!(AT);
+        reads(&env, read_in(DRAFT, Some(READY)), 4, after);
+        done(&env, "schedule", "op-schedule");
+        let project = declared_with("scheduled", json!({"scheduledStartTime": AT}));
+        let state = bound(&[("greeting", "exp-1")]);
+        let planned = run_plan(&env, project.clone(), &state).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert_eq!(one.action, Action::Update);
+        // The time goes with the move and is no change of its own.
+        assert_eq!(one.changes.len(), 1, "{one:?}");
+        assert_eq!(one.changes[0].name, "state");
+        assert_eq!(one.sent_with.len(), 1, "{:?}", one.sent_with);
+        assert_eq!(one.sent_with[0].1[0].name, "scheduledStartTime");
+        assert_eq!(one.sent_with[0].1[0].value, json!(AT));
+        let applied = run_apply(&env, project, state).await;
+        assert!(applied.report.succeeded(), "{:?}", applied.report.resources);
+        let one = result(&applied, "experiments.greeting");
+        assert_eq!(one.outcome, Outcome::Updated, "{one:?}");
+        assert!(one.unconfirmed.is_empty(), "{:?}", one.unconfirmed);
+        assert_eq!(env.writes(), [SCHEDULE]);
+        assert_eq!(
+            env.body_of(Method::Post, ":schedule"),
+            json!({"scheduledStartTime": AT})
+        );
+        assert!(
+            env.sequence()
+                .iter()
+                .any(|s| s == "GET /operations/op-schedule")
+        );
+        env.assert_matched();
+    }
+
+    #[tokio::test]
+    async fn a_schedule_with_no_start_time_is_held_with_the_reason_and_nothing_is_sent() {
+        let env = Env::new("lc-schedule-no-time");
+        env.read("exp-1", read_in(DRAFT, Some(READY)));
+        let planned = plan_of(&env, declared("scheduled")).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert_eq!(one.action, Action::None);
+        assert_eq!(one.skipped.len(), 1, "{:?}", one.skipped);
+        assert_eq!(one.skipped[0].name, "state");
+        assert!(
+            one.skipped[0]
+                .reason
+                .contains("`scheduledStartTime` is needed"),
+            "{}",
+            one.skipped[0].reason
+        );
+        assert_eq!(one.notes.len(), 1, "{:?}", one.notes);
+        assert_eq!(one.notes[0].name, "(held write)");
+        assert_eq!(planned.held_record_notes().len(), 1);
+        let env = Env::new("lc-schedule-no-time-apply");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        env.read("exp-1", read_in(DRAFT, Some(READY)));
+        let applied = run_apply(&env, declared("scheduled"), bound(&[("greeting", "exp-1")])).await;
+        assert_eq!(
+            result(&applied, "experiments.greeting").outcome,
+            Outcome::Unchanged
+        );
+        env.assert_no_writes();
+    }
+
+    #[tokio::test]
+    async fn a_start_time_the_project_sets_with_no_state_asks_for_nothing() {
+        let env = Env::new("lc-time-alone");
+        env.read("exp-1", read_in(DRAFT, Some(READY)));
+        let mut one = greeting();
+        one["scheduledStartTime"] = json!(AT);
+        let planned = plan_of(&env, project_of(one)).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert_eq!(one.action, Action::None);
+        assert!(one.changes.is_empty() && one.skipped.is_empty(), "{one:?}");
+        assert!(one.notes.is_empty(), "{:?}", one.notes);
+        env.assert_no_writes();
+    }
+
+    #[tokio::test]
+    async fn a_running_experiment_is_completed_with_the_variant_the_project_names_by_label() {
+        let env = Env::new("lc-complete");
+        env.list(vec![row("exp-1", "GreetingTest", RUNNING)], 1);
+        reads(&env, running(), 4, read_in(COMPLETED, Some(READY)));
+        done(&env, "complete", "op-complete");
+        let project = declared_with("completed", json!({"completeWith": "friendly"}));
+        let state = bound(&[("greeting", "exp-1")]);
+        let planned = run_plan(&env, project.clone(), &state).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert_eq!(one.action, Action::Update);
+        assert_eq!(one.changes.len(), 1, "{one:?}");
+        assert_eq!(one.changes[0].from, Some(json!("running")));
+        assert_eq!(one.changes[0].to, json!("completed"));
+        // The plan says which variant ID the label stands for.
+        assert_eq!(one.sent_with[0].1[0].name, "completeWith");
+        assert_eq!(one.sent_with[0].1[0].value, json!("9002"));
+        let applied = run_apply(&env, project, state).await;
+        assert!(applied.report.succeeded(), "{:?}", applied.report.resources);
+        let one = result(&applied, "experiments.greeting");
+        assert_eq!(one.outcome, Outcome::Updated, "{one:?}");
+        assert!(one.unconfirmed.is_empty(), "{:?}", one.unconfirmed);
+        assert_eq!(env.writes(), [COMPLETE]);
+        assert_eq!(
+            env.body_of(Method::Post, ":complete"),
+            json!({"variantId": "9002"})
+        );
+        env.assert_matched();
+    }
+
+    #[tokio::test]
+    async fn a_completion_that_names_no_variant_stops_the_experiment_with_no_winner() {
+        let env = Env::new("lc-complete-none");
+        env.list(vec![row("exp-1", "GreetingTest", RUNNING)], 1);
+        reads(&env, running(), 4, read_in(COMPLETED, Some(READY)));
+        done(&env, "complete", "op-complete");
+        let applied = run_apply(&env, declared("completed"), bound(&[("greeting", "exp-1")])).await;
+        assert!(applied.report.succeeded(), "{:?}", applied.report.resources);
+        assert_eq!(env.writes(), [COMPLETE]);
+        assert_eq!(env.body_of(Method::Post, ":complete"), json!({}));
+    }
+
+    #[tokio::test]
+    async fn a_label_that_is_not_among_the_variants_holds_the_completion_with_a_note() {
+        let env = Env::new("lc-complete-missing");
+        env.read("exp-1", running());
+        let project = declared_with("completed", json!({"completeWith": "grumpy"}));
+        let planned = plan_of(&env, project.clone()).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert_eq!(one.action, Action::None);
+        assert_eq!(one.skipped.len(), 1, "{:?}", one.skipped);
+        assert!(
+            one.skipped[0]
+                .reason
+                .contains("`grumpy` is not one of the labels")
+                && one.skipped[0].reason.contains("control, friendly"),
+            "{}",
+            one.skipped[0].reason
+        );
+        assert_eq!(one.notes.len(), 1, "{:?}", one.notes);
+        assert_eq!(one.notes[0].name, "(held write)");
+        let env = Env::new("lc-complete-missing-apply");
+        env.list(vec![row("exp-1", "GreetingTest", RUNNING)], 1);
+        env.read("exp-1", running());
+        let applied = run_apply(&env, project, bound(&[("greeting", "exp-1")])).await;
+        assert_eq!(
+            result(&applied, "experiments.greeting").outcome,
+            Outcome::Unchanged
+        );
+        env.assert_no_writes();
+    }
+
+    #[tokio::test]
+    async fn a_variant_with_no_id_holds_the_completion_with_a_note() {
+        let env = Env::new("lc-complete-no-id");
+        // A running experiment whose read still gives the variants no ID.
+        env.read(
+            "exp-1",
+            with_ids(read_in(RUNNING, Some(READY)), ["9001", ""]),
+        );
+        let project = declared_with("completed", json!({"completeWith": "friendly"}));
+        let planned = plan_of(&env, project).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert_eq!(one.action, Action::None);
+        assert!(
+            one.skipped[0]
+                .reason
+                .contains("labelled `friendly` has no value at /variantMeta/variantId"),
+            "{}",
+            one.skipped[0].reason
+        );
+        assert_eq!(one.notes[0].name, "(held write)");
+        env.assert_no_writes();
+    }
+
+    /// Every move from a state that does not allow it: held with the reason, in the plan and in the apply, and
+    /// nothing is sent.
+    #[tokio::test]
+    async fn a_move_the_state_does_not_allow_is_held_with_the_reason_and_nothing_is_sent() {
+        let timed = json!({"scheduledStartTime": AT});
+        let cases: Vec<(&str, &str, Value, &str)> = vec![
+            // (live state, its name, what the project says, what the hold says rollout allows)
+            (
+                SCHEDULED,
+                "scheduled",
+                declared("running"),
+                "only from a draft",
+            ),
+            (RUNNING, "running", declared("running"), ""),
+            (
+                RUNNING,
+                "running",
+                declared_with("scheduled", timed.clone()),
+                "only from a draft",
+            ),
+            (
+                COMPLETED,
+                "completed",
+                declared("running"),
+                "only from a draft",
+            ),
+            (
+                COMPLETED,
+                "completed",
+                declared_with("scheduled", timed.clone()),
+                "only from a draft",
+            ),
+            (
+                CANCELLED,
+                "cancelled",
+                declared("running"),
+                "only from a draft",
+            ),
+            (
+                DRAFT,
+                "draft",
+                declared("completed"),
+                "only while it is running",
+            ),
+            (
+                SCHEDULED,
+                "scheduled",
+                declared("completed"),
+                "only while it is running",
+            ),
+            (COMPLETED, "completed", declared("completed"), ""),
+            (
+                CANCELLED,
+                "cancelled",
+                declared("completed"),
+                "only while it is running",
+            ),
+            (
+                RUNNING,
+                "running",
+                declared("draft"),
+                "no call that returns an experiment to a draft",
+            ),
+            (
+                COMPLETED,
+                "completed",
+                declared("draft"),
+                "no call that returns an experiment to a draft",
+            ),
+            (
+                SCHEDULED,
+                "scheduled",
+                declared("draft"),
+                "no call that returns an experiment to a draft",
+            ),
+        ];
+        for (index, (wire, name, project, says)) in cases.into_iter().enumerate() {
+            let env = Env::new(&format!("lc-held-{index}"));
+            env.list(vec![row("exp-1", "GreetingTest", wire)], 1);
+            env.read(
+                "exp-1",
+                with_ids(read_in(wire, Some(READY)), ["9001", "9002"]),
+            );
+            let state = bound(&[("greeting", "exp-1")]);
+            let planned = run_plan(&env, project.clone(), &state).await;
+            let one = resource(&planned, "experiments.greeting");
+            if says.is_empty() {
+                // The experiment is in the state the project says: no change, and no note.
+                assert_eq!(one.action, Action::None, "{index}");
+                assert!(
+                    one.changes.is_empty() && one.skipped.is_empty() && one.notes.is_empty(),
+                    "{index}: {one:?}"
+                );
+            } else {
+                assert_eq!(one.action, Action::None, "{index} {name}");
+                assert_eq!(one.skipped.len(), 1, "{index} {name}: {one:?}");
+                assert_eq!(one.skipped[0].name, "state");
+                assert!(
+                    one.skipped[0].reason.contains(says),
+                    "{index} {name}: {}",
+                    one.skipped[0].reason
+                );
+                assert!(
+                    one.skipped[0].reason.starts_with("held: "),
+                    "{index}: {}",
+                    one.skipped[0].reason
+                );
+                assert!(
+                    one.notes.iter().any(|n| n.name == "(held write)"),
+                    "{index}: {:?}",
+                    one.notes
+                );
+            }
+            let applied = run_apply(&env, project, state).await;
+            assert!(applied.report.succeeded(), "{index}");
+            env.assert_no_writes();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_start_in_flight_holds_every_move_until_it_is_done() {
+        for status in [
+            "OPERATIONAL_STATUS_STARTING",
+            "OPERATIONAL_STATUS_SCHEDULING",
+            "OPERATIONAL_STATUS_STOPPING",
+        ] {
+            let env = Env::new(&format!("lc-flight-{status}"));
+            env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+            env.read("exp-1", read_in(DRAFT, Some(status)));
+            let state = bound(&[("greeting", "exp-1")]);
+            let planned = run_plan(&env, declared("running"), &state).await;
+            let one = resource(&planned, "experiments.greeting");
+            assert_eq!(one.action, Action::None, "{status}");
+            assert!(
+                one.skipped[0]
+                    .reason
+                    .starts_with("held: operationalStatus is "),
+                "{status}: {}",
+                one.skipped[0].reason
+            );
+            let applied = run_apply(&env, declared("running"), state).await;
+            assert!(applied.report.succeeded());
+            env.assert_no_writes();
+        }
+    }
+
+    #[tokio::test]
+    async fn an_experiment_that_started_after_the_plan_is_not_started_again() {
+        let env = Env::new("lc-late");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        // The plan sees a draft; by the time of the apply's own read a person has started it.
+        reads(&env, read_in(DRAFT, Some(READY)), 1, running());
+        let state = bound(&[("greeting", "exp-1")]);
+        let planned = run_plan(&env, declared("running"), &state).await;
+        assert_eq!(
+            resource(&planned, "experiments.greeting").action,
+            Action::Update
+        );
+        let applied = run_apply(&env, declared("running"), state).await;
+        assert!(applied.report.succeeded());
+        env.assert_no_writes();
+    }
+
+    #[tokio::test]
+    async fn an_experiment_with_a_state_in_flight_after_the_plan_is_held_by_the_call_s_own_guard() {
+        let env = Env::new("lc-late-status");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        // Ready for the apply's plan and the kind's guard; the start's own guard finds the status changed.
+        reads(
+            &env,
+            read_in(DRAFT, Some(READY)),
+            2,
+            read_in(DRAFT, Some("OPERATIONAL_STATUS_STARTING")),
+        );
+        let applied = run_apply(&env, declared("running"), bound(&[("greeting", "exp-1")])).await;
+        let one = result(&applied, "experiments.greeting");
+        assert_eq!(one.skipped.len(), 1, "{one:?}");
+        assert!(
+            one.skipped[0]
+                .reason
+                .contains("operationalStatus is starting"),
+            "{one:?}"
+        );
+        env.assert_no_writes();
+    }
+
+    #[tokio::test]
+    async fn an_experiment_created_in_the_apply_is_started_in_the_same_apply_after_the_create() {
+        let env = Env::new("lc-create-start");
+        env.list(vec![], 0);
+        // The start's route goes first: the create's URL is the start of its own.
+        done(&env, "start", "op-start");
+        env.send(
+            Method::Post,
+            &format!("{BASE}/experiments"),
+            pending("op-create"),
+        );
+        env.get(
+            &format!("{BASE}/operations/op-create"),
+            200,
+            finished(
+                "op-create",
+                body("exp-1", DRAFT, &greeting())["experiment"].clone(),
+            ),
+        );
+        // The start's guard reads the new experiment, a draft at rest; then reads show it running.
+        reads(&env, read_in(DRAFT, Some(READY)), 2, running());
+        let applied = run_apply(&env, declared("running"), State::new()).await;
+        assert!(applied.report.succeeded(), "{:?}", applied.report.resources);
+        let one = result(&applied, "experiments.greeting");
+        assert_eq!(one.outcome, Outcome::Created, "{one:?}");
+        assert_eq!(
+            applied.state.resource("experiments.greeting").unwrap().id,
+            "exp-1"
+        );
+        // The create is made and waited for first, and the start after it, waited for in turn.
+        assert_eq!(env.writes(), ["POST /universes/100/experiments", START]);
+        let sequence = env.sequence();
+        let create_poll = sequence
+            .iter()
+            .position(|s| s == "GET /operations/op-create")
+            .unwrap();
+        let start = sequence.iter().position(|s| s.ends_with(":start")).unwrap();
+        let start_poll = sequence
+            .iter()
+            .position(|s| s == "GET /operations/op-start")
+            .unwrap();
+        assert!(create_poll < start && start < start_poll, "{sequence:?}");
+        // The create did not carry the lifecycle: it is a draft until the start.
+        let created = env.body_of(Method::Post, "/experiments");
+        assert!(created.get("state").is_none(), "{created}");
+        env.assert_matched();
+    }
+
+    #[tokio::test]
+    async fn an_edit_of_a_draft_is_made_before_its_start() {
+        let env = Env::new("lc-edit-start");
+        env.list(vec![row("exp-1", "GreetingTest", DRAFT)], 1);
+        // Drafts at rest while the plan, the guards and the edit read; the start's read follows the edit's.
+        reads(&env, read_in(DRAFT, Some(READY)), 7, running());
+        env.send(
+            Method::Patch,
+            &format!("{BASE}/experiments/exp-1"),
+            pending("op-edit"),
+        );
+        env.get(
+            &format!("{BASE}/operations/op-edit"),
+            200,
+            finished("op-edit", json!({"id": "exp-1"})),
+        );
+        done(&env, "start", "op-start");
+        let mut one = renamed();
+        one["state"] = json!("running");
+        let applied = run_apply(&env, project_of(one), bound(&[("greeting", "exp-1")])).await;
+        assert!(applied.report.succeeded(), "{:?}", applied.report.resources);
+        assert_eq!(
+            env.writes(),
+            ["PATCH /universes/100/experiments/exp-1", START]
+        );
+        let sequence = env.sequence();
+        let edit_poll = sequence
+            .iter()
+            .position(|s| s == "GET /operations/op-edit")
+            .unwrap();
+        let start = sequence.iter().position(|s| s.ends_with(":start")).unwrap();
+        assert!(edit_poll < start, "{sequence:?}");
+    }
+
+    #[tokio::test]
+    async fn an_edit_of_a_running_experiment_is_still_held_beside_a_move() {
+        let env = Env::new("lc-edit-held");
+        env.list(vec![row("exp-1", "GreetingTest", RUNNING)], 1);
+        env.read("exp-1", running());
+        let mut one = renamed();
+        one["state"] = json!("completed");
+        let planned = plan_of(&env, project_of(one)).await;
+        let planned_one = resource(&planned, "experiments.greeting");
+        // The completion is planned, and the rename and the exposure are held: the move is the only write.
+        assert_eq!(planned_one.action, Action::Update);
+        assert_eq!(planned_one.changes.len(), 1, "{planned_one:?}");
+        assert_eq!(planned_one.changes[0].name, "state");
+        let held: Vec<&str> = planned_one
+            .skipped
+            .iter()
+            .map(|s| s.name.as_str())
+            .collect();
+        assert_eq!(held, ["name", "exposurePercent"]);
+        assert!(
+            planned_one.skipped[0]
+                .reason
+                .starts_with("held: state is running")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_start_time_and_the_variant_are_imported_with_the_state_of_a_scheduled_and_a_completed_experiment()
+     {
+        let env = Env::new("lc-import");
+        env.list(
+            vec![
+                row("exp-1", "GreetingTest", RUNNING),
+                row("exp-2", "LayoutTest", COMPLETED),
+                row("exp-3", "SoonTest", SCHEDULED),
+                row("exp-4", "CancelledTest", CANCELLED),
+            ],
+            4,
+        );
+        env.read("exp-1", running());
+        env.read("exp-2", body("exp-2", COMPLETED, &layout()));
+        let mut soon = body("exp-3", SCHEDULED, &layout());
+        soon["experiment"]["scheduledTime"] = json!(AT);
+        env.read("exp-3", soon);
+        env.read("exp-4", body("exp-4", CANCELLED, &layout()));
+        let imported = run_import(&env, &State::new()).await;
+        let written = imported.sections["experiments"].as_object().unwrap();
+        assert_eq!(written["greetingTest"]["state"], json!("running"));
+        assert_eq!(written["layoutTest"]["state"], json!("completed"));
+        assert_eq!(written["soonTest"]["state"], json!("scheduled"));
+        assert_eq!(written["soonTest"]["scheduledStartTime"], json!(AT));
+        // Nothing is imported for the completion's variant, which Roblox does not read back, and a state the project
+        // cannot set (cancelled) is left out, with the reason.
+        assert!(written["layoutTest"].get("completeWith").is_none());
+        assert!(
+            written["cancelledTest"].get("state").is_none(),
+            "{:?}",
+            written["cancelledTest"]
+        );
+        assert!(
+            imported
+                .skipped
+                .iter()
+                .any(|s| s.property.as_deref() == Some("state")),
+            "{:?}",
+            imported.skipped
+        );
+        env.assert_no_writes();
+    }
+
+    #[tokio::test]
+    async fn a_completed_experiment_the_project_leaves_as_it_is_is_no_change_and_no_note() {
+        for (wire, name) in [
+            (COMPLETED, "completed"),
+            (RUNNING, "running"),
+            (SCHEDULED, "scheduled"),
+        ] {
+            let env = Env::new(&format!("lc-leave-{name}"));
+            env.read(
+                "exp-1",
+                with_ids(read_in(wire, Some(READY)), ["9001", "9002"]),
+            );
+            let planned = plan_of(&env, declared(name)).await;
+            let one = resource(&planned, "experiments.greeting");
+            assert_eq!(one.action, Action::None, "{name}");
+            assert!(
+                one.changes.is_empty() && one.skipped.is_empty() && one.notes.is_empty(),
+                "{name}: {one:?}"
+            );
+            assert!(planned.held_record_notes().is_empty(), "{name}");
+            env.assert_no_writes();
+        }
+    }
+
+    #[tokio::test]
+    async fn a_label_with_no_state_asks_for_nothing_and_an_experiment_with_no_state_stays_as_it_is()
+    {
+        let env = Env::new("lc-label-alone");
+        env.read("exp-1", running());
+        let mut one = greeting();
+        one["completeWith"] = json!("friendly");
+        let planned = plan_of(&env, project_of(one)).await;
+        let one = resource(&planned, "experiments.greeting");
+        assert_eq!(one.action, Action::None);
+        assert!(one.changes.is_empty() && one.skipped.is_empty(), "{one:?}");
+        env.assert_no_writes();
     }
 }
